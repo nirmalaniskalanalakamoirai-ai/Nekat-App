@@ -14,11 +14,12 @@ dihubungi → tahan checkout (H14, §4.1 & §9), pencairan saldo diputuskan bole
 §4.2 & §9), data di region Indonesia (H12, §3 & §7 & §9), belum ada server staging (K-19, §3 & §3.4), tagihan grup hanya
 QRIS/VA dulu, metode lain tetap `keputusan.md` §9 (K-36, §1.1 & §4.2); cek modal memakai harga tanpa PPN (K-28, §5.1);
 H8 error tracking SaaS vs H12 dirujuk ke K-43 (§9). Default sementara agen yang digantikan ditandai "tidak berlaku".
-**v0.7** (28 Nov 2026, T-049) — status Diterima; H1–H4, H7, H8, H11, H13, H15 ditandai DIPUTUSKAN (§3, §4.3, §4.4,
-§9); harga final = harga di tagihan, bukan dikunci saat cut-off (P-19/K-22/K-15, §1.1, §3.3, §5.2, §5.3, §8.2);
+**v0.7** (28 Nov 2026, T-049) — status Diterima (H10); H1–H4, H7, H8, H10–H13, H15 ditandai DIPUTUSKAN (§3, §4.3, §4.4,
+§9; H12 region Indonesia); harga tagihan tidak pernah naik, cut-off menetapkan `harga_final_rp` ≤ harga tagihan
+(P-19/K-22/K-15/P-09/P-23; teks `CLAUDE.md` → AD-02; §1.1, §3.3, §5.2, §5.3, §8.2); nama status grup mengikuti skema;
 tagihan gabungan host (K-17/K-37) & ongkir satu tagihan (K-25) di §4.2; tidak bisa batal setelah bayar (K-40, §4.2);
 stok habis tetap tampil (K-20) dan COD bukan untuk grup (K-31) di §5.3; istilah level **Mitra Grosir** (K-08/K-14/K-38);
-log SaaS dengan PII disamarkan boleh di luar negeri (K-43, §3, §7). §3.2 tidak diubah di revisi ini.
+log SaaS dengan PII disamarkan boleh di luar negeri (K-43, §3, §7). §3.2 tidak diubah di revisi ini (tindak lanjut T-049b, §9).
 
 **Rujukan silang:** ID flow (A-xx, B-xx, M-xx, P-xx, R-xx, §6) merujuk `docs/flow/group-order.md` (T-002); aturan
 harga merujuk `docs/spec/engine-harga.md` (T-003); keduanya sudah di `main`. Bila dokumen itu masih memuat
@@ -46,7 +47,7 @@ Setiap kelas biaya yang disebut adalah perkiraan kasar yang wajib dicek ulang se
   COD bersyarat (maks. Rp500.000 per pesanan) **hanya untuk pesanan retail/individu, tidak untuk grup** (K-31).
 - **Integrasi:** Gudang (`InventorySource`), Xendit, gateway WhatsApp (OTP & notifikasi), n8n (otomasi tepi).
 - **Job terjadwal penting bisnis:** batas pelunasan tagihan 60 menit & penerbitan tagihan otomatis (K-07, K-12, K-39),
-  cut-off per slot kirim (cek stok & pagar modal; harga sudah final sejak tagihan terbit, P-19/K-15), daftar picking, daftar antar per slot,
+  cut-off per slot kirim (konfirmasi stok, pagar modal, `harga_final_rp` ≤ harga tagihan; P-19, P-09, P-23), daftar picking, daftar antar per slot,
   laporan harian owner, evaluasi KPI COD mingguan. Semua dalam zona waktu **WIB (Asia/Jakarta)**.
 
 ### 1.2 Kebutuhan yang menentukan pilihan
@@ -196,12 +197,12 @@ tidak memperlambat API dan worker bisa di-restart sendiri.
 | Job | Pemicu | Kunci idempotensi |
 |---|---|---|
 | Batas pelunasan tagihan & penerbitan otomatis | Cron tiap menit: tagihan lewat 60 menit sejak terbit → akun dikeluarkan, grup batal bila lunas < 3 (K-07, K-12); host tidak menerbitkan → peringatan 5 menit, anggota belum "Siap" dikeluarkan 60 menit sebelum grup tutup, lalu tagihan terbit otomatis atau grup batal (K-39, K-11) | `ttl:{invoice_id}`; kunci K-39 per grup ditetapkan T-010/T-022 |
-| Cut-off slot (prosedur `docs/flow/group-order.md` §6): konfirmasi stok, cek ulang pagar modal, alokasi. **Harga tidak dikunci di sini**: harga & modal sudah final di tagihan (P-19, K-15, K-22) | **Satu cron tiap menit** memproses setiap slot dengan `cut_off ≤ sekarang` yang `job_run`-nya belum `SELESAI` (sekaligus menggantikan watchdog M-01) | `cutoff:{slot_id}`; per grup status lewat update bersyarat `DIBUKA`/`BELUM_AKTIF`/`AKTIF` → `CUT_OFF` → `HARGA_TERKUNCI` / `GAGAL_LANJUT_SATUAN` / `GAGAL` / `DITAHAN` → `DIPROSES` …; **sejak `CUT_OFF` status hanya maju** dan menjadi checkpoint bila job diulang (M-02) |
+| Cut-off slot + harga final (prosedur `docs/flow/group-order.md` §6): konfirmasi stok, alokasi, isi `modal_cutoff_rp` & `harga_final_rp` (CHECK `harga_final_rp > modal_cutoff_rp` dan `≤ harga_dibayar_rp`). Harga tagihan (`harga_dibayar_rp`, snapshot K-15) **tidak pernah naik** (P-19); harga final lebih rendah → `SELISIH_HARGA` ke saldo (P-23); pagar modal gagal → `DITAHAN` (P-09/P-26). Tafsiran → AD-02 | **Satu cron tiap menit** memproses setiap slot dengan `cut_off ≤ sekarang` yang `job_run`-nya belum `SELESAI` (sekaligus menggantikan watchdog M-01) | `cutoff:{slot_id}`; per grup status lewat update bersyarat (nama status = skema `STATUS_GRUP`) `DIBUKA`/`AKTIF`/`TAGIHAN_TERBIT` → `CUT_OFF` → `HARGA_TERKUNCI` / `LANJUT_SATUAN` / `GAGAL` / `DITAHAN` → `DIPROSES` → `SELESAI` (`BATAL` dari status sebelum `DIPROSES`); **sejak `CUT_OFF` status hanya maju** dan menjadi checkpoint bila job diulang (M-02) |
 | Daftar antar per slot | Setelah job cut-off slot selesai | `antar:{slot_id}` |
 | Laporan harian owner | Cron WIB (jam ditentukan T-010) | `laporan:{tanggal_WIB}` |
 | Evaluasi KPI COD mingguan | Cron WIB mingguan (hari/jam ditentukan T-010) | `kpi-cod:{tahun-minggu_ISO_WIB}` per pengguna |
 | Kirim WhatsApp | Outbox | `wa:{template}:{ref_jenis}:{ref_id}:{akun_id}[:{periode_WIB}]` (periode untuk pesan berulang, mis. pengingat) |
-| Permintaan picking (lokal atau ke Gudang) | Outbox **per grup**, ditulis dalam transaksi cut-off (flow §6) **setelah stok dialokasikan & pagar modal lolos**: grup `HARGA_TERKUNCI` dan `GAGAL_LANJUT_SATUAN`. Tidak dikirim saat pesanan lunas | `picking:{grup_id}` |
+| Permintaan picking (lokal atau ke Gudang) | Outbox **per grup**, ditulis dalam transaksi cut-off (flow §6) **setelah harga final ditetapkan & stok dialokasikan**: grup `HARGA_TERKUNCI` dan `LANJUT_SATUAN`. Tidak dikirim saat pesanan lunas | `picking:{grup_id}` |
 | Rekonsiliasi Xendit vs ledger | Cron harian | `rekon:{tanggal_WIB}` |
 
 Prinsip:
@@ -266,7 +267,7 @@ interface ReservasiStok {
 
 - **Reservasi stok dimiliki NEKAT**, dihitung di atas snapshot stok lokal (stok tersedia − reservasi aktif) dalam
   transaksi DB yang sama dengan pembuatan peserta. Gudang tidak menyimpan reservasi NEKAT; Gudang baru menerima
-  permintaan picking setelah cut-off lolos. *Masukan untuk T-009:* kontrak `InventorySource` memuat `konfirmasiStok`
+  permintaan picking setelah harga final ditetapkan di cut-off. *Masukan untuk T-009:* kontrak `InventorySource` memuat `konfirmasiStok`
   dan permintaan picking per grup; reservasi tetap di modul `inventori` NEKAT untuk kedua implementasi.
 - **`LocalInventory`** (default): data dari tabel NEKAT sendiri, dikelola lewat panel admin / import CSV.
   `kirimPermintaanPicking` menghasilkan daftar picking internal (PDF/tampilan admin).
@@ -282,8 +283,8 @@ interface ReservasiStok {
   tidak berlaku.)
 - **Harga modal masuk dari Gudang lalu divalidasi**: modal ≤ 0 atau kosong → produk otomatis tidak tayang
   (bukan harga nol).
-- **Arah balik**: **per grup, setelah cut-off lolos & stok dialokasikan** (status `HARGA_TERKUNCI` atau
-  `GAGAL_LANJUT_SATUAN`) → baris outbox `picking:{grup_id}` berisi daftar (peserta,
+- **Arah balik**: **per grup, setelah harga final ditetapkan & stok dialokasikan** (status `HARGA_TERKUNCI` atau
+  `LANJUT_SATUAN`) → baris outbox `picking:{grup_id}` berisi daftar (peserta,
   qty teralokasi, cara kirim) → worker mengirim dengan kunci idempotensi, timeout pendek, retry + backoff, dan
   status terlihat di panel admin. Konfirmasi Gudang memindahkan grup ke `DIPROSES`. Grup `DITAHAN` tidak dikirim.
 - Mock server Gudang untuk tes disediakan di T-019; tes kontrak yang sama dijalankan terhadap kedua implementasi.
@@ -299,11 +300,11 @@ interface ReservasiStok {
 - **Membuat pembayaran**: `external_id` = ID pembayaran NEKAT (Fase 1: **satu pembayaran per tagihan/invoice**, sehingga
   kunci idempotensi Xendit setara dengan ID tagihan seperti di flow M-06); header idempotensi dikirim bila didukung endpoint
   terkait; nominal dalam rupiah integer yang dihitung server.
-- **Isi & bentuk tagihan grup**: tagihan terbit lewat "Terbitkan tagihan" host atau otomatis (K-22, K-39), sudah memuat
-  harga final + biaya admin (total saja, K-26) + **ongkir dalam tagihan yang sama** (K-25; bayar sendiri → ongkir dibagi
+- **Isi & bentuk tagihan grup**: tagihan terbit lewat "Terbitkan tagihan" host atau otomatis (K-22, K-39), memuat
+  harga tagihan (F-05; tidak pernah naik, P-19; harga final cut-off di §5.3) + biaya admin (total saja, K-26) + **ongkir dalam tagihan yang sama** (K-25; bayar sendiri → ongkir dibagi
   rata, sisa pembagian menunggu K-44). Grup wajib bayar lewat aplikasi (F-05); COD tidak tersedia untuk grup (K-31).
   Bayar sendiri → satu tagihan per akun. **Host bayar semua** → satu **tagihan gabungan** berisi total semua anggota,
-  QR ke host (K-17); batas waktunya **ikut tagihan anggota paling awal**, tidak mulai ulang 60 menit (K-37); tagihan
+  QR ke host (K-17); kedaluwarsanya = **sisa waktu tagihan anggota paling awal**, tidak mulai ulang 60 menit (K-37); tagihan
   anggota yang digabung tidak bisa dibayar lagi (status `DIGANTI` di skema).
 - **Batas bayar**: 60 menit sejak tagihan terbit (F-26, K-07); kedaluwarsa invoice Xendit diset sama dengan batas itu.
 - **Webhook**:
@@ -328,6 +329,9 @@ interface ReservasiStok {
 - **Tidak bisa batal setelah bayar** (F-07, K-40 menggantikan K-30): tidak ada endpoint batal mandiri untuk tagihan
   LUNAS. Dana kembali ke saldo hanya bila grup batal (K-11) atau stok habis setelah tagihan terbit (baris itu saja, K-29);
   tagihan LUNAS tetap `LUNAS` sebagai bukti bayar, pengembalian lewat ledger REFUND (K-45).
+  Pengecualian lewat admin: grup masih `DITAHAN` sampai sebelum picking slot → `BATAL` + refund ke saldo (F-13); slot
+  dibatalkan operasional setelah harga dikunci → admin memindahkan slot, harga tetap, anggota boleh minta batal lewat
+  admin → saldo pembayar (F-21). Dana akun ganda/curang **ditahan** (tidak dikredit/dicairkan), barang tetap dikirim (F-10).
 - **Refund & selisih → saldo**: sesuai keputusan #9, selisih harga dan refund dikreditkan ke ledger saldo.
   Refund ke metode bayar asal **tidak dibangun**: semua refund & selisih masuk saldo (= loyalty point, F-03, K-13).
   **Pencairan saldo** ke rekening bank, virtual account, atau e-wallet **diputuskan boleh** (G-06d) dengan aturan K-34
@@ -398,9 +402,11 @@ Workflow n8n diekspor ke folder `n8n/` (tanpa kredensial) dan di-review seperti 
   pembalik baru dengan alasan.
 - Saldo berjalan disimpan di `akun_saldo` (dikunci `FOR UPDATE` saat debit) dengan `CHECK (saldo >= 0)`; tes
   integrasi memastikan `akun_saldo.saldo = SUM(ledger_saldo.jumlah)` dan job harian memverifikasinya.
-- Kredit dari job cut-off (refund baris stok habis K-29, kredit yang dibatasi pagar modal P-23): satu baris per peserta
-  per grup, kunci `selisih:{grup_id}:{peserta_id}`, sehingga job cut-off yang terulang tidak menggandakan saldo.
-  Cut-off **tidak** menaikkan harga tagihan (P-19); apakah harga bisa turun (selisih ke saldo) setelah tagihan terbit belum dinyatakan eksplisit; skema mengizinkan `harga_final ≤ harga_dibayar`.
+- Kunci idempotensi kredit (sesuai `packages/domain/src/saldo/ledger.ts`, T-021) sehingga job yang terulang tidak
+  menggandakan saldo: stok habis setelah tagihan terbit (K-29) = `REFUND` `refund:{baris_invoice_id}:STOK_HABIS`;
+  alokasi parsial saat cut-off = `REFUND` `refund:{baris_invoice_id}:ALOKASI:{job_cutoff}` (`cutoff:{slot_id}`);
+  hanya `SELISIH_HARGA` (harga final < harga tagihan, dibatasi pagar modal P-23) memakai `selisih:{grup_id}:{peserta_id}`.
+  Harga tagihan tidak pernah naik (P-19); tafsiran penurunan harga setelah tagihan terbit → AD-02.
 - Bentuk akuntansi lengkap (double-entry dengan akun kas/kewajiban) tidak dibuat di Fase 1; skema disiapkan agar bisa
   dipetakan kemudian bila dibutuhkan Finance Tracker.
 
@@ -409,11 +415,11 @@ Workflow n8n diekspor ke folder `n8n/` (tanpa kredensial) dan di-review seperti 
 | Aturan | Penegakan |
 |---|---|
 | Harga = modal + margin per level; tidak ada harga di bawah modal | Fungsi murni `hitungHarga` di `packages/domain`; validasi saat simpan di admin/CSV; margin 0 ditolak (P-16), harga dasar cukup > modal tanpa batas 5% (K-41): `CHECK (harga > modal)` pada snapshot harga |
-| Pagar: harga grup individu ≥ **Mitra Grosir** ≥ Franchise | Level di kode: `SATUAN`, `MITRA_GROSIR`, `FRANCHISE`. Tingkat "grosir" = Mitra Grosir (P-05, K-08); harga grup individu **=** harga Mitra Grosir (K-14), jadi pagar terpenuhi dengan sama. Pagar ketat saja (P-22) + pagar antar kemasan (P-14); dilanggar → **tahan kedua harga** & lapor admin (K-42). Validator domain di setiap jalur tulis (panel, CSV, sinkron Gudang); tes properti |
+| Pagar: harga grup individu ≥ **Mitra Grosir** ≥ Franchise | Level di kode: `SATUAN`, `MITRA_GROSIR`, `FRANCHISE`. Tingkat "grosir" = Mitra Grosir (P-05, K-08); harga grup individu **=** harga Mitra Grosir (K-14), jadi pagar terpenuhi dengan sama. Tier grup boleh dipilih per produk oleh admin, harga satuan wajib (P-21). Pagar ketat saja (P-22) + pagar antar kemasan (P-14); dilanggar → **tahan kedua harga** & lapor admin (K-42). Validator domain di setiap jalur tulis (panel, CSV, sinkron Gudang); tes properti |
 | Diskon + gratis ongkir tidak membuat harga akhir < modal | Harga setelah promo & subsidi ongkir ≥ modal × (1 + batas bawah dari konfigurasi, 5%) (P-07, K-16); satu diskon atas total, tidak menumpuk (P-15, K-21); minimal gratis ongkir dihitung sesudah diskon (P-13); gagal pagar → "tidak memenuhi syarat" + alasan & jalan keluar, pesanan tidak langsung batal (P-27) |
-| Ongkir (`keputusan.md` #4) | Rumus #4 tetap; angka tarif dari adapter aplikasi eksternal (#4, K-05), engine harga hanya menerima ongkir jadi (P-12); **tidak ada konstanta tarif di kode**; tarif tidak tersedia → opsi "kirim ke rumah" tidak tersedia (ambil di drop point tetap bisa). Aturan gratis ongkir & diskon dari konfigurasi admin |
+| Ongkir (`keputusan.md` #4) | Rumus #4 tetap; angka tarif dari adapter aplikasi eksternal (#4, K-05), engine harga hanya menerima ongkir jadi (P-12); **tidak ada konstanta tarif di kode**; tarif tidak tersedia → opsi "kirim ke rumah" tidak tersedia (ambil di drop point tetap bisa). Armada (motor/tossa/pickup) dengan kapasitas kg, aturan gratis ongkir & diskon tetap diatur admin di panel (#4) |
 | Harga & potongan dihitung server | Request klien tidak pernah membawa harga/diskon yang dipercaya; server menghitung ulang dari data tersimpan |
-| Harga final grup = harga di **tagihan** (P-19, K-22, K-15). Teks `CLAUDE.md` "dikunci saat cut-off" belum diselaraskan (dilaporkan T-049) | Harga & modal di-snapshot saat tagihan terbit, dalam transaksi penerbitan; tagihan tidak berubah dan pembeli **tidak pernah ditagih tambahan**. Job cut-off: konfirmasi stok, cek ulang pagar modal terkini → `DITAHAN` bila gagal (P-09, P-26), refund baris stok habis ke saldo (K-29), status grup + ledger + outbox dalam satu transaksi |
+| Harga tagihan tidak pernah naik; harga final grup ditetapkan saat cut-off (P-19, K-22, K-15, P-09, P-23). Selisih teks `CLAUDE.md` vs P-19 → **AD-02** | Harga & modal di-snapshot ke `harga_dibayar_rp`/`modal_snapshot_rp` saat tagihan terbit; pembeli **tidak pernah ditagih tambahan**. Job cut-off mengisi `modal_cutoff_rp` & `harga_final_rp` (CHECK `> modal_cutoff_rp`, `≤ harga_dibayar_rp`), status `HARGA_TERKUNCI`; turun → `SELISIH_HARGA` ke saldo (dibatasi P-23); pagar modal gagal → `DITAHAN` (P-09, P-26); stok kurang → `REFUND` per baris (K-29); status + ledger + outbox dalam satu transaksi |
 | Harga kartu = harga detail; promo terpisah | Satu endpoint/fungsi harga dipakai keduanya; PWA tidak menghitung harga; respons memisahkan `harga_aktif` dan `promo`. Label kartu & detail "Harga Belanja Bareng"; kata "Mitra" & info drop point hanya di checkout (K-38, P-28) |
 | Produk tanpa harga tidak tayang | Query katalog hanya mengambil produk dengan harga valid (selama PPN belum diisi: hanya produk bebas PPN, K-46). **Stok habis tetap tampil** dengan label "Stok habis, segera distok", tombol beli nonaktif; API keranjang/grup menolak SKU stok habis (K-20). Tes E2E memastikan |
 | Halaman grup dari link `/g/:kode` | Halaman grup **tetap tampil** walau stok habis, tagihan sudah terbit, atau lewat cut-off: bila `pendaftaran_ditutup = true` (stok habis), tagihan terbit (K-22: tidak bisa tambah anggota/barang), **atau** status ≥ `CUT_OFF` → tombol "Ikut grup" nonaktif / diarahkan ke slot berikutnya (flow B-02) |
@@ -422,6 +428,9 @@ Workflow n8n diekspor ke folder `n8n/` (tanpa kredensial) dan di-review seperti 
 
 Setiap baris item pesanan menyimpan **snapshot** yang diambil saat tagihan terbit (K-15): modal, harga per satuan, tier, dan versi aturan,
 sehingga perubahan harga di kemudian hari tidak mengubah riwayat.
+
+Konflik terbuka yang menyentuh tabel ini: **AD-01** (`keputusan.md` §10 belum mencatat H5, H11–H13 sudah diputuskan) dan
+**AD-02** (`CLAUDE.md` "harga final dikunci saat cut-off" vs P-19/K-15 "snapshot saat tagihan"), lihat `keputusan-terbuka.md`.
 
 ---
 
@@ -500,7 +509,7 @@ pembaruan dependensi otomatis (Renovate/Dependabot) dengan CI wajib hijau.
 | Kode AI salah di logika uang (pembulatan, race condition) | Kerugian uang, saldo ganda | Fungsi murni + tes properti, constraint DB, kunci idempotensi, tes integrasi konkurensi, review wajib Payments Engineer |
 | Job cut-off / batas pelunasan terlewat atau ganda | Pagar modal & stok tidak dicek ulang, refund tidak terkredit, akun tak lunas tidak dikeluarkan | Cron tiap menit + `job_run` dengan lease (ambil alih bila mati), status grup hanya maju, kunci ledger unik, guard waktu di API, alert, tes dengan `Clock` palsu |
 | Webhook palsu / duplikat | Pesanan tertandai lunas tanpa bayar | Token + konfirmasi GET status ke Xendit, cek nominal, dedup dalam satu transaksi, rekonsiliasi harian |
-| Akun WhatsApp diblokir (terutama bila gateway tidak resmi) | OTP mati → tidak ada yang bisa checkout | Jalur resmi Meta (H2, diputuskan); cadangan OTP lewat SMS belum diputuskan (opsional, biaya dinilai Finance Tracker) |
+| Akun WhatsApp diblokir (terutama bila gateway tidak resmi) | OTP mati → tidak ada yang bisa checkout | Jalur resmi Meta (H2, diputuskan); cadangan OTP lewat SMS belum diputuskan (N-02; rekomendasi Fase 1 tanpa SMS, port siap) |
 | Gudang API lambat/mati | Katalog/stok salah | Snapshot lokal, batas usia data (P-10), perilaku H14 (tahan checkout), mode `local` sebagai fallback |
 | Satu server (VPS) mati | Layanan berhenti | Backup teruji, skrip deploy ulang dari nol, target pemulihan ditulis di T-045 |
 | Kebocoran PII lewat log/n8n | Pelanggaran UU PDP | Redact + tes, view tanpa PII untuk n8n, audit T-046 |
@@ -533,7 +542,7 @@ Kolom "Harus diputuskan sebelum" kini berarti task tempat keputusan itu mulai di
 | # | Keputusan | Pemilik | Status / rekomendasi agen | Diterapkan di |
 |---|---|---|---|---|
 | H1 | Setujui stack inti TypeScript/Node + Fastify + PostgreSQL + React PWA (vs Laravel) | Joseph | **DIPUTUSKAN 11 Nov (`keputusan.md` §10): Opsi A**, Laravel tidak dipakai (bagian 2–3) | T-012 |
-| H2 | Gateway WhatsApp untuk OTP & notifikasi (Meta Cloud API / BSP resmi / tidak resmi), SMS cadangan? | Joseph + Randy | **DIPUTUSKAN 12 Nov (§11): jalur resmi Meta (Cloud API/BSP resmi).** Verifikasi bisnis Meta butuh data badan usaha (#5). SMS cadangan tidak diputuskan (opsional, biaya lewat Finance Tracker). Data ke Meta/BSP luar negeri → N-03 | T-016 ke production; dev memakai mode `log` |
+| H2 | Gateway WhatsApp untuk OTP & notifikasi (Meta Cloud API / BSP resmi / tidak resmi), SMS cadangan? | Joseph + Randy | **DIPUTUSKAN 12 Nov (§11): jalur resmi Meta (Cloud API/BSP resmi).** Verifikasi bisnis Meta butuh data badan usaha (#5). SMS cadangan belum diputuskan → **N-02**. Data ke Meta/BSP luar negeri → N-03 | T-016 ke production; dev memakai mode `log` |
 | H3 | Penyedia hosting & PostgreSQL self-managed vs managed | Joseph (+ Finance) | **DIPUTUSKAN 12 Nov (§11): 1 VPS + PostgreSQL terkelola**, region Indonesia (H12). Penyedia belum dipilih; staging belum ada (K-19) | T-045 |
 | H4 | Peran n8n: laporan/tepi saja, atau juga memicu job; lokasi hosting n8n | Joseph | **DIPUTUSKAN 12 Nov (§11): n8n hanya di tepi (tanpa PII), host terpisah dari DB production** (tabel 4.4) | T-041 |
 | H5 | Saldo bisa ditarik / refund ke metode asal atau tidak; tinjauan hukum (aturan uang elektronik BI) | Randy (+ hukum) | **DIPUTUSKAN 18 Nov (`keputusan.md` §14): minta pendapat hukum (aturan uang elektronik BI) sebelum fitur pencairan dibuka.** Saldo (= loyalty point) **bisa dicairkan** ke rekening bank, VA, atau e-wallet (G-06d, §12) dengan aturan K-34; semua refund & selisih masuk saldo, refund ke metode asal tidak dibangun (F-03). Lihat §4.2; perlu selaras S&K §7.1 & §7.3. (Usulan awal agen "saldo tidak bisa dicairkan" tidak berlaku.) | Rilis pilot (T-046) |
@@ -552,4 +561,10 @@ Butir dari dokumen lain yang bersinggungan dengan arsitektur, tanpa ID baru di s
 F-01/P-04 (masuk grup tanpa bayar, tagihan dilunasi di awal lewat VA/QRIS), F-03 (= H5, semua refund ke saldo),
 F-11 (`paid_at` Xendit, kedua cap waktu disimpan), P-02 (= H6), P-10 (usia modal maks. 15 menit), P-18 (batas COD
 dibandingkan dengan total sebelum saldo). Masih terbuka dan menyentuh ADR: **K-44** (sisa pembagian ongkir, Randy),
-**N-03** (data ke Meta/BSP luar negeri, Joseph).
+**O-04** (sisa ongkir bila host ambil di drop point, Randy), **N-02** (SMS cadangan OTP, Joseph), **N-03** (data ke
+Meta/BSP luar negeri, Joseph), **A-01** (faktor pertama login admin: kata sandi atau OTP WA, Joseph), **O-12** (cara
+membagikan daftar antar ke kurir & masa simpan, Joseph + hukum), **AD-01** (`keputusan.md` §10 masih menyebut H5,
+H11–H13 terbuka), **AD-02** (teks `CLAUDE.md` "dikunci saat cut-off" vs P-19/K-15).
+
+Tindak lanjut **T-049b** (setelah PR #36 di-merge): selaraskan §3.2 — baris "Batal oleh pengguna" vs K-40, "basis
+`waktu_bayar` menunggu F-11", dan nama status `BELUM_AKTIF` → nama skema.
