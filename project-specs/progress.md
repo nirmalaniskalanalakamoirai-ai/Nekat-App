@@ -1,5 +1,7 @@
 # Progress
 
+**Update 29 Nov malam WIB:** #36 (T-021), #38 (T-010), #39 (T-029) di-merge. PR #41 (T-016) konflik dengan main → digabung manual (rute masuk + saldo + tagihan, gateway WA + bayar), 742 tes lulus dengan PG16, di-push. Batas agen habis s.d. ±00.30 WIB. Masih butuh manusia: **hapus branch `task/T-016-otp-login`** (gitleaks merah di semua PR); merge #37, #40, #41. Berikutnya: T-016c (pasang hook login ke saldo/tagihan), T-030 webhook Xendit, T-022.
+
 **Update 29 Nov WIB (lanjutan, mode kebut):**
 - Pratinjau untuk tim: artifact "Pratinjau NEKAT" (status Fase 1 + screenshot asli katalog, bayar, admin). Pratinjau interaktif menunggu server (K-19).
 - **T-049 ADR → PR #40**: Software Architect + Code Reviewer 2 putaran, LULUS. Baru AD-01, AD-02 (CLAUDE.md aturan harga cut-off vs K-15/K-22/P-19 — butuh manusia).
