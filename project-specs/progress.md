@@ -1,5 +1,13 @@
 # Progress
 
+**Update 29 Nov WIB (lanjutan, mode kebut):**
+- Pratinjau untuk tim: artifact "Pratinjau NEKAT" (status Fase 1 + screenshot asli katalog, bayar, admin). Pratinjau interaktif menunggu server (K-19).
+- **T-049 ADR → PR #40**: Software Architect + Code Reviewer 2 putaran, LULUS. Baru AD-01, AD-02 (CLAUDE.md aturan harga cut-off vs K-15/K-22/P-19 — butuh manusia).
+- **T-016 login OTP WA → PR #41** (branch `task/T-016-otp-login-v2`): Backend + Code Reviewer 2 putaran + Security Auditor 2 audit (deadlock & nomor HP di log ditutup), LULUS; 626 tes. Evidence Collector terputus batas → menyusul. Baru W-01–W-07.
+- 🔴 **CI gitleaks merah di semua PR**: commit lama di branch `task/T-016-otp-login` memuat token palsu tes; CI memindai semua branch. Force-push/hapus branch ditolak pengaman sesi → **mohon hapus branch `task/T-016-otp-login` di GitHub**, lalu jalankan ulang CI.
+- Butuh manusia: hapus branch di atas; merge #36 → #39, lalu #37, #38, #40, #41; kunci sandbox Xendit (X-01); N-03.
+- Siap berikutnya: T-030 (setelah #39), T-022, T-017.
+
 **Update 27 Nov malam WIB (lanjutan, mode kebut):**
 - **T-010 notifikasi WA & job → PR #38**: Automation Governance Architect + Code Reviewer 3 putaran, LULUS (temuan berat: OTP lewat outbox → kini sinkron, kode hanya di memori). Baru N-01–N-13; **N-03 wajib dikonfirmasi sebelum production**.
 - **T-029 Xendit QRIS/VA → PR #39** (merge **setelah #36**; migrasi 0008 di atas 0007): Payments Engineer + Code Reviewer + Security Auditor (HIGH CWE-345 respons Xendit tanpa validasi → ditutup) + Evidence Collector (9/9 LULUS; QR di-decode). 627 tes. **Belum diuji ke Xendit nyata** (X-01). Baru X-01–X-06.

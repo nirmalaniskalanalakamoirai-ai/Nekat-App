@@ -1,6 +1,7 @@
 // @nekat/adapters — InventorySource, PaymentGateway (Xendit), WhatsAppGateway, Clock (ADR-0001 §3.1, §4).
 // T-018: InventorySource (LocalInventory + toggle). T-019: GudangApiInventory.
-// T-016: WhatsAppGateway (mode log / sandbox / meta) + penjaga start. Menyusul: T-029 (Xendit).
+// T-016: WhatsAppGateway (mode log / sandbox / meta) + penjaga start.
+// T-029: PaymentGateway (XenditGateway QRIS/VA + GatewayPalsu).
 
 export const NAMA_PAKET = "@nekat/adapters";
 
@@ -57,3 +58,28 @@ export {
   type OpsiMetaCloudGateway,
 } from "./whatsapp/meta-gateway.js";
 export { buatWhatsAppGateway, type DependensiWhatsApp } from "./whatsapp/pabrik.js";
+export {
+  bacaKonfigPembayaran,
+  KANAL_VA_BAWAAN,
+  KonfigPembayaranTidakValidError,
+  NAMA_GATEWAY_PEMBAYARAN,
+  PREFIKS_KUNCI,
+  type KonfigPembayaran,
+  type NamaGatewayPembayaran,
+} from "./pembayaran/konfigurasi.js";
+export {
+  channelCode,
+  normalkanStatus,
+  TIMEOUT_XENDIT_MS,
+  XENDIT_API_URL,
+  XENDIT_API_VERSION,
+  XenditGateway,
+  type OpsiXenditGateway,
+} from "./pembayaran/xendit.js";
+export {
+  GatewayPalsu,
+  type OperasiPalsu,
+  type OpsiGatewayPalsu,
+  type PerilakuPalsu,
+} from "./pembayaran/palsu.js";
+export { buatPaymentGateway } from "./pembayaran/pabrik.js";

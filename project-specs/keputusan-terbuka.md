@@ -297,3 +297,17 @@ DEFAULT SEMENTARA = rekomendasi. Detail: `docs/spec/T-010-notifikasi-job.md` §9
 | X-04 | Daftar bank VA | Efan + Joseph | belum — default BNI/BRI/MANDIRI/PERMATA; final ikut kanal aktif & fee (K-51) |
 | X-05 | Ganti metode saat QR lama sudah dibayar / pembatalan Xendit gagal: perlu job cek & rekonsiliasi | Joseph | belum — T-030 menambah job durable `cek:{pembayaran_id}` dan rekonsiliasi tagihan yatim |
 | X-06 | Rate limit POST /bayar per akun | Joseph | belum — tambahkan bersama login T-016 |
+
+## Dari T-016 (login OTP, PR #41) dan T-049 (ADR, PR #40) — 29 Nov
+
+| # | Keputusan | Pemilik | Status |
+|---|---|---|---|
+| W-01 | Angka OTP & sesi pembeli: kedaluwarsa OTP 5 menit, maks 5 percobaan, jeda kirim ulang 60 dtk, maks 8 kirim & 15 gagal per nomor per hari, 30 kirim/IP/jam, anggaran 600/jam & 5000/hari, sesi 30 hari (idle 14 hari) | Joseph (+ Randy UX) | belum — DEFAULT seperti tertulis (env); tinjau setelah pilot |
+| W-02 | Migrasi tabel `akun_notifikasi`/`pesan_wa`/penghitung anggaran OTP (kini sementara di `otp_gagal_harian`) | Joseph | belum — satu migrasi expand setelah #36/#39, backfill opt-in dari `log_audit` |
+| W-03 | Nomor dari akun yang sudah DIHAPUS boleh daftar ulang? (K-35) | Randy (+ hukum) | belum — DEFAULT: ditolak "Hubungi CS" sampai masa simpan hash ditetapkan |
+| W-04 | Verifikasi asumsi Meta Cloud API (template authentication + tombol salin, format nomor, versi Graph, kode galat) | Joseph | belum — uji di sandbox Meta dengan nomor uji sebelum production; N-03 tetap wajib |
+| W-05 | Opt-in WA tidak dicentang saat login ulang: mencabut opt-in sebelumnya? | Randy | belum — DEFAULT: tidak; pencabutan hanya lewat Pengaturan |
+| W-06 | Penyerang yang tahu nomor korban bisa menghabiskan jatah gagal harian sehingga korban tidak bisa masuk sampai 00.00 WIB | Joseph + Randy | belum — DEFAULT: blokir sampai besok. Rekomendasi: hitung gagal per (nomor, IP) + jeda bertahap; captcha saat anggaran global > 70% |
+| W-07 | Status kirim WA "tidak diketahui" (timeout ke Meta): API menjawab 200 dan OTP tetap berlaku walau pesan mungkin tidak sampai | Joseph | belum — DEFAULT: begitu (hindari kode ganda), alert bila berulang |
+| AD-01 | `keputusan.md` §10 masih menulis "H5, H11–H13 tetap terbuka", padahal sudah diputuskan (§14, §15) | Joseph | belum — ganti jadi "semua H1–H15 diputuskan, lihat §11–§15" di PR gabungan keputusan berikutnya |
+| AD-02 | CLAUDE.md "Harga final grup dikunci saat cut-off; jika tier lebih murah tercapai, selisih kembali sebagai saldo" vs K-15/K-22/P-19 (harga di-snapshot saat tagihan terbit, tidak pernah naik). Setelah tagihan terbit, boleh tier masih turun di cut-off? | Efan + Randy (harga), Joseph (CLAUDE.md) | belum — rekomendasi: teks CLAUDE.md "harga final di tagihan, tidak pernah naik; selisih (bila ada) ke saldo"; skema & ledger sudah mendukung penurunan (SELISIH_HARGA, P-23) |
