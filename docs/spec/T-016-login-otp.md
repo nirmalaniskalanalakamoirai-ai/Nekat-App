@@ -44,7 +44,10 @@ Kirim (`POST /api/masuk/otp {nomorHp}` → `200 {kedaluwarsaDetik, kirimUlangDet
    baris penghitung atomik `… WHERE kirim < maks RETURNING` (habis → `503` + log `alert: OTP_ANGGARAN`) → OTP lama
    `digantikan_pada` → insert (hanya `hp_hmac` & `kode_hmac`). Penolakan apa pun = rollback.
    Baris anggaran SEMENTARA disimpan di `otp_gagal_harian` dengan `hp_hmac` = SHA-256 label tetap (tanpa migrasi);
-   pindah ke tabel khusus di migrasi W-02.
+   pindah ke tabel khusus di migrasi W-02. **Sampai itu, laporan/panel yang menjumlahkan `kirim` atau mengurutkan
+   nomor terbanyak wajib mengecualikan baris berlabel anggaran** (`hp_hmac` = SHA-256 label `nekat:anggaran-otp:…`).
+   Galat yang bukan `WaGalat` (bug adapter) = gagal server: OTP dibatalkan, `503`, log `alert: WA_GATEWAY`.
+   Status "tidak diketahui" ≥ `OTP_ALERT_TIDAK_DIKETAHUI_PER_5MNT` kali dalam 5 menit → log `alert: OTP_STATUS_TIDAK_DIKETAHUI_BERULANG`.
 3. Setelah commit, kirim sinkron lewat gateway (kunci idempotensi `otp:{otp_permintaan_id}`), **maks 2 percobaan**
    (T-010 §3.3a). Kirim ulang HANYA untuk 429/5xx eksplisit, bila sisa waktu > tunda + `WA_TIMEOUT_MS` (total ≤ 12 dtk)
    dan anggaran global untuk percobaan itu masih ada (anggaran dihitung per percobaan kirim).

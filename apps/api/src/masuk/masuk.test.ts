@@ -170,11 +170,10 @@ describe("layanan: kirim OTP sinkron (T-010 §3.3a)", () => {
     ["TIMEOUT", new WaGalat("SEMENTARA", { kodePenyedia: "TIMEOUT" })],
     ["JARINGAN", new WaGalat("SEMENTARA", { kodePenyedia: "JARINGAN" })],
     ["TANPA_WAMID", new WaGalat("SEMENTARA", { kodePenyedia: "TANPA_WAMID", statusHttp: 200 })],
-    ["galat lain", new Error("x")],
   ])(
     "%s (status tidak diketahui) → TIDAK dikirim ulang, OTP tetap berlaku, jatah tetap",
     async (_n, galat) => {
-      const gw = gatewayGagal([galat as WaGalat, null]);
+      const gw = gatewayGagal([galat, null]);
       const repo = repoPalsu();
       const lapor = vi.fn();
       const l = new LayananMasukPembeli({
@@ -192,6 +191,25 @@ describe("layanan: kirim OTP sinkron (T-010 §3.3a)", () => {
       );
     },
   );
+
+  it("galat bukan WaGalat (bug adapter) → GAGAL_SERVER kritis, OTP dibatalkan, tidak dianggap terkirim", async () => {
+    const gw = gatewayGagal([new Error("bug") as unknown as WaGalat, null]);
+    const repo = repoPalsu();
+    const lapor = vi.fn();
+    const l = new LayananMasukPembeli({
+      repo,
+      gateway: gw,
+      konfig: KONFIG_MASUK_UJI,
+      tidur,
+      lapor,
+    });
+    expect((await l.mintaOtp(NOMOR, IP)).ok).toBe(false);
+    expect(gw.n).toBe(1);
+    expect(repo.batal.length).toBe(1);
+    expect(lapor).toHaveBeenCalledWith(
+      expect.objectContaining({ jenis: "OTP_GAGAL_KIRIM", kelas: "TAK_TERDUGA", kritis: true }),
+    );
+  });
 
   it("tidak dikirim ulang bila sisa waktu < tunda + timeout, atau anggaran ulang habis", async () => {
     const gw = gatewayGagal([g5xx(), null]);

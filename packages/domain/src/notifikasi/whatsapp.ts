@@ -82,7 +82,8 @@ export class WaGalat extends Error {
 export type NasibGagalWa = "PASTI_TIDAK_TERKIRIM" | "GAGAL_SERVER" | "TIDAK_DIKETAHUI";
 
 export function nasibGagalWa(err: unknown): NasibGagalWa {
-  if (!(err instanceof WaGalat)) return "TIDAK_DIKETAHUI";
+  // Galat yang bukan WaGalat = bug adapter/kode, bukan status pengiriman: perlakukan sebagai gagal server (alert).
+  if (!(err instanceof WaGalat)) return "GAGAL_SERVER";
   if (err.kodePenyedia === "DIBLOKIR_SANDBOX") return "PASTI_TIDAK_TERKIRIM";
   const s = err.statusHttp;
   if (s !== undefined && s >= 400 && s < 500) return "PASTI_TIDAK_TERKIRIM";

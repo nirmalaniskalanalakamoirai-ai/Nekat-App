@@ -263,7 +263,7 @@ export class LayananMasukPembeli implements LayananMasuk {
             kelas,
             kodePenyedia,
             percobaan: n,
-            kritis: KELAS_KRITIS.includes(kelas as KelasGalatWa),
+            kritis: !(err instanceof WaGalat) || KELAS_KRITIS.includes(kelas as KelasGalatWa),
           });
           return nasib === "PASTI_TIDAK_TERKIRIM" ? "DITOLAK" : "GAGAL_SERVER";
         }

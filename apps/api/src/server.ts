@@ -164,14 +164,34 @@ if (db && konfigAdmin) {
 
 let masuk: OpsiRuteMasuk | null = null;
 if (db && konfigMasuk) {
+  // Alert bila status kirim OTP "tidak diketahui" berulang (mis. jaringan ke Meta putus):
+  // pengguna tetap mendapat 200, jadi tanpa alert masalah ini tidak terlihat.
+  const ambangTidakDiketahui = Math.max(
+    1,
+    Number(process.env["OTP_ALERT_TIDAK_DIKETAHUI_PER_5MNT"] ?? 10) || 10,
+  );
+  const jejakTidakDiketahui: number[] = [];
   const lapor = (p: PeristiwaMasuk) => {
     if (p.jenis === "OTP_TERKIRIM") app.log.info({ otp: p }, "otp: terkirim");
     else if (p.jenis === "OTP_ANGGARAN_HABIS")
       app.log.error({ otp: p, alert: "OTP_ANGGARAN" }, "otp: anggaran habis");
     else if (p.jenis === "OTP_SIBUK") app.log.warn({ otp: p }, "otp: DB sibuk (lock_timeout)");
-    else if (p.jenis === "OTP_STATUS_TIDAK_DIKETAHUI")
+    else if (p.jenis === "OTP_STATUS_TIDAK_DIKETAHUI") {
       app.log.warn({ otp: p }, "otp: status kirim tidak diketahui (tidak dikirim ulang)");
-    else if (p.kritis) app.log.error({ otp: p, alert: "WA_GATEWAY" }, "otp: gagal kirim (kritis)");
+      const kini = Date.now();
+      jejakTidakDiketahui.push(kini);
+      while (jejakTidakDiketahui.length > 0 && kini - (jejakTidakDiketahui[0] ?? kini) > 5 * 60_000)
+        jejakTidakDiketahui.shift();
+      if (jejakTidakDiketahui.length === ambangTidakDiketahui)
+        app.log.error(
+          {
+            alert: "OTP_STATUS_TIDAK_DIKETAHUI_BERULANG",
+            jumlah5Menit: jejakTidakDiketahui.length,
+          },
+          "otp: status kirim tidak diketahui berulang",
+        );
+    } else if (p.kritis)
+      app.log.error({ otp: p, alert: "WA_GATEWAY" }, "otp: gagal kirim (kritis)");
     else app.log.warn({ otp: p }, "otp: gagal kirim");
   };
   const layanan = new LayananMasukPembeli({
