@@ -3,7 +3,9 @@
 import { sql } from "drizzle-orm";
 import {
   check,
+  date,
   index,
+  integer,
   jsonb,
   pgTable,
   primaryKey,
@@ -15,7 +17,11 @@ import {
 import { dalam, idUuid, kolomAudit, kolomDibuat, ts } from "./_umum.js";
 import { grup } from "./grup.js";
 
-export const JENIS_OUTBOX = ["WA", "PICKING", "BATAL_PEMBAYARAN_XENDIT"] as const;
+// CEK_PEMBAYARAN (T-030, migrasi 0009): permintaan durable job `cek:{pembayaran_id}` dari API (W5b, T-029
+// SEDANG_DIPERIKSA). Worker menyapunya ke antrean pg-boss `pembayaran-cek-status` (J-13).
+// BATAL_PEMBAYARAN_XENDIT: tagihan Xendit yang harus ditutup (I5, dan tagihan yatim yang gagal dibatalkan
+// T-029); diproses best-effort oleh rekonsiliasi harian J-12.
+export const JENIS_OUTBOX = ["WA", "PICKING", "BATAL_PEMBAYARAN_XENDIT", "CEK_PEMBAYARAN"] as const;
 export const STATUS_OUTBOX = ["MENUNGGU", "TERKIRIM", "GAGAL", "KEDALUWARSA"] as const;
 
 export const outbox = pgTable(
@@ -89,5 +95,29 @@ export const idempotensiInventori = pgTable(
     check("idempotensi_ruang", dalam("ruang", RUANG_IDEMPOTENSI_INVENTORI)),
     check("idempotensi_hash_sha256", sql`hash ~ '^[0-9a-f]{64}$'`),
     check("idempotensi_kunci_isi", sql`char_length(kunci) BETWEEN 1 AND 200`),
+  ],
+);
+
+/**
+ * Hasil rekonsiliasi pembayaran harian J-12 (T-030, T-010 §4.3) per tanggal WIB. Agregat saja, tanpa PII.
+ * Ditulis ulang (upsert) bila run tanggal yang sama diulang.
+ */
+export const rekonsiliasiHarian = pgTable(
+  "rekonsiliasi_harian",
+  {
+    tanggal: date("tanggal", { mode: "string" }).primaryKey(),
+    jumlahDicek: integer("jumlah_dicek").notNull().default(0),
+    jumlahBeda: integer("jumlah_beda").notNull().default(0),
+    jumlahGalat: integer("jumlah_galat").notNull().default(0),
+    jumlahBatalYatim: integer("jumlah_batal_yatim").notNull().default(0),
+    ringkasan: jsonb("ringkasan"),
+    selesaiPada: ts("selesai_pada"),
+    ...kolomAudit,
+  },
+  () => [
+    check(
+      "rekonsiliasi_jumlah_nonneg",
+      sql`jumlah_dicek >= 0 AND jumlah_beda >= 0 AND jumlah_galat >= 0 AND jumlah_batal_yatim >= 0`,
+    ),
   ],
 );
