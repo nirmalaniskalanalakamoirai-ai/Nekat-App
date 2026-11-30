@@ -8,16 +8,21 @@ export function tujuanSetelahMasuk(kembali: string | null): string {
   if (!kembali || kembali.length > 512 || !POLA_AMAN.test(kembali)) return BAWAAN;
   // Segmen `..`/`.` (juga ter-encode: %2E) dan garis miring ter-encode (%2F, %5C) bisa diubah
   // router/proxy jadi path lain. Path dicek setelah di-decode; encoding rusak → tolak.
-  if (/%2e|%2f|%5c/i.test(kembali)) return BAWAAN;
+  // Hanya bagian path yang dicek: query tidak memengaruhi routing (`?q=1%2F2+kg` tetap sah).
+  // `%25` (encoding ganda) juga ditolak di path: tujuan sah tidak membutuhkannya.
+  const path = kembali.split("?")[0] ?? "";
+  if (/%2e|%2f|%5c|%25/i.test(path)) return BAWAAN;
   let jalur: string;
   try {
-    jalur = decodeURIComponent(kembali.split("?")[0] ?? "");
+    jalur = decodeURIComponent(path);
   } catch {
     return BAWAAN;
   }
   if (jalur.split("/").some((seg) => seg === ".." || seg === ".")) return BAWAAN;
-  // Jangan kembali ke layar masuk itu sendiri (putaran), termasuk bentuk ter-encode (`/%6Dasuk`).
-  if (jalur === "/masuk" || jalur.startsWith("/masuk/")) return BAWAAN;
+  // Jangan kembali ke layar masuk itu sendiri (putaran), termasuk bentuk ter-encode (`/%4Dasuk`)
+  // dan huruf besar: react-router mencocokkan rute tanpa peka huruf besar/kecil.
+  const kecil = jalur.toLowerCase();
+  if (kecil === "/masuk" || kecil.startsWith("/masuk/")) return BAWAAN;
   return kembali;
 }
 
