@@ -1,0 +1,458 @@
+// Rute grup & keranjang grup pembeli (T-022a, docs/flow/group-order.md §8):
+//   POST   /api/grup                                   buat grup (host = akun sesi)
+//   POST   /api/grup/:kode/gabung                      gabung lewat kode link
+//   GET    /api/grup/:kode                             ringkasan (K-32: tanpa isi barang anggota lain)
+//   PUT    /api/grup/:kode/keranjang/:satuanJualId     { qty } absolut, idempoten → KonteksBelanja
+//   DELETE /api/grup/:kode/keranjang/:satuanJualId     hapus baris → KonteksBelanja
+//   POST   /api/grup/:kode/keluar                      keluar grup (host → K-33)
+//
+// Semua di belakang hook autentikasi pembeli (pola apps/api/src/pembeli/autentikasi.ts): bawaan menolak
+// 401 sampai T-016 disuntikkan. `akunId` hanya dari sesi; body ketat (field lain → 400, CWE-639).
+// Harga/nominal hanya dari server. Respons `Cache-Control: no-store`. Tidak ada log body.
+import {
+  GalatGrup,
+  KODE_SATUAN,
+  normalisasiKodeGrup,
+  type KodeGalatGrup,
+  type TujuanKirim,
+} from "@nekat/domain";
+import { STATUS_STOK_TAMPIL } from "@nekat/shared";
+import type { FastifyReply } from "fastify";
+import {
+  hasZodFastifySchemaValidationErrors,
+  type FastifyPluginCallbackZod,
+} from "fastify-type-provider-zod";
+import { z } from "zod";
+import { BatasLaju } from "../admin/http-util.js";
+import {
+  GALAT_BELUM_MASUK,
+  hookAutentikasi,
+  tolakSemuaSampaiT016,
+  type AutentikasiPembeli,
+} from "../pembeli/autentikasi.js";
+import { GalatKatalogGrup, rincianSaya, type KonteksGrup, type LayananGrup } from "./layanan.js";
+
+export interface OpsiRuteGrup {
+  /** null = DB/katalog belum dikonfigurasi (503 setelah lolos autentikasi). */
+  readonly layanan: LayananGrup | null;
+  readonly autentikasi?: AutentikasiPembeli;
+  /**
+   * Anti enumerasi kode (B-02.2): batas permintaan ber-kode per akun & per IP per menit. Batas teknis,
+   * bukan aturan bisnis. Bawaan 60/akun, 120/IP.
+   */
+  readonly batasKodePerAkunPerMenit?: number;
+  readonly batasKodePerIpPerMenit?: number;
+}
+
+const skemaGalat = z.object({ kode: z.string(), pesan: z.string() });
+
+const GALAT = {
+  INPUT_TIDAK_VALID: { kode: "INPUT_TIDAK_VALID", pesan: "Permintaan tidak valid." },
+  BELUM_SIAP: { kode: "GRUP_BELUM_SIAP", pesan: "Belanja Bareng belum tersedia. Coba lagi nanti." },
+  KATALOG: {
+    kode: "KATALOG_TIDAK_TERSEDIA",
+    pesan: "Harga & stok sedang dicek. Coba lagi sebentar lagi.",
+  },
+  TIDAK_DITEMUKAN: { kode: "GRUP_TIDAK_DITEMUKAN", pesan: "Link grup tidak ditemukan." },
+  TERLALU_SERING: {
+    kode: "TERLALU_SERING",
+    pesan: "Terlalu banyak permintaan. Coba lagi sebentar lagi.",
+  },
+  INTERNAL: { kode: "INTERNAL", pesan: "Terjadi kesalahan. Coba lagi nanti." },
+} as const;
+
+const STATUS_GALAT: Record<KodeGalatGrup, 403 | 404 | 409 | 422 | 503> = {
+  GRUP_TIDAK_DITEMUKAN: 404,
+  SLOT_TIDAK_DITEMUKAN: 404,
+  SLOT_DITUTUP: 409,
+  SLOT_TERLALU_DEKAT_CUTOFF: 409,
+  TUJUAN_TIDAK_VALID: 422,
+  LUAR_ZONA: 403,
+  ZONA_BERBEDA: 403,
+  BELUM_SETUJU_SK: 403,
+  AKUN_DIBEKUKAN: 403,
+  SUDAH_ANGGOTA: 409,
+  SUDAH_PUNYA_GRUP_DI_SLOT: 409,
+  GRUP_TUTUP: 409,
+  PRODUK_TIDAK_TAYANG: 422,
+  STOK_TIDAK_TERSEDIA: 422,
+  QTY_TIDAK_VALID: 422,
+  KERANJANG_PENUH: 422,
+  KONFIGURASI_TIDAK_VALID: 503,
+  KODE_GAGAL_DIBUAT: 503,
+};
+
+// ---- Skema masukan (ketat: field tak dikenal → 400) ----
+
+const skemaTujuan = z.discriminatedUnion("jenis", [
+  z.strictObject({ jenis: z.literal("ALAMAT"), alamatId: z.uuid() }),
+  z.strictObject({ jenis: z.literal("DROP_POINT"), dropPointId: z.uuid() }),
+]);
+const skemaBodyBuat = z.strictObject({ slotKirimId: z.uuid(), tujuan: skemaTujuan });
+const skemaBodyGabung = z.strictObject({ tujuan: skemaTujuan });
+const skemaBodyQty = z.strictObject({ qty: z.number().int().min(1).max(2_147_483_647) });
+const skemaKode = z.string().min(6).max(6);
+const skemaParamKode = z.object({ kode: skemaKode });
+const skemaParamItem = z.object({ kode: skemaKode, satuanJualId: z.uuid() });
+
+// ---- Skema respons (field lain dibuang serializer) ----
+
+const rp = z.number().int().nonnegative();
+
+const skemaSyarat = z.object({
+  akunBerbarang: z.number().int().nonnegative(),
+  /** Konfigurasi `grup.min_akun` — klien JANGAN hardcode 3 (T-008). */
+  minAkun: z.number().int().positive(),
+  kurangAkun: z.number().int().nonnegative(),
+  totalGrup: rp,
+  /** `null` = minimum belanja grup belum dikonfigurasi (syarat total belum bisa terpenuhi). */
+  minTotal: rp.nullable(),
+  kurangRupiah: rp.nullable(),
+  terpenuhi: z.boolean(),
+});
+
+const skemaSlot = z.object({
+  id: z.string(),
+  tanggal: z.string(),
+  mulai: z.string(),
+  selesai: z.string(),
+  cutOffPada: z.string(),
+});
+
+const skemaGrupRingkas = z.object({
+  kode: z.string(),
+  /** Path link undangan (domain dari konfigurasi #6, T-024). */
+  pathLink: z.string(),
+  status: z.string(),
+  /** K-22: true = keranjang terkunci, tidak bisa tambah anggota/barang. */
+  tagihanTerbit: z.boolean(),
+  slot: skemaSlot,
+  syarat: skemaSyarat,
+});
+
+const skemaHargaBaris = z.object({
+  hargaAktif: rp,
+  jenisHarga: z.enum(["GRUP", "GROSIR_MOQ", "SATUAN"]),
+  hargaSatuan: rp,
+  /** Harga Belanja Bareng sebagai info saat syarat belum terpenuhi (engine-harga §5.1). */
+  hargaGrup: rp.nullable(),
+  hargaCoret: rp.nullable(),
+  keteranganHarga: z.enum(["GRUP_BERLAKU", "GROSIR_TIDAK_TERSEDIA"]).nullable(),
+  subtotal: rp,
+});
+
+const skemaBaris = z.object({
+  satuanJualId: z.string(),
+  qty: z.number().int().positive(),
+  /** false = satuan tidak tayang lagi (tanpa harga); boleh dihapus/dikurangi. */
+  tayang: z.boolean(),
+  produkId: z.string().nullable(),
+  namaProduk: z.string().nullable(),
+  namaVarian: z.string().nullable(),
+  kodeSatuan: z.enum(KODE_SATUAN).nullable(),
+  labelSatuan: z.string().nullable(),
+  /** K-20: false = tidak bisa ditambah (stok habis / sedang dicek). */
+  bisaDitambah: z.boolean(),
+  statusStok: z.enum(STATUS_STOK_TAMPIL).nullable(),
+  labelStok: z.string().nullable(),
+  harga: skemaHargaBaris.nullable(),
+});
+
+const skemaKonteks = z.object({
+  grup: skemaGrupRingkas.extend({ peranSaya: z.enum(["HOST", "ANGGOTA"]) }),
+  /** K-32: hanya keranjang akun sesi. */
+  keranjang: z.object({
+    baris: z.array(skemaBaris),
+    total: rp,
+    /** K-18: perbandingan harga sendiri vs harga grup. */
+    perbandingan: z.object({ totalSendiri: rp, totalGrup: rp, hemat: rp }),
+  }),
+  qtyDiKeranjang: z.record(z.string(), z.number().int().positive()),
+  /** Nama samaran saja (K-32): tanpa isi barang, nomor HP, alamat, atau id akun anggota lain. */
+  anggota: z.array(
+    z.object({
+      samaran: z.string(),
+      peran: z.enum(["HOST", "ANGGOTA"]),
+      saya: z.boolean(),
+    }),
+  ),
+});
+
+const skemaBukanAnggota = z.object({
+  grup: z.object({
+    kode: z.string(),
+    pathLink: z.string(),
+    status: z.string(),
+    tagihanTerbit: z.boolean(),
+    /** Masih bisa digabung (status & waktu); zona dicek saat gabung (F-19). */
+    bisaGabung: z.boolean(),
+    slot: skemaSlot,
+    akunBerbarang: z.number().int().nonnegative(),
+    minAkun: z.number().int().positive(),
+  }),
+});
+
+const skemaBaca = z.discriminatedUnion("jenis", [
+  skemaKonteks.extend({ jenis: z.literal("ANGGOTA") }),
+  skemaBukanAnggota.extend({ jenis: z.literal("BUKAN_ANGGOTA") }),
+]);
+
+const skemaKeluar = z.object({
+  keluar: z.literal(true),
+  hostDipindah: z.boolean(),
+  grupBatal: z.boolean(),
+});
+
+const pathLink = (kode: string) => `/g/${kode}`;
+
+const keSlot = (s: KonteksGrup["keadaan"]["slot"]) => ({
+  id: s.id,
+  tanggal: s.tanggal,
+  mulai: s.mulai,
+  selesai: s.selesai,
+  cutOffPada: s.cutOffPada.toISOString(),
+});
+
+const keSyarat = (s: KonteksGrup["syarat"]) => ({
+  akunBerbarang: s.akunBerbarang,
+  minAkun: s.minAkun,
+  kurangAkun: s.kurangAkun,
+  totalGrup: s.totalGrup,
+  minTotal: s.minTotal,
+  kurangRupiah: s.kurangRupiah,
+  terpenuhi: s.terpenuhi,
+});
+
+/** DTO KonteksBelanja (T-008 §1.3/§7): dibentuk eksplisit; tidak memuat modal/margin/akun lain. */
+export function keKonteks(k: KonteksGrup): z.infer<typeof skemaKonteks> {
+  const g = k.keadaan.grup;
+  const r = rincianSaya(k);
+  const qty: Record<string, number> = {};
+  for (const b of r.baris) qty[b.satuanJualId] = b.qty;
+  return {
+    grup: {
+      kode: g.kode,
+      pathLink: pathLink(g.kode),
+      status: g.status,
+      tagihanTerbit: g.tagihanDiterbitkanPada !== null,
+      slot: keSlot(k.keadaan.slot),
+      syarat: keSyarat(k.syarat),
+      peranSaya: k.keadaan.saya.peran,
+    },
+    keranjang: {
+      baris: r.baris.map((b) => ({
+        satuanJualId: b.satuanJualId,
+        qty: b.qty,
+        tayang: b.info !== null && b.harga !== null,
+        produkId: b.info?.produkId ?? null,
+        namaProduk: b.info?.namaProduk ?? null,
+        namaVarian: b.info?.namaVarian ?? null,
+        kodeSatuan: b.info?.satuan.kode ?? null,
+        labelSatuan: b.info?.satuan.label ?? null,
+        bisaDitambah: b.info?.satuan.stok.tersedia ?? false,
+        statusStok: b.info?.satuan.stok.status ?? null,
+        labelStok: b.info?.satuan.stok.label ?? null,
+        harga: b.harga
+          ? {
+              hargaAktif: b.harga.hargaAktif,
+              jenisHarga: b.harga.jenisHarga,
+              hargaSatuan: b.harga.hargaSatuan,
+              hargaGrup: b.harga.hargaGrup,
+              hargaCoret: b.harga.hargaCoret,
+              keteranganHarga: b.harga.keteranganHarga,
+              subtotal: b.harga.subtotal,
+            }
+          : null,
+      })),
+      total: r.total,
+      perbandingan: { totalSendiri: r.totalSendiri, totalGrup: r.totalGrup, hemat: r.hemat },
+    },
+    qtyDiKeranjang: qty,
+    anggota: k.keadaan.anggota.map((a) => ({
+      samaran: a.samaran,
+      peran: a.peran,
+      saya: a.saya,
+    })),
+  };
+}
+
+type Tujuan = z.infer<typeof skemaTujuan>;
+const keTujuan = (t: Tujuan): TujuanKirim =>
+  t.jenis === "ALAMAT"
+    ? { jenis: "ALAMAT", alamatId: t.alamatId.toLowerCase() }
+    : { jenis: "DROP_POINT", dropPointId: t.dropPointId.toLowerCase() };
+
+export const ruteGrup: FastifyPluginCallbackZod<OpsiRuteGrup> = (r, opsi, selesai) => {
+  const batasAkun = new BatasLaju({ maks: opsi.batasKodePerAkunPerMenit ?? 60, jendelaMs: 60_000 });
+  const batasIp = new BatasLaju({ maks: opsi.batasKodePerIpPerMenit ?? 120, jendelaMs: 60_000 });
+
+  r.setErrorHandler((err, req, reply) => {
+    if (hasZodFastifySchemaValidationErrors(err)) {
+      return reply.code(400).send(GALAT.INPUT_TIDAK_VALID);
+    }
+    if (err instanceof GalatGrup) {
+      return reply.code(STATUS_GALAT[err.kode]).send({ kode: err.kode, pesan: err.message });
+    }
+    if (err instanceof GalatKatalogGrup) {
+      req.log.error({ galat: "GalatKatalogGrup" }, "grup: snapshot katalog gagal");
+      return reply.code(503).send(GALAT.KATALOG);
+    }
+    // Pesan galat DB bisa memuat parameter query; catat nama saja.
+    req.log.error(
+      { galat: err instanceof Error ? err.name : "unknown" },
+      "grup: galat tak terduga",
+    );
+    return reply.code(500).send(GALAT.INTERNAL);
+  });
+
+  r.addHook("onRequest", hookAutentikasi(opsi.autentikasi ?? tolakSemuaSampaiT016));
+  r.addHook("onSend", async (_req, reply: FastifyReply) => {
+    void reply.header("cache-control", "no-store");
+  });
+
+  const respons = <T extends z.ZodType>(ok: T, kodeOk: 200 | 201 = 200) => ({
+    [kodeOk]: ok,
+    400: skemaGalat,
+    401: skemaGalat,
+    403: skemaGalat,
+    404: skemaGalat,
+    409: skemaGalat,
+    422: skemaGalat,
+    429: skemaGalat,
+    503: skemaGalat,
+  });
+
+  /** Validasi kode + rate limit anti enumerasi. Mengembalikan kode kanonik atau null (sudah dibalas). */
+  async function kodeDari(
+    mentah: string,
+    akunId: string,
+    ip: string,
+    reply: FastifyReply,
+  ): Promise<string | null> {
+    if (!batasAkun.ambil(`a:${akunId}`) || !batasIp.ambil(`i:${ip}`)) {
+      const sisa = Math.max(batasAkun.sisaDetik(`a:${akunId}`), batasIp.sisaDetik(`i:${ip}`));
+      await reply.code(429).header("retry-after", String(sisa)).send(GALAT.TERLALU_SERING);
+      return null;
+    }
+    const kode = normalisasiKodeGrup(mentah);
+    // Format salah = tidak ada (tanpa info lain, B-02.2).
+    if (kode === null) {
+      await reply.code(404).send(GALAT.TIDAK_DITEMUKAN);
+      return null;
+    }
+    return kode;
+  }
+
+  r.post(
+    "/api/grup",
+    { schema: { body: skemaBodyBuat, response: respons(skemaKonteks, 201) } },
+    async (req, reply) => {
+      const sesi = req.akunSesi;
+      if (!sesi) return reply.code(401).send(GALAT_BELUM_MASUK);
+      if (!opsi.layanan) return reply.code(503).send(GALAT.BELUM_SIAP);
+      const k = await opsi.layanan.buat(
+        sesi.akunId,
+        req.body.slotKirimId.toLowerCase(),
+        keTujuan(req.body.tujuan),
+      );
+      return reply.code(201).send(keKonteks(k));
+    },
+  );
+
+  r.post(
+    "/api/grup/:kode/gabung",
+    { schema: { params: skemaParamKode, body: skemaBodyGabung, response: respons(skemaKonteks) } },
+    async (req, reply) => {
+      const sesi = req.akunSesi;
+      if (!sesi) return reply.code(401).send(GALAT_BELUM_MASUK);
+      if (!opsi.layanan) return reply.code(503).send(GALAT.BELUM_SIAP);
+      const kode = await kodeDari(req.params.kode, sesi.akunId, req.ip, reply);
+      if (kode === null) return reply;
+      const k = await opsi.layanan.gabung(sesi.akunId, kode, keTujuan(req.body.tujuan));
+      if (!k) return reply.code(404).send(GALAT.TIDAK_DITEMUKAN);
+      return keKonteks(k);
+    },
+  );
+
+  r.get(
+    "/api/grup/:kode",
+    { schema: { params: skemaParamKode, response: respons(skemaBaca) } },
+    async (req, reply) => {
+      const sesi = req.akunSesi;
+      if (!sesi) return reply.code(401).send(GALAT_BELUM_MASUK);
+      if (!opsi.layanan) return reply.code(503).send(GALAT.BELUM_SIAP);
+      const kode = await kodeDari(req.params.kode, sesi.akunId, req.ip, reply);
+      if (kode === null) return reply;
+      const h = await opsi.layanan.baca(sesi.akunId, kode);
+      if (!h) return reply.code(404).send(GALAT.TIDAK_DITEMUKAN);
+      if (h.jenis === "ANGGOTA") return { jenis: "ANGGOTA" as const, ...keKonteks(h.konteks) };
+      const g = h.keadaan.grup;
+      const terbit = g.tagihanDiterbitkanPada !== null;
+      return {
+        jenis: "BUKAN_ANGGOTA" as const,
+        grup: {
+          kode: g.kode,
+          pathLink: pathLink(g.kode),
+          status: g.status,
+          tagihanTerbit: terbit,
+          bisaGabung: h.bisaGabung,
+          slot: keSlot(h.keadaan.slot),
+          akunBerbarang: h.syarat.akunBerbarang,
+          minAkun: h.syarat.minAkun,
+        },
+      };
+    },
+  );
+
+  const ubah = async (
+    akunId: string,
+    ip: string,
+    p: { kode: string; satuanJualId: string },
+    qty: number,
+    reply: FastifyReply,
+  ) => {
+    if (!opsi.layanan) return reply.code(503).send(GALAT.BELUM_SIAP);
+    const kode = await kodeDari(p.kode, akunId, ip, reply);
+    if (kode === null) return reply;
+    const k = await opsi.layanan.ubahItem(akunId, kode, p.satuanJualId.toLowerCase(), qty);
+    if (!k) return reply.code(404).send(GALAT.TIDAK_DITEMUKAN);
+    return reply.send(keKonteks(k));
+  };
+
+  r.put(
+    "/api/grup/:kode/keranjang/:satuanJualId",
+    { schema: { params: skemaParamItem, body: skemaBodyQty, response: respons(skemaKonteks) } },
+    async (req, reply) => {
+      const sesi = req.akunSesi;
+      if (!sesi) return reply.code(401).send(GALAT_BELUM_MASUK);
+      return ubah(sesi.akunId, req.ip, req.params, req.body.qty, reply);
+    },
+  );
+
+  r.delete(
+    "/api/grup/:kode/keranjang/:satuanJualId",
+    { schema: { params: skemaParamItem, response: respons(skemaKonteks) } },
+    async (req, reply) => {
+      const sesi = req.akunSesi;
+      if (!sesi) return reply.code(401).send(GALAT_BELUM_MASUK);
+      return ubah(sesi.akunId, req.ip, req.params, 0, reply);
+    },
+  );
+
+  r.post(
+    "/api/grup/:kode/keluar",
+    { schema: { params: skemaParamKode, response: respons(skemaKeluar) } },
+    async (req, reply) => {
+      const sesi = req.akunSesi;
+      if (!sesi) return reply.code(401).send(GALAT_BELUM_MASUK);
+      if (!opsi.layanan) return reply.code(503).send(GALAT.BELUM_SIAP);
+      const kode = await kodeDari(req.params.kode, sesi.akunId, req.ip, reply);
+      if (kode === null) return reply;
+      const h = await opsi.layanan.keluar(sesi.akunId, kode);
+      if (!h) return reply.code(404).send(GALAT.TIDAK_DITEMUKAN);
+      return { keluar: true as const, ...h };
+    },
+  );
+
+  selesai();
+};

@@ -7,6 +7,7 @@ import {
 import { z } from "zod";
 import { tentukanZona } from "@nekat/domain";
 import { ruteAdmin, type OpsiRuteAdmin } from "./admin/rute.js";
+import { ruteGrup, type OpsiRuteGrup } from "./grup/rute.js";
 import type { LayananKatalog } from "./katalog/layanan.js";
 import { ruteKatalog } from "./katalog/rute.js";
 import { ruteSaldo, type OpsiRuteSaldo } from "./saldo/rute.js";
@@ -54,6 +55,11 @@ export interface OpsiApp {
    * Tanpa repo: 503 setelah lolos autentikasi.
    */
   readonly saldo?: OpsiRuteSaldo | null;
+  /**
+   * Grup & keranjang grup (T-022a). Tanpa `autentikasi` (T-016 belum di-merge) rute selalu 401.
+   * Tanpa layanan: 503 setelah lolos autentikasi.
+   */
+  readonly grup?: OpsiRuteGrup | null;
 }
 
 const skemaGalat = z.object({ kode: z.string(), pesan: z.string() });
@@ -176,6 +182,8 @@ export function buatApp(opsi: OpsiApp = {}) {
   void app.register(ruteTagihan, opsi.tagihan ?? { layanan: null, repoBaca: null });
   // T-021 saldo pengguna: GET /api/saldo (saldo + riwayat). Ditolak 401 sampai login pembeli (T-016).
   void app.register(ruteSaldo, opsi.saldo ?? { repo: null });
+  // T-022a grup & keranjang grup. Ditolak 401 sampai login pembeli (T-016).
+  void app.register(ruteGrup, opsi.grup ?? { layanan: null });
 
   return app;
 }

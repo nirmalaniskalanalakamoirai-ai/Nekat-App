@@ -12,6 +12,7 @@ import {
   buatPembacaSnapshotInventori,
   buatRepoAdminKatalog,
   buatRepoAuthAdmin,
+  buatRepoGrup,
   buatRepoKatalog,
   buatRepoPembayaran,
   buatRepoSaldo,
@@ -26,6 +27,8 @@ import { alamatAtauCidr, bacaKonfigAdmin, type KonfigAdmin } from "./admin/konfi
 import { LayananAuthAdmin } from "./admin/layanan-auth.js";
 import type { OpsiRuteAdmin } from "./admin/rute.js";
 import { buatApp } from "./app.js";
+import { LayananGrup } from "./grup/layanan.js";
+import type { OpsiRuteGrup } from "./grup/rute.js";
 import { LayananKatalog } from "./katalog/layanan.js";
 import { muatKonfigLokasi } from "./lokasi.js";
 import type { OpsiRuteTagihan } from "./tagihan/rute.js";
@@ -166,6 +169,11 @@ if (db) {
   };
 }
 
+// T-022a: rute grup tetap 401 untuk semua permintaan sampai autentikasi pembeli (T-016) disuntikkan.
+const grup: OpsiRuteGrup = {
+  layanan: db && katalog ? new LayananGrup({ repo: buatRepoGrup(db), katalog }) : null,
+};
+
 let lokasi;
 try {
   lokasi = await muatKonfigLokasi(env.data.LOKASI_CONFIG);
@@ -181,6 +189,7 @@ const app = buatApp({
   trustProxy: env.data.TRUST_PROXY,
   saldo: { repo: repoSaldo },
   tagihan,
+  grup,
 });
 if (!lokasi) app.log.warn("config/lokasi.json belum ada: rute zona menjawab 503");
 if (!katalog) app.log.warn("DATABASE_URL belum diisi: rute katalog menjawab 503");

@@ -1,0 +1,612 @@
+// Repositori engine grup inti (T-022a, port `RepoGrup`). Spesifikasi: docs/flow/group-order.md §3–§5, §8.
+//
+// Urutan kunci (pembayaran.md §3.5, ADR §3.2) di SEMUA mutasi:
+//   grup FOR UPDATE → slot_kirim FOR SHARE → advisory xact lock (akun × slot, U-03) → peserta_grup
+//   (FOR UPDATE / insert) → akun FOR SHARE.
+// Tidak ada stok yang dikunci/dipotong: barang di keranjang tidak memotong stok (P-08); stok hanya dibaca
+// dari snapshot katalog yang disiapkan pemanggil sebelum transaksi. Tidak ada HTTP di dalam transaksi.
+//
+// Syarat grup dihitung ULANG dari data anggota di dalam kunci grup (bukan counter, group-order §3.1);
+// kolom cache grup (akun_menambah_barang, total_belanja_rp, harga_grup_berlaku) & status DIBUKA ⇄ AKTIF
+// ditulis di transaksi yang sama dengan perubahan barang/anggota.
+import { randomBytes } from "node:crypto";
+import {
+  bacaKonfigurasiGrup,
+  cekAkunBolehIkut,
+  cekBolehUbahKeranjang,
+  cekGrupMasihMengumpulkan,
+  cekSlotBolehGabung,
+  cekUbahBaris,
+  cekZona,
+  galatGrup,
+  hitungSyaratGrup,
+  kodeGrupDariAcak,
+  namaSamaran,
+  pilihHostPengganti,
+  STATUS_GRUP_AKHIR,
+  STATUS_PENGUMPULAN,
+  statusPengumpulan,
+  type AnggotaTersimpan,
+  type BarisKeranjangGrup,
+  type GrupTersimpan,
+  type HasilKeluar,
+  type KeadaanAnggota,
+  type KeadaanGrup,
+  type KonfigurasiGrup,
+  type RepoGrup,
+  type SatuanPerId,
+  type SlotTersimpan,
+  type TujuanKirim,
+} from "@nekat/domain";
+import { and, asc, count, eq, inArray, isNull, lte, notInArray, sql } from "drizzle-orm";
+import type { Db } from "../koneksi.js";
+import {
+  akun,
+  alamat,
+  dokumenLegal,
+  dropPoint,
+  grup,
+  itemKeranjang,
+  JENIS_DOKUMEN_LEGAL,
+  keranjang,
+  konfigurasi,
+  persetujuanLegal,
+  pesertaGrup,
+  slotKirim,
+  STATUS_PESERTA_NONAKTIF,
+  zona,
+} from "../skema/index.js";
+
+type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
+type Pembaca = Db | Tx;
+
+/** Kunci konfigurasi (T-004 §3.15). Nilai tidak diisi agen. */
+export const KUNCI_KONFIG_GRUP = {
+  minAkun: "grup.min_akun",
+  minTotalRp: "grup.minimum_belanja_rp",
+  ttlMenit: "invoice.ttl_menit",
+  minMenitGrupBaru: "slot.min_menit_grup_baru",
+} as const;
+
+/** Percobaan membuat kode unik sebelum menyerah (ruang 32^6; tabrakan sangat jarang, M-10). */
+const PERCOBAAN_KODE = 8;
+
+export interface OpsiRepoGrup {
+  /** Sumber byte acak untuk kode grup. Bawaan CSPRNG; hanya diganti di tes tabrakan. */
+  readonly acak?: (n: number) => Uint8Array;
+}
+
+const kolomGrup = {
+  id: grup.id,
+  kode: grup.kodeLink,
+  status: grup.status,
+  tagihanDiterbitkanPada: grup.tagihanDiterbitkanPada,
+  minAkun: grup.minAkun,
+  gudangId: grup.gudangId,
+  zonaId: grup.zonaId,
+  slotKirimId: grup.slotKirimId,
+  hostAkunId: grup.hostAkunId,
+};
+
+const kolomSlot = {
+  id: slotKirim.id,
+  zonaId: slotKirim.zonaId,
+  tanggal: slotKirim.tanggal,
+  mulai: slotKirim.mulai,
+  selesai: slotKirim.selesai,
+  cutOffPada: slotKirim.cutOffPada,
+  status: slotKirim.status,
+};
+
+type BarisGrup = GrupTersimpan & { slotKirimId: string; hostAkunId: string };
+type BarisSlot = SlotTersimpan & { zonaId: string };
+
+const pesertaHidup = notInArray(pesertaGrup.status, [...STATUS_PESERTA_NONAKTIF]);
+
+function keGrup(b: BarisGrup): GrupTersimpan {
+  return {
+    id: b.id,
+    kode: b.kode,
+    status: b.status,
+    tagihanDiterbitkanPada: b.tagihanDiterbitkanPada,
+    minAkun: b.minAkun,
+    gudangId: b.gudangId,
+    zonaId: b.zonaId,
+  };
+}
+
+function keSlot(b: BarisSlot): SlotTersimpan {
+  return {
+    id: b.id,
+    tanggal: b.tanggal,
+    mulai: b.mulai,
+    selesai: b.selesai,
+    cutOffPada: b.cutOffPada,
+    status: b.status,
+  };
+}
+
+async function kunciGrup(tx: Tx, kode: string): Promise<BarisGrup> {
+  const [g] = await tx.select(kolomGrup).from(grup).where(eq(grup.kodeLink, kode)).for("update");
+  if (!g) throw galatGrup("GRUP_TIDAK_DITEMUKAN");
+  return g;
+}
+
+async function bacaSlot(
+  tx: Pembaca,
+  slotId: string,
+  kunci: "share" | null,
+): Promise<BarisSlot | undefined> {
+  const q = tx.select(kolomSlot).from(slotKirim).where(eq(slotKirim.id, slotId));
+  const [s] = kunci ? await q.for(kunci) : await q;
+  return s;
+}
+
+/** U-03 (DEFAULT): maks 1 grup per akun per slot. Kunci advisory menserialkan buat/gabung akun itu. */
+async function kunciAkunSlot(tx: Tx, akunId: string, slotId: string): Promise<void> {
+  await tx.execute(
+    sql`SELECT pg_advisory_xact_lock(hashtextextended(${`grup-akun-slot:${akunId}:${slotId}`}, 0))`,
+  );
+}
+
+async function punyaGrupDiSlot(tx: Tx, akunId: string, slotId: string): Promise<boolean> {
+  const [x] = await tx
+    .select({ id: pesertaGrup.id })
+    .from(pesertaGrup)
+    .innerJoin(grup, eq(grup.id, pesertaGrup.grupId))
+    .where(
+      and(
+        eq(pesertaGrup.akunId, akunId),
+        eq(grup.slotKirimId, slotId),
+        pesertaHidup,
+        notInArray(grup.status, [...STATUS_GRUP_AKHIR]),
+      ),
+    )
+    .limit(1);
+  return x !== undefined;
+}
+
+/**
+ * Zona dari tujuan milik akun sesi (§8.1): alamat harus milik akun & tidak dihapus; drop point harus
+ * aktif. Tujuan tidak sah → TUJUAN_TIDAK_VALID; di luar zona aktif → null (LUAR_ZONA).
+ */
+async function zonaTujuan(tx: Tx, akunId: string, t: TujuanKirim): Promise<string | null> {
+  let zonaId: string | null;
+  if (t.jenis === "ALAMAT") {
+    const [a] = await tx
+      .select({ zonaId: alamat.zonaId })
+      .from(alamat)
+      .where(and(eq(alamat.id, t.alamatId), eq(alamat.akunId, akunId), isNull(alamat.dihapusPada)));
+    if (!a) throw galatGrup("TUJUAN_TIDAK_VALID");
+    zonaId = a.zonaId;
+  } else {
+    const [d] = await tx
+      .select({ zonaId: dropPoint.zonaId })
+      .from(dropPoint)
+      .where(and(eq(dropPoint.id, t.dropPointId), eq(dropPoint.aktif, true)));
+    if (!d) throw galatGrup("TUJUAN_TIDAK_VALID");
+    zonaId = d.zonaId;
+  }
+  if (zonaId === null) return null;
+  const [z] = await tx.select({ aktif: zona.aktif }).from(zona).where(eq(zona.id, zonaId));
+  return z?.aktif ? zonaId : null;
+}
+
+function kolomTujuan(t: TujuanKirim) {
+  return t.jenis === "ALAMAT"
+    ? { caraKirim: "ANTAR_RUMAH", alamatId: t.alamatId, dropPointId: null }
+    : { caraKirim: "DROP_POINT", alamatId: null, dropPointId: t.dropPointId };
+}
+
+/**
+ * Keputusan §3 + F-23: S&K & Kebijakan Privasi versi berlaku terbaru sudah disetujui. Versi yang tidak
+ * mewajibkan setuju ulang cukup dengan persetujuan versi mana pun jenis itu. Dokumen belum ada → gagal
+ * tertutup (belum bisa gabung).
+ */
+async function sudahSetujuSk(tx: Tx, akunId: string, sekarang: Date): Promise<boolean> {
+  for (const jenis of JENIS_DOKUMEN_LEGAL) {
+    const [d] = await tx
+      .select({ id: dokumenLegal.id, wajibSetujuUlang: dokumenLegal.wajibSetujuUlang })
+      .from(dokumenLegal)
+      .where(and(eq(dokumenLegal.jenis, jenis), lte(dokumenLegal.berlakuMulai, sekarang)))
+      .orderBy(sql`${dokumenLegal.berlakuMulai} DESC`, sql`${dokumenLegal.id} DESC`)
+      .limit(1);
+    if (!d) return false;
+    const [p] = await tx
+      .select({ id: persetujuanLegal.id })
+      .from(persetujuanLegal)
+      .innerJoin(dokumenLegal, eq(dokumenLegal.id, persetujuanLegal.dokumenLegalId))
+      .where(
+        and(
+          eq(persetujuanLegal.akunId, akunId),
+          d.wajibSetujuUlang ? eq(dokumenLegal.id, d.id) : eq(dokumenLegal.jenis, jenis),
+        ),
+      )
+      .limit(1);
+    if (!p) return false;
+  }
+  return true;
+}
+
+/** Status akun di bawah FOR SHARE (menahan pembekuan sampai commit, pola T-021). */
+async function statusAkun(tx: Tx, akunId: string): Promise<string> {
+  const [a] = await tx
+    .select({ status: akun.status })
+    .from(akun)
+    .where(eq(akun.id, akunId))
+    .for("share");
+  return a?.status ?? "DIHAPUS";
+}
+
+async function wajibAkunBolehIkut(tx: Tx, akunId: string, sekarang: Date): Promise<void> {
+  const status = await statusAkun(tx, akunId);
+  cekAkunBolehIkut({
+    status,
+    sudahSetujuSk: status === "AKTIF" && (await sudahSetujuSk(tx, akunId, sekarang)),
+  });
+}
+
+/** Baris semua peserta hidup yang akunnya AKTIF (akun dibekukan tidak dihitung, B-13.2). */
+async function barisSemua(tx: Pembaca, grupId: string): Promise<BarisKeranjangGrup[]> {
+  return tx
+    .select({
+      akunId: pesertaGrup.akunId,
+      satuanJualId: itemKeranjang.satuanJualId,
+      qty: itemKeranjang.qty,
+    })
+    .from(pesertaGrup)
+    .innerJoin(itemKeranjang, eq(itemKeranjang.keranjangId, pesertaGrup.keranjangId))
+    .innerJoin(akun, eq(akun.id, pesertaGrup.akunId))
+    .where(and(eq(pesertaGrup.grupId, grupId), pesertaHidup, eq(akun.status, "AKTIF")))
+    .orderBy(asc(itemKeranjang.dibuatPada), asc(itemKeranjang.id));
+}
+
+/** Hitung ulang syarat di dalam kunci grup → tulis cache + status DIBUKA ⇄ AKTIF (update bersyarat). */
+async function perbaruiSyarat(
+  tx: Tx,
+  g: BarisGrup,
+  satuan: SatuanPerId,
+  k: KonfigurasiGrup,
+  sekarang: Date,
+): Promise<string> {
+  const syarat = hitungSyaratGrup(await barisSemua(tx, g.id), satuan, {
+    minAkun: g.minAkun,
+    minTotalRp: k.minTotalRp,
+  });
+  const status = statusPengumpulan(syarat);
+  const [b] = await tx
+    .update(grup)
+    .set({
+      status,
+      akunMenambahBarang: syarat.akunBerbarang,
+      totalBelanjaRp: syarat.totalGrup,
+      hargaGrupBerlaku: syarat.terpenuhi,
+      diubahPada: sekarang,
+    })
+    .where(
+      and(
+        eq(grup.id, g.id),
+        inArray(grup.status, [...STATUS_PENGUMPULAN]),
+        isNull(grup.tagihanDiterbitkanPada),
+      ),
+    )
+    .returning({ status: grup.status });
+  // Tidak mungkin di bawah kunci grup (status dicek sebelumnya); tetap gagal tertutup.
+  if (!b) throw galatGrup("GRUP_TUTUP");
+  return b.status;
+}
+
+async function bacaKeadaan(tx: Pembaca, g: BarisGrup, akunId: string): Promise<KeadaanGrup> {
+  const s = await bacaSlot(tx, g.slotKirimId, null);
+  if (!s) throw galatGrup("SLOT_TIDAK_DITEMUKAN");
+  const peserta = await tx
+    .select({
+      pesertaId: pesertaGrup.id,
+      akunId: pesertaGrup.akunId,
+      peran: pesertaGrup.peran,
+      keranjangId: pesertaGrup.keranjangId,
+      bergabungPada: pesertaGrup.bergabungPada,
+      namaPanggilan: akun.namaPanggilan,
+    })
+    .from(pesertaGrup)
+    .innerJoin(akun, eq(akun.id, pesertaGrup.akunId))
+    .where(and(eq(pesertaGrup.grupId, g.id), pesertaHidup))
+    .orderBy(asc(pesertaGrup.bergabungPada), asc(pesertaGrup.id));
+  const semua = await barisSemua(tx, g.id);
+  const saya = peserta.find((p) => p.akunId === akunId);
+  if (!saya) return { jenis: "BUKAN_ANGGOTA", grup: keGrup(g), slot: keSlot(s), barisSemua: semua };
+
+  const barisSaya = await tx
+    .select({ satuanJualId: itemKeranjang.satuanJualId, qty: itemKeranjang.qty })
+    .from(itemKeranjang)
+    .where(eq(itemKeranjang.keranjangId, saya.keranjangId))
+    .orderBy(asc(itemKeranjang.dibuatPada), asc(itemKeranjang.id));
+  const anggota: AnggotaTersimpan[] = peserta.map((p) => ({
+    pesertaId: p.pesertaId,
+    peran: p.peran === "HOST" ? "HOST" : "ANGGOTA",
+    samaran: namaSamaran(p.namaPanggilan),
+    saya: p.akunId === akunId,
+    bergabungPada: p.bergabungPada,
+  }));
+  return {
+    jenis: "ANGGOTA",
+    grup: keGrup(g),
+    slot: keSlot(s),
+    saya: { pesertaId: saya.pesertaId, peran: saya.peran === "HOST" ? "HOST" : "ANGGOTA" },
+    anggota,
+    barisSemua: semua,
+    barisSaya,
+  };
+}
+
+function wajibAnggota(k: KeadaanGrup): KeadaanAnggota {
+  if (k.jenis !== "ANGGOTA") throw galatGrup("GRUP_TIDAK_DITEMUKAN");
+  return k;
+}
+
+/** Peserta hidup milik akun di grup (FOR UPDATE). */
+async function kunciPesertaSaya(tx: Tx, grupId: string, akunId: string) {
+  const [p] = await tx
+    .select({
+      id: pesertaGrup.id,
+      peran: pesertaGrup.peran,
+      status: pesertaGrup.status,
+      keranjangId: pesertaGrup.keranjangId,
+    })
+    .from(pesertaGrup)
+    .where(and(eq(pesertaGrup.grupId, grupId), eq(pesertaGrup.akunId, akunId), pesertaHidup))
+    .for("update");
+  return p;
+}
+
+async function insertPeserta(
+  tx: Tx,
+  m: {
+    grupId: string;
+    akunId: string;
+    peran: "HOST" | "ANGGOTA";
+    tujuan: TujuanKirim;
+    sekarang: Date;
+  },
+): Promise<void> {
+  const [k] = await tx
+    .insert(keranjang)
+    .values({ akunId: m.akunId, grupId: m.grupId, status: "DIPAKAI_GRUP" })
+    .returning({ id: keranjang.id });
+  if (!k) throw new Error("keranjang gagal dibuat");
+  await tx.insert(pesertaGrup).values({
+    grupId: m.grupId,
+    akunId: m.akunId,
+    keranjangId: k.id,
+    peran: m.peran,
+    status: "AKTIF",
+    bergabungPada: m.sekarang,
+    ...kolomTujuan(m.tujuan),
+  });
+}
+
+async function bacaKonfigurasi(db: Pembaca): Promise<KonfigurasiGrup> {
+  const kunci = Object.values(KUNCI_KONFIG_GRUP);
+  const baris = await db
+    .select({ kunci: konfigurasi.kunci, nilai: konfigurasi.nilai })
+    .from(konfigurasi)
+    .where(inArray(konfigurasi.kunci, kunci));
+  const peta = new Map(baris.map((b) => [b.kunci, b.nilai]));
+  return bacaKonfigurasiGrup({
+    minAkun: peta.get(KUNCI_KONFIG_GRUP.minAkun),
+    minTotalRp: peta.get(KUNCI_KONFIG_GRUP.minTotalRp),
+    ttlMenit: peta.get(KUNCI_KONFIG_GRUP.ttlMenit),
+    minMenitGrupBaru: peta.get(KUNCI_KONFIG_GRUP.minMenitGrupBaru),
+  });
+}
+
+export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
+  const acak = opsi.acak ?? ((n: number) => randomBytes(n));
+
+  return {
+    konfigurasi: () => bacaKonfigurasi(db),
+
+    async cariGrup(kode) {
+      const [g] = await db
+        .select({ id: grup.id, gudangId: grup.gudangId })
+        .from(grup)
+        .where(eq(grup.kodeLink, kode));
+      return g ?? null;
+    },
+
+    buatGrup: (m) =>
+      db.transaction(async (tx) => {
+        // Belum ada baris grup: kunci pertama = slot_kirim (FOR SHARE), lalu akun × slot.
+        const s = await bacaSlot(tx, m.slotKirimId, "share");
+        if (!s) throw galatGrup("SLOT_TIDAK_DITEMUKAN");
+        cekZona(await zonaTujuan(tx, m.akunId, m.tujuan), s.zonaId);
+        cekSlotBolehGabung(s, m.sekarang, m.konfig);
+        await kunciAkunSlot(tx, m.akunId, s.id);
+        if (await punyaGrupDiSlot(tx, m.akunId, s.id)) throw galatGrup("SUDAH_PUNYA_GRUP_DI_SLOT");
+        await wajibAkunBolehIkut(tx, m.akunId, m.sekarang);
+
+        const [z] = await tx
+          .select({ gudangId: zona.gudangId })
+          .from(zona)
+          .where(eq(zona.id, s.zonaId));
+        if (!z) throw galatGrup("SLOT_TIDAK_DITEMUKAN");
+
+        let baris: BarisGrup | undefined;
+        for (let i = 0; i < PERCOBAAN_KODE && !baris; i++) {
+          [baris] = await tx
+            .insert(grup)
+            .values({
+              kodeLink: kodeGrupDariAcak(acak(6)),
+              hostAkunId: m.akunId,
+              zonaId: s.zonaId,
+              slotKirimId: s.id,
+              gudangId: z.gudangId,
+              status: "DIBUKA",
+              minAkun: m.konfig.minAkun,
+            })
+            .onConflictDoNothing({ target: grup.kodeLink })
+            .returning(kolomGrup);
+        }
+        if (!baris) throw galatGrup("KODE_GAGAL_DIBUAT");
+        await insertPeserta(tx, {
+          grupId: baris.id,
+          akunId: m.akunId,
+          peran: "HOST",
+          tujuan: m.tujuan,
+          sekarang: m.sekarang,
+        });
+        return wajibAnggota(await bacaKeadaan(tx, baris, m.akunId));
+      }),
+
+    gabung: (m) =>
+      db.transaction(async (tx) => {
+        const g = await kunciGrup(tx, m.kode);
+        cekGrupMasihMengumpulkan(g);
+        const s = await bacaSlot(tx, g.slotKirimId, "share");
+        if (!s) throw galatGrup("SLOT_TIDAK_DITEMUKAN");
+        cekSlotBolehGabung(s, m.sekarang, m.konfig);
+        cekZona(await zonaTujuan(tx, m.akunId, m.tujuan), g.zonaId);
+        await kunciAkunSlot(tx, m.akunId, s.id);
+        if (await kunciPesertaSaya(tx, g.id, m.akunId)) throw galatGrup("SUDAH_ANGGOTA");
+        if (await punyaGrupDiSlot(tx, m.akunId, s.id)) throw galatGrup("SUDAH_PUNYA_GRUP_DI_SLOT");
+        await insertPeserta(tx, {
+          grupId: g.id,
+          akunId: m.akunId,
+          peran: "ANGGOTA",
+          tujuan: m.tujuan,
+          sekarang: m.sekarang,
+        });
+        await wajibAkunBolehIkut(tx, m.akunId, m.sekarang);
+        // Anggota baru belum berbarang: syarat tidak berubah, tetapi cache disegarkan (harga terkini).
+        const status = await perbaruiSyarat(tx, g, m.satuan, m.konfig, m.sekarang);
+        return wajibAnggota(await bacaKeadaan(tx, { ...g, status }, m.akunId));
+      }),
+
+    ubahItem: (m) =>
+      db.transaction(async (tx) => {
+        const g = await kunciGrup(tx, m.kode);
+        const s = await bacaSlot(tx, g.slotKirimId, "share");
+        if (!s) throw galatGrup("SLOT_TIDAK_DITEMUKAN");
+        const p = await kunciPesertaSaya(tx, g.id, m.akunId);
+        // Bukan anggota → 404 (tidak membedakan grup ada/tidak, CWE-639).
+        if (!p) throw galatGrup("GRUP_TIDAK_DITEMUKAN");
+        cekBolehUbahKeranjang(g, s, m.sekarang);
+
+        const [lama] = await tx
+          .select({ id: itemKeranjang.id, qty: itemKeranjang.qty })
+          .from(itemKeranjang)
+          .where(
+            and(
+              eq(itemKeranjang.keranjangId, p.keranjangId),
+              eq(itemKeranjang.satuanJualId, m.satuanJualId),
+            ),
+          )
+          .for("update");
+        const [jml] = await tx
+          .select({ n: count() })
+          .from(itemKeranjang)
+          .where(eq(itemKeranjang.keranjangId, p.keranjangId));
+        const qtyLama = lama?.qty ?? 0;
+        const info = m.satuan.get(m.satuanJualId);
+        cekUbahBaris({
+          satuan: info ? { statusStok: info.satuan.stok.status } : null,
+          qtyLama,
+          qtyBaru: m.qty,
+          jumlahBaris: jml?.n ?? 0,
+        });
+        if (m.qty > qtyLama) {
+          // Akun dibekukan tidak bisa menambah barang (B-13); mengurangi tetap boleh.
+          const st = await statusAkun(tx, m.akunId);
+          if (st !== "AKTIF") throw galatGrup("AKUN_DIBEKUKAN");
+        }
+
+        // PUT qty absolut: permintaan yang sama diulang → tanpa efek (idempoten).
+        if (m.qty !== qtyLama) {
+          if (m.qty === 0 && lama) {
+            await tx.delete(itemKeranjang).where(eq(itemKeranjang.id, lama.id));
+          } else if (lama) {
+            await tx
+              .update(itemKeranjang)
+              .set({ qty: m.qty, diubahPada: m.sekarang })
+              .where(eq(itemKeranjang.id, lama.id));
+          } else {
+            await tx.insert(itemKeranjang).values({
+              keranjangId: p.keranjangId,
+              satuanJualId: m.satuanJualId,
+              qty: m.qty,
+            });
+          }
+        }
+        const status = await perbaruiSyarat(tx, g, m.satuan, m.konfig, m.sekarang);
+        return wajibAnggota(await bacaKeadaan(tx, { ...g, status }, m.akunId));
+      }),
+
+    keluar: (m) =>
+      db.transaction(async (tx): Promise<HasilKeluar> => {
+        const g = await kunciGrup(tx, m.kode);
+        const p = await kunciPesertaSaya(tx, g.id, m.akunId);
+        if (!p) throw galatGrup("GRUP_TIDAK_DITEMUKAN");
+        // K-22: setelah tagihan terbit tidak bisa keluar (K-40: tidak bisa batal setelah bayar).
+        cekGrupMasihMengumpulkan(g);
+
+        // Status akhir peserta keluar sukarela = BATAL (skema belum punya KELUAR; lihat GR-03).
+        await tx
+          .update(pesertaGrup)
+          .set({ status: "BATAL", diubahPada: m.sekarang })
+          .where(and(eq(pesertaGrup.id, p.id), eq(pesertaGrup.status, "AKTIF")));
+        await tx
+          .update(keranjang)
+          .set({ status: "DITINGGALKAN", siapPada: null, diubahPada: m.sekarang })
+          .where(eq(keranjang.id, p.keranjangId));
+
+        if (p.peran !== "HOST") {
+          await perbaruiSyarat(tx, g, m.satuan, m.konfig, m.sekarang);
+          return { hostDipindah: false, grupBatal: false };
+        }
+
+        // K-33: host pindah ke anggota hidup yang paling awal bergabung.
+        const sisa = await tx
+          .select({
+            id: pesertaGrup.id,
+            akunId: pesertaGrup.akunId,
+            peran: pesertaGrup.peran,
+            bergabungPada: pesertaGrup.bergabungPada,
+          })
+          .from(pesertaGrup)
+          .where(and(eq(pesertaGrup.grupId, g.id), pesertaHidup))
+          .for("update");
+        const baru = pilihHostPengganti(sisa);
+        if (!baru) {
+          await tx
+            .update(grup)
+            .set({
+              status: "BATAL",
+              alasanStatus: "HOST_KELUAR_TANPA_ANGGOTA",
+              dibatalkanPada: m.sekarang,
+              akunMenambahBarang: 0,
+              totalBelanjaRp: 0,
+              hargaGrupBerlaku: false,
+              diubahPada: m.sekarang,
+            })
+            .where(and(eq(grup.id, g.id), inArray(grup.status, [...STATUS_PENGUMPULAN])));
+          return { hostDipindah: false, grupBatal: true };
+        }
+        await tx
+          .update(pesertaGrup)
+          .set({ peran: "HOST", diubahPada: m.sekarang })
+          .where(eq(pesertaGrup.id, baru.id));
+        await tx
+          .update(grup)
+          .set({ hostAkunId: baru.akunId, diubahPada: m.sekarang })
+          .where(eq(grup.id, g.id));
+        await perbaruiSyarat(tx, g, m.satuan, m.konfig, m.sekarang);
+        return { hostDipindah: true, grupBatal: false };
+      }),
+
+    async baca(m) {
+      const [g] = await db.select(kolomGrup).from(grup).where(eq(grup.kodeLink, m.kode));
+      if (!g) return null;
+      return bacaKeadaan(db, g, m.akunId);
+    },
+  };
+}

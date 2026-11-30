@@ -88,3 +88,5 @@ export {
   type RepoSaldo,
   type Tx,
 } from "./repo/ledger-saldo.js";
+// T-022a: engine grup inti (buat/gabung/keluar, keranjang grup, syarat grup).
+export { buatRepoGrup, KUNCI_KONFIG_GRUP, type OpsiRepoGrup } from "./repo/grup.js";

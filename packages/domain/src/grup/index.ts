@@ -34,3 +34,14 @@ export {
   type RincianKeranjangGrup,
   type SatuanPerId,
 } from "./keranjang.js";
+export type {
+  AnggotaTersimpan,
+  GrupTersimpan,
+  HasilKeluar,
+  KeadaanAnggota,
+  KeadaanBukanAnggota,
+  KeadaanGrup,
+  RepoGrup,
+  SlotTersimpan,
+  TujuanKirim,
+} from "./port.js";
