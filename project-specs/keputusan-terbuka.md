@@ -326,3 +326,17 @@ DEFAULT SEMENTARA = rekomendasi. Detail: `docs/spec/T-010-notifikasi-job.md` §9
 | GR-03 | Batas laju grup: buat grup & tebak kode | Joseph | belum — DEFAULT 20 grup/akun/jam, 20 kode salah/akun/menit, 120 permintaan/akun/menit, 600/IP/menit (env) |
 | GR-04 | Host pengganti bila semua anggota sisa akunnya dibekukan | Randy | belum — DEFAULT kini: tetap anggota paling awal. Rekomendasi: grup BATAL bila tidak ada akun AKTIF |
 | GR-05 | Status peserta `KELUAR` terpisah dari BATAL | Joseph | belum — rekomendasi: tambah lewat migrasi di T-022b agar laporan membedakan keluar sukarela dan grup batal |
+
+## Dari T-017 (persetujuan S&K & Kebijakan Privasi, branch `task/T-017-persetujuan-sk`) — 30 Nov
+
+Isi hukum `docs/legal/` tidak diubah agen; butir hukum di bawah adalah usulan untuk konsultan hukum. Detail: `docs/spec/T-017-persetujuan-sk.md`.
+
+| # | Keputusan | Pemilik | Status |
+|---|---|---|---|
+| SK-01 | Nomor versi & tanggal berlaku pertama S&K/Kebijakan Privasi ("Berlaku sejak: [tanggal]"); `docs/legal/versi.json` memakai tanggal sementara 30 Nov 2026 | Randy (+ hukum) | belum — rekomendasi: versi "1" berlaku saat pilot dibuka, tanggal diisi bersama [kurung siku] (#5) sebelum `pnpm db:muat-legal` di production |
+| SK-02 | Boleh memuat dokumen berstatus DRAF ke production? | Randy + Joseph (+ hukum) | belum — DEFAULT: tidak; CLI menolak entri `draf: true` tanpa `--izinkan-draf` (hanya dev/staging). Hapus tanda draf setelah tinjauan konsultan hukum |
+| SK-03 | Bukti persetujuan: simpan `ip_hmac` / `user_agent_ringkas` (kolom sudah ada) atau tidak | Joseph + Randy (+ hukum) | belum — DEFAULT: tidak disimpan (data minimum); yang dicatat: akun, versi + hash isi, waktu, kanal, `log_audit`. Bila hukum meminta, simpan `ip_hmac` berkunci (bukan IP mentah) dengan masa simpan K-35 |
+| SK-04 | Isi dokumen belum selaras keputusan: S&K §4.1 "satu produk" vs G-01 keranjang campur; §4.2 istilah "terbuka" (F-15); §4.4–4.5 tier/selisih vs K-09/K-14; §5.3 "dibatalkan otomatis" vs K-12/K-39; §7.1 pembatalan sebelum cut-off vs K-40; §7.3 [dapat/tidak dapat dicairkan] vs H5/K-34; §8 & Kebijakan Privasi §1 tembakau vs P-24; Kebijakan Privasi §5 [lokasi] vs H12, tanpa penyebutan K-43 (log SaaS luar negeri tersamar) dan pencatatan persetujuan | Randy (+ hukum) | belum — rekomendasi: konsultan hukum menyusun teks final sekaligus sebelum pilot. Selama versi 1 belum dimuat di production, berkasnya boleh langsung diperbaiki; setelah dimuat, perubahan = versi baru (`wajibSetujuUlang: true`) |
+| SK-05 | Kotak opsional "bersedia menerima info promo melalui WhatsApp" di H-08 (teks ada di akhir Kebijakan Privasi) | Randy + Growth Hacker | belum — tidak dibangun di T-017 (belum ada penyimpanan; beda dari opt-in info pesanan N-13). Rekomendasi: dibangun bersama fitur promo/referral sebagai persetujuan pemasaran terpisah, tidak dicentang bawaan |
+| SK-06 | Pemberitahuan sebelum versi baru berlaku (S&K §11, Kebijakan Privasi §9): kanal & jeda | Randy (+ hukum) | belum — rekomendasi: notifikasi aplikasi + WA (template lewat outbox T-010) N hari sebelum `berlakuMulai`; N diisi pemilik. Teknis: versi bisa dijadwalkan ke depan, persetujuan ulang diminta saat berlaku |
+| SK-07 | Penarikan persetujuan (hak UU PDP, Kebijakan Privasi §6) | Randy + Joseph (+ hukum) | belum — rekomendasi Fase 1: lewat CS / hapus akun (K-35); tabel tetap append-only, penarikan nanti dicatat sebagai peristiwa baru |

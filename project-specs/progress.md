@@ -1,5 +1,10 @@
 # Progress
 
+**Update 30 Nov larut WIB (T-017):**
+- **T-017 persetujuan S&K & Kebijakan Privasi → branch `task/T-017-persetujuan-sk`** (PR belum dibuka): Backend Architect. Aturan F-23 satu sumber di `@nekat/domain` (semantik sama dengan `sudahSetujuSk` PR #43; langkah penyatuan di `docs/spec/T-017-persetujuan-sk.md` §6), manifes `docs/legal/versi.json` + CLI `pnpm db:muat-legal` (manual, idempoten, hash isi), `GET /api/legal/:jenis`, `GET/POST /api/persetujuan`, web `/legal/syarat`, `/legal/privasi`, H-08 `/persetujuan`, layar masuk meneruskan ke H-08. Tanpa migrasi. Tes dengan PG16 lulus (lihat laporan); flake teardown 57P01 di `admin.int.test.ts`/`masuk.int.test.ts` sudah ada di main.
+- Selanjutnya: Evidence Collector (QA browser H-08) → Code Reviewer → buka PR. Konflik aditif dengan #42/#43 di `app.ts`/`server.ts`/`packages/db/src/index.ts`.
+- Butuh keputusan: SK-01–SK-07 (SK-02 & SK-04 sebelum dokumen dimuat di production).
+
 **Update 30 Nov malam WIB (mode kebut):**
 - Manusia: branch lama `task/T-016-otp-login` dihapus → gitleaks hijau lagi; #40 (T-049) dan #41 (T-016) di-merge.
 - **T-030 webhook Xendit → PR #42**: Payments + Code Reviewer 2 putaran + Security Auditor 2 audit (probe PG16: token palsu, PAID palsu, nominal diubah, 30 webhook paralel → 1 LUNAS/1 kredit, banjir rate limit) → LULUS. 804 tes setelah merge main. Migrasi 0009. Baru WH-01–WH-05.
