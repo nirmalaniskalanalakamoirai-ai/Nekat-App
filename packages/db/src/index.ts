@@ -62,6 +62,18 @@ export {
   uuidDariTeks,
 } from "./repo/snapshot-inventori.js";
 export { buatRepoOutboxPicking } from "./repo/outbox-picking.js";
+// T-016: login OTP WhatsApp pembeli (OTP, penghitung harian, akun 1 per nomor, sesi).
+export {
+  buatRepoMasukPembeli,
+  type BatasKirimOtp,
+  type DataOtpBaru,
+  type DataVerifikasiOtp,
+  type HasilBuatOtp,
+  type HasilVerifikasiOtp,
+  type RepoMasukPembeli,
+  type RingkasanAkunSaya,
+  type SesiPembeliAktif,
+} from "./repo/masuk-pembeli.js";
 // T-029: pembayaran Xendit (siapkan/simpan instruksi/gagal/ganti metode).
 export { buatRepoPembayaran } from "./repo/pembayaran.js";
 // T-030: konfirmasi pembayaran (webhook / job cek), outbox cek & batal Xendit, job worker pembayaran.

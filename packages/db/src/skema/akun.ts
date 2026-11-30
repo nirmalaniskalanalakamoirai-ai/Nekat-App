@@ -91,6 +91,8 @@ export const otpPermintaan = pgTable(
   ],
 );
 
+// CATATAN (T-016, sementara sampai migrasi W-02): tabel ini juga menyimpan baris penghitung anggaran OTP global
+// dengan hp_hmac = SHA-256 label tetap. Laporan/agregasi wajib mengecualikan baris berlabel anggaran.
 export const otpGagalHarian = pgTable(
   "otp_gagal_harian",
   {
