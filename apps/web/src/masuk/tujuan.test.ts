@@ -5,6 +5,7 @@ describe("tujuan setelah masuk (anti open redirect)", () => {
   it.each([
     ["/g/AB12CD", "/g/AB12CD"],
     ["/checkout?slot=3", "/checkout?slot=3"],
+    ["/cari?q=gula%20pasir", "/cari?q=gula%20pasir"],
     [
       "/tagihan/0193b9a0-0000-7000-8000-000000000001",
       "/tagihan/0193b9a0-0000-7000-8000-000000000001",
@@ -28,6 +29,13 @@ describe("tujuan setelah masuk (anti open redirect)", () => {
     "/%2F%2Fjahat.contoh",
     "/%5cjahat.contoh",
     "/g/AB%2f..%2fadmin",
+    "/g/%2e%2e/admin",
+    "/g/%2E%2E/admin",
+    "/g/.%2e/admin",
+    "/%2e",
+    "/%6Dasuk",
+    "/%6dasuk/x",
+    "/g/%E0%A4%A",
     `/${"a".repeat(600)}`,
   ])("%j → beranda", (masuk) => {
     expect(tujuanSetelahMasuk(masuk)).toBe("/");

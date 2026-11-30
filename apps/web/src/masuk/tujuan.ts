@@ -6,15 +6,18 @@ const POLA_AMAN = /^\/(?![/\\])[A-Za-z0-9\-._~/?=&%+:]*$/;
 
 export function tujuanSetelahMasuk(kembali: string | null): string {
   if (!kembali || kembali.length > 512 || !POLA_AMAN.test(kembali)) return BAWAAN;
-  // Segmen `..` dan garis miring ter-encode (%2F, %5C) bisa diubah router/proxy jadi path lain.
-  const jalur = kembali.split("?")[0] ?? "";
-  if (/%2f|%5c/i.test(kembali) || jalur.split("/").some((seg) => seg === ".." || seg === ".")) {
+  // Segmen `..`/`.` (juga ter-encode: %2E) dan garis miring ter-encode (%2F, %5C) bisa diubah
+  // router/proxy jadi path lain. Path dicek setelah di-decode; encoding rusak → tolak.
+  if (/%2e|%2f|%5c/i.test(kembali)) return BAWAAN;
+  let jalur: string;
+  try {
+    jalur = decodeURIComponent(kembali.split("?")[0] ?? "");
+  } catch {
     return BAWAAN;
   }
-  // Jangan kembali ke layar masuk itu sendiri (putaran).
-  if (kembali === "/masuk" || kembali.startsWith("/masuk?") || kembali.startsWith("/masuk/")) {
-    return BAWAAN;
-  }
+  if (jalur.split("/").some((seg) => seg === ".." || seg === ".")) return BAWAAN;
+  // Jangan kembali ke layar masuk itu sendiri (putaran), termasuk bentuk ter-encode (`/%6Dasuk`).
+  if (jalur === "/masuk" || jalur.startsWith("/masuk/")) return BAWAAN;
   return kembali;
 }
 
