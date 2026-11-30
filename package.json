@@ -15,6 +15,7 @@
     "test": "vitest run",
     "build": "pnpm -r run build",
     "db:sinkron-lokasi": "node packages/db/dist/cli.js sinkron-lokasi",
+    "db:muat-legal": "node packages/db/dist/cli.js muat-legal",
     "format": "prettier --write .",
     "format:check": "prettier --check ."
   },

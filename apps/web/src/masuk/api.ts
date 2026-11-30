@@ -24,7 +24,8 @@ export function ambilCsrfPembeli(): string | null {
   return csrfPembeli;
 }
 
-async function minta<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
+/** Dipakai juga oleh klien API pembeli lain (T-017 legal) agar CSRF & galat seragam. */
+export async function minta<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
   const headers = new Headers({ accept: "application/json" });
   if (method !== "GET") headers.set("content-type", "application/json");
   if (method !== "GET" && csrfPembeli) headers.set("x-csrf-token", csrfPembeli);

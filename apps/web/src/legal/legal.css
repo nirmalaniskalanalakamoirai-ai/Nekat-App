@@ -1,0 +1,168 @@
+/* T-017: halaman dokumen legal, lembar baca, H-08 persetujuan. Hanya token dari styles/tokens.css. */
+
+.legal {
+  padding-block: var(--space-6);
+  max-width: 40rem;
+  margin-inline: auto;
+}
+
+.legal h1 {
+  font-size: var(--text-2xl);
+  line-height: var(--leading-tight);
+  margin: 0;
+}
+
+.legal-meta {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--color-text-muted);
+}
+
+.legal-galat {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--color-danger-soft);
+  color: var(--color-danger);
+  font-size: var(--text-sm);
+}
+
+/* Isi dokumen: teks panjang, nyaman dibaca di HP. */
+.legal-dok {
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
+.legal-dok > * {
+  margin-block: 0 var(--space-3);
+}
+.legal-dok__h1 {
+  font-size: var(--text-2xl);
+  line-height: var(--leading-tight);
+}
+.legal-dok__h2 {
+  font-size: var(--text-lg);
+  margin-block-start: var(--space-6);
+}
+.legal-dok__h3 {
+  font-size: var(--text-base);
+}
+.legal-dok ol,
+.legal-dok ul {
+  padding-inline-start: var(--space-6);
+}
+.legal-dok li + li {
+  margin-block-start: var(--space-1);
+}
+.legal-dok hr {
+  border: 0;
+  border-top: 1px solid var(--color-border);
+}
+/* Tabel lebar digulir di dalam dirinya sendiri (halaman tidak boleh scroll horizontal). */
+.legal-dok__tabel {
+  overflow-x: auto;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+.legal-dok table {
+  border-collapse: collapse;
+  min-width: 32rem;
+  font-size: var(--text-sm);
+}
+.legal-dok th,
+.legal-dok td {
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--color-border);
+  text-align: start;
+  vertical-align: top;
+}
+
+/* Lembar baca (native <dialog>) dari bawah layar. */
+.lembar {
+  width: 100%;
+  max-width: 40rem;
+  max-height: 90dvh;
+  margin: auto auto 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+  background: var(--color-surface);
+  color: var(--color-text);
+  box-shadow: var(--shadow-3);
+  display: none;
+  flex-direction: column;
+}
+.lembar[open] {
+  display: flex;
+}
+.lembar::backdrop {
+  background: rgb(0 0 0 / 0.45);
+}
+.lembar__kepala {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--gutter);
+  border-bottom: 1px solid var(--color-border);
+}
+.lembar__kepala h2 {
+  margin: 0;
+  font-size: var(--text-lg);
+}
+.lembar__isi {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-4) var(--gutter) calc(var(--space-6) + var(--safe-bottom));
+}
+
+/* H-08 */
+.persetujuan__ringkas {
+  margin: 0;
+  padding: var(--space-3) var(--space-3) var(--space-3) var(--space-8);
+  border-radius: var(--radius-md);
+  background: var(--color-primary-soft);
+}
+.persetujuan__ringkas li + li {
+  margin-block-start: var(--space-1);
+}
+.persetujuan__kotak {
+  display: flex;
+  gap: var(--space-3);
+  align-items: flex-start;
+  padding: var(--space-3);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+/* Label bisa diketuk; area sentuh >= 44px. */
+.persetujuan__kotak label {
+  cursor: pointer;
+  min-height: var(--tap-min);
+}
+.persetujuan__centang {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  margin: 10px 0;
+  accent-color: var(--color-primary);
+}
+.persetujuan__lain {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--color-text-muted);
+}
+.persetujuan__cta {
+  width: 100%;
+  max-width: 40rem;
+  margin-inline: auto;
+}
+.persetujuan__alasan {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--color-warning);
+  text-align: center;
+}
+/* Ruang ekstra di bawah isi: baris alasan di bilah CTA bisa muncul. */
+.persetujuan {
+  padding-bottom: var(--space-12);
+}

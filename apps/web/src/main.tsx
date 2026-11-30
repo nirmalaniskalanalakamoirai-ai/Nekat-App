@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { StrictMode, type ReactElement } from "react";
+import { lazy, StrictMode, Suspense, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import { createBrowserRouter, RouterProvider, type RouteObject } from "react-router";
 import { Beranda } from "./halaman/Beranda";
@@ -25,6 +25,19 @@ function terapkanTema() {
 
 terapkanTema();
 
+// T-017: dokumen legal & H-08 dimuat lazy (jarang dibuka; menjaga ukuran bundel awal).
+const HalamanLegal = lazy(() =>
+  import("./legal/HalamanLegal").then((m) => ({ default: m.HalamanLegal })),
+);
+const HalamanPersetujuan = lazy(() =>
+  import("./legal/HalamanPersetujuan").then((m) => ({ default: m.HalamanPersetujuan })),
+);
+const memuat = (
+  <p className="l-container" role="status">
+    Memuat…
+  </p>
+);
+
 const akar = document.getElementById("root");
 if (!akar) {
   throw new Error("Elemen #root tidak ditemukan");
@@ -34,6 +47,22 @@ if (!akar) {
 const HALAMAN_JADI: Record<string, ReactElement> = {
   "/zona": <PilihZona />,
   "/masuk": <HalamanMasuk />,
+  // T-017: H-08 persetujuan S&K/Kebijakan Privasi + halaman dokumen publik.
+  "/persetujuan": (
+    <Suspense fallback={memuat}>
+      <HalamanPersetujuan />
+    </Suspense>
+  ),
+  "/legal/syarat": (
+    <Suspense fallback={memuat}>
+      <HalamanLegal slug="syarat" />
+    </Suspense>
+  ),
+  "/legal/privasi": (
+    <Suspense fallback={memuat}>
+      <HalamanLegal slug="privasi" />
+    </Suspense>
+  ),
   // T-029: instruksi bayar QRIS/VA + status (data dari API; 401 sampai login pembeli T-016).
   "/tagihan/:id": <HalamanTagihan />,
 };

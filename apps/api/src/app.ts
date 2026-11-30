@@ -10,6 +10,7 @@ import { ruteAdmin, type OpsiRuteAdmin } from "./admin/rute.js";
 import type { LayananKatalog } from "./katalog/layanan.js";
 import { ruteKatalog } from "./katalog/rute.js";
 import { ruteSaldo, type OpsiRuteSaldo } from "./saldo/rute.js";
+import { ruteLegal, type OpsiRuteLegal } from "./legal/rute.js";
 import { keZonaLayanan, type KonfigLokasi } from "./lokasi.js";
 import { ruteMasuk, type OpsiRuteMasuk } from "./masuk/rute.js";
 import { ruteTagihan, type OpsiRuteTagihan } from "./tagihan/rute.js";
@@ -62,6 +63,11 @@ export interface OpsiApp {
    * Tanpa repo: 503 setelah lolos autentikasi.
    */
   readonly saldo?: OpsiRuteSaldo | null;
+  /**
+   * Dokumen & persetujuan legal (T-017). null/undefined = belum siap (503). Rute persetujuan memakai
+   * sesi login pembeli dari `masuk` (tanpa itu 503).
+   */
+  readonly legal?: OpsiRuteLegal["legal"];
 }
 
 const skemaGalat = z.object({ kode: z.string(), pesan: z.string() });
@@ -226,6 +232,12 @@ export function buatApp(opsi: OpsiApp = {}) {
   void app.register(ruteTagihan, opsi.tagihan ?? { layanan: null, repoBaca: null });
   // T-021 saldo pengguna: GET /api/saldo (saldo + riwayat). Ditolak 401 sampai login pembeli (T-016).
   void app.register(ruteSaldo, opsi.saldo ?? { repo: null });
+  // T-017 S&K & Kebijakan Privasi: GET /api/legal/:jenis (publik), GET/POST /api/persetujuan (masuk).
+  void app.register(ruteLegal, {
+    legal: opsi.legal ?? null,
+    masuk: opsi.masuk?.layanan ?? null,
+    originDiizinkan: opsi.masuk?.originDiizinkan ?? [],
+  });
 
   return app;
 }

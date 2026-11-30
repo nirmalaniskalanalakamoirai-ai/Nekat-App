@@ -7,15 +7,23 @@
 //     --izinkan-uji  izinkan config bertanda "uji": true (koordinat fiktif; staging/uji saja)
 //     --paksa        lepas/pindah gudang walau masih ada slot DIBUKA / grup belum final (Z-03; dicatat)
 //   Exit 1 bila gagal atau (mode kering) ada konflik yang akan menolak sinkron.
+//   node dist/cli.js muat-legal [--folder <path>] [--kering] [--izinkan-draf]   (T-017)
+//     --folder        default: $LEGAL_DIR atau docs/legal (berisi versi.json; relatif ke direktori kerja)
+//     --kering        pratinjau, tidak menulis apa pun
+//     --izinkan-draf  izinkan entri `draf: true` (dev/staging saja; production menunggu SK-02)
+//   Idempoten: versi yang sudah ada (hash & tanggal sama) dilewati. Konflik → tidak ada yang ditulis, exit 1.
 import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { bacaKonfigLokasi } from "@nekat/shared";
 import { buatDb, jalankanMigrasi } from "./koneksi.js";
+import { bacaDokumenLegal } from "./legal/manifes.js";
+import { muatDokumenLegal } from "./repo/persetujuan-legal.js";
 import { jalankanSeed } from "./seed.js";
 import { sidikIsiKonfig, sinkronLokasi, teksPerubahanLokasi } from "./sinkron-lokasi.js";
 
 const PEMAKAIAN =
-  "Pemakaian: cli.js migrasi | seed | sinkron-lokasi [--config <path>] [--kering] [--izinkan-uji] [--paksa]";
+  "Pemakaian: cli.js migrasi | seed | sinkron-lokasi [--config <path>] [--kering] [--izinkan-uji] [--paksa]" +
+  " | muat-legal [--folder <path>] [--kering] [--izinkan-draf]";
 
 const [perintah, ...sisa] = process.argv.slice(2);
 const url = process.env["DATABASE_URL"];
@@ -24,7 +32,12 @@ if (!url) {
   console.error("DATABASE_URL belum diatur.");
   process.exit(1);
 }
-if (perintah !== "migrasi" && perintah !== "seed" && perintah !== "sinkron-lokasi") {
+if (
+  perintah !== "migrasi" &&
+  perintah !== "seed" &&
+  perintah !== "sinkron-lokasi" &&
+  perintah !== "muat-legal"
+) {
   console.error(PEMAKAIAN);
   process.exit(1);
 }
@@ -56,6 +69,30 @@ if (perintah === "sinkron-lokasi") {
   }
 }
 
+let argLegal: { folder: string; kering: boolean; izinkanDraf: boolean } | null = null;
+if (perintah === "muat-legal") {
+  try {
+    const { values } = parseArgs({
+      args: sisa,
+      options: {
+        folder: { type: "string" },
+        kering: { type: "boolean", default: false },
+        "izinkan-draf": { type: "boolean", default: false },
+      },
+      strict: true,
+      allowPositionals: false,
+    });
+    argLegal = {
+      folder: values.folder ?? process.env["LEGAL_DIR"] ?? "docs/legal",
+      kering: values.kering,
+      izinkanDraf: values["izinkan-draf"],
+    };
+  } catch (e) {
+    console.error(`${(e as Error).message}\n${PEMAKAIAN}`);
+    process.exit(1);
+  }
+}
+
 const db = buatDb(url);
 try {
   if (perintah === "migrasi") {
@@ -64,6 +101,25 @@ try {
   } else if (perintah === "seed") {
     await jalankanSeed(db);
     console.log("Seed selesai.");
+  } else if (argLegal) {
+    const dokumen = await bacaDokumenLegal(argLegal.folder);
+    const hasil = await muatDokumenLegal(db, dokumen, {
+      kering: argLegal.kering,
+      izinkanDraf: argLegal.izinkanDraf,
+    });
+    const awalan = hasil.kering ? "[kering] " : "";
+    for (const d of hasil.sudahAda) console.log(`${awalan}sudah ada: ${d}`);
+    for (const d of hasil.ditambah)
+      console.log(`${awalan}${hasil.kering ? "akan ditambah" : "ditambah"}: ${d}`);
+    for (const k of hasil.konflik) console.log(`${awalan}KONFLIK: ${k}`);
+    if (hasil.konflik.length > 0) {
+      console.log(`${awalan}Muat dokumen legal DITOLAK: tidak ada yang ditulis.`);
+      process.exitCode = 1;
+    } else {
+      console.log(
+        `${awalan}Muat dokumen legal: ${String(hasil.ditambah.length)} versi baru${hasil.kering ? " (belum diterapkan)" : " dimuat & dicatat di log_audit"}.`,
+      );
+    }
   } else if (argSinkron) {
     const isi = await readFile(argSinkron.config, "utf8");
     const konfig = bacaKonfigLokasi(JSON.parse(isi) as unknown);

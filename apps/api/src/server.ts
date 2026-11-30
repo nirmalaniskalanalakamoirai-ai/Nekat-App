@@ -11,6 +11,7 @@ import {
   type KonfigWhatsApp,
 } from "@nekat/adapters";
 import {
+  bacaDokumenLegal,
   bacaStatusLokasiDb,
   buatDb,
   buatPembacaSnapshotInventori,
@@ -19,6 +20,7 @@ import {
   buatRepoKatalog,
   buatRepoMasukPembeli,
   buatRepoPembayaran,
+  buatRepoPersetujuanLegal,
   buatRepoSaldo,
   rencanakanSinkronLokasi,
   teksPerubahanLokasi,
@@ -32,6 +34,7 @@ import { LayananAuthAdmin } from "./admin/layanan-auth.js";
 import type { OpsiRuteAdmin } from "./admin/rute.js";
 import { buatApp } from "./app.js";
 import { LayananKatalog } from "./katalog/layanan.js";
+import { LayananLegalPg, type LayananLegal } from "./legal/layanan.js";
 import { muatKonfigLokasi } from "./lokasi.js";
 import { bacaKonfigMasuk, type KonfigMasuk } from "./masuk/konfig.js";
 import { hmacHp } from "./masuk/kripto.js";
@@ -48,6 +51,11 @@ const skemaEnv = z.object({
   ),
   // Path config zona (T-015). File tidak ada = zona belum diatur (rute zona 503).
   LOKASI_CONFIG: z.string().min(1).default("config/lokasi.json"),
+  // Folder dokumen legal + manifes versi.json (T-017). Teks dibaca sekali saat start.
+  LEGAL_DIR: z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z.string().min(1).default("docs/legal"),
+  ),
   // Katalog (T-025). Kosong = katalog belum siap (rute katalog 503).
   DATABASE_URL: z.preprocess(
     (v) => (v === "" ? undefined : v),
@@ -244,6 +252,29 @@ if (db) {
   };
 }
 
+// T-017: teks S&K/Kebijakan Privasi dari berkas; versi berlaku dari dokumen_legal (`pnpm db:muat-legal`).
+// Berkas/manifes rusak → API tetap jalan, rute legal 503 (gerbang grup tetap gagal tertutup).
+let legal: LayananLegal | null = null;
+let galatLegal: string | null = null;
+if (db) {
+  try {
+    const berkas = await bacaDokumenLegal(env.data.LEGAL_DIR);
+    legal = new LayananLegalPg({
+      repo: buatRepoPersetujuanLegal(db),
+      berkas,
+      cacheMs: 60_000,
+      lapor: (p) => {
+        app.log.error(
+          { legal: p, alert: "LEGAL_TEKS_TIDAK_COCOK" },
+          "legal: isi berkas tidak cocok dengan hash versi berlaku (buat versi baru, jangan ubah isi)",
+        );
+      },
+    });
+  } catch (err) {
+    galatLegal = (err as Error).message;
+  }
+}
+
 let lokasi;
 try {
   lokasi = await muatKonfigLokasi(env.data.LOKASI_CONFIG);
@@ -260,6 +291,7 @@ const app = buatApp({
   trustProxy: env.data.TRUST_PROXY,
   saldo: { repo: repoSaldo },
   tagihan,
+  legal,
 });
 app.log.info({ waMode: konfigWa.mode, nodeEnv: konfigWa.nodeEnv }, "gateway WhatsApp");
 if (!masuk) {
@@ -267,6 +299,9 @@ if (!masuk) {
     "Login pembeli belum dikonfigurasi (DATABASE_URL/HP_HMAC_KUNCI/OTP_KODE_KUNCI/SESI_PEMBELI_KUNCI): /api/masuk 503",
   );
 }
+if (galatLegal)
+  app.log.error({ legal: galatLegal }, "legal: manifes/berkas tidak bisa dibaca: rute legal 503");
+else if (!legal) app.log.warn("DATABASE_URL belum diisi: rute legal & persetujuan menjawab 503");
 if (!lokasi) app.log.warn("config/lokasi.json belum ada: rute zona menjawab 503");
 if (!katalog) app.log.warn("DATABASE_URL belum diisi: rute katalog menjawab 503");
 if (!tagihan.layanan) {

@@ -49,6 +49,17 @@ Zona/drop point/gudang yang masih dipakai slot kirim DIBUKA atau grup belum fina
 Drop point tidak boleh pindah zona (pakai kode baru). API memperingatkan di log saat start bila DB
 belum sesuai config.
 
+Dokumen legal (T-017): versi S&K & Kebijakan Privasi ada di `docs/legal/versi.json`. Memuat versi
+baru ke tabel `dokumen_legal` dilakukan manual (bukan otomatis saat deploy), setelah `pnpm build`:
+
+```bash
+DATABASE_URL=postgres://... pnpm db:muat-legal --kering   # pratinjau
+DATABASE_URL=postgres://... pnpm db:muat-legal            # terapkan (idempoten, dicatat di log_audit)
+# opsi: --folder <path> (default $LEGAL_DIR atau docs/legal), --izinkan-draf (dev/staging: dokumen masih DRAF)
+```
+
+Isi berkas yang sudah dimuat tidak boleh diubah tanpa entri versi baru (hash diperiksa CLI & API).
+
 Daftar variabel ada di `.env.example`. Untuk dev lokal boleh salin ke `.env` (diabaikan git) lalu
 muat ke shell; app belum membaca file `.env` sendiri.
 
