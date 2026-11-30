@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatMenitDetik, linkMasuk, tujuanSetelahMasuk } from "./tujuan";
+import { formatMenitDetik, linkMasuk, tujuanBilaBelumMasuk, tujuanSetelahMasuk } from "./tujuan";
 
 describe("tujuan setelah masuk (anti open redirect)", () => {
   it.each([
@@ -42,5 +42,24 @@ describe("tujuan setelah masuk (anti open redirect)", () => {
     expect(formatMenitDetik(60)).toBe("1:00");
     expect(formatMenitDetik(9)).toBe("0:09");
     expect(formatMenitDetik(-3)).toBe("0:00");
+  });
+});
+
+describe("tujuanBilaBelumMasuk (T-016c: saldo/tagihan 401 → /masuk?kembali=…)", () => {
+  it("401 → link masuk dengan halaman asal", () => {
+    expect(tujuanBilaBelumMasuk(401, "/tagihan/abc-123")).toBe(
+      "/masuk?kembali=%2Ftagihan%2Fabc-123",
+    );
+    expect(tujuanBilaBelumMasuk(401, "/saldo?cursor=5")).toBe(
+      "/masuk?kembali=%2Fsaldo%3Fcursor%3D5",
+    );
+  });
+  it("asal tidak aman tetap ke /masuk polos (tanpa open redirect)", () => {
+    expect(tujuanBilaBelumMasuk(401, "//jahat.contoh")).toBe("/masuk");
+  });
+  it("status lain (403 dibekukan/CSRF, 404, 500, tanpa status) → null", () => {
+    for (const s of [403, 404, 500, 0, null, undefined]) {
+      expect(tujuanBilaBelumMasuk(s, "/tagihan/abc")).toBeNull();
+    }
   });
 });

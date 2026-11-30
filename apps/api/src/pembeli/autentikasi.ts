@@ -1,13 +1,28 @@
-// Hook autentikasi pembeli (sementara sampai T-016 login OTP WhatsApp).
-// Bawaan menolak SEMUA permintaan dengan 401 di onRequest (sebelum validasi & sebelum DB disentuh).
-// T-016 cukup menyuntikkan fungsi yang mengembalikan `akunId` dari sesi. `akunId` TIDAK PERNAH dibaca dari
-// query/body/header buatan klien. Pola & nama sama dengan rute saldo T-021 (PR #36) agar mudah disatukan.
+// Kontrak autentikasi pembeli untuk semua rute pembeli (T-016c): SATU-SATUNYA sumber tipe
+// `AutentikasiPembeli`, bawaan `tolakSemuaSampaiT016`, dan hook `hookAutentikasi`. Modul lain
+// (`masuk/autentikasi.ts`, `saldo/rute.ts`) hanya me-re-export dari sini agar pemakai lama tidak putus.
+//
+// - Bawaan menolak SEMUA permintaan dengan 401 di onRequest (sebelum validasi & sebelum DB disentuh):
+//   login tidak dikonfigurasi = gagal tertutup.
+// - Implementasi dari sesi login OTP: `buatAutentikasiPembeli` di `masuk/autentikasi.ts` (T-016).
+// - `akunId` TIDAK PERNAH dibaca dari query/body/header buatan klien.
+// - Penolakan eksplisit (`{ tolak }`) → 403 dengan kode jelas: CSRF gagal pada mutasi, akun DIBEKUKAN,
+//   akun DIHAPUS. Belum masuk / sesi tidak berlaku → 401.
 import type { FastifyReply, FastifyRequest } from "fastify";
 
-/** Mengembalikan akun sesi, atau null bila tidak masuk. */
-export type AutentikasiPembeli = (req: FastifyRequest) => Promise<{ akunId: string } | null>;
+/** Alasan sesi yang sah tetap ditolak (→ 403). */
+export type PenolakanSesi = "CSRF" | "AKUN_DIBEKUKAN" | "AKUN_DIHAPUS";
 
-/** Bawaan sampai T-016: tidak ada sesi pembeli → selalu 401. */
+/**
+ * Hasil autentikasi: akun sesi, penolakan eksplisit, atau null (belum masuk → 401).
+ * Fungsi lama yang hanya mengembalikan `{ akunId } | null` tetap kompatibel.
+ */
+export type HasilAutentikasiPembeli =
+  { readonly akunId: string } | { readonly tolak: PenolakanSesi } | null;
+
+export type AutentikasiPembeli = (req: FastifyRequest) => Promise<HasilAutentikasiPembeli>;
+
+/** Bawaan bila login pembeli (T-016) tidak dikonfigurasi: tidak ada sesi → selalu 401. */
 export const tolakSemuaSampaiT016: AutentikasiPembeli = () => Promise.resolve(null);
 
 declare module "fastify" {
@@ -18,18 +33,53 @@ declare module "fastify" {
 
 const POLA_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
+/** Isi respons 403 per alasan. Kode stabil; dipakai juga oleh web untuk memilih pesan. */
+export const GALAT_TOLAK_SESI = {
+  CSRF: {
+    kode: "CSRF_TIDAK_VALID",
+    pesan: "Permintaan ditolak. Muat ulang halaman lalu coba lagi.",
+  },
+  AKUN_DIBEKUKAN: {
+    kode: "AKUN_DIBEKUKAN",
+    pesan: "Akunmu sedang dibekukan. Hubungi admin NEKAT untuk bantuan.",
+  },
+  AKUN_DIHAPUS: {
+    kode: "AKUN_DIHAPUS",
+    pesan: "Akun ini sudah dihapus dan tidak bisa dipakai lagi.",
+  },
+} as const satisfies Record<PenolakanSesi, { kode: string; pesan: string }>;
+
+const GALAT_AKSES_DITOLAK = { kode: "AKSES_DITOLAK", pesan: "Akses ditolak." } as const;
+
 export const GALAT_BELUM_MASUK = {
   kode: "BELUM_MASUK",
   pesan: "Silakan masuk dulu untuk melihat tagihan.",
 } as const;
 
-/** Buat hook onRequest. Sesi dengan akunId rusak diperlakukan sebagai tidak masuk (401), bukan 500. */
-export function hookAutentikasi(autentikasi: AutentikasiPembeli) {
+/**
+ * Buat hook onRequest. Sesi dengan akunId rusak diperlakukan sebagai tidak masuk (401), bukan 500.
+ * `galat` = isi respons 401 (pesan per fitur; bawaan pesan tagihan untuk kompatibilitas T-021/T-029).
+ */
+export function hookAutentikasi(
+  autentikasi: AutentikasiPembeli,
+  galat: { readonly kode: string; readonly pesan: string } = GALAT_BELUM_MASUK,
+) {
   return async (req: FastifyRequest, reply: FastifyReply): Promise<void> => {
     const sesi = await autentikasi(req);
-    const akunId = sesi?.akunId.toLowerCase();
+    // T-016c: penolakan eksplisit (CSRF / akun dibekukan / dihapus) → 403, bukan 401.
+    if (sesi !== null && "tolak" in sesi) {
+      // Alasan tak dikenal (mis. implementasi lain) tetap ditolak: gagal tertutup.
+      const isi = GALAT_TOLAK_SESI[sesi.tolak] as
+        (typeof GALAT_TOLAK_SESI)[PenolakanSesi] | undefined;
+      await reply
+        .code(403)
+        .header("cache-control", "no-store")
+        .send(isi ?? GALAT_AKSES_DITOLAK);
+      return;
+    }
+    const akunId = typeof sesi?.akunId === "string" ? sesi.akunId.toLowerCase() : undefined;
     if (akunId === undefined || !POLA_UUID.test(akunId)) {
-      await reply.code(401).header("cache-control", "no-store").send(GALAT_BELUM_MASUK);
+      await reply.code(401).header("cache-control", "no-store").send(galat);
       return;
     }
     req.akunSesi = { akunId };

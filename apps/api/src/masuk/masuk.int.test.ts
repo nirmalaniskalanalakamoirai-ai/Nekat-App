@@ -528,7 +528,7 @@ describe.skipIf(!URL_UJI)("login OTP pembeli (PostgreSQL nyata)", () => {
       url: "/api/uji-bayar",
       headers: { cookie },
     });
-    expect(tanpaCsrf.json()).toEqual({ sesi: null });
+    expect(tanpaCsrf.json()).toEqual({ sesi: { tolak: "CSRF" } });
     const denganCsrf = await lain.inject({
       method: "POST",
       url: "/api/uji-bayar",

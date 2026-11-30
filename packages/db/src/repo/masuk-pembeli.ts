@@ -21,7 +21,7 @@
 import { createHash } from "node:crypto";
 import { and, eq, gt, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import type { Db } from "../koneksi.js";
-import { akun, logAudit, otpPermintaan, sesi } from "../skema/index.js";
+import { akun, logAudit, otpPermintaan, sesi, STATUS_AKUN } from "../skema/index.js";
 
 type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
@@ -151,6 +151,19 @@ export type HasilVerifikasiOtp =
 export interface SesiPembeliAktif {
   readonly akunId: string;
   readonly kedaluwarsaPada: Date;
+  /**
+   * Status akun saat sesi dibaca (T-016c). Sesi akun DIBEKUKAN/DIHAPUS tetap dikembalikan agar hook
+   * rute pembeli bisa menjawab 403 dengan kode jelas (bukan 401 yang mengarahkan ke login ulang).
+   * Akun yang sudah dianonimkan tidak pernah dikembalikan.
+   */
+  readonly statusAkun: StatusAkunPembeli;
+}
+
+export type StatusAkunPembeli = (typeof STATUS_AKUN)[number];
+
+/** Status dari DB → tipe. Nilai tak dikenal diperlakukan DIHAPUS (gagal tertutup). */
+function statusAkunAman(s: string): StatusAkunPembeli {
+  return (STATUS_AKUN as readonly string[]).includes(s) ? (s as StatusAkunPembeli) : "DIHAPUS";
 }
 
 export interface RingkasanAkunSaya {
@@ -181,7 +194,10 @@ export interface RepoMasukPembeli {
     b: { readonly anggaranPerJam: number; readonly anggaranPerHari: number },
   ): Promise<boolean>;
   verifikasiOtp(d: DataVerifikasiOtp): Promise<HasilVerifikasiOtp>;
-  /** Sesi pembeli hidup (belum dicabut/kedaluwarsa/idle) milik akun yang tidak dihapus. */
+  /**
+   * Sesi pembeli hidup (belum dicabut/kedaluwarsa/idle) milik akun yang belum dianonimkan, beserta
+   * status akun. Pemanggil WAJIB memeriksa `statusAkun` (AKTIF saja yang boleh beraksi).
+   */
   cariSesi(idHash: Buffer, sekarang: Date, idleMs: number): Promise<SesiPembeliAktif | null>;
   /** Perbarui aktif terakhir (paling sering 1x/menit per sesi). */
   sentuhSesi(idHash: Buffer, sekarang: Date): Promise<void>;
@@ -507,7 +523,11 @@ export function buatRepoMasukPembeli(db: Db): RepoMasukPembeli {
 
     async cariSesi(idHash, sekarang, idleMs) {
       const [s] = await db
-        .select({ akunId: akun.id, kedaluwarsaPada: sesi.kedaluwarsaPada })
+        .select({
+          akunId: akun.id,
+          kedaluwarsaPada: sesi.kedaluwarsaPada,
+          statusAkun: akun.status,
+        })
         .from(sesi)
         .innerJoin(akun, eq(akun.id, sesi.akunId))
         .where(
@@ -516,11 +536,10 @@ export function buatRepoMasukPembeli(db: Db): RepoMasukPembeli {
             isNull(sesi.dicabutPada),
             gt(sesi.kedaluwarsaPada, sekarang),
             gt(sesi.aktifTerakhirPada, new Date(sekarang.getTime() - idleMs)),
-            sql`${akun.status} <> 'DIHAPUS'`,
             isNull(akun.dianonimkanPada),
           ),
         );
-      return s ?? null;
+      return s ? { ...s, statusAkun: statusAkunAman(s.statusAkun) } : null;
     },
 
     async sentuhSesi(idHash, sekarang) {

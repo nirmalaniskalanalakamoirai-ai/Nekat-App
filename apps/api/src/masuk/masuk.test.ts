@@ -321,6 +321,7 @@ function layananPalsu(o: Partial<LayananMasuk> = {}): LayananMasuk & { panggilOt
           ? {
               akunId: "0193b9a0-0000-7000-8000-000000000001",
               kedaluwarsaPada: new Date(Date.now() + 1e9),
+              statusAkun: "AKTIF" as const,
             }
           : null,
       ),
@@ -583,12 +584,12 @@ describe("hook autentikasi pembeli (kompatibel T-021/T-029)", () => {
   }
   const cookie = `${COOKIE_SESI_PEMBELI}=${TOKEN}`;
 
-  it("AutentikasiPembeli: GET dengan sesi → {akunId}; mutasi tanpa CSRF → null", async () => {
+  it("AutentikasiPembeli: GET dengan sesi → {akunId}; mutasi tanpa CSRF → {tolak: CSRF}", async () => {
     const app = appUji(layananPalsu());
     const get = await app.inject({ method: "GET", url: "/lama", headers: { cookie } });
     expect(get.json()).toEqual({ sesi: { akunId: "0193b9a0-0000-7000-8000-000000000001" } });
     const post = await app.inject({ method: "POST", url: "/lama", headers: { cookie } });
-    expect(post.json()).toEqual({ sesi: null });
+    expect(post.json()).toEqual({ sesi: { tolak: "CSRF" } });
     const postCsrf = await app.inject({
       method: "POST",
       url: "/lama",
@@ -612,5 +613,54 @@ describe("hook autentikasi pembeli (kompatibel T-021/T-029)", () => {
     const ok = await app.inject({ method: "GET", url: "/baru", headers: { cookie } });
     expect(ok.json()).toEqual({ akunSesi: { akunId: "0193b9a0-0000-7000-8000-000000000001" } });
     expect((await appUji(null).inject({ method: "GET", url: "/baru" })).statusCode).toBe(503);
+  });
+
+  // T-016c: akun DIBEKUKAN/DIHAPUS ditolak 403 dengan kode jelas di semua rute pembeli.
+  const palsuStatus = (statusAkun: "AKTIF" | "DIBEKUKAN" | "DIHAPUS") =>
+    layananPalsu({
+      sesi: () =>
+        Promise.resolve({
+          akunId: "0193b9a0-0000-7000-8000-000000000001",
+          kedaluwarsaPada: new Date(Date.now() + 1e9),
+          statusAkun,
+        }),
+    });
+
+  it.each([
+    ["DIBEKUKAN", "AKUN_DIBEKUKAN"],
+    ["DIHAPUS", "AKUN_DIHAPUS"],
+  ] as const)("akun %s → {tolak: %s} (GET & POST ber-CSRF)", async (status, kode) => {
+    const app = appUji(palsuStatus(status));
+    const get = await app.inject({ method: "GET", url: "/lama", headers: { cookie } });
+    expect(get.json()).toEqual({ sesi: { tolak: kode } });
+    const post = await app.inject({
+      method: "POST",
+      url: "/lama",
+      headers: { cookie, "x-csrf-token": `csrf-${TOKEN}` },
+    });
+    expect(post.json()).toEqual({ sesi: { tolak: kode } });
+    // CSRF gagal didahulukan (permintaan mungkin palsu): tidak membocorkan status akun.
+    const tanpaCsrf = await app.inject({ method: "POST", url: "/lama", headers: { cookie } });
+    expect(tanpaCsrf.json()).toEqual({ sesi: { tolak: "CSRF" } });
+    // hookWajibMasuk juga 403 dengan kode yang sama.
+    const baru = await app.inject({ method: "GET", url: "/baru", headers: { cookie } });
+    expect(baru.statusCode).toBe(403);
+    expect(baru.json()).toMatchObject({ kode });
+  });
+
+  it("/api/saya: sesi akun DIHAPUS = belum masuk (401 + cookie dihapus); DIBEKUKAN tetap 200", async () => {
+    const hapus = buatApp({
+      logger: false,
+      masuk: { layanan: palsuStatus("DIHAPUS"), originDiizinkan: [] },
+    });
+    const r = await hapus.inject({ method: "GET", url: "/api/saya", headers: { cookie } });
+    expect(r.statusCode).toBe(401);
+    expect(String(r.headers["set-cookie"])).toContain("Max-Age=0");
+    const beku = buatApp({
+      logger: false,
+      masuk: { layanan: palsuStatus("DIBEKUKAN"), originDiizinkan: [] },
+    });
+    const b = await beku.inject({ method: "GET", url: "/api/saya", headers: { cookie } });
+    expect(b.statusCode).toBe(200);
   });
 });

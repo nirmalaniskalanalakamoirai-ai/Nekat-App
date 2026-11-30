@@ -4,6 +4,10 @@
 // Nominal selalu dari server; klien tidak pernah mengirim nominal/akun (§3.1). Tagihan akun lain → 404.
 // Respons memuat QR string / nomor VA → `Cache-Control: no-store`; tidak ada log body (Fastify tidak
 // mencatat body; jangan tambahkan). GET tidak memanggil Xendit (status lunas datang dari T-030).
+//
+// AUTENTIKASI (T-016c): `hookAutentikasi` bersama; server.ts menyuntikkan sesi login OTP T-016. Login
+// nonaktif → 401 (gagal tertutup). POST wajib CSRF (403 CSRF_TIDAK_VALID); akun dibekukan/dihapus → 403.
+// X-06: POST bayar dibatasi per akun (jendela 1 menit, memori per proses; H3: 1 VPS) → 429 + Retry-After.
 import type {
   JenisHasilBayar,
   LayananBayar,
@@ -24,6 +28,7 @@ import {
   type FastifyPluginCallbackZod,
 } from "fastify-type-provider-zod";
 import { z } from "zod";
+import { BatasLaju } from "../admin/http-util.js";
 import {
   GALAT_BELUM_MASUK,
   hookAutentikasi,
@@ -37,7 +42,17 @@ export interface OpsiRuteTagihan {
   readonly repoBaca: Pick<RepoPembayaran, "baca"> | null;
   readonly autentikasi?: AutentikasiPembeli;
   readonly jam?: () => Date;
+  /** X-06: maks POST bayar per akun per menit. Bawaan `BATAS_BAYAR_PER_AKUN_PER_MENIT_BAWAAN`. */
+  readonly batasBayarPerAkunPerMenit?: number;
+  /** Jam untuk batas laju (ms epoch); tes saja. */
+  readonly jamBatasMs?: () => number;
 }
+
+/**
+ * X-06 bawaan: 10 POST bayar per akun per menit. Pembeli normal paling banyak beberapa kali (ganti
+ * metode/bank); bayar idempoten, jadi batas ini hanya meredam panggilan berlebih ke gateway.
+ */
+export const BATAS_BAYAR_PER_AKUN_PER_MENIT_BAWAAN = 10;
 
 const skemaGalat = z.object({ kode: z.string(), pesan: z.string() });
 const skemaParam = z.object({ id: z.uuid() });
@@ -49,6 +64,10 @@ const GALAT = {
     pesan: "Pembayaran sedang gangguan. Coba lagi beberapa menit.",
   },
   TIDAK_DITEMUKAN: { kode: "TAGIHAN_TIDAK_DITEMUKAN", pesan: "Tagihan tidak ditemukan." },
+  TERLALU_SERING: {
+    kode: "TERLALU_SERING",
+    pesan: "Terlalu sering mencoba bayar. Tunggu sebentar lalu coba lagi.",
+  },
   INTERNAL: { kode: "INTERNAL", pesan: "Terjadi kesalahan. Coba lagi nanti." },
 } as const;
 
@@ -84,6 +103,11 @@ function kePembayaranTampil(p: PembayaranTersimpan, masihBisaDibayar: boolean): 
 
 export const ruteTagihan: FastifyPluginCallbackZod<OpsiRuteTagihan> = (r, opsi, selesai) => {
   const jam = opsi.jam ?? (() => new Date());
+  const batasBayar = new BatasLaju({
+    maks: opsi.batasBayarPerAkunPerMenit ?? BATAS_BAYAR_PER_AKUN_PER_MENIT_BAWAAN,
+    jendelaMs: 60_000,
+    ...(opsi.jamBatasMs ? { sekarang: opsi.jamBatasMs } : {}),
+  });
 
   const keDto = (
     tagihan: TagihanUntukBayar,
@@ -144,15 +168,30 @@ export const ruteTagihan: FastifyPluginCallbackZod<OpsiRuteTagihan> = (r, opsi, 
     200: tagihanBayarSchema,
     400: skemaGalat,
     401: skemaGalat,
+    403: skemaGalat,
     404: skemaGalat,
     409: skemaGalat,
     422: skemaGalat,
+    429: skemaGalat,
     503: skemaGalat,
   };
 
   r.post(
     "/api/tagihan/:id/bayar",
-    { schema: { params: skemaParam, body: permintaanBayarSchema, response: respons } },
+    {
+      schema: { params: skemaParam, body: permintaanBayarSchema, response: respons },
+      // X-06: setelah autentikasi (onRequest) & validasi; dihitung per akun sesi, bukan per IP.
+      preHandler: async (req, reply) => {
+        const akunId = req.akunSesi?.akunId;
+        if (!akunId) return;
+        if (!batasBayar.ambil(akunId)) {
+          await reply
+            .code(429)
+            .header("retry-after", String(batasBayar.sisaDetik(akunId)))
+            .send(GALAT.TERLALU_SERING);
+        }
+      },
+    },
     async (req, reply) => {
       const sesi = req.akunSesi;
       if (!sesi) return reply.code(401).send(GALAT_BELUM_MASUK);

@@ -1,5 +1,11 @@
 # Progress
 
+**Update 30 Nov larut WIB — T-016c (branch `task/T-016c-auth-saldo-tagihan`, belum PR):**
+- Selesai: rute saldo & tagihan memakai sesi login T-016 (login nonaktif → 401), mutasi wajib CSRF (403 `CSRF_TIDAK_VALID`), akun DIBEKUKAN/DIHAPUS → 403 `AKUN_DIBEKUKAN`/`AKUN_DIHAPUS`, satu sumber `AutentikasiPembeli` (`apps/api/src/pembeli/autentikasi.ts`), X-06 batas bayar per akun, web tagihan 401 → `/masuk?kembali=…` + kirim CSRF. Tes PG16 nyata.
+- Catatan merge dengan #43 (T-022a): `pembeli/autentikasi.ts` & `server.ts` sama-sama berubah (pola sama: `hookAutentikasi(auth, galat)` dan `buatAutentikasiPembeli(masuk.layanan)`); konflik aditif. Setelah merge, rute grup ikut menjawab 403 untuk CSRF/akun dibekukan.
+- Temuan (sudah ada di main): tes integrasi kadang melapor "Unhandled error 57P01" saat DROP DATABASE … WITH (FORCE) di teardown (semua tes lulus, tapi `pnpm test` keluar kode 1). Usul task kecil: perbaiki teardown + pasang `pool.on("error")` di `buatDb` (pool tanpa listener bisa menjatuhkan proses saat koneksi idle putus).
+- Butuh keputusan: C16-01, C16-02, C16-03.
+
 **Update 30 Nov malam WIB (mode kebut):**
 - Manusia: branch lama `task/T-016-otp-login` dihapus → gitleaks hijau lagi; #40 (T-049) dan #41 (T-016) di-merge.
 - **T-030 webhook Xendit → PR #42**: Payments + Code Reviewer 2 putaran + Security Auditor 2 audit (probe PG16: token palsu, PAID palsu, nominal diubah, 30 webhook paralel → 1 LUNAS/1 kredit, banjir rate limit) → LULUS. 804 tes setelah merge main. Migrasi 0009. Baru WH-01–WH-05.
