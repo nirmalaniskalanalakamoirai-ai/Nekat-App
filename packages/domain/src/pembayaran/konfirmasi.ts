@@ -263,10 +263,15 @@ export interface RepoKonfirmasi {
    */
   catatYatim(e: EventWebhook, diterimaPada: Date): Promise<HasilCatatYatim>;
   /**
-   * Payload PAID membawa payment_request_id ≠ xendit_ref DB → tinjauan PEMBAYARAN_YATIM per tagihan
-   * Xendit (dedup per ref). Ref hanya disimpan sebagai data.
+   * Payload PAID membawa payment_request_id ≠ xendit_ref DB → tinjauan PEMBAYARAN_YATIM agregat per
+   * pembayaran per jam WIB (hitungan + daftar ref, maks 20). Ref hanya data. `baru` = baris bucket baru.
    */
-  tinjauanRefBeda(pembayaranId: string, refPayload: string, refDb: string | null): Promise<void>;
+  tinjauanRefBeda(
+    pembayaranId: string,
+    refPayload: string,
+    refDb: string | null,
+    sekarang: Date,
+  ): Promise<{ readonly baru: boolean }>;
   /** W6 (atau J-13 tanpa event): satu transaksi, urutan kunci §3.5, keputusan §6.2. */
   terapkan(m: MasukanTerapkan): Promise<HasilTerapkan>;
   /** Permintaan durable job `cek:{pembayaran_id}` (outbox CEK_PEMBAYARAN), commit sebelum kembali. */
@@ -356,6 +361,21 @@ export class LayananKonfirmasi {
       return { http: 200, hasil: r.baru ? "YATIM" : "DUPLIKAT" };
     }
 
+    // Ref di payload beda dengan xendit_ref tersimpan: kemungkinan tagihan Xendit lain untuk external_id
+    // yang sama (yatim / pembayaran ganda). Dicek SEBELUM jalan pintas L1, supaya pembayaran ganda atas
+    // pembayaran yang sudah LUNAS tetap terlihat. Ref payload belum terverifikasi (GET tidak boleh
+    // memakainya, W4), jadi tinjauan DIAGREGASI per pembayaran per jam: payload palsu berulang hanya
+    // menambah hitungan, bukan baris. Alert sekali per bucket.
+    if (
+      e.status === "PAID" &&
+      e.refGateway !== null &&
+      p.xenditRef !== null &&
+      e.refGateway !== p.xenditRef
+    ) {
+      const r = await this.#d.repo.tinjauanRefBeda(p.id, e.refGateway, p.xenditRef, this.#jam());
+      this.#catat({ jenis: "REF_BEDA", pembayaranId: p.id, alert: r.baru });
+    }
+
     // L1: replay murah tanpa GET. Event yang sama sudah di-commit, ATAU status DB sudah final dan sama
     // dengan payload → 200 DUPLIKAT. Status lain (mis. PAID untuk KEDALUWARSA) tetap lewat GET.
     if (
@@ -364,18 +384,6 @@ export class LayananKonfirmasi {
     ) {
       this.#catat({ jenis: "WEBHOOK_DUPLIKAT", pembayaranId: p.id, kode: "TANPA_GET" });
       return { http: 200, hasil: "DUPLIKAT" };
-    }
-
-    // Ref di payload beda dengan xendit_ref tersimpan: kemungkinan tagihan Xendit lain untuk external_id
-    // yang sama (yatim). Tinjauan + alert; GET tetap memakai ID dari DB.
-    if (
-      e.status === "PAID" &&
-      e.refGateway !== null &&
-      p.xenditRef !== null &&
-      e.refGateway !== p.xenditRef
-    ) {
-      await this.#d.repo.tinjauanRefBeda(p.id, e.refGateway, p.xenditRef);
-      this.#catat({ jenis: "REF_BEDA", pembayaranId: p.id, alert: true });
     }
 
     // W4: GET dengan ID dari DB (xendit_ref; NULL → external_id = pembayaran.id), di luar transaksi.

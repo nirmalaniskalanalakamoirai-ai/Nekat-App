@@ -247,12 +247,29 @@ export function buatRepoKonfirmasi(db: Db): RepoKonfirmasi {
       return b !== undefined;
     },
 
-    async tinjauanRefBeda(pembayaranId, refPayload, refDb) {
-      await tinjauanTagihanXenditDb(db, refPayload, {
-        pembayaranId,
-        refDb,
-        alasan: "REF_PAYLOAD_BEDA",
-      });
+    async tinjauanRefBeda(pembayaranId, refPayload, refDb, sekarang) {
+      // Ref payload belum terverifikasi (tidak boleh di-GET, W4) → agregat per pembayaran per jam WIB:
+      // payload palsu berulang hanya menaikkan hitungan; daftar ref unik dibatasi 20.
+      const jam = jamWib(sekarang);
+      const ref = JSON.stringify([refPayload.slice(0, 64)]);
+      const r = await db.execute<{ jumlah: number }>(sql`
+        INSERT INTO ${antreanTinjauan} (jenis, entitas_jenis, entitas_id, data)
+        VALUES ('PEMBAYARAN_YATIM', 'ref_beda_per_jam',
+                ${uuidDeterministik(`refbeda:${pembayaranId}:${jam}`)},
+                jsonb_build_object('alasan', 'REF_PAYLOAD_BEDA', 'pembayaranId', ${pembayaranId}::text,
+                                   'refDb', ${refDb}::text, 'jam', ${jam}::text, 'jumlah', 1,
+                                   'refs', ${ref}::jsonb))
+        ON CONFLICT (jenis, entitas_jenis, entitas_id) WHERE status = 'TERBUKA' DO UPDATE SET
+          data = jsonb_set(
+            jsonb_set(antrean_tinjauan.data, '{jumlah}',
+                      to_jsonb(COALESCE((antrean_tinjauan.data->>'jumlah')::int, 0) + 1)),
+            '{refs}',
+            CASE WHEN jsonb_array_length(COALESCE(antrean_tinjauan.data->'refs', '[]'::jsonb)) < 20
+                      AND NOT COALESCE(antrean_tinjauan.data->'refs', '[]'::jsonb) @> (EXCLUDED.data->'refs')
+                 THEN COALESCE(antrean_tinjauan.data->'refs', '[]'::jsonb) || (EXCLUDED.data->'refs')
+                 ELSE COALESCE(antrean_tinjauan.data->'refs', '[]'::jsonb) END)
+        RETURNING (data->>'jumlah')::int AS jumlah`);
+      return { baru: (r.rows[0]?.jumlah ?? 1) === 1 };
     },
 
     async jadwalkanCek(pembayaranId, sekarang) {

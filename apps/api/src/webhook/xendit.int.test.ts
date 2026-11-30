@@ -430,7 +430,7 @@ describe.skipIf(!URL_ADMIN)("webhook Xendit (PostgreSQL nyata + mock Xendit)", (
     );
   });
 
-  it("payload PAID dengan payment_request_id beda dari xendit_ref DB → tinjauan per tagihan Xendit + alert; GET tetap ref DB", async () => {
+  it("payload PAID dengan payment_request_id beda dari xendit_ref DB → tinjauan agregat + alert; GET tetap ref DB", async () => {
     const t = await fx.buatTagihan();
     const { pid, ref } = await bayarMenunggu(t);
     mock.bayar(pid);
@@ -438,13 +438,65 @@ describe.skipIf(!URL_ADMIN)("webhook Xendit (PostgreSQL nyata + mock Xendit)", (
     expect((await kirim(payload(pid, "SUCCEEDED", { ref: refLain }))).json()).toEqual({
       hasil: "DIPROSES",
     });
-    const [tj] = await q(`SELECT data FROM antrean_tinjauan WHERE entitas_jenis = 'tagihan_xendit'
-      AND entitas_id = '${refLain.slice(3)}'`);
-    expect(tj?.["data"]).toMatchObject({ pembayaranId: pid, refDb: ref, xenditRef: refLain });
+    const tj = await q(`SELECT data FROM antrean_tinjauan WHERE entitas_jenis = 'ref_beda_per_jam'
+      AND data->>'pembayaranId' = '${pid}'`);
+    expect(tj).toHaveLength(1);
+    expect(tj[0]?.["data"]).toMatchObject({
+      pembayaranId: pid,
+      refDb: ref,
+      jumlah: 1,
+      refs: [refLain],
+    });
     expect(peristiwa.some((p) => p.jenis === "REF_BEDA" && p.pembayaranId === pid && p.alert)).toBe(
       true,
     );
     expect(mock.permintaan.some((x) => x.url.includes(refLain))).toBe(false);
+  });
+
+  it("N1: pembayaran LUNAS + payload PAID dari tagihan lain → tinjauan + alert, tanpa kredit, status tetap; 20 payload palsu = 1 baris", async () => {
+    const t = await fx.buatTagihan();
+    const { pid } = await bayarMenunggu(t);
+    mock.bayar(pid);
+    expect((await kirim(payload(pid, "SUCCEEDED"))).json()).toEqual({ hasil: "DIPROSES" });
+    const alertSebelum = peristiwa.filter((p) => p.jenis === "REF_BEDA" && p.alert).length;
+    const getSebelum = mock.permintaan.length;
+    for (let i = 0; i < 20; i++) {
+      const r = await kirim(
+        payload(pid, "SUCCEEDED", {
+          ref: `pr-0193a1b2-c3d4-7e5f-8a9b-0000000001${String(i).padStart(2, "0")}`,
+        }),
+      );
+      expect(r.json()).toEqual({ hasil: "DUPLIKAT" });
+    }
+    expect(mock.permintaan.length).toBe(getSebelum);
+    const tj = await q(`SELECT data FROM antrean_tinjauan WHERE entitas_jenis = 'ref_beda_per_jam'
+      AND data->>'pembayaranId' = '${pid}'`);
+    expect(tj).toHaveLength(1);
+    const data = tj[0]?.["data"] as { jumlah: number; refs: unknown[] };
+    expect(data.jumlah).toBe(20);
+    expect(data.refs).toHaveLength(20);
+    expect(peristiwa.filter((p) => p.jenis === "REF_BEDA" && p.alert).length).toBe(
+      alertSebelum + 1,
+    );
+    expect(await ledger(pid)).toHaveLength(0);
+    expect(await status(pid)).toMatchObject({ p: "LUNAS", i: "LUNAS" });
+  });
+
+  it("webhook-id dipakai ulang untuk status lain (EXPIRED → PAID) → bukan DUPLIKAT, tetap GET", async () => {
+    const t = await fx.buatTagihan();
+    const { pid } = await bayarMenunggu(t);
+    mock.kedaluwarsakan(pid);
+    expect((await kirim(payload(pid, "EXPIRED"), { id: "wh-pakai-ulang" })).json()).toEqual({
+      hasil: "DIPROSES",
+    });
+    aturStatusMock(pid, "ACCEPTING_PAYMENTS");
+    mock.bayar(pid);
+    const getSebelum = mock.permintaan.length;
+    expect((await kirim(payload(pid, "SUCCEEDED"), { id: "wh-pakai-ulang" })).json()).toEqual({
+      hasil: "TERLAMBAT",
+    });
+    expect(mock.permintaan.length).toBeGreaterThan(getSebelum);
+    expect(await ledger(pid)).toHaveLength(1);
   });
 
   it("20 replay webhook yang sudah diproses → 0 GET tambahan (L1)", async () => {

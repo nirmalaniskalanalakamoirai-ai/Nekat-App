@@ -183,7 +183,9 @@ export function parseWebhookXendit(body: Buffer, idHeader: unknown): HasilParseW
   const idPr = typeof data["payment_request_id"] === "string" ? data["payment_request_id"] : "";
   const eventIdGateway =
     typeof idHeader === "string" && POLA_ID_EVENT.test(idHeader)
-      ? `wh:${idHeader}`
+      ? // Status ikut dalam id: webhook-id yang dipakai ulang untuk status lain (mis. EXPIRED → PAID)
+        // tidak dianggap event yang sama (L1 replay tanpa GET).
+        `wh:${idHeader}:${status}`
       : `sidik:${createHash("sha256")
           .update(
             JSON.stringify([event, ref, status, idPembayaran.slice(0, 100), idPr.slice(0, 100)]),

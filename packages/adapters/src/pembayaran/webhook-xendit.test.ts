@@ -61,7 +61,10 @@ describe("parseWebhookXendit (W2)", () => {
 
   it("event id: header webhook-id bila aman; selain itu sidik deterministik", () => {
     const a = parseWebhookXendit(body(), "wh-123");
-    expect(a.ok && a.event.eventIdGateway).toBe("wh:wh-123");
+    expect(a.ok && a.event.eventIdGateway).toBe("wh:wh-123:PAID");
+    // webhook-id sama untuk status lain → id event berbeda.
+    const a2 = parseWebhookXendit(body({}, { status: "EXPIRED" }), "wh-123");
+    expect(a2.ok && a2.event.eventIdGateway).toBe("wh:wh-123:EXPIRED");
     const b1 = parseWebhookXendit(body(), "id berbahaya\n");
     const b2 = parseWebhookXendit(body(), undefined);
     expect(b1.ok && b1.event.eventIdGateway).toMatch(/^sidik:[0-9a-f]{64}$/);

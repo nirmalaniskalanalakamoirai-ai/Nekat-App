@@ -206,7 +206,7 @@ describe("LayananKonfirmasi", () => {
     }
     tinjauanRefBeda(_p: string, ref: string) {
       this.refBeda.push(ref);
-      return Promise.resolve();
+      return Promise.resolve({ baru: this.refBeda.length === 1 });
     }
     terapkan(m: MasukanTerapkan) {
       this.terapkanMasuk.push(m);
@@ -355,6 +355,20 @@ describe("LayananKonfirmasi", () => {
     expect(rujukan).toEqual([{ pembayaranId: ID, xenditRef: "pr-ref-db" }]);
     await l.prosesWebhook(ev({ refGateway: "pr-ref-db" }), new Date());
     expect(repo.refBeda).toHaveLength(1);
+    // N1: pembayaran sudah LUNAS (jalan pintas L1) → tinjauan TETAP ditulis sebelum DUPLIKAT, tanpa GET.
+    repo.p = { ...(repo.p ?? ({} as PembayaranUntukKonfirmasi)), status: "LUNAS" };
+    const getSebelum = rujukan.length;
+    expect(await l.prosesWebhook(ev({ refGateway: "pr-lain-2" }), new Date())).toEqual({
+      http: 200,
+      hasil: "DUPLIKAT",
+    });
+    expect(repo.refBeda).toEqual(["pr-lain", "pr-lain-2"]);
+    expect(rujukan).toHaveLength(getSebelum);
+    // Alert hanya untuk bucket baru (agregat per pembayaran per jam).
+    expect(dicatat.filter((p) => p.jenis === "REF_BEDA").map((p) => p.alert)).toEqual([
+      true,
+      false,
+    ]);
   });
 
   it("yatim: tanpa GET; kedua kali DUPLIKAT", async () => {

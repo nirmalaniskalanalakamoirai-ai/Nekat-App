@@ -227,6 +227,24 @@ describe.skipIf(!URL_ADMIN)("job pembayaran worker (PostgreSQL nyata + mock Xend
     expect(ob.map((x) => x["status"])).toEqual(["TERKIRIM", "TERKIRIM"]);
   });
 
+  it("tenggat waktu rekonsiliasi habis → berhenti, terpotong, tanpa GET", async () => {
+    const t = await fx.buatTagihan({ menitLalu: 90 });
+    await bayarMenunggu(t);
+    const getSebelum = mock.permintaan.length;
+    const h = await rekonsiliasiPembayaran({
+      repo,
+      gateway,
+      jadwalkanCek: kirim,
+      alert: (kode, ref) => alert.push(`${kode}:${ref}`),
+      pemegang: "worker-uji",
+      jam: () => new Date(Date.now() + 5 * 86_400_000),
+      tidur: () => Promise.resolve(),
+      anggaranDetik: 0,
+    });
+    expect(h).toMatchObject({ dilewati: false, dicek: 0, ringkasan: { terpotong: true } });
+    expect(mock.permintaan.length).toBe(getSebelum);
+  });
+
   it("tagihan yatim terbayar untuk baris tanpa xendit_ref (refDb NULL) → tetap tinjauan", async () => {
     const t = await fx.buatTagihan();
     const pid = await fx.buatPembayaran(t);

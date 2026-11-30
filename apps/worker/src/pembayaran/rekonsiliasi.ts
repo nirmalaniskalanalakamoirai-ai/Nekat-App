@@ -67,6 +67,8 @@ export interface DepRekonsiliasi {
   readonly ukuranHalaman?: number;
   /** Batas total kandidat per run (pengaman); sisanya ditandai `terpotong`. */
   readonly maksKandidat?: number;
+  /** Tenggat waktu pemeriksaan kandidat (detik); lewat → berhenti & `terpotong`. Bawaan ANGGARAN_REKON_DETIK. */
+  readonly anggaranDetik?: number;
 }
 
 export type HasilRekonsiliasi =
@@ -155,6 +157,9 @@ export async function rekonsiliasiPembayaran(
       d.maksKandidat ?? MAKS_KANDIDAT_REKON,
       Math.floor(laju * ANGGARAN_REKON_DETIK),
     );
+    // Tenggat berbasis WAKTU (bukan hanya jumlah): GET lambat/timeout tidak boleh membuat run melewati
+    // expireInSeconds antrean. Sisa kandidat diperiksa run berikutnya.
+    const tenggatMs = jam().getTime() + (d.anggaranDetik ?? ANGGARAN_REKON_DETIK) * 1000;
     let setelah: string | null = null;
     let total = 0;
 
@@ -169,7 +174,7 @@ export async function rekonsiliasiPembayaran(
       if (halaman.length === 0) break;
       for (const c of halaman) {
         setelah = c.id;
-        if (total >= maks) {
+        if (total >= maks || jam().getTime() >= tenggatMs) {
           ringkasan["terpotong"] = true;
           break;
         }
