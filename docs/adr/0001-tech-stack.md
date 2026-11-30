@@ -176,6 +176,9 @@ tidak memperlambat API dan worker bisa di-restart sendiri.
   (UPDATE akun) sampai transaksi ledger selesai, jadi status akun yang dicek tidak berubah sebelum commit; karena itu
   transaksi yang meng-UPDATE `akun` tidak boleh sudah memegang `akun_saldo`. Beberapa invoice/akun dalam satu
   transaksi: kunci semuanya di awal, urut id (`kunciLedgerBatch` di `@nekat/db`).
+  **T-022a (tambahan, berlaku):** `grup` → `slot_kirim` (FOR SHARE) → `stok_sku` → kunci advisory `(akun, slot)`
+  (U-03) → `peserta` → … seperti di atas. Buat grup mulai dari `slot_kirim`. Transaksi yang mengubah slot mengunci
+  grup-grup slot itu dulu (urut `grup_id`) atau tidak memegang kunci slot saat mengunci grup (pembayaran.md §3.5).
 
 | Operasi | Baris yang dikunci (berurutan) | Cek di dalam transaksi |
 |---|---|---|
