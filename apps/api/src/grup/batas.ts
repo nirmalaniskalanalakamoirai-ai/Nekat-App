@@ -50,4 +50,20 @@ export class PenghitungJendela {
     if (!e) return 0;
     return Math.max(1, Math.ceil((e.mulai + this.#o.jendelaMs - this.#sekarang()) / 1000));
   }
+
+  /**
+   * Reservasi atomik (cek + catat dalam satu langkah sinkron, tanpa celah TOCTOU antar permintaan
+   * paralel). Mengembalikan tanda jendela untuk `kembalikan`, atau null bila sudah penuh.
+   */
+  ambilJatah(kunci: string): number | null {
+    if (this.penuh(kunci)) return null;
+    this.catat(kunci);
+    return this.#peta.get(kunci)?.mulai ?? null;
+  }
+
+  /** Kembalikan jatah yang direservasi (hasil bukan 404). Diabaikan bila jendela sudah berganti. */
+  kembalikan(kunci: string, tanda: number): void {
+    const e = this.#peta.get(kunci);
+    if (e?.mulai === tanda && e.jumlah > 0) e.jumlah--;
+  }
 }

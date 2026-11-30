@@ -33,7 +33,7 @@ export const REDAKSI_LOG = [
  */
 export function samarkanUrlLog(url: string): string {
   const tanpaQuery = url.split("?")[0] ?? "";
-  return tanpaQuery.replace(/^\/api\/grup\/[^/]+/i, "/api/grup/[kode]");
+  return tanpaQuery.replace(/^\/+api\/+grup\/+[^/?]+/i, "/api/grup/[kode]");
 }
 
 /** Serializer `req` log akses: seperti bawaan Fastify, dengan URL disamarkan. */
@@ -141,6 +141,12 @@ export function buatApp(opsi: OpsiApp = {}) {
   app.setSerializerCompiler(serializerCompiler);
 
   // Liveness saja. `/ready` (cek DB) menyusul setelah T-013.
+  // 404 rute tidak dikenal tanpa mencatat URL mentah (bawaan Fastify mencatat "Route … not found"
+  // berisi URL, yang bisa memuat kode grup = kapabilitas link T-024). Log akses tetap lewat serializer.
+  app.setNotFoundHandler((_req, reply) => {
+    void reply.code(404).send({ kode: "TIDAK_DITEMUKAN", pesan: "Halaman tidak ditemukan." });
+  });
+
   app.get("/health", { schema: { response: { 200: skemaHealth } } }, () => ({
     status: "ok" as const,
   }));

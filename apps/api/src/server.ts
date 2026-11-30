@@ -72,6 +72,11 @@ const skemaEnv = z.object({
     100_000,
     BATAS_GRUP_BAWAAN.permintaanPerAkunPerMenit,
   ),
+  GRUP_BATAS_PERMINTAAN_IP_PER_MENIT: angkaEnv(
+    1,
+    1_000_000,
+    BATAS_GRUP_BAWAAN.permintaanPerIpPerMenit,
+  ),
   GRUP_BATAS_BUAT_AKUN_PER_JAM: angkaEnv(1, 10_000, BATAS_GRUP_BAWAAN.buatPerAkunPerJam),
   // Umur cache snapshot katalog (detik), 0 = tanpa cache.
   KATALOG_CACHE_DETIK: z.preprocess(
@@ -203,6 +208,7 @@ const grup: OpsiRuteGrup = {
     enumerasiPerAkunPerMenit: env.data.GRUP_BATAS_ENUMERASI_AKUN_PER_MENIT,
     enumerasiPerIpPerMenit: env.data.GRUP_BATAS_ENUMERASI_IP_PER_MENIT,
     permintaanPerAkunPerMenit: env.data.GRUP_BATAS_PERMINTAAN_AKUN_PER_MENIT,
+    permintaanPerIpPerMenit: env.data.GRUP_BATAS_PERMINTAAN_IP_PER_MENIT,
     buatPerAkunPerJam: env.data.GRUP_BATAS_BUAT_AKUN_PER_JAM,
   },
 };

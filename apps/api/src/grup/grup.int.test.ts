@@ -28,6 +28,7 @@ interface Res {
 
 describe.skipIf(!URL_ADMIN)("engine grup T-022a (PostgreSQL nyata)", () => {
   let db: Db;
+  let urlDb = "";
   let app: ReturnType<typeof buatApp>;
   const namaDb = `nekat_uji_grup_${randomBytes(4).toString("hex")}`;
   const id: Record<string, string> = {};
@@ -125,7 +126,8 @@ describe.skipIf(!URL_ADMIN)("engine grup T-022a (PostgreSQL nyata)", () => {
     await sqlAdmin(`CREATE DATABASE ${namaDb}`);
     const u = new URL(URL_ADMIN ?? "");
     u.pathname = `/${namaDb}`;
-    db = buatDb(u.toString());
+    urlDb = u.toString();
+    db = buatDb(urlDb);
     await jalankanMigrasi(db);
     await jalankanSeed(db);
 
@@ -741,6 +743,49 @@ describe.skipIf(!URL_ADMIN)("engine grup T-022a (PostgreSQL nyata)", () => {
       expect((await minta(penyerang, "POST", `/api/grup/${kode}/keluar`)).status).toBe(200);
     } finally {
       await hargaNormal();
+    }
+  });
+
+  it("lock_timeout (55P03): baris grup dikunci transaksi lain → 503 + Retry-After, lalu pulih", async () => {
+    const h = await buatAkun();
+    const kode = kodeDari(await buatGrup(h));
+    const dbPendek = buatDb(urlDb, { lockTimeoutMs: 200 });
+    const appPendek = buatApp({
+      logger: false,
+      grup: {
+        layanan: new LayananGrup({ repo: buatRepoGrup(dbPendek), katalog: layananKatalog() }),
+        autentikasi: (req) => {
+          const x = req.headers["x-uji-akun"];
+          return Promise.resolve(typeof x === "string" ? { akunId: x } : null);
+        },
+      },
+    });
+    const penahan = await db.$client.connect();
+    try {
+      await penahan.query("BEGIN");
+      await penahan.query(`SELECT id FROM grup WHERE kode_link = '${kode}' FOR UPDATE`);
+      const r = await minta(
+        h,
+        "PUT",
+        `/api/grup/${kode}/keranjang/${v("sj1")}`,
+        { qty: 1 },
+        appPendek,
+      );
+      expect(r.status).toBe(503);
+      expect(r.json["kode"]).toBe("GRUP_SIBUK");
+      await penahan.query("ROLLBACK");
+      const r2 = await minta(
+        h,
+        "PUT",
+        `/api/grup/${kode}/keranjang/${v("sj1")}`,
+        { qty: 1 },
+        appPendek,
+      );
+      expect(r2.status).toBe(200);
+    } finally {
+      penahan.release();
+      await appPendek.close();
+      await dbPendek.$client.end();
     }
   });
 });

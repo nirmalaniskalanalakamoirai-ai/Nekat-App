@@ -2,6 +2,23 @@
 import { Writable } from "node:stream";
 import { describe, expect, it } from "vitest";
 import { buatApp, samarkanUrlLog } from "../app.js";
+import type { LayananGrup } from "./layanan.js";
+import type { BatasGrup } from "./rute.js";
+
+/** Penangkap log JSON pino (untuk tes redaksi & level). */
+function penangkapLog() {
+  const baris: string[] = [];
+  const stream = new Writable({
+    write(chunk: Buffer, _enc, cb) {
+      baris.push(chunk.toString());
+      cb();
+    },
+  });
+  return { stream, teks: () => baris.join(""), baris };
+}
+
+/** Layanan palsu: hanya `baca` yang dipakai tes ini. */
+const layananPalsu = (baca: () => Promise<unknown>) => ({ baca }) as unknown as LayananGrup;
 
 const AKUN = "00000000-0000-7000-8000-0000000000aa";
 const SJ = "00000000-0000-7000-8000-0000000000bb";
@@ -104,6 +121,8 @@ describe("penyamaran kode grup di log akses", () => {
       "/api/grup/[kode]/keranjang/x",
     );
     expect(samarkanUrlLog("/api/grup")).toBe("/api/grup");
+    expect(samarkanUrlLog("//api//grup//AB2CDE/x")).toBe("/api/grup/[kode]/x");
+    expect(samarkanUrlLog("/API/Grup/AB2CDE")).toBe("/api/grup/[kode]");
     expect(samarkanUrlLog("/api/katalog/produk?q=gula")).toBe("/api/katalog/produk");
   });
 
@@ -117,9 +136,99 @@ describe("penyamaran kode grup di log akses", () => {
     });
     const app = buatApp({ logStream: stream });
     await app.inject({ method: "GET", url: "/api/grup/QW7RTY" });
+    // Path ganda & rute tidak dikenal (404 bawaan Fastify mencatat URL mentah) juga tersamarkan.
+    await app.inject({ method: "GET", url: "/api//grup/QW7RTY" });
+    const nf = await app.inject({ method: "GET", url: "/api/grup/QW7RTY/tidak/ada/sama/sekali" });
+    expect(nf.statusCode).toBe(404);
+    expect(nf.body).not.toContain("QW7RTY");
     await app.close();
     const log = baris.join("");
     expect(log).toContain("/api/grup/[kode]");
     expect(log).not.toContain("QW7RTY");
+  });
+});
+
+describe("batas enumerasi & galat database (layanan palsu)", () => {
+  const app = (baca: () => Promise<unknown>, batas: Partial<BatasGrup>, logStream?: Writable) =>
+    buatApp({
+      ...(logStream ? { logStream } : { logger: false }),
+      grup: {
+        layanan: layananPalsu(baca),
+        autentikasi: () => Promise.resolve({ akunId: AKUN }),
+        batas,
+      },
+    });
+
+  it("burst 100 GET paralel kode tidak ada: jumlah 404 ≤ batas (tanpa celah TOCTOU)", async () => {
+    let dipanggil = 0;
+    const a = app(
+      async () => {
+        dipanggil++;
+        await new Promise((r) => setTimeout(r, 5));
+        return null;
+      },
+      { enumerasiPerAkunPerMenit: 3, permintaanPerAkunPerMenit: 1_000 },
+    );
+    const hasil = await Promise.all(
+      Array.from({ length: 100 }, () => a.inject({ method: "GET", url: "/api/grup/ZZZZZZ" })),
+    );
+    const n404 = hasil.filter((x) => x.statusCode === 404).length;
+    expect(n404).toBeLessThanOrEqual(3);
+    expect(hasil.filter((x) => x.statusCode === 429).length).toBe(100 - n404);
+    expect(dipanggil).toBeLessThanOrEqual(3);
+  });
+
+  it("hasil bukan 404 mengembalikan jatah (paralel)", async () => {
+    const a = app(() => Promise.reject(Object.assign(new Error("x"), { statusCode: 400 })), {
+      enumerasiPerAkunPerMenit: 3,
+      permintaanPerAkunPerMenit: 1_000,
+    });
+    const hasil = await Promise.all(
+      Array.from({ length: 20 }, () => a.inject({ method: "GET", url: "/api/grup/ZZZZZZ" })),
+    );
+    // Paralel: sebagian bisa 429 selama jatah sedang direservasi, tetapi tidak ada yang "habis permanen".
+    expect(hasil.some((x) => x.statusCode === 400)).toBe(true);
+    const lagi = await a.inject({ method: "GET", url: "/api/grup/ZZZZZZ" });
+    expect(lagi.statusCode).toBe(400);
+  });
+
+  it("batas umum per IP → 429", async () => {
+    const a = app(() => Promise.resolve(null), {
+      permintaanPerIpPerMenit: 2,
+      permintaanPerAkunPerMenit: 1_000,
+      enumerasiPerAkunPerMenit: 1_000,
+      enumerasiPerIpPerMenit: 1_000,
+    });
+    const st: number[] = [];
+    for (let i = 0; i < 3; i++)
+      st.push((await a.inject({ method: "GET", url: "/api/grup/ZZZZZZ" })).statusCode);
+    expect(st).toEqual([404, 404, 429]);
+  });
+
+  it.each(["55P03", "57014"])(
+    "SQLSTATE %s (lock/statement timeout) → 503 + Retry-After, bukan error",
+    async (kode) => {
+      const log = penangkapLog();
+      const galat = new Error("Failed query", {
+        cause: Object.assign(new Error("db"), { code: kode }),
+      });
+      const a = app(() => Promise.reject(galat), {}, log.stream);
+      const r = await a.inject({ method: "GET", url: "/api/grup/ABCDEF" });
+      await a.close();
+      expect(r.statusCode).toBe(503);
+      expect(r.headers["retry-after"]).toBe("2");
+      expect(r.json()).toMatchObject({ kode: "GRUP_SIBUK" });
+      const level = log.baris.map((b) => (JSON.parse(b) as { level: number }).level);
+      expect(level.every((l) => l < 50)).toBe(true);
+    },
+  );
+
+  it("galat lain tetap 500 dan dicatat error", async () => {
+    const log = penangkapLog();
+    const a = app(() => Promise.reject(new Error("rusak")), {}, log.stream);
+    const r = await a.inject({ method: "GET", url: "/api/grup/ABCDEF" });
+    await a.close();
+    expect(r.statusCode).toBe(500);
+    expect(log.baris.some((b) => (JSON.parse(b) as { level: number }).level === 50)).toBe(true);
   });
 });

@@ -46,6 +46,8 @@ export interface BatasGrup {
   readonly enumerasiPerIpPerMenit: number;
   /** Semua permintaan grup (baca + mutasi keranjang) per akun/menit; lebih longgar. */
   readonly permintaanPerAkunPerMenit: number;
+  /** Semua permintaan grup per IP/menit (NAT/warnet: dibuat longgar). */
+  readonly permintaanPerIpPerMenit: number;
   /** POST /api/grup per akun per jam. */
   readonly buatPerAkunPerJam: number;
 }
@@ -54,6 +56,7 @@ export const BATAS_GRUP_BAWAAN: BatasGrup = {
   enumerasiPerAkunPerMenit: 20,
   enumerasiPerIpPerMenit: 60,
   permintaanPerAkunPerMenit: 120,
+  permintaanPerIpPerMenit: 600,
   buatPerAkunPerJam: 20,
 };
 
@@ -73,6 +76,7 @@ const GALAT = {
     pesan: "Harga & stok sedang dicek. Coba lagi sebentar lagi.",
   },
   TIDAK_DITEMUKAN: { kode: "GRUP_TIDAK_DITEMUKAN", pesan: "Link grup tidak ditemukan." },
+  SIBUK: { kode: "GRUP_SIBUK", pesan: "Grup sedang ramai. Coba lagi beberapa detik lagi." },
   TERLALU_SERING: {
     kode: "TERLALU_SERING",
     pesan: "Terlalu banyak permintaan. Coba lagi sebentar lagi.",
@@ -304,12 +308,24 @@ const keTujuan = (t: Tujuan): TujuanKirim =>
     ? { jenis: "ALAMAT", alamatId: t.alamatId.toLowerCase() }
     : { jenis: "DROP_POINT", dropPointId: t.dropPointId.toLowerCase() };
 
+/** SQLSTATE dari galat pg (bisa terbungkus `cause` oleh drizzle). */
+function kodePg(err: unknown): string | null {
+  let e: unknown = err;
+  for (let i = 0; i < 4 && typeof e === "object" && e !== null; i++) {
+    const kode = (e as { code?: unknown }).code;
+    if (typeof kode === "string" && /^[0-9A-Z]{5}$/.test(kode)) return kode;
+    e = (e as { cause?: unknown }).cause;
+  }
+  return null;
+}
+
 export const ruteGrup: FastifyPluginCallbackZod<OpsiRuteGrup> = (r, opsi, selesai) => {
   const b: BatasGrup = { ...BATAS_GRUP_BAWAAN, ...opsi.batas };
   const MENIT = 60_000;
   const enumAkun = new PenghitungJendela({ maks: b.enumerasiPerAkunPerMenit, jendelaMs: MENIT });
   const enumIp = new PenghitungJendela({ maks: b.enumerasiPerIpPerMenit, jendelaMs: MENIT });
   const batasUmum = new BatasLaju({ maks: b.permintaanPerAkunPerMenit, jendelaMs: MENIT });
+  const batasUmumIp = new BatasLaju({ maks: b.permintaanPerIpPerMenit, jendelaMs: MENIT });
   const batasBuat = new BatasLaju({ maks: b.buatPerAkunPerJam, jendelaMs: 60 * MENIT });
   const pakaiKode = (url: string | undefined) => url?.includes(":kode") === true;
 
@@ -323,6 +339,13 @@ export const ruteGrup: FastifyPluginCallbackZod<OpsiRuteGrup> = (r, opsi, selesa
     if (err instanceof GalatKatalogGrup) {
       req.log.error({ galat: "GalatKatalogGrup" }, "grup: snapshot katalog gagal");
       return reply.code(503).send(GALAT.KATALOG);
+    }
+    // Batas tunggu kunci (55P03 lock_not_available) / pernyataan (57014 query_canceled) = beban sesaat,
+    // bukan galat program: 503 + Retry-After, dicatat sebagai peringatan.
+    const pg = kodePg(err);
+    if (pg === "55P03" || pg === "57014") {
+      req.log.warn({ kodePg: pg }, "grup: batas waktu database");
+      return reply.code(503).header("retry-after", "2").send(GALAT.SIBUK);
     }
     // Galat klien dari Fastify (JSON rusak, content-type, body terlalu besar, …) → 400 seragam.
     const kodeStatus = (err as { statusCode?: unknown }).statusCode;
@@ -348,26 +371,36 @@ export const ruteGrup: FastifyPluginCallbackZod<OpsiRuteGrup> = (r, opsi, selesa
   const tolak = (reply: FastifyReply, detik: number) =>
     reply.code(429).header("retry-after", String(detik)).send(GALAT.TERLALU_SERING);
 
-  // Batas laju (setelah autentikasi & validasi). Enumerasi hanya DICEK di sini; dicatat di onResponse
-  // bila hasilnya 404, sehingga membuka grup yang ada tidak menghabiskan jatah.
+  // Batas laju (setelah autentikasi & validasi). Enumerasi: jatah DIRESERVASI di sini (atomik, tanpa
+  // celah TOCTOU untuk permintaan paralel) lalu DIKEMBALIKAN di onResponse bila hasilnya bukan 404,
+  // sehingga membuka grup yang ada tidak menghabiskan jatah.
+  const reservasi = new WeakMap<object, { ka: string; ki: string; ta: number; ti: number }>();
   r.addHook("preHandler", async (req, reply) => {
     const akunId = req.akunSesi?.akunId;
     if (!akunId) return;
     const ka = `a:${akunId}`;
     const ki = `i:${req.ip}`;
     if (!batasUmum.ambil(ka)) return tolak(reply, batasUmum.sisaDetik(ka));
-    if (pakaiKode(req.routeOptions.url) && (enumAkun.penuh(ka) || enumIp.penuh(ki))) {
-      return tolak(reply, Math.max(enumAkun.sisaDetik(ka), enumIp.sisaDetik(ki)));
+    if (!batasUmumIp.ambil(ki)) return tolak(reply, batasUmumIp.sisaDetik(ki));
+    if (pakaiKode(req.routeOptions.url)) {
+      const ta = enumAkun.ambilJatah(ka);
+      if (ta === null) return tolak(reply, enumAkun.sisaDetik(ka));
+      const ti = enumIp.ambilJatah(ki);
+      if (ti === null) {
+        enumAkun.kembalikan(ka, ta);
+        return tolak(reply, enumIp.sisaDetik(ki));
+      }
+      reservasi.set(req, { ka, ki, ta, ti });
     }
     if (req.method === "POST" && req.routeOptions.url === "/api/grup" && !batasBuat.ambil(ka)) {
       return tolak(reply, batasBuat.sisaDetik(ka));
     }
   });
   r.addHook("onResponse", async (req, reply) => {
-    const akunId = req.akunSesi?.akunId;
-    if (akunId && reply.statusCode === 404 && pakaiKode(req.routeOptions.url)) {
-      enumAkun.catat(`a:${akunId}`);
-      enumIp.catat(`i:${req.ip}`);
+    const rv = reservasi.get(req);
+    if (rv && reply.statusCode !== 404) {
+      enumAkun.kembalikan(rv.ka, rv.ta);
+      enumIp.kembalikan(rv.ki, rv.ti);
     }
   });
 
