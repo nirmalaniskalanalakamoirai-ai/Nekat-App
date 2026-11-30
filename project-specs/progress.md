@@ -10,6 +10,7 @@
 - **T-017 persetujuan S&K & Kebijakan Privasi → branch `task/T-017-persetujuan-sk`** (PR belum dibuka): Backend Architect. Aturan F-23 satu sumber di `@nekat/domain` (semantik sama dengan `sudahSetujuSk` PR #43; langkah penyatuan di `docs/spec/T-017-persetujuan-sk.md` §6), manifes `docs/legal/versi.json` + CLI `pnpm db:muat-legal` (manual, idempoten, hash isi), `GET /api/legal/:jenis`, `GET/POST /api/persetujuan`, web `/legal/syarat`, `/legal/privasi`, H-08 `/persetujuan`, layar masuk meneruskan ke H-08. Tanpa migrasi. Tes dengan PG16 lulus (lihat laporan); flake teardown 57P01 di `admin.int.test.ts`/`masuk.int.test.ts` sudah ada di main.
 - Selanjutnya: Evidence Collector (QA browser H-08) → Code Reviewer → buka PR. Konflik aditif dengan #42/#43 di `app.ts`/`server.ts`/`packages/db/src/index.ts`.
 - Butuh keputusan: SK-01–SK-07 (SK-02 & SK-04 sebelum dokumen dimuat di production).
+- Putaran perbaikan 1 (Code Reviewer + Security Auditor): merge T-016c (akun DIBEKUKAN ditolak 403), POST membawa `hashIsi` (409 bila beda), teks H-08 per versi (`?versi=`) + tombol diblokir saat teks ≠ versi status, CLI memakai jam DB + jeda minimal 5 menit. Dicatat tanpa dikerjakan: SK-08. Tes render komponen H-08 → Evidence Collector (belum ada jsdom).
 
 **Update 30 Nov malam WIB (mode kebut):**
 - Manusia: branch lama `task/T-016-otp-login` dihapus → gitleaks hijau lagi; #40 (T-049) dan #41 (T-016) di-merge.

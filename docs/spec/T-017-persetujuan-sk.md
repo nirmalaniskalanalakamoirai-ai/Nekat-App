@@ -49,8 +49,11 @@ DATABASE_URL=… pnpm db:muat-legal                  # terapkan; --izinkan-draf 
 - **Idempoten**: versi yang sudah ada dengan hash, tanggal, dan flag sama → "sudah ada", tidak ditulis ulang.
 - **Semua atau tidak sama sekali** (satu transaksi + advisory lock; dua operator paralel aman). Konflik → exit 1:
   isi berkas berbeda untuk versi yang sudah dimuat (harus versi baru), tanggal/flag berbeda, versi baru tidak lebih
-  baru dari semua versi yang ada, versi pengganti berlaku surut (`berlakuMulai` di masa lalu), entri `draf` tanpa
-  `--izinkan-draf`.
+  baru dari semua versi yang ada, versi pengganti berlaku surut atau kurang dari **jeda minimal** (bawaan 5 menit,
+  env `LEGAL_JEDA_MINIMAL_MENIT` 1–10080) dari waktu muat, entri `draf` tanpa `--izinkan-draf`.
+- Waktu acuan = **jam DB** (`clock_timestamp()` dibaca di transaksi yang sudah memegang advisory lock; bukan `now()`
+  yang = awal transaksi, dan bukan jam mesin operator). Jeda minimal juga menjamin versi baru sudah ada di cache API
+  (60 dtk) sebelum berlaku.
 - Setiap versi baru dicatat di `log_audit` (`DOKUMEN_LEGAL_DIMUAT`, aktor SISTEM, hash + tanggal, tanpa PII).
 - Versi 1 saat ini bertanda `draf: true` dan bertanggal sementara 30 Nov 2026 (menunggu SK-01/SK-02).
 - Mengganti isi dokumen: tambah entri versi baru; bila berkas lama ditimpa sebelum versi baru berlaku, salin dulu
@@ -61,15 +64,18 @@ DATABASE_URL=… pnpm db:muat-legal                  # terapkan; --izinkan-draf 
 
 | Rute | Akses | Hasil |
 |---|---|---|
-| `GET /api/legal/:jenis` (`syarat`, `privasi`) | publik | `{ jenis, slug, judul, versi, berlakuMulai, hashIsi, isi }` versi berlaku; `cache-control: public, max-age=60`. Slug lain → 404. Belum ada / teks tidak cocok hash → 503 (`no-store`) + alert `LEGAL_TEKS_TIDAK_COCOK` sekali per versi |
+| `GET /api/legal/:jenis` (`syarat`, `privasi`) `[?versi=N]` | publik | `{ jenis, slug, judul, versi, berlakuMulai, hashIsi, isi }` versi berlaku; `cache-control: public, max-age=60` (dengan `?versi=`: 300, URL per versi). `?versi=` bukan versi berlaku → **409 `VERSI_BERUBAH` + `versiBerlaku`** (`no-store`, tanpa teks). Slug lain → 404, versi berformat aneh → 400. Belum ada / teks tidak cocok hash → 503 (`no-store`) + alert `LEGAL_TEKS_TIDAK_COCOK` sekali per versi |
 | `GET /api/persetujuan` | sesi pembeli | `{ perluSetuju, dokumen: [{ jenis, slug, judul, versiBerlaku, berlakuMulai, perluSetuju, alasan, versiDisetujui }] }`; `no-store` |
-| `POST /api/persetujuan` | sesi + CSRF + JSON + Origin | body `{ dokumen: [{ jenis, versi }] (1–2, jenis unik), kanal?: "PWA" \| "APP" }` (strict) → status + `baru` |
+| `POST /api/persetujuan` | sesi + CSRF + JSON + Origin, akun **AKTIF** | body `{ dokumen: [{ jenis, versi, hashIsi (SHA-256 hex teks yang ditampilkan) }] (1–2, jenis unik), kanal?: "PWA" \| "APP" }` (strict) → status + `baru` |
 
-POST: versi harus versi berlaku sekarang (lain → **409 `VERSI_BERUBAH`** + status terbaru; tidak ada yang dicatat),
-teksnya harus tersedia (503), akun dihapus → 403. Idempoten: `ON CONFLICT (akun, dokumen) DO NOTHING`; audit
+POST: versi harus versi berlaku sekarang **dan** `hashIsi` harus sama dengan `dokumen_legal.hash_isi` versi itu (lain →
+**409 `VERSI_BERUBAH`** + status terbaru; tidak ada yang dicatat — bukti bahwa teks yang disetujui = teks yang
+tercatat), teksnya harus tersedia di server (503). Idempoten: `ON CONFLICT (akun, dokumen) DO NOTHING`; audit
 `PERSETUJUAN_LEGAL` (aktor PENGGUNA, `{persetujuanId, dokumenLegalId, jenis, versi, kanal}`) hanya untuk baris baru.
-Akun `DIBEKUKAN` boleh menyetujui (tidak memberi hak apa pun; gerbang grup memeriksa status akun sendiri).
-Akun hanya dari sesi, tidak pernah dari body. Galat: 400 input, 401 belum masuk, 403 CSRF/Origin, 415 bukan JSON.
+**Akun `DIBEKUKAN`/`DIHAPUS` tidak boleh menyetujui** (konsisten dengan T-016c: akun beku juga tidak bisa ikut
+grup): hook sesi menjawab 403 `AKUN_DIBEKUKAN`/`AKUN_DIHAPUS` untuk GET dan POST, dan repo menolak lagi (lapis kedua,
+status akun dibaca `FOR SHARE` di transaksi pencatatan). Akun hanya dari sesi, tidak pernah dari body. Galat: 400
+input, 401 belum masuk, 403 CSRF/Origin/akun, 409 versi/hash, 415 bukan JSON. Satu `sekarang` per permintaan setuju.
 
 **Data minimum:** hanya akun, dokumen, `disetujui_pada`, kanal. `ip_hmac` dan `user_agent_ringkas` tidak diisi
 (SK-03). Log permintaan hanya `{ baru, kanal }`. Teks dibaca dari berkas sekali saat start (`LEGAL_DIR`, bawaan
@@ -82,8 +88,12 @@ Akun hanya dari sesi, tidak pernah dari body. Galat: 400 input, 401 belum masuk,
 - H-08 `/persetujuan?kembali=…`: wajib login (belum → `/masuk?kembali=<tujuan>`); tidak perlu setuju → langsung ke
   tujuan. Judul "Sebelum ikut grup" atau "Ada pembaruan Syarat & Ketentuan" (`VERSI_BARU`); 3 butir ringkas; tombol
   "Baca …" membuka **lembar** (`<dialog>`) berisi teks versi yang akan disetujui; kotak wajib **tidak dicentang
-  bawaan** dengan teks persis dokumen; "Setuju & lanjut" `aria-disabled` sampai dicentang + alasan terbaca; 409 →
-  status dimuat ulang dan centang dilepas; "Kamu tetap bisa melihat katalog…" + tautan katalog.
+  bawaan** dengan teks persis dokumen; "Kamu tetap bisa melihat katalog…" + tautan katalog.
+- Teks kedua dokumen dimuat di awal lewat `?versi=<versi status>` (kunci react-query memuat versi, URL per versi →
+  cache HTTP tidak menyajikan versi lama). "Setuju & lanjut" `aria-disabled` + alasan terbaca (`kesiapanSetuju`)
+  selama: teks belum termuat, teks ≠ versi status (pesan + "Muat ulang"), belum dicentang, atau sedang menyimpan.
+  Yang dikirim = versi + `hashIsi` teks yang termuat. 409 (`GET ?versi=` atau POST) → status dimuat ulang (atas
+  tindakan pengguna / setelah POST), centang dilepas.
 - Kembali ke tujuan: `tujuanSetelahSetuju` = `tujuanSetelahMasuk` (T-016) + tolak putaran ke `/persetujuan`.
 - Layar masuk (H-07 cabang): setelah verifikasi (dan bila sudah masuk) memanggil `GET /api/persetujuan`; perlu setuju
   dan dokumen tersedia → `/persetujuan?kembali=<tujuan>`, selain itu ke tujuan. Halaman lain cukup memakai
@@ -110,14 +120,22 @@ dengan #42/#43; `HalamanMasuk.tsx` tidak disentuh #44 (#44 hanya `tujuan.ts`, ya
 - DB (PG16): F-23 via SQL nyata, setujui (versi salah semua-atau-tidak, idempoten, audit tanpa PII, tanpa IP/UA),
   6 POST paralel → tepat 2 baris + 2 audit, akun dihapus, append-only; `muat-legal` (draf, kering, idempoten, isi
   berubah, tanggal mundur, berlaku surut, dua pemuat paralel).
-- API (rute, palsu): 23 kasus (publik/cache, slug `__proto__`, hash tidak cocok, 401/403 CSRF/Origin/415, body
-  strict, 409, idempoten, kanal).
+- DB (PG16, putaran 1): hash isi beda → `HASH_TIDAK_COCOK`; akun DIBEKUKAN ditolak; pemuat memakai jam DB (surut,
+  jeda minimal 5 menit, jeda bisa diatur).
+- API (rute, palsu): publik/cache, `?versi=` (200/409/400), slug `__proto__`, hash teks tidak cocok, 401/403
+  CSRF/Origin/415, **akun DIBEKUKAN 403 (GET & POST)**, body strict (tanpa/format `hashIsi`), 409 versi & hash,
+  idempoten, kanal.
 - API (PG16): login OTP nyata → F-23 lewat HTTP dengan jam bergerak; berkas diubah tanpa versi → 503; manifes asli
   disajikan utuh.
-- Web: pengurai Markdown (dokumen asli tanpa kehilangan kata, tanpa putaran), tujuan & arah setelah masuk.
+- Web: pengurai Markdown (dokumen asli tanpa kehilangan kata, tanpa putaran), tujuan & arah setelah masuk,
+  `kesiapanSetuju` (tanpa centang → diblokir; teks belum termuat / versi beda → diblokir; payload versi + hash) dan
+  `tindakanSetelahGagal` (409 → muat ulang). **Tes render komponen H-08 belum ada**: repo belum punya jsdom /
+  testing-library (butuh dependensi baru) → dicek Evidence Collector di browser: `aria-disabled` tanpa centang,
+  409 memuat ulang status, lembar baca, kembali ke tujuan.
 
 ## 8. Di luar cakupan
 
-- Kotak promo WA opsional di H-08 (SK-05), pemberitahuan WA sebelum versi baru berlaku (SK-06), penarikan
+- SK-08 (trigger append-only `dokumen_legal`, tes diferensial dengan #43, tautan `/legal/*` di footer/akun, judul
+  netral & angka ringkasan dari konfigurasi). Kotak promo WA opsional di H-08 (SK-05), pemberitahuan WA sebelum versi baru berlaku (SK-06), penarikan
   persetujuan (SK-07), panel admin untuk versi dokumen (sementara CLI), tes E2E Playwright & QA browser
   (Evidence Collector), penyatuan cek asal mutasi di `masuk/rute.ts` dengan `pembeli/asal-mutasi.ts`.

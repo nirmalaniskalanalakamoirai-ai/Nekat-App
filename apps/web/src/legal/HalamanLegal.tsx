@@ -18,10 +18,11 @@ export function formatBerlaku(iso: string): string {
   return FORMAT_TANGGAL.format(new Date(iso));
 }
 
-export function useDokumenLegal(slug: SlugLegal, aktif = true) {
+/** `versi` diisi → kunci & URL per versi (H-08: teks yang dibaca = versi yang disetujui). */
+export function useDokumenLegal(slug: SlugLegal, aktif = true, versi?: string) {
   return useQuery<DokumenLegal>({
-    queryKey: ["legal", slug],
-    queryFn: () => apiLegal.dokumen(slug),
+    queryKey: ["legal", slug, versi ?? "berlaku"],
+    queryFn: () => apiLegal.dokumen(slug, versi),
     enabled: aktif,
     staleTime: 60_000,
     retry: 1,

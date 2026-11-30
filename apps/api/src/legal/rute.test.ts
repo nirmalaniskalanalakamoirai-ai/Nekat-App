@@ -14,13 +14,22 @@ const COOKIE = { cookie: `${COOKIE_SESI_PEMBELI}=${TOKEN}` };
 const JSON_H = { "content-type": "application/json" };
 const SEKARANG = new Date("2030-06-01T00:00:00Z");
 
+/** Token sesi palsu milik akun DIBEKUKAN (T-016c: ditolak 403 di semua rute pembeli). */
+const TOKEN_BEKU = "sesi-beku-" + "y".repeat(16);
+
 const masukPalsu: LayananMasuk = {
   sesiHari: 30,
   mintaOtp: () => Promise.resolve({ ok: true, kedaluwarsaDetik: 300, kirimUlangDetik: 60 }),
   verifikasi: () => Promise.resolve({ ok: false, alasan: "TIDAK_BERLAKU" }),
   sesi: (t) =>
     Promise.resolve(
-      t === TOKEN ? { akunId: AKUN, kedaluwarsaPada: new Date(Date.now() + 1e9) } : null,
+      t === TOKEN || t === TOKEN_BEKU
+        ? {
+            akunId: AKUN,
+            kedaluwarsaPada: new Date(Date.now() + 1e9),
+            statusAkun: t === TOKEN ? ("AKTIF" as const) : ("DIBEKUKAN" as const),
+          }
+        : null,
     ),
   csrf: (t) => `csrf-${t}`,
   keluar: () => Promise.resolve(),
@@ -82,6 +91,10 @@ function repoPalsu(disetujui = new Set<string>()): RepoPersetujuanLegal & { dica
         if (s?.berlaku?.versi !== d.versi) {
           return Promise.resolve({ ok: false, alasan: "VERSI_BUKAN_YANG_BERLAKU", status });
         }
+        const tersimpan = dok.find((x) => x.id === s.berlaku?.id);
+        if (!tersimpan?.hashIsi.equals(d.hashIsi)) {
+          return Promise.resolve({ ok: false, alasan: "HASH_TIDAK_COCOK", status });
+        }
       }
       let baru = 0;
       for (const d of p.dokumen) {
@@ -122,10 +135,11 @@ function rakit(
   return { app, repo, laporan };
 }
 
+const HEX = (j: keyof typeof ISI) => hashIsiLegal(ISI[j]).toString("hex");
 const SETUJU_V2 = {
   dokumen: [
-    { jenis: "SYARAT_KETENTUAN", versi: "2" },
-    { jenis: "KEBIJAKAN_PRIVASI", versi: "2" },
+    { jenis: "SYARAT_KETENTUAN", versi: "2", hashIsi: HEX("SYARAT_KETENTUAN") },
+    { jenis: "KEBIJAKAN_PRIVASI", versi: "2", hashIsi: HEX("KEBIJAKAN_PRIVASI") },
   ],
 };
 
@@ -163,6 +177,21 @@ describe("GET /api/legal/:jenis (publik)", () => {
       expect(r.body).not.toContain("diam-diam");
     }
     expect(laporan).toEqual(["SYARAT_KETENTUAN/2"]);
+  });
+
+  it("?versi= berlaku → 200 (cache 300 dtk); versi lain → 409 + versiBerlaku (no-store); versi aneh → 400", async () => {
+    const { app } = rakit();
+    const ok = await app.inject({ method: "GET", url: "/api/legal/syarat?versi=2" });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.headers["cache-control"]).toBe("public, max-age=300");
+    expect(ok.json()).toMatchObject({ versi: "2", hashIsi: HEX("SYARAT_KETENTUAN") });
+    const lama = await app.inject({ method: "GET", url: "/api/legal/syarat?versi=1" });
+    expect(lama.statusCode).toBe(409);
+    expect(lama.headers["cache-control"]).toBe("no-store");
+    expect(lama.json()).toMatchObject({ kode: "VERSI_BERUBAH", versiBerlaku: "2" });
+    expect(lama.body).not.toContain("isi v2");
+    const aneh = await app.inject({ method: "GET", url: "/api/legal/syarat?versi=..%2F1" });
+    expect(aneh.statusCode).toBe(400);
   });
 
   it("legal belum dikonfigurasi → 503", async () => {
@@ -246,7 +275,11 @@ describe("POST /api/persetujuan", () => {
 
   it("versi lama → 409 VERSI_BERUBAH + status terbaru, tidak ada yang dicatat", async () => {
     const { app, repo } = rakit();
-    const r = await post(app, { dokumen: [{ jenis: "SYARAT_KETENTUAN", versi: "1" }] });
+    const r = await post(app, {
+      dokumen: [
+        { jenis: "SYARAT_KETENTUAN", versi: "1", hashIsi: hashIsiLegal("lama").toString("hex") },
+      ],
+    });
     expect(r.statusCode).toBe(409);
     expect(r.json()).toMatchObject({
       kode: "VERSI_BERUBAH",
@@ -305,23 +338,67 @@ describe("POST /api/persetujuan", () => {
       "jenis ganda",
       {
         dokumen: [
-          { jenis: "SYARAT_KETENTUAN", versi: "2" },
-          { jenis: "SYARAT_KETENTUAN", versi: "2" },
+          { jenis: "SYARAT_KETENTUAN", versi: "2", hashIsi: HEX("SYARAT_KETENTUAN") },
+          { jenis: "SYARAT_KETENTUAN", versi: "2", hashIsi: HEX("SYARAT_KETENTUAN") },
         ],
       },
     ],
-    ["jenis tidak dikenal", { dokumen: [{ jenis: "KUKI", versi: "2" }] }],
+    [
+      "jenis tidak dikenal",
+      { dokumen: [{ jenis: "KUKI", versi: "2", hashIsi: HEX("SYARAT_KETENTUAN") }] },
+    ],
+    ["tanpa hashIsi", { dokumen: [{ jenis: "SYARAT_KETENTUAN", versi: "2" }] }],
+    [
+      "hashIsi bukan hex 64",
+      { dokumen: [{ jenis: "SYARAT_KETENTUAN", versi: "2", hashIsi: "ABC" }] },
+    ],
     ["kanal tidak dikenal", { ...SETUJU_V2, kanal: "WEB" }],
     [
       "field tambahan (akunId dari body)",
       { ...SETUJU_V2, akunId: "0193b9a0-0000-7000-8000-000000000099" },
     ],
-    ["versi terlalu panjang", { dokumen: [{ jenis: "SYARAT_KETENTUAN", versi: "x".repeat(40) }] }],
+    [
+      "versi terlalu panjang",
+      {
+        dokumen: [
+          { jenis: "SYARAT_KETENTUAN", versi: "x".repeat(40), hashIsi: HEX("SYARAT_KETENTUAN") },
+        ],
+      },
+    ],
   ])("body tidak valid (%s) → 400", async (_n, body) => {
     const { app, repo } = rakit();
     const r = await post(app, body);
     expect(r.statusCode).toBe(400);
     expect(r.json()).toMatchObject({ kode: "INPUT_TIDAK_VALID" });
+    expect(repo.dicatat).toEqual([]);
+  });
+
+  it("hashIsi tidak sama dengan versi berlaku → 409 VERSI_BERUBAH, tidak dicatat", async () => {
+    const { app, repo } = rakit();
+    const r = await post(app, {
+      dokumen: [
+        SETUJU_V2.dokumen[0],
+        { jenis: "KEBIJAKAN_PRIVASI", versi: "2", hashIsi: hashIsiLegal("lain").toString("hex") },
+      ],
+    });
+    expect(r.statusCode).toBe(409);
+    expect(r.json()).toMatchObject({ kode: "VERSI_BERUBAH" });
+    expect(repo.dicatat).toEqual([]);
+  });
+
+  it("akun DIBEKUKAN → 403 (T-016c), GET & POST, tidak dicatat", async () => {
+    const { app, repo } = rakit();
+    const beku = { cookie: `${COOKIE_SESI_PEMBELI}=${TOKEN_BEKU}` };
+    const g = await app.inject({ method: "GET", url: "/api/persetujuan", headers: beku });
+    expect(g.statusCode).toBe(403);
+    expect(g.json()).toMatchObject({ kode: "AKUN_DIBEKUKAN" });
+    const p = await post(app, SETUJU_V2, {
+      ...JSON_H,
+      ...beku,
+      "x-csrf-token": `csrf-${TOKEN_BEKU}`,
+    });
+    expect(p.statusCode).toBe(403);
+    expect(p.json()).toMatchObject({ kode: "AKUN_DIBEKUKAN" });
     expect(repo.dicatat).toEqual([]);
   });
 

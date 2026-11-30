@@ -14,6 +14,10 @@ import {
 
 const URL_ADMIN = process.env["DATABASE_URL_TEST"];
 const JENIS = ["SYARAT_KETENTUAN", "KEBIJAKAN_PRIVASI"] as const;
+type Jenis = (typeof JENIS)[number];
+/** Hash isi fiktif yang bisa dihitung ulang tes (bukti teks yang ditampilkan). */
+const hashUji = (jenis: string, versi: string) => hashIsiLegal(`isi fiktif ${jenis} v${versi}`);
+const dk = (jenis: Jenis, versi: string) => ({ jenis, versi, hashIsi: hashUji(jenis, versi) });
 
 async function denganDbBaru<T>(awalan: string, fn: (db: Db) => Promise<T>): Promise<T> {
   const nama = `${awalan}_${randomBytes(4).toString("hex")}`;
@@ -53,7 +57,7 @@ describe.skipIf(!URL_ADMIN)("persetujuan legal (PostgreSQL nyata)", () => {
     satu(
       `INSERT INTO dokumen_legal (jenis, versi, hash_isi, berlaku_mulai, wajib_setuju_ulang)
        VALUES ($1, $2, $3, $4, $5) RETURNING id`,
-      [jenis, versi, randomBytes(32), mulai, wajib],
+      [jenis, versi, hashUji(jenis, versi), mulai, wajib],
     );
   const setujuSql = (akun: string, dok: string) =>
     q(
@@ -90,7 +94,7 @@ describe.skipIf(!URL_ADMIN)("persetujuan legal (PostgreSQL nyata)", () => {
     const repo = buatRepoPersetujuanLegal(db);
     const h = await repo.setujui({
       akunId: a,
-      dokumen: [{ jenis: "SYARAT_KETENTUAN", versi: "1" }],
+      dokumen: [dk("SYARAT_KETENTUAN", "1")],
       kanal: "PWA",
       sekarang: SEKARANG,
     });
@@ -139,10 +143,7 @@ describe.skipIf(!URL_ADMIN)("persetujuan legal (PostgreSQL nyata)", () => {
     // Versi lama (2) & masa depan (4) ditolak, tidak ada yang tercatat (semua-atau-tidak).
     const salah = await repo.setujui({
       akunId: a,
-      dokumen: [
-        { jenis: "SYARAT_KETENTUAN", versi: "3" },
-        { jenis: "KEBIJAKAN_PRIVASI", versi: "2" },
-      ],
+      dokumen: [dk("SYARAT_KETENTUAN", "3"), dk("KEBIJAKAN_PRIVASI", "2")],
       kanal: "PWA",
       sekarang: SEKARANG,
     });
@@ -150,7 +151,7 @@ describe.skipIf(!URL_ADMIN)("persetujuan legal (PostgreSQL nyata)", () => {
     expect(await q(`SELECT 1 FROM persetujuan_legal WHERE akun_id = $1`, [a])).toHaveLength(0);
     const masaDepan = await repo.setujui({
       akunId: a,
-      dokumen: [{ jenis: "SYARAT_KETENTUAN", versi: "4" }],
+      dokumen: [dk("SYARAT_KETENTUAN", "4")],
       kanal: "PWA",
       sekarang: SEKARANG,
     });
@@ -159,7 +160,7 @@ describe.skipIf(!URL_ADMIN)("persetujuan legal (PostgreSQL nyata)", () => {
     const minta = () =>
       repo.setujui({
         akunId: a,
-        dokumen: JENIS.map((jenis) => ({ jenis, versi: "3" })),
+        dokumen: JENIS.map((jenis) => dk(jenis, "3")),
         kanal: "PWA",
         sekarang: SEKARANG,
       });
@@ -198,7 +199,7 @@ describe.skipIf(!URL_ADMIN)("persetujuan legal (PostgreSQL nyata)", () => {
       Array.from({ length: 6 }, () =>
         repo.setujui({
           akunId: a,
-          dokumen: JENIS.map((jenis) => ({ jenis, versi: "3" })),
+          dokumen: JENIS.map((jenis) => dk(jenis, "3")),
           kanal: "APP",
           sekarang: SEKARANG,
         }),
@@ -212,12 +213,42 @@ describe.skipIf(!URL_ADMIN)("persetujuan legal (PostgreSQL nyata)", () => {
     ).toHaveLength(2);
   });
 
+  it("hash isi tidak sama dengan versi berlaku → HASH_TIDAK_COCOK, tidak ada yang dicatat", async () => {
+    const repo = buatRepoPersetujuanLegal(db);
+    const a = await akunBaru();
+    const h = await repo.setujui({
+      akunId: a,
+      dokumen: [
+        dk("SYARAT_KETENTUAN", "3"),
+        { ...dk("KEBIJAKAN_PRIVASI", "3"), hashIsi: hashUji("KEBIJAKAN_PRIVASI", "2") },
+      ],
+      kanal: "PWA",
+      sekarang: SEKARANG,
+    });
+    expect(h).toMatchObject({ ok: false, alasan: "HASH_TIDAK_COCOK" });
+    expect(await q(`SELECT 1 FROM persetujuan_legal WHERE akun_id = $1`, [a])).toHaveLength(0);
+  });
+
+  it("akun DIBEKUKAN → AKUN_TIDAK_AKTIF, tidak ada yang dicatat", async () => {
+    const repo = buatRepoPersetujuanLegal(db);
+    const a = await akunBaru();
+    await q(`UPDATE akun SET status = 'DIBEKUKAN', dibekukan_alasan = 'uji' WHERE id = $1`, [a]);
+    const h = await repo.setujui({
+      akunId: a,
+      dokumen: JENIS.map((jenis) => dk(jenis, "3")),
+      kanal: "PWA",
+      sekarang: SEKARANG,
+    });
+    expect(h).toMatchObject({ ok: false, alasan: "AKUN_TIDAK_AKTIF" });
+    expect(await q(`SELECT 1 FROM persetujuan_legal WHERE akun_id = $1`, [a])).toHaveLength(0);
+  });
+
   it("akun dihapus → AKUN_TIDAK_AKTIF; persetujuan tetap append-only", async () => {
     const repo = buatRepoPersetujuanLegal(db);
     const a = await akunBaru();
     await repo.setujui({
       akunId: a,
-      dokumen: [{ jenis: "SYARAT_KETENTUAN", versi: "3" }],
+      dokumen: [dk("SYARAT_KETENTUAN", "3")],
       kanal: "PWA",
       sekarang: SEKARANG,
     });
@@ -227,7 +258,7 @@ describe.skipIf(!URL_ADMIN)("persetujuan legal (PostgreSQL nyata)", () => {
     await q(`UPDATE akun SET status = 'DIHAPUS' WHERE id = $1`, [a]);
     const h = await repo.setujui({
       akunId: a,
-      dokumen: [{ jenis: "KEBIJAKAN_PRIVASI", versi: "3" }],
+      dokumen: [dk("KEBIJAKAN_PRIVASI", "3")],
       kanal: "PWA",
       sekarang: SEKARANG,
     });
@@ -285,37 +316,43 @@ describe.skipIf(!URL_ADMIN)("muat-legal: manifes → dokumen_legal (PostgreSQL n
     });
   });
 
-  it("isi berubah tanpa versi baru / tanggal mundur / berlaku surut → konflik, tidak ada yang ditulis", async () => {
+  it("isi berubah / tanggal mundur / berlaku surut / jeda kurang (jam DB) → konflik, tidak ada yang ditulis", async () => {
     await denganDbBaru("nekat_uji_muatlegal", async (db) => {
-      const sekarang = new Date("2030-06-01T00:00:00Z");
-      const v1 = berkas("SYARAT_KETENTUAN", "1", "2030-01-01T00:00:00Z", "isi satu");
-      expect((await muatDokumenLegal(db, [v1], { sekarang })).ditambah).toEqual([
-        "SYARAT_KETENTUAN v1",
-      ]);
+      const MENIT = 60_000;
+      const kini = Date.now();
+      const iso = (ms: number) => new Date(ms).toISOString();
+      const v1 = berkas("SYARAT_KETENTUAN", "1", "2020-01-01T00:00:00Z", "isi satu");
+      // Versi pertama boleh bertanggal lampau.
+      expect((await muatDokumenLegal(db, [v1])).ditambah).toEqual(["SYARAT_KETENTUAN v1"]);
 
       const diubah = { ...v1, isi: "isi satu diubah", hashIsi: hashIsiLegal("isi satu diubah") };
-      const v2baik = berkas("SYARAT_KETENTUAN", "2", "2030-07-01T00:00:00Z", "isi dua");
-      const h = await muatDokumenLegal(db, [diubah, v2baik], { sekarang });
+      const v2baik = berkas("SYARAT_KETENTUAN", "2", iso(kini + 60 * MENIT), "isi dua");
+      const h = await muatDokumenLegal(db, [diubah, v2baik]);
       expect(h.konflik.join()).toMatch(/isi berkas berbeda/);
       const n = async () => (await db.$client.query(`SELECT 1 FROM dokumen_legal`)).rowCount;
       expect(await n()).toBe(1); // v2 yang sah pun tidak ditulis
 
-      const tanggalBeda = { ...v1, berlakuMulai: new Date("2030-01-02T00:00:00Z") };
-      expect((await muatDokumenLegal(db, [tanggalBeda], { sekarang })).konflik.join()).toMatch(
+      const tanggalBeda = { ...v1, berlakuMulai: new Date("2020-01-02T00:00:00Z") };
+      expect((await muatDokumenLegal(db, [tanggalBeda])).konflik.join()).toMatch(
         /berbeda dari yang sudah dimuat/,
       );
 
-      const surut = berkas("SYARAT_KETENTUAN", "2", "2030-03-01T00:00:00Z", "isi dua");
-      expect((await muatDokumenLegal(db, [v1, surut], { sekarang })).konflik.join()).toMatch(
-        /masa lalu/,
-      );
-      const mundur = berkas("SYARAT_KETENTUAN", "0", "2029-01-01T00:00:00Z", "isi nol");
-      expect((await muatDokumenLegal(db, [mundur], { sekarang })).konflik.join()).toMatch(
-        /lebih baru/,
-      );
+      const surut = berkas("SYARAT_KETENTUAN", "2", iso(kini - 24 * 60 * MENIT), "isi dua");
+      expect((await muatDokumenLegal(db, [v1, surut])).konflik.join()).toMatch(/masa lalu/);
+      // Jeda minimal bawaan 5 menit dari jam DB.
+      const mepet = berkas("SYARAT_KETENTUAN", "2", iso(kini + 2 * MENIT), "isi dua");
+      expect((await muatDokumenLegal(db, [v1, mepet])).konflik.join()).toMatch(/minimal 5 menit/);
+      // Jeda bisa diatur (CLI: LEGAL_JEDA_MINIMAL_MENIT).
+      expect(
+        (
+          await muatDokumenLegal(db, [v1, v2baik], { jedaMinimalMs: 2 * 60 * MENIT, kering: true })
+        ).konflik.join(),
+      ).toMatch(/minimal 120 menit/);
+      const mundur = berkas("SYARAT_KETENTUAN", "0", "2019-01-01T00:00:00Z", "isi nol");
+      expect((await muatDokumenLegal(db, [mundur])).konflik.join()).toMatch(/lebih baru/);
       expect(await n()).toBe(1);
 
-      const ok = await muatDokumenLegal(db, [v1, v2baik], { sekarang });
+      const ok = await muatDokumenLegal(db, [v1, v2baik]);
       expect(ok).toMatchObject({ konflik: [], ditambah: ["SYARAT_KETENTUAN v2"] });
       expect(await n()).toBe(2);
     });

@@ -73,7 +73,15 @@ export async function sudahSetujuSk(tx: Pembaca, akunId: string, sekarang: Date)
 
 export interface PermintaanSetuju {
   readonly akunId: string;
-  readonly dokumen: readonly { readonly jenis: JenisLegal; readonly versi: string }[];
+  /**
+   * Versi + hash isi yang DITAMPILKAN ke pengguna. Hash wajib sama dengan `dokumen_legal.hash_isi`
+   * versi berlaku (bukti teks yang disetujui = teks yang tercatat).
+   */
+  readonly dokumen: readonly {
+    readonly jenis: JenisLegal;
+    readonly versi: string;
+    readonly hashIsi: Buffer;
+  }[];
   readonly kanal: KanalPersetujuan;
   readonly sekarang: Date;
 }
@@ -87,7 +95,8 @@ export type HasilSetuju =
     }
   | {
       readonly ok: false;
-      readonly alasan: "DOKUMEN_BELUM_ADA" | "VERSI_BUKAN_YANG_BERLAKU" | "AKUN_TIDAK_AKTIF";
+      readonly alasan:
+        "DOKUMEN_BELUM_ADA" | "VERSI_BUKAN_YANG_BERLAKU" | "HASH_TIDAK_COCOK" | "AKUN_TIDAK_AKTIF";
       readonly status: StatusPersetujuanJenis[];
     };
 
@@ -109,13 +118,22 @@ export function buatRepoPersetujuanLegal(db: Db): RepoPersetujuanLegal {
           .from(akun)
           .where(eq(akun.id, p.akunId))
           .for("share");
-        const status = await statusPersetujuanAkun(tx, p.akunId, p.sekarang);
-        if (!a || a.status === "DIHAPUS") return { ok: false, alasan: "AKUN_TIDAK_AKTIF", status };
+        const [dokumen, disetujui] = await Promise.all([
+          daftarDokumenLegal(tx),
+          idDisetujuiAkun(tx, p.akunId),
+        ]);
+        const status = statusPersetujuanLegal(dokumen, disetujui, p.sekarang);
+        // Hanya akun AKTIF (T-016c: akun DIBEKUKAN/DIHAPUS juga ditolak hook sesi; ini lapis kedua).
+        if (a?.status !== "AKTIF") return { ok: false, alasan: "AKUN_TIDAK_AKTIF", status };
         // Semua versi diperiksa dulu; satu salah → tidak ada yang dicatat.
         const target: DokumenLegalRingkas[] = [];
         for (const d of p.dokumen) {
           const c = cekVersiDisetujui(status, d.jenis, d.versi);
           if (!c.ok) return { ok: false, alasan: c.alasan, status };
+          const tersimpan = dokumen.find((x) => x.id === c.dokumen.id);
+          if (!tersimpan?.hashIsi.equals(d.hashIsi)) {
+            return { ok: false, alasan: "HASH_TIDAK_COCOK", status };
+          }
           target.push(c.dokumen);
         }
         let baru = 0;
@@ -163,12 +181,16 @@ export function buatRepoPersetujuanLegal(db: Db): RepoPersetujuanLegal {
 // ---------------------------------------------------------------------------------------------
 // Pemuat manifes → dokumen_legal (CLI `muat-legal`). Idempoten, semua-atau-tidak-sama-sekali.
 
+/** Jarak minimal versi pengganti dari waktu muat (pengguna sempat diberi tahu; SK-06). */
+export const JEDA_MINIMAL_PENGGANTI_MS = 5 * 60_000;
+
 export interface OpsiMuatLegal {
   /** Pratinjau: tidak menulis apa pun. */
   readonly kering?: boolean;
   /** Izinkan entri bertanda `draf: true` (dev/staging; production menunggu SK-02). */
   readonly izinkanDraf?: boolean;
-  readonly sekarang?: Date;
+  /** Bawaan `JEDA_MINIMAL_PENGGANTI_MS`. Waktu acuan SELALU jam DB (bukan jam mesin operator). */
+  readonly jedaMinimalMs?: number;
 }
 
 export interface HasilMuatLegal {
@@ -186,11 +208,16 @@ export async function muatDokumenLegal(
   entri: readonly DokumenLegalBerkas[],
   opsi: OpsiMuatLegal = {},
 ): Promise<HasilMuatLegal> {
-  const sekarang = opsi.sekarang ?? new Date();
   const kering = opsi.kering ?? false;
+  const jeda = opsi.jedaMinimalMs ?? JEDA_MINIMAL_PENGGANTI_MS;
   return db.transaction(async (tx) => {
     // Satu pemuat pada satu waktu (dua operator menjalankan CLI bersamaan).
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended('muat-legal', 7017))`);
+    // Jam DB SETELAH kunci didapat (clock_timestamp, bukan now() = awal transaksi yang bisa jauh
+    // sebelumnya bila menunggu kunci). Jam mesin operator tidak dipakai.
+    const jam = await tx.execute<{ kini: Date | string }>(sql`SELECT clock_timestamp() AS kini`);
+    const kini = new Date(jam.rows[0]?.kini ?? Number.NaN).getTime();
+    if (Number.isNaN(kini)) throw new Error("muat-legal: jam DB tidak terbaca");
     const ada = await daftarDokumenLegal(tx);
     const ditambah: string[] = [];
     const sudahAda: string[] = [];
@@ -221,9 +248,16 @@ export async function muatDokumenLegal(
         konflik.push(`${label(e)}: berlakuMulai harus lebih baru dari semua versi yang sudah ada`);
         continue;
       }
-      // Versi pengganti tidak boleh berlaku surut: persetujuan yang sudah dicatat jadi kabur.
-      if (sejenis.length > 0 && e.berlakuMulai.getTime() < sekarang.getTime()) {
+      // Versi pengganti tidak boleh berlaku surut (persetujuan yang sudah dicatat jadi kabur) dan
+      // harus memberi jeda minimal dari saat dimuat.
+      if (sejenis.length > 0 && e.berlakuMulai.getTime() < kini) {
         konflik.push(`${label(e)}: berlakuMulai tidak boleh di masa lalu untuk versi pengganti`);
+        continue;
+      }
+      if (sejenis.length > 0 && e.berlakuMulai.getTime() < kini + jeda) {
+        konflik.push(
+          `${label(e)}: versi pengganti harus berlaku minimal ${String(Math.ceil(jeda / 60_000))} menit setelah dimuat`,
+        );
         continue;
       }
       baru.push(e);

@@ -1,15 +1,17 @@
 // H-08 Persetujuan S&K & Kebijakan Privasi — `/persetujuan?kembali=…` (T-007 §H-08, T-017, F-23).
 // Wajib login. Tidak perlu setuju → langsung ke tujuan. Kotak wajib TIDAK dicentang bawaan; dokumen
-// bisa dibaca dulu di lembar (bukan pindah halaman). Versi yang dikirim = versi yang ditampilkan;
-// server menolak (409) bila versi berlaku berubah di tengah jalan → status dimuat ulang.
+// bisa dibaca dulu di lembar (bukan pindah halaman). Teks diminta PER VERSI status (`?versi=`) dan
+// dimuat di awal; tombol setuju baru aktif bila teks kedua dokumen termuat dengan versi yang sama
+// dengan status. Yang dikirim = versi + hash teks yang termuat; server menolak (409) bila berubah.
 import { slugDariJenisLegal, TEKS_PERSETUJUAN_WAJIB, type SlugLegal } from "@nekat/shared";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState, type SyntheticEvent } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { apiMasuk, GalatMasuk, PESAN_JARINGAN } from "../masuk/api";
 import { linkMasuk } from "../masuk/tujuan";
-import { apiLegal, type StatusPersetujuan } from "./api";
+import { apiLegal, type DokumenLegal, type StatusPersetujuan } from "./api";
 import { GalatDokumen, MetaDokumen, useDokumenLegal } from "./HalamanLegal";
+import { kesiapanSetuju, PESAN_BELUM_SIAP, tindakanSetelahGagal } from "./keputusan";
 import { DokumenMarkdown } from "./Markdown";
 import { tujuanSetelahSetuju } from "./tujuan";
 import "./legal.css";
@@ -19,29 +21,23 @@ const KUNCI_STATUS = ["persetujuan"] as const;
 /** Lembar baca dokumen (native <dialog>: fokus terkurung & Esc menutup). */
 function LembarDokumen({
   slug,
+  q,
   terbuka,
   tutup,
-  versiDiharapkan,
-  versiBerubah,
 }: {
   slug: SlugLegal;
+  q: UseQueryResult<DokumenLegal>;
   terbuka: boolean;
   tutup: () => void;
-  versiDiharapkan: string | null;
-  versiBerubah: () => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const idJudul = useId();
-  const q = useDokumenLegal(slug, terbuka);
   useEffect(() => {
     const d = ref.current;
     if (!d) return;
     if (terbuka && !d.open) d.showModal();
     if (!terbuka && d.open) d.close();
   }, [terbuka]);
-  // Teks yang dibaca harus versi yang akan disetujui. Beda (mis. cache server 60 dtk saat pergantian
-  // versi) → beri tahu; pengguna memuat ulang sendiri (tanpa putaran muat-ulang otomatis).
-  const beda = q.data !== undefined && versiDiharapkan !== null && q.data.versi !== versiDiharapkan;
   return (
     <dialog ref={ref} className="lembar" aria-labelledby={idJudul} onClose={tutup}>
       <div className="lembar__kepala">
@@ -59,16 +55,6 @@ function LembarDokumen({
           <GalatDokumen err={q.error} ulang={() => void q.refetch()} />
         ) : (
           <>
-            {beda ? (
-              <div className="card l-stack l-stack--sm" role="alert">
-                <p className="legal-galat">
-                  Dokumen baru saja diperbarui. Muat ulang untuk versi terbaru.
-                </p>
-                <button type="button" className="btn btn--secondary" onClick={versiBerubah}>
-                  Muat ulang
-                </button>
-              </div>
-            ) : null}
             <MetaDokumen d={q.data} />
             <DokumenMarkdown isi={q.data.isi} turunJudul={1} />
           </>
@@ -106,6 +92,15 @@ export function HalamanPersetujuan() {
   });
 
   const data = status.data;
+  const s = data && data !== "BELUM_MASUK" && data.perluSetuju ? data : null;
+  const versi = (slug: SlugLegal) =>
+    s?.dokumen.find((d) => slugDariJenisLegal(d.jenis) === slug)?.versiBerlaku ?? undefined;
+  const vSk = versi("syarat");
+  const vKp = versi("privasi");
+  // Teks dimuat di awal (bukan saat lembar dibuka) agar hash yang dikirim = teks versi status.
+  const qSk = useDokumenLegal("syarat", vSk !== undefined, vSk);
+  const qKp = useDokumenLegal("privasi", vKp !== undefined, vKp);
+
   useEffect(() => {
     if (data === "BELUM_MASUK") void navigate(linkMasuk(tujuan), { replace: true });
     else if (data && !data.perluSetuju) void navigate(tujuan, { replace: true });
@@ -127,7 +122,7 @@ export function HalamanPersetujuan() {
       </section>
     );
   }
-  if (status.isError) {
+  if (status.isError || !s) {
     return (
       <section className="legal l-stack" aria-labelledby="judul-persetujuan">
         <h1 id="judul-persetujuan">Syarat & privasi</h1>
@@ -136,44 +131,44 @@ export function HalamanPersetujuan() {
     );
   }
 
-  const s = data;
-  if (!s) return null;
-  // Versi yang DITAMPILKAN saat ini = versi yang dikirim (server menolak bila sudah berubah).
-  const dikirim = s.dokumen.flatMap((d) =>
-    d.versiBerlaku ? [{ jenis: d.jenis, versi: d.versiBerlaku }] : [],
-  );
   const belumAda = s.dokumen.some((d) => d.versiBerlaku === null);
   const pembaruan = s.dokumen.some((d) => d.alasan === "VERSI_BARU");
-  const versi = (slug: SlugLegal) =>
-    s.dokumen.find((d) => slugDariJenisLegal(d.jenis) === slug)?.versiBerlaku ?? null;
+  const kesiapan = kesiapanSetuju({
+    centang,
+    sibuk,
+    status: s.dokumen,
+    teks: [qSk.data, qKp.data],
+  });
+  // Versi di status sudah tidak berlaku saat teks diminta (409) → perlu muat ulang status.
+  const versiBerganti = [qSk.error, qKp.error].some(
+    (e) => e instanceof GalatMasuk && e.kode === "VERSI_BERUBAH",
+  );
+  const teksGagal = !versiBerganti && (qSk.isError || qKp.isError);
+  const alasanTombol = kesiapan.siap ? null : PESAN_BELUM_SIAP[kesiapan.alasan];
 
   async function kirim(e: SyntheticEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (!centang) {
+    if (!kesiapan.siap) {
       setAlasanTampil(true);
-      centangRef.current?.focus();
+      if (!centang) centangRef.current?.focus();
       return;
     }
-    if (sibuk) return;
     setSibuk(true);
     setGalat(null);
     try {
-      await apiLegal.setujui(dikirim);
+      await apiLegal.setujui(kesiapan.dikirim);
       void navigate(tujuan, { replace: true });
     } catch (err) {
-      if (err instanceof GalatMasuk && err.status === 401) {
+      const t = err instanceof GalatMasuk ? tindakanSetelahGagal(err) : "GALAT";
+      if (t === "MASUK") {
         void navigate(linkMasuk(tujuan), { replace: true });
         return;
       }
-      if (err instanceof GalatMasuk && err.kode === "VERSI_BERUBAH") {
+      if (t === "MUAT_ULANG") {
         setGalat("Ada pembaruan dokumen. Baca versi terbaru lalu centang lagi.");
         muatUlang();
       } else {
-        setGalat(
-          err instanceof GalatMasuk && err.status === 0
-            ? PESAN_JARINGAN
-            : "Persetujuan belum tersimpan. Coba lagi.",
-        );
+        setGalat(t === "JARINGAN" ? PESAN_JARINGAN : "Persetujuan belum tersimpan. Coba lagi.");
       }
     } finally {
       setSibuk(false);
@@ -234,6 +229,23 @@ export function HalamanPersetujuan() {
         </button>
       </div>
 
+      {versiBerganti || (!kesiapan.siap && kesiapan.alasan === "VERSI_BEDA") ? (
+        <div className="card l-stack l-stack--sm" role="alert">
+          <p className="legal-galat">{PESAN_BELUM_SIAP.VERSI_BEDA}</p>
+          <button type="button" className="btn btn--secondary" onClick={muatUlang}>
+            Muat ulang
+          </button>
+        </div>
+      ) : teksGagal ? (
+        <GalatDokumen
+          err={qSk.error ?? qKp.error}
+          ulang={() => {
+            void qSk.refetch();
+            void qKp.refetch();
+          }}
+        />
+      ) : null}
+
       <form className="l-stack" onSubmit={(e) => void kirim(e)} noValidate>
         <div className="persetujuan__kotak">
           <input
@@ -269,12 +281,12 @@ export function HalamanPersetujuan() {
               className={alasanTampil ? "persetujuan__alasan" : "sr-only"}
               aria-live="polite"
             >
-              {centang ? "" : "Centang persetujuan untuk lanjut."}
+              {alasanTombol ?? ""}
             </p>
             <button
               className="btn btn--primary btn--block"
-              aria-disabled={!centang || sibuk || undefined}
-              aria-describedby={!centang ? idAlasan : galat ? idGalat : undefined}
+              aria-disabled={!kesiapan.siap || undefined}
+              aria-describedby={alasanTombol ? idAlasan : galat ? idGalat : undefined}
               aria-busy={sibuk || undefined}
             >
               {sibuk ? "Menyimpan…" : "Setuju & lanjut"}
@@ -283,18 +295,22 @@ export function HalamanPersetujuan() {
         </div>
       </form>
 
-      {(["syarat", "privasi"] as const).map((slug) => (
-        <LembarDokumen
-          key={slug}
-          slug={slug}
-          terbuka={lembar === slug}
-          tutup={() => {
-            setLembar(null);
-          }}
-          versiDiharapkan={versi(slug)}
-          versiBerubah={muatUlang}
-        />
-      ))}
+      <LembarDokumen
+        slug="syarat"
+        q={qSk}
+        terbuka={lembar === "syarat"}
+        tutup={() => {
+          setLembar(null);
+        }}
+      />
+      <LembarDokumen
+        slug="privasi"
+        q={qKp}
+        terbuka={lembar === "privasi"}
+        tutup={() => {
+          setLembar(null);
+        }}
+      />
     </section>
   );
 }

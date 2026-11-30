@@ -135,7 +135,17 @@ describe.skipIf(!URL_UJI)("T-017 persetujuan legal lewat HTTP (PostgreSQL nyata)
         method: "POST",
         url: "/api/persetujuan",
         headers: { ...JSON_H, cookie: s.cookie, "x-csrf-token": s.csrf },
-        payload: { dokumen: JENIS.map((jenis) => ({ jenis, versi })) },
+        // Hash = hash teks yang disajikan untuk versi itu (bukti teks yang disetujui).
+        payload: {
+          dokumen: JENIS.map((jenis) => ({
+            jenis,
+            versi,
+            hashIsi: (
+              semuaBerkas.find((b) => b.jenis === jenis && b.versi === versi)?.hashIsi ??
+              Buffer.alloc(32)
+            ).toString("hex"),
+          })),
+        },
       });
     return { app, login, status, setuju };
   }
@@ -178,7 +188,6 @@ describe.skipIf(!URL_UJI)("T-017 persetujuan legal lewat HTTP (PostgreSQL nyata)
         await muatDokumenLegal(
           db,
           semuaBerkas.filter((b) => b.versi === "1"),
-          { sekarang: jam },
         )
       ).konflik,
     ).toEqual([]);
@@ -191,7 +200,7 @@ describe.skipIf(!URL_UJI)("T-017 persetujuan legal lewat HTTP (PostgreSQL nyata)
 
     // Akhir Jan: v2 (wajib, Feb) & v3 (tidak wajib, Mar) dijadwalkan. Belum berlaku → tetap OK.
     jam = new Date("2030-01-20T03:00:00Z");
-    expect((await muatDokumenLegal(db, semuaBerkas, { sekarang: jam })).ditambah).toHaveLength(4);
+    expect((await muatDokumenLegal(db, semuaBerkas)).ditambah).toHaveLength(4);
     expect((await t.status(s)).perluSetuju).toBe(false);
 
     // Mar: v3 berlaku. Persetujuan v1 di bawah versi wajib v2 → perlu setuju.

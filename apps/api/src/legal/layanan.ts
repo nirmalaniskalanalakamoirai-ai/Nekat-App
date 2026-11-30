@@ -16,17 +16,27 @@ export type HasilDokumenBerlaku =
       readonly hashIsi: Buffer;
       readonly isi: string;
     }
-  | { readonly ok: false; readonly alasan: "BELUM_ADA" | "TEKS_TIDAK_TERSEDIA" };
+  | { readonly ok: false; readonly alasan: "BELUM_ADA" | "TEKS_TIDAK_TERSEDIA" }
+  /** Versi yang diminta (`?versi=`) bukan versi berlaku sekarang. */
+  | { readonly ok: false; readonly alasan: "VERSI_BERUBAH"; readonly versiBerlaku: string };
+
+export interface DokumenDisetujui {
+  readonly jenis: JenisLegal;
+  readonly versi: string;
+  /** SHA-256 isi yang ditampilkan ke pengguna (dari `GET /api/legal/:jenis`). */
+  readonly hashIsi: Buffer;
+}
 
 export type HasilSetujuLayanan =
   HasilSetuju | { readonly ok: false; readonly alasan: "TEKS_TIDAK_TERSEDIA" };
 
 export interface LayananLegal {
-  dokumenBerlaku(jenis: JenisLegal): Promise<HasilDokumenBerlaku>;
+  /** `versi` diisi → hanya versi itu, dan hanya bila masih berlaku (lain → VERSI_BERUBAH). */
+  dokumenBerlaku(jenis: JenisLegal, versi?: string): Promise<HasilDokumenBerlaku>;
   status(akunId: string): Promise<StatusPersetujuanJenis[]>;
   setujui(
     akunId: string,
-    dokumen: readonly { readonly jenis: JenisLegal; readonly versi: string }[],
+    dokumen: readonly DokumenDisetujui[],
     kanal: KanalPersetujuan,
   ): Promise<HasilSetujuLayanan>;
 }
@@ -55,15 +65,22 @@ export class LayananLegalPg implements LayananLegal {
     data: Awaited<ReturnType<RepoPersetujuanLegal["daftarDokumen"]>>;
   } | null = null;
   private readonly sudahDilapor = new Set<string>();
+  private segarTerakhir = 0;
 
   constructor(private readonly o: OpsiLayananLegal) {
     this.sekarang = o.sekarang ?? (() => new Date());
   }
 
-  private async daftar() {
-    const kini = this.sekarang().getTime();
+  /**
+   * Daftar `dokumen_legal` (cache singkat). Versi pengganti wajib dimuat ≥ 5 menit sebelum berlaku
+   * (CLI), lebih lama dari cache, sehingga versi berlaku dihitung benar dari cache. `segarkan` hanya
+   * untuk versi yang belum ada di cache, dibatasi 1×/5 dtk (tidak bisa dipakai membanjiri DB).
+   */
+  private async daftar(kini: number, segarkan = false) {
     const ms = this.o.cacheMs ?? 0;
-    if (ms > 0 && this.cache && this.cache.sampai > kini) return this.cache.data;
+    const bolehSegar = segarkan && kini - this.segarTerakhir >= 5_000;
+    if (ms > 0 && this.cache && this.cache.sampai > kini && !bolehSegar) return this.cache.data;
+    if (bolehSegar) this.segarTerakhir = kini;
     const data = await this.o.repo.daftarDokumen();
     if (ms > 0) this.cache = { sampai: kini + ms, data };
     return data;
@@ -81,13 +98,22 @@ export class LayananLegalPg implements LayananLegal {
     return null;
   }
 
-  async dokumenBerlaku(jenis: JenisLegal): Promise<HasilDokumenBerlaku> {
-    const semua = await this.daftar();
-    const s = statusPersetujuanLegal(semua, new Set(), this.sekarang()).find(
-      (x) => x.jenis === jenis,
-    );
-    const d = s?.berlaku ? semua.find((x) => x.id === s.berlaku?.id) : undefined;
+  async dokumenBerlaku(jenis: JenisLegal, versi?: string): Promise<HasilDokumenBerlaku> {
+    const sekarang = this.sekarang();
+    const cari = (semua: Awaited<ReturnType<typeof this.daftar>>) => {
+      const s = statusPersetujuanLegal(semua, new Set(), sekarang).find((x) => x.jenis === jenis);
+      return s?.berlaku ? semua.find((x) => x.id === s.berlaku?.id) : undefined;
+    };
+    let semua = await this.daftar(sekarang.getTime());
+    let d = cari(semua);
+    if (versi !== undefined && d?.versi !== versi && !semua.some((x) => x.versi === versi)) {
+      semua = await this.daftar(sekarang.getTime(), true);
+      d = cari(semua);
+    }
     if (!d) return { ok: false, alasan: "BELUM_ADA" };
+    if (versi !== undefined && d.versi !== versi) {
+      return { ok: false, alasan: "VERSI_BERUBAH", versiBerlaku: d.versi };
+    }
     const isi = this.teks(jenis, d.versi, d.hashIsi);
     if (isi === null) return { ok: false, alasan: "TEKS_TIDAK_TERSEDIA" };
     return {
@@ -106,13 +132,15 @@ export class LayananLegalPg implements LayananLegal {
 
   async setujui(
     akunId: string,
-    dokumen: readonly { readonly jenis: JenisLegal; readonly versi: string }[],
+    dokumen: readonly DokumenDisetujui[],
     kanal: KanalPersetujuan,
   ): Promise<HasilSetujuLayanan> {
+    // Satu jam untuk seluruh permintaan (cek teks & pencatatan memakai `sekarang` yang sama).
+    const sekarang = this.sekarang();
     // Hanya versi yang teksnya bisa dibaca pengguna yang boleh disetujui (data segar, tanpa cache).
-    // Versi selain yang berlaku tidak diperiksa di sini: repo menolaknya (409 VERSI_BERUBAH).
+    // Versi selain yang berlaku / hash berbeda tidak diperiksa di sini: repo menolaknya (409).
     const semua = await this.o.repo.daftarDokumen();
-    const berlaku = statusPersetujuanLegal(semua, new Set(), this.sekarang());
+    const berlaku = statusPersetujuanLegal(semua, new Set(), sekarang);
     for (const d of dokumen) {
       const kini = berlaku.find((s) => s.jenis === d.jenis)?.berlaku;
       const baris = kini?.versi === d.versi ? semua.find((x) => x.id === kini.id) : undefined;
@@ -120,6 +148,6 @@ export class LayananLegalPg implements LayananLegal {
         return { ok: false, alasan: "TEKS_TIDAK_TERSEDIA" };
       }
     }
-    return this.o.repo.setujui({ akunId, dokumen, kanal, sekarang: this.sekarang() });
+    return this.o.repo.setujui({ akunId, dokumen, kanal, sekarang });
   }
 }

@@ -12,6 +12,7 @@
 //     --kering        pratinjau, tidak menulis apa pun
 //     --izinkan-draf  izinkan entri `draf: true` (dev/staging saja; production menunggu SK-02)
 //   Idempoten: versi yang sudah ada (hash & tanggal sama) dilewati. Konflik → tidak ada yang ditulis, exit 1.
+//   Versi pengganti wajib berlaku ≥ jam DB + LEGAL_JEDA_MINIMAL_MENIT (bawaan 5, 1–10080).
 import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { bacaKonfigLokasi } from "@nekat/shared";
@@ -69,7 +70,8 @@ if (perintah === "sinkron-lokasi") {
   }
 }
 
-let argLegal: { folder: string; kering: boolean; izinkanDraf: boolean } | null = null;
+let argLegal: { folder: string; kering: boolean; izinkanDraf: boolean; jedaMenit: number } | null =
+  null;
 if (perintah === "muat-legal") {
   try {
     const { values } = parseArgs({
@@ -82,7 +84,13 @@ if (perintah === "muat-legal") {
       strict: true,
       allowPositionals: false,
     });
+    const jedaTeks = process.env["LEGAL_JEDA_MINIMAL_MENIT"] ?? "";
+    const jedaMenit = jedaTeks === "" ? 5 : Number(jedaTeks);
+    if (!Number.isInteger(jedaMenit) || jedaMenit < 1 || jedaMenit > 10_080) {
+      throw new Error("LEGAL_JEDA_MINIMAL_MENIT harus bilangan bulat 1–10080");
+    }
     argLegal = {
+      jedaMenit,
       folder: values.folder ?? process.env["LEGAL_DIR"] ?? "docs/legal",
       kering: values.kering,
       izinkanDraf: values["izinkan-draf"],
@@ -106,6 +114,7 @@ try {
     const hasil = await muatDokumenLegal(db, dokumen, {
       kering: argLegal.kering,
       izinkanDraf: argLegal.izinkanDraf,
+      jedaMinimalMs: argLegal.jedaMenit * 60_000,
     });
     const awalan = hasil.kering ? "[kering] " : "";
     for (const d of hasil.sudahAda) console.log(`${awalan}sudah ada: ${d}`);

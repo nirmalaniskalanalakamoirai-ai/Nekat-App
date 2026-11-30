@@ -1,7 +1,8 @@
 // Rute dokumen & persetujuan legal (T-017, H-08; keputusan §3, F-23):
 //   GET  /api/legal/:jenis    (publik)            jenis = syarat | privasi → versi berlaku + teks
+//                                                 ?versi=N → hanya bila N masih berlaku (lain 409)
 //   GET  /api/persetujuan     (masuk)             status per jenis: perlu setuju atau tidak + versi
-//   POST /api/persetujuan     (masuk + CSRF)      { dokumen: [{ jenis, versi }], kanal? } → catat
+//   POST /api/persetujuan     (masuk + CSRF)      { dokumen: [{ jenis, versi, hashIsi }], kanal? } → catat
 //
 // KEAMANAN: akun hanya dari sesi (hookWajibMasuk), tidak pernah dari body. Mutasi wajib JSON + Origin
 // sah + token CSRF. Persetujuan HANYA untuk versi yang berlaku sekarang (409 bila berubah) dan yang
@@ -84,10 +85,21 @@ const skemaStatusJenis = z.object({
 
 const skemaStatus = z.object({ perluSetuju: z.boolean(), dokumen: z.array(skemaStatusJenis) });
 
+const versiLegal = z.string().regex(/^[0-9A-Za-z][0-9A-Za-z.-]{0,31}$/);
+
 const skemaSetuju = z
   .object({
     dokumen: z
-      .array(z.object({ jenis: jenisLegal, versi: z.string().min(1).max(32) }).strict())
+      .array(
+        z
+          .object({
+            jenis: jenisLegal,
+            versi: versiLegal,
+            /** SHA-256 hex isi yang ditampilkan (dari GET /api/legal/:jenis) — bukti teks yang disetujui. */
+            hashIsi: z.string().regex(/^[0-9a-f]{64}$/),
+          })
+          .strict(),
+      )
       .min(1)
       .max(JENIS_LEGAL.length)
       .refine((d) => new Set(d.map((x) => x.jenis)).size === d.length, "jenis ganda"),
@@ -143,7 +155,14 @@ export const ruteLegal: FastifyPluginCallbackZod<OpsiRuteLegal> = (r, opsi, sele
     {
       schema: {
         params: z.object({ jenis: z.string().max(40) }),
-        response: { 200: skemaDokumen, 404: skemaGalat, 503: skemaGalat },
+        querystring: z.object({ versi: versiLegal.optional() }).strict(),
+        response: {
+          200: skemaDokumen,
+          400: skemaGalat,
+          404: skemaGalat,
+          409: skemaGalat.extend({ versiBerlaku: z.string() }),
+          503: skemaGalat,
+        },
       },
     },
     async (req, reply) => {
@@ -157,13 +176,21 @@ export const ruteLegal: FastifyPluginCallbackZod<OpsiRuteLegal> = (r, opsi, sele
         void reply.header("cache-control", "no-store");
         return reply.code(503).send(GALAT_LEGAL.BELUM_SIAP);
       }
-      const d = await legal.dokumenBerlaku(jenis);
+      const versi = req.query.versi;
+      const d = await legal.dokumenBerlaku(jenis, versi);
       if (!d.ok) {
         void reply.header("cache-control", "no-store");
+        if (d.alasan === "VERSI_BERUBAH") {
+          return reply
+            .code(409)
+            .send({ ...GALAT_LEGAL.VERSI_BERUBAH, versiBerlaku: d.versiBerlaku });
+        }
         return reply.code(503).send(GALAT_LEGAL.BELUM_SIAP);
       }
-      // Publik & sama untuk semua orang; pendek agar pergantian versi cepat terlihat.
-      void reply.header("cache-control", "public, max-age=60");
+      // Publik & sama untuk semua orang. Tanpa versi: pendek agar pergantian versi cepat terlihat.
+      // Dengan versi: isi per versi tidak berubah (hash dijaga), tetapi versi bisa berhenti berlaku,
+      // jadi tetap singkat.
+      void reply.header("cache-control", versi ? "public, max-age=300" : "public, max-age=60");
       return {
         jenis: d.jenis,
         slug: slugDariJenisLegal(d.jenis),
@@ -220,7 +247,11 @@ export const ruteLegal: FastifyPluginCallbackZod<OpsiRuteLegal> = (r, opsi, sele
       const akunId = req.akunSesi?.akunId;
       if (!akunId) return reply.code(401).send(GALAT_SESI.BELUM_MASUK);
       if (!legal) return reply.code(503).send(GALAT_LEGAL.BELUM_SIAP);
-      const h = await legal.setujui(akunId, req.body.dokumen, req.body.kanal);
+      const h = await legal.setujui(
+        akunId,
+        req.body.dokumen.map((d) => ({ ...d, hashIsi: Buffer.from(d.hashIsi, "hex") })),
+        req.body.kanal,
+      );
       if (h.ok) {
         req.log.info({ legal: { baru: h.baru, kanal: req.body.kanal } }, "legal: persetujuan");
         return { ...keStatus(h.status), baru: h.baru };
@@ -232,6 +263,7 @@ export const ruteLegal: FastifyPluginCallbackZod<OpsiRuteLegal> = (r, opsi, sele
         case "DOKUMEN_BELUM_ADA":
           return reply.code(503).send(GALAT_LEGAL.BELUM_SIAP);
         case "VERSI_BUKAN_YANG_BERLAKU":
+        case "HASH_TIDAK_COCOK":
           return reply.code(409).send({ ...GALAT_LEGAL.VERSI_BERUBAH, status: keStatus(h.status) });
       }
     },

@@ -116,6 +116,7 @@ export {
 export {
   buatRepoPersetujuanLegal,
   daftarDokumenLegal,
+  JEDA_MINIMAL_PENGGANTI_MS,
   muatDokumenLegal,
   statusPersetujuanAkun,
   sudahSetujuSk,
