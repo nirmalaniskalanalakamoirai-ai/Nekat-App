@@ -65,7 +65,18 @@ const POLA_TOKEN_CALLBACK = /^[A-Za-z0-9_+/=.-]{20,200}$/;
 /** NODE_ENV yang dikenal. Nilai lain/kosong → gagal start (pagar mode tidak boleh gagal terbuka). */
 export const NODE_ENV_DIKENAL = ["development", "test", "staging", "production"] as const;
 
-export function bacaKonfigPembayaran(env: Env): KonfigPembayaran {
+export interface OpsiBacaKonfigPembayaran {
+  /**
+   * false = token callback TIDAK dibaca sama sekali (least privilege, mis. worker yang tidak melayani
+   * webhook): tidak diwajibkan, tidak divalidasi, `ambilTokenCallback` = null. Bawaan true (API).
+   */
+  readonly bacaTokenCallback?: boolean;
+}
+
+export function bacaKonfigPembayaran(
+  env: Env,
+  opsi: OpsiBacaKonfigPembayaran = {},
+): KonfigPembayaran {
   const salah: string[] = [];
   const nodeEnv = env["NODE_ENV"];
   if (!(NODE_ENV_DIKENAL as readonly (string | undefined)[]).includes(nodeEnv))
@@ -122,18 +133,19 @@ export function bacaKonfigPembayaran(env: Env): KonfigPembayaran {
   // T-030 (FP-02): token callback. Pagar: wajib untuk gateway xendit; bukan kunci API (salah tempel);
   // tidak boleh berprefiks kunci Xendit mode mana pun; tidak boleh sama dengan XENDIT_SECRET_KEY.
   let ambilTokenCallback: (() => string) | null = null;
-  const token = ambil(env, "XENDIT_CALLBACK_TOKEN");
+  const token = opsi.bacaTokenCallback === false ? undefined : ambil(env, "XENDIT_CALLBACK_TOKEN");
   if (token !== undefined) {
     if (
       !POLA_TOKEN_CALLBACK.test(token) ||
       token === kunci ||
-      Object.values(PREFIKS_KUNCI).some((p) => token.startsWith(p))
+      // Format kunci API Xendit (mode apa pun, termasuk yang belum dikenal) → salah tempel.
+      /^xnd_/i.test(token)
     ) {
       salah.push("XENDIT_CALLBACK_TOKEN");
     } else if (gateway !== "nonaktif") {
       ambilTokenCallback = () => token;
     }
-  } else if (gateway === "xendit") {
+  } else if (gateway === "xendit" && opsi.bacaTokenCallback !== false) {
     salah.push("XENDIT_CALLBACK_TOKEN");
   }
 

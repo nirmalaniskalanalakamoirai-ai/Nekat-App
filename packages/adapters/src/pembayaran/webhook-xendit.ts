@@ -46,6 +46,7 @@ export function buatPemeriksaTokenCallback(token: string): (header: unknown) => 
 
 const POLA_ID_EVENT = /^[A-Za-z0-9_.:-]{1,128}$/;
 const POLA_TEKS_AMAN = /^[A-Za-z0-9_.:/+-]{1,100}$/;
+const POLA_REF_PR = /^pr-[0-9a-f-]{36}$/;
 const POLA_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function statusDariEvent(event: string): StatusPayload {
@@ -196,6 +197,8 @@ export function parseWebhookXendit(body: Buffer, idHeader: unknown): HasilParseW
       externalId: ref,
       status,
       jenisProduk: jenisProduk(data["channel_code"]),
+      // Hanya data pembanding (tinjauan bila beda dengan xendit_ref DB), tidak dipakai untuk GET.
+      refGateway: POLA_REF_PR.test(idPr) ? idPr : null,
       payloadRedaksi: redaksiPayloadXendit(o),
     },
   };

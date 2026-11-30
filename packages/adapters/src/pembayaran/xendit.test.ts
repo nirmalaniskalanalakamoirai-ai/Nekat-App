@@ -392,6 +392,9 @@ describe("bacaKonfigPembayaran (pagar mode FP-02)", () => {
     delete tanpa["XENDIT_CALLBACK_TOKEN"];
     expect(salah(tanpa)).toEqual(["XENDIT_CALLBACK_TOKEN"]);
     expect(salah({ ...g, XENDIT_CALLBACK_TOKEN: KUNCI_TEST })).toEqual(["XENDIT_CALLBACK_TOKEN"]);
+    expect(salah({ ...g, XENDIT_CALLBACK_TOKEN: "xnd_public_" + "x".repeat(20) })).toEqual([
+      "XENDIT_CALLBACK_TOKEN",
+    ]);
     expect(salah({ ...g, XENDIT_CALLBACK_TOKEN: "pendek" })).toEqual(["XENDIT_CALLBACK_TOKEN"]);
     expect(salah({ ...g, XENDIT_CALLBACK_TOKEN: `${TOKEN}\nX-Evil: 1` })).toEqual([
       "XENDIT_CALLBACK_TOKEN",

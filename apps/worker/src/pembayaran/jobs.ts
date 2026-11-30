@@ -6,6 +6,7 @@
 //   - `pembayaran-rekonsiliasi` (J-12): harian 03.17 WIB (N-09 DEFAULT), `tz: Asia/Jakarta`, `missed: once`.
 import type { PgBoss } from "pg-boss";
 import type { RepoJobPembayaran } from "@nekat/db";
+import { ANGGARAN_REKON_DETIK, MAKS_BATAL_YATIM_REKON } from "./rekonsiliasi.js";
 
 export const ANTREAN_PEMBAYARAN = {
   cek: "pembayaran-cek-status",
@@ -27,12 +28,16 @@ export const OPSI_ANTREAN_CEK = {
   expireInSeconds: 60,
 } as const;
 
-/** Opsi antrean J-12 (lease 10 menit · 3×). */
+/**
+ * Opsi antrean J-12. expireInSeconds = anggaran pemeriksaan kandidat (laju × anggaran ≤ maks kandidat)
+ * + tagihan yatim pada laju minimum 1/dtk + cadangan 15 menit, sehingga run panjang tidak di-expire
+ * pg-boss di tengah jalan. Lease job_run (10 menit) diperpanjang tiap menit oleh run yang hidup.
+ */
 export const OPSI_ANTREAN_REKON = {
   policy: "singleton",
   retryLimit: 3,
   retryDelay: 300,
-  expireInSeconds: 900,
+  expireInSeconds: ANGGARAN_REKON_DETIK + MAKS_BATAL_YATIM_REKON + 900,
 } as const;
 
 const POLA_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;

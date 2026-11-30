@@ -82,6 +82,16 @@ export type HasilRekonsiliasi =
     };
 
 const LEASE_MS = 10 * 60_000;
+const PERPANJANG_LEASE_MS = 60_000;
+/** Pengaman jumlah kandidat per run. */
+export const MAKS_KANDIDAT_REKON = 20_000;
+/** Maks tagihan yatim yang dicoba ditutup per run. */
+export const MAKS_BATAL_YATIM_REKON = 200;
+/**
+ * Anggaran waktu pemeriksaan kandidat per run (detik). Kandidat = min(MAKS_KANDIDAT_REKON, laju × anggaran);
+ * sisanya `terpotong` (run berikutnya). `expireInSeconds` antrean dihitung dari angka ini (jobs.ts).
+ */
+export const ANGGARAN_REKON_DETIK = 3_600;
 const MAKS_PERCOBAAN_BATAL = 5;
 
 const tidurBawaan = (ms: number) =>
@@ -125,11 +135,26 @@ export async function rekonsiliasiPembayaran(
   let galat = 0;
   let batalYatim = 0;
 
+  // Lease diperpanjang berdasarkan WAKTU (bukan jumlah item), termasuk di jalur galat.
+  let leaseTerakhir = jam().getTime();
+  const jagaLease = async () => {
+    if (jam().getTime() - leaseTerakhir < PERPANJANG_LEASE_MS) return;
+    leaseTerakhir = jam().getTime();
+    if (!(await d.repo.perpanjangLease(kunci, d.pemegang, new Date(leaseTerakhir + LEASE_MS)))) {
+      // Lease diambil alih pemegang lain (worker ini dianggap mati) → berhenti.
+      throw new Error("lease rekonsiliasi hilang");
+    }
+  };
+
   try {
-    const laju = await d.repo.lajuRekonPerDetik(d.lajuBawaanPerDetik ?? 5);
+    const laju = Math.max(1, await d.repo.lajuRekonPerDetik(d.lajuBawaanPerDetik ?? 5));
     const jedaMs = Math.ceil(1000 / laju);
     const ukuran = d.ukuranHalaman ?? 200;
-    const maks = d.maksKandidat ?? 20_000;
+    // Batas kandidat diturunkan dari anggaran waktu × laju agar run selesai sebelum expireInSeconds.
+    const maks = Math.min(
+      d.maksKandidat ?? MAKS_KANDIDAT_REKON,
+      Math.floor(laju * ANGGARAN_REKON_DETIK),
+    );
     let setelah: string | null = null;
     let total = 0;
 
@@ -160,6 +185,7 @@ export async function rekonsiliasiPembayaran(
           if (e.kode === "KONFIGURASI") throw e; // kunci salah: hentikan run, jangan banjiri Xendit
           galat++;
           tambah(`galat_${e.kode}`);
+          await jagaLease();
           await tidur(jedaMs);
           continue;
         }
@@ -171,21 +197,25 @@ export async function rekonsiliasiPembayaran(
         else if (kat === "LUNAS_TIDAK_DIKONFIRMASI")
           d.alert("REKON_LUNAS_TIDAK_DIKONFIRMASI", c.id);
         else if (kat === "MASIH_TERBUKA_LEWAT_TTL") d.alert("REKON_MASIH_TERBUKA_LEWAT_TTL", c.id);
-        if (total % 50 === 0) {
-          await d.repo.perpanjangLease(kunci, d.pemegang, new Date(jam().getTime() + LEASE_MS));
-        }
+        await jagaLease();
         await tidur(jedaMs);
       }
       if (ringkasan["terpotong"] === true || halaman.length < ukuran) break;
     }
 
     // Tagihan Xendit yang tercatat gagal dibatalkan (X-05).
-    const klaim = await d.repo.klaimOutbox("BATAL_PEMBAYARAN_XENDIT", 200, jam(), LEASE_MS);
+    const klaim = await d.repo.klaimOutbox(
+      "BATAL_PEMBAYARAN_XENDIT",
+      MAKS_BATAL_YATIM_REKON,
+      jam(),
+      LEASE_MS,
+    );
     for (const k of klaim) {
       const r = await tutupTagihanYatim(d, k, jam);
       if (r === "DITUTUP") batalYatim++;
       if (r === "TERBAYAR") beda++;
       tambah(`batal_${r}`);
+      await jagaLease();
       await tidur(jedaMs);
     }
 
@@ -249,9 +279,11 @@ async function tutupTagihanYatim(
       // ini bukan xendit_ref baris pembayaran, GET J-13 bisa tidak melihatnya → tinjauan admin (K-58).
       await d.jadwalkanCek(pid);
       const refDb = await d.repo.bacaXenditRef(pid);
-      if (refDb !== null && refDb !== ref) {
-        await d.repo.tinjauanYatimTerbayar(pid, {
-          xenditRef: ref,
+      // Termasuk refDb NULL (baris tanpa ref: GET J-13 lewat pencarian reference_id belum tentu
+      // menemukan tagihan ini, X-05) dan baris yang tidak ada.
+      if (refDb !== ref) {
+        await d.repo.tinjauanYatimTerbayar(pid, ref, {
+          refDb: refDb ?? null,
           alasan: "TAGIHAN_YATIM_TERBAYAR",
         });
         d.alert("REKON_YATIM_TERBAYAR", pid);

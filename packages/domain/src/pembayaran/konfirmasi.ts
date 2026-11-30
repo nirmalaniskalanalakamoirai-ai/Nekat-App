@@ -34,6 +34,11 @@ export interface EventWebhook {
   readonly externalId: string;
   readonly status: StatusPayload;
   readonly jenisProduk: JenisProduk;
+  /**
+   * `data.payment_request_id` payload (pola `pr-…` tervalidasi adapter) atau null. HANYA data pembanding
+   * (tinjauan bila beda dengan xendit_ref DB); TIDAK PERNAH dipakai untuk GET (W4).
+   */
+  readonly refGateway: string | null;
   /** Payload yang sudah diredaksi (allowlist adapter): tanpa nama, HP, email, nomor VA/akun, QR, alamat. */
   readonly payloadRedaksi: Readonly<Record<string, unknown>>;
 }
@@ -241,10 +246,27 @@ export interface HasilTerapkan {
   readonly danaDitahan: boolean;
 }
 
+export interface HasilCatatYatim {
+  /** false = event yang sama sudah tercatat (DUPLIKAT). */
+  readonly baru: boolean;
+  /** Jumlah event yatim baru dalam jam WIB yang sama (tinjauan agregat per jam, L2). */
+  readonly jumlahJamIni: number;
+}
+
 export interface RepoKonfirmasi {
   cariPembayaran(id: string): Promise<PembayaranUntukKonfirmasi | null>;
-  /** W3: event tanpa pembayaran → webhook_event (pembayaran NULL) + YATIM + tinjauan PEMBAYARAN_YATIM. */
-  catatYatim(e: EventWebhook, diterimaPada: Date): Promise<{ readonly baru: boolean }>;
+  /** L1: event dengan `event_id_gateway` ini sudah tercatat (diproses & di-commit)? */
+  eventTercatat(gateway: EventWebhook["gateway"], eventIdGateway: string): Promise<boolean>;
+  /**
+   * W3: event tanpa pembayaran → webhook_event (pembayaran NULL) + YATIM. Tinjauan PEMBAYARAN_YATIM
+   * DIAGREGASI satu baris per jam (hitungan + contoh id event), bukan satu baris per event (L2).
+   */
+  catatYatim(e: EventWebhook, diterimaPada: Date): Promise<HasilCatatYatim>;
+  /**
+   * Payload PAID membawa payment_request_id ≠ xendit_ref DB → tinjauan PEMBAYARAN_YATIM per tagihan
+   * Xendit (dedup per ref). Ref hanya disimpan sebagai data.
+   */
+  tinjauanRefBeda(pembayaranId: string, refPayload: string, refDb: string | null): Promise<void>;
   /** W6 (atau J-13 tanpa event): satu transaksi, urutan kunci §3.5, keputusan §6.2. */
   terapkan(m: MasukanTerapkan): Promise<HasilTerapkan>;
   /** Permintaan durable job `cek:{pembayaran_id}` (outbox CEK_PEMBAYARAN), commit sebelum kembali. */
@@ -264,6 +286,7 @@ export interface PeristiwaKonfirmasi {
     | "GET_GAGAL"
     | "GET_TIDAK_DITEMUKAN"
     | "STATUS_BEDA"
+    | "REF_BEDA"
     | "DITERAPKAN"
     | "CEK_MASIH_MENUNGGU";
   readonly pembayaranId?: string;
@@ -285,6 +308,24 @@ export interface DepLayananKonfirmasi {
   readonly gateway: PaymentGateway;
   readonly jam?: () => Date;
   readonly catat?: (p: PeristiwaKonfirmasi) => void;
+  /** Ambang alert lonjakan event yatim per jam (DEFAULT SEMENTARA 20, usulan WH). */
+  readonly ambangYatimPerJam?: number;
+}
+
+/** Status pembayaran final di DB yang sudah mencerminkan status payload (L1: replay tanpa GET). */
+function sudahFinalSama(p: PembayaranUntukKonfirmasi, s: StatusPayload): boolean {
+  switch (s) {
+    case "PAID":
+      return (
+        p.status === "LUNAS" || p.status === "LUNAS_TERLAMBAT" || p.status === "NOMINAL_TIDAK_COCOK"
+      );
+    case "EXPIRED":
+      return p.status === "KEDALUWARSA";
+    case "FAILED":
+      return p.status === "GAGAL";
+    case "LAINNYA":
+      return false;
+  }
 }
 
 export class LayananKonfirmasi {
@@ -304,8 +345,37 @@ export class LayananKonfirmasi {
       : null;
     if (!p) {
       const r = await this.#d.repo.catatYatim(e, diterimaPada);
-      this.#catat({ jenis: r.baru ? "WEBHOOK_YATIM" : "WEBHOOK_DUPLIKAT", alert: r.baru });
+      const ambang = this.#d.ambangYatimPerJam ?? 20;
+      // Alert: yatim pertama dalam jam itu, dan sekali saat hitungan jam itu mencapai ambang (lonjakan).
+      const alert = r.baru && (r.jumlahJamIni === 1 || r.jumlahJamIni === ambang);
+      this.#catat({
+        jenis: r.baru ? "WEBHOOK_YATIM" : "WEBHOOK_DUPLIKAT",
+        alert,
+        ...(r.baru && r.jumlahJamIni >= ambang ? { kode: "YATIM_MELONJAK" } : {}),
+      });
       return { http: 200, hasil: r.baru ? "YATIM" : "DUPLIKAT" };
+    }
+
+    // L1: replay murah tanpa GET. Event yang sama sudah di-commit, ATAU status DB sudah final dan sama
+    // dengan payload → 200 DUPLIKAT. Status lain (mis. PAID untuk KEDALUWARSA) tetap lewat GET.
+    if (
+      sudahFinalSama(p, e.status) ||
+      (await this.#d.repo.eventTercatat(e.gateway, e.eventIdGateway))
+    ) {
+      this.#catat({ jenis: "WEBHOOK_DUPLIKAT", pembayaranId: p.id, kode: "TANPA_GET" });
+      return { http: 200, hasil: "DUPLIKAT" };
+    }
+
+    // Ref di payload beda dengan xendit_ref tersimpan: kemungkinan tagihan Xendit lain untuk external_id
+    // yang sama (yatim). Tinjauan + alert; GET tetap memakai ID dari DB.
+    if (
+      e.status === "PAID" &&
+      e.refGateway !== null &&
+      p.xenditRef !== null &&
+      e.refGateway !== p.xenditRef
+    ) {
+      await this.#d.repo.tinjauanRefBeda(p.id, e.refGateway, p.xenditRef);
+      this.#catat({ jenis: "REF_BEDA", pembayaranId: p.id, alert: true });
     }
 
     // W4: GET dengan ID dari DB (xendit_ref; NULL → external_id = pembayaran.id), di luar transaksi.
@@ -315,6 +385,8 @@ export class LayananKonfirmasi {
     } catch (err) {
       if (!(err instanceof GalatGateway)) throw err;
       this.#catat({ jenis: "GET_GAGAL", pembayaranId: p.id, kode: err.kode });
+      // M1: job cek durable untuk SEMUA status (Xendit mungkin berhenti mengulang), commit sebelum 503.
+      await this.#d.repo.jadwalkanCek(p.id, this.#jam());
       return { http: 503, hasil: "GATEWAY_GAGAL" };
     }
     const k = nilaiHasilCek(p, h);

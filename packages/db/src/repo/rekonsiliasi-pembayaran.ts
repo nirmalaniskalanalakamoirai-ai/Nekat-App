@@ -5,13 +5,8 @@
 import type { StatusPembayaran } from "@nekat/domain";
 import { and, eq, sql } from "drizzle-orm";
 import type { Db } from "../koneksi.js";
-import {
-  antreanTinjauan,
-  jobRun,
-  konfigurasi,
-  outbox,
-  rekonsiliasiHarian,
-} from "../skema/index.js";
+import { tinjauanTagihanXenditDb } from "./konfirmasi-pembayaran.js";
+import { jobRun, konfigurasi, outbox, rekonsiliasiHarian } from "../skema/index.js";
 
 const POLA_KODE = /^[A-Z_]{1,40}$/;
 const kodeAman = (k: string) => (POLA_KODE.test(k) ? k : "GALAT_LAIN");
@@ -80,7 +75,11 @@ export interface RepoJobPembayaran {
   /** Konfigurasi `xendit.rekon_per_detik` (DEFAULT 5, T-010 J-12). Nilai rusak → bawaan. */
   lajuRekonPerDetik(bawaan: number): Promise<number>;
   /** Tagihan Xendit yatim yang ternyata PAID & tidak tercatat di baris pembayaran → tinjauan (K-58). */
-  tinjauanYatimTerbayar(pembayaranId: string, data: Record<string, unknown>): Promise<void>;
+  tinjauanYatimTerbayar(
+    pembayaranId: string,
+    xenditRef: string,
+    data: Record<string, unknown>,
+  ): Promise<void>;
   bacaXenditRef(pembayaranId: string): Promise<string | null | undefined>;
 }
 
@@ -232,16 +231,9 @@ export function buatRepoJobPembayaran(db: Db): RepoJobPembayaran {
       return typeof n === "number" && Number.isFinite(n) && n > 0 && n <= 100 ? n : bawaan;
     },
 
-    async tinjauanYatimTerbayar(pembayaranId, data) {
-      await db
-        .insert(antreanTinjauan)
-        .values({
-          jenis: "PEMBAYARAN_YATIM",
-          entitasJenis: "pembayaran",
-          entitasId: pembayaranId,
-          data,
-        })
-        .onConflictDoNothing();
+    async tinjauanYatimTerbayar(pembayaranId, xenditRef, data) {
+      // Dedup per tagihan Xendit (bukan per pembayaran): tagihan yatim kedua tetap punya tinjauan sendiri.
+      await tinjauanTagihanXenditDb(db, xenditRef, { pembayaranId, ...data });
     },
 
     async bacaXenditRef(pembayaranId) {

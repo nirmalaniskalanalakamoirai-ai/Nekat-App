@@ -44,7 +44,8 @@ export function bacaKonfigurasi(env: NodeJS.ProcessEnv): KonfigurasiWorker {
   }
   let pembayaran: KonfigPembayaran | null = null;
   try {
-    pembayaran = bacaKonfigPembayaran(env);
+    // Worker tidak melayani webhook → token callback tidak dibaca (least privilege).
+    pembayaran = bacaKonfigPembayaran(env, { bacaTokenCallback: false });
   } catch (e) {
     if (!(e instanceof KonfigPembayaranTidakValidError)) throw e;
     nama.push(...e.variabel);

@@ -195,9 +195,18 @@ describe("LayananKonfirmasi", () => {
     cariPembayaran() {
       return Promise.resolve(this.p);
     }
+    readonly tercatat = new Set<string>();
+    readonly refBeda: string[] = [];
     catatYatim() {
       this.yatim++;
-      return Promise.resolve({ baru: this.yatim === 1 });
+      return Promise.resolve({ baru: this.yatim === 1, jumlahJamIni: this.yatim === 1 ? 1 : 0 });
+    }
+    eventTercatat(_g: string, id: string) {
+      return Promise.resolve(this.tercatat.has(id));
+    }
+    tinjauanRefBeda(_p: string, ref: string) {
+      this.refBeda.push(ref);
+      return Promise.resolve();
     }
     terapkan(m: MasukanTerapkan) {
       this.terapkanMasuk.push(m);
@@ -248,6 +257,7 @@ describe("LayananKonfirmasi", () => {
     externalId: ID.toUpperCase(),
     status: "PAID",
     jenisProduk: "QR",
+    refGateway: null,
     payloadRedaksi: {},
     ...o,
   });
@@ -291,6 +301,12 @@ describe("LayananKonfirmasi", () => {
     const { g } = gw(() => h());
     const l = new LayananKonfirmasi({ repo, gateway: g });
     expect(await l.prosesWebhook(ev(), new Date())).toEqual({ http: 503, hasil: "GATEWAY_GAGAL" });
+    // M1: GET gagal → job cek durable untuk SEMUA status payload.
+    expect(await l.prosesWebhook(ev({ status: "EXPIRED" }), new Date())).toEqual({
+      http: 503,
+      hasil: "GATEWAY_GAGAL",
+    });
+    expect(repo.cek).toEqual([ID, ID]);
     h = () => Promise.resolve({ ditemukan: false });
     expect((await l.prosesWebhook(ev(), new Date())).http).toBe(503);
     h = () => Promise.resolve(st({ paidAt: null }));
@@ -299,6 +315,46 @@ describe("LayananKonfirmasi", () => {
     // Galat non-gateway tetap dilempar (rute → 5xx).
     h = () => Promise.reject(new Error("bug"));
     await expect(l.prosesWebhook(ev(), new Date())).rejects.toThrow("bug");
+  });
+
+  it("L1: event tercatat / status DB final sama dengan payload → DUPLIKAT tanpa GET", async () => {
+    const repo = new RepoPalsu();
+    const { g, rujukan } = gw(() => Promise.resolve(st()));
+    const l = new LayananKonfirmasi({ repo, gateway: g });
+    repo.tercatat.add("wh:1");
+    expect(await l.prosesWebhook(ev(), new Date())).toEqual({ http: 200, hasil: "DUPLIKAT" });
+    repo.tercatat.clear();
+    for (const [status, db] of [
+      ["PAID", "LUNAS"],
+      ["PAID", "LUNAS_TERLAMBAT"],
+      ["PAID", "NOMINAL_TIDAK_COCOK"],
+      ["EXPIRED", "KEDALUWARSA"],
+      ["FAILED", "GAGAL"],
+    ] as const) {
+      repo.p = { ...(repo.p ?? ({} as PembayaranUntukKonfirmasi)), status: db };
+      expect(await l.prosesWebhook(ev({ status }), new Date())).toEqual({
+        http: 200,
+        hasil: "DUPLIKAT",
+      });
+    }
+    expect(rujukan).toHaveLength(0);
+    // PAID untuk pembayaran KEDALUWARSA tetap GET (bisa jadi bayar terlambat).
+    repo.p = { ...(repo.p ?? ({} as PembayaranUntukKonfirmasi)), status: "KEDALUWARSA" };
+    await l.prosesWebhook(ev(), new Date());
+    expect(rujukan).toHaveLength(1);
+  });
+
+  it("payload PAID dengan payment_request_id ≠ xendit_ref DB → tinjauan + alert; GET tetap ref DB", async () => {
+    const repo = new RepoPalsu();
+    const { g, rujukan } = gw(() => Promise.resolve(st()));
+    const dicatat: { jenis: string; alert?: boolean }[] = [];
+    const l = new LayananKonfirmasi({ repo, gateway: g, catat: (p) => dicatat.push(p) });
+    await l.prosesWebhook(ev({ refGateway: "pr-lain" }), new Date());
+    expect(repo.refBeda).toEqual(["pr-lain"]);
+    expect(dicatat).toContainEqual(expect.objectContaining({ jenis: "REF_BEDA", alert: true }));
+    expect(rujukan).toEqual([{ pembayaranId: ID, xenditRef: "pr-ref-db" }]);
+    await l.prosesWebhook(ev({ refGateway: "pr-ref-db" }), new Date());
+    expect(repo.refBeda).toHaveLength(1);
   });
 
   it("yatim: tanpa GET; kedua kali DUPLIKAT", async () => {

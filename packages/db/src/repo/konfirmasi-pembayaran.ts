@@ -18,6 +18,7 @@ import {
   type StatusPembayaran,
   type StatusTagihan,
 } from "@nekat/domain";
+import { createHash } from "node:crypto";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import type { Db } from "../koneksi.js";
 import {
@@ -60,6 +61,41 @@ export const kunciWaPembayaran = (
 export const kunciCek = (pembayaranId: string) => `cek:${pembayaranId}`;
 export const kunciBatalXendit = (pembayaranId: string, xenditRef: string) =>
   `batal-xendit:${pembayaranId}:${xenditRef}`;
+
+const POLA_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** UUID deterministik dari teks (bentuk v8/varian RFC): id entitas tinjauan agregat. */
+export function uuidDeterministik(teks: string): string {
+  const h = createHash("sha256").update(teks).digest("hex");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-8${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)}`;
+}
+
+/** Jam WIB `YYYY-MM-DDTHH+07` (server UTC; WIB hanya di tepi). */
+export const jamWib = (t: Date) =>
+  `${new Date(t.getTime() + 7 * JAM_MS).toISOString().slice(0, 13)}+07`;
+
+/**
+ * Tinjauan PEMBAYARAN_YATIM per TAGIHAN XENDIT (dedup per ref: entitas `tagihan_xendit`, id = UUID di dalam
+ * `pr-{uuid}`), sehingga dua tagihan yatim untuk pembayaran yang sama tidak saling menelan. Ref = data.
+ */
+export async function tinjauanTagihanXenditDb(
+  db: Db | Tx,
+  xenditRef: string,
+  data: Record<string, unknown>,
+): Promise<void> {
+  const inti = xenditRef.slice(3);
+  const entitasId =
+    xenditRef.startsWith("pr-") && POLA_UUID.test(inti) ? inti : uuidDeterministik(xenditRef);
+  await db
+    .insert(antreanTinjauan)
+    .values({
+      jenis: "PEMBAYARAN_YATIM",
+      entitasJenis: "tagihan_xendit",
+      entitasId,
+      data: { xenditRef: xenditRef.slice(0, 64), ...data },
+    })
+    .onConflictDoNothing();
+}
 
 /** Teks external_id yatim untuk tinjauan: dipotong & hanya karakter aman (bukan PII, tetap dibatasi). */
 const externalIdAman = (s: string) => s.slice(0, 100).replace(/[^A-Za-z0-9_.:-]/g, "?");
@@ -166,18 +202,56 @@ export function buatRepoKonfirmasi(db: Db): RepoKonfirmasi {
           })
           .onConflictDoNothing()
           .returning({ id: webhookEvent.id });
-        if (!ev) return { baru: false };
+        if (!ev) return { baru: false, jumlahJamIni: 0 };
         await tx
           .insert(webhookPayload)
           .values({ webhookEventId: ev.id, payloadRedaksi: e.payloadRedaksi });
         await tx.insert(webhookProses).values({ webhookEventId: ev.id, hasil: "YATIM" });
-        // K-58: tidak pernah otomatis LUNAS; admin meninjau dengan bukti Xendit.
-        await tinjauan(tx, "PEMBAYARAN_YATIM", "webhook_event", ev.id, {
-          externalId: externalIdAman(e.externalId),
-          status: e.status,
-          jenisProduk: e.jenisProduk,
-        });
-        return { baru: true };
+        // K-58: tidak pernah otomatis LUNAS; admin meninjau dengan bukti Xendit. L2: SATU baris tinjauan
+        // agregat per jam WIB (hitungan + ≤ 20 contoh); semua event tetap ada di webhook_event
+        // (pembayaran_id NULL) untuk ditelusuri.
+        const jam = jamWib(diterimaPada);
+        const contoh = JSON.stringify([
+          {
+            webhookEventId: ev.id,
+            externalId: externalIdAman(e.externalId),
+            status: e.status,
+            jenisProduk: e.jenisProduk,
+          },
+        ]);
+        const r = await tx.execute<{ jumlah: number }>(sql`
+          INSERT INTO ${antreanTinjauan} (jenis, entitas_jenis, entitas_id, data)
+          VALUES ('PEMBAYARAN_YATIM', 'yatim_per_jam', ${uuidDeterministik(`yatim:${jam}`)},
+                  jsonb_build_object('jam', ${jam}::text, 'jumlah', 1, 'contoh', ${contoh}::jsonb))
+          ON CONFLICT (jenis, entitas_jenis, entitas_id) WHERE status = 'TERBUKA' DO UPDATE SET
+            data = jsonb_set(
+              jsonb_set(antrean_tinjauan.data, '{jumlah}',
+                        to_jsonb(COALESCE((antrean_tinjauan.data->>'jumlah')::int, 0) + 1)),
+              '{contoh}',
+              CASE WHEN jsonb_array_length(COALESCE(antrean_tinjauan.data->'contoh', '[]'::jsonb)) < 20
+                   THEN COALESCE(antrean_tinjauan.data->'contoh', '[]'::jsonb) || (EXCLUDED.data->'contoh')
+                   ELSE antrean_tinjauan.data->'contoh' END)
+          RETURNING (data->>'jumlah')::int AS jumlah`);
+        return { baru: true, jumlahJamIni: r.rows[0]?.jumlah ?? 1 };
+      });
+    },
+
+    async eventTercatat(gateway, eventIdGateway) {
+      const [b] = await db
+        .select({ id: webhookEvent.id })
+        .from(webhookEvent)
+        .where(
+          and(eq(webhookEvent.gateway, gateway), eq(webhookEvent.eventIdGateway, eventIdGateway)),
+        )
+        .limit(1);
+      return b !== undefined;
+    },
+
+    async tinjauanRefBeda(pembayaranId, refPayload, refDb) {
+      await tinjauanTagihanXenditDb(db, refPayload, {
+        pembayaranId,
+        refDb,
+        alasan: "REF_PAYLOAD_BEDA",
       });
     },
 

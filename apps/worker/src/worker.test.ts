@@ -23,7 +23,7 @@ describe("konfigurasi worker", () => {
     expect(k.pembayaran.gateway).toBe("nonaktif");
   });
 
-  it("pagar pembayaran sama dengan API (T-030): NODE_ENV wajib, xendit wajib token callback", () => {
+  it("pagar pembayaran sama dengan API (T-030): NODE_ENV wajib; token callback TIDAK dibaca worker", () => {
     expect(() => bacaKonfigurasi({ DATABASE_URL: URL_UJI })).toThrow(
       /^Konfigurasi worker tidak valid: NODE_ENV$/,
     );
@@ -35,7 +35,18 @@ describe("konfigurasi worker", () => {
         PEMBAYARAN_NAMA_MERCHANT: "PT Uji Merchant",
         XENDIT_SECRET_KEY: "xnd_development_" + "x".repeat(20),
       }),
-    ).toThrow(/^Konfigurasi worker tidak valid: XENDIT_SECRET_KEY, XENDIT_CALLBACK_TOKEN$/);
+    ).toThrow(/^Konfigurasi worker tidak valid: XENDIT_SECRET_KEY$/);
+    const k = bacaKonfigurasi({
+      NODE_ENV: "test",
+      DATABASE_URL: URL_UJI,
+      PEMBAYARAN_GATEWAY: "xendit",
+      PEMBAYARAN_NAMA_MERCHANT: "PT Uji Merchant",
+      XENDIT_SECRET_KEY: "xnd_development_" + "x".repeat(20),
+      // Diabaikan (bahkan bila rusak): worker tidak memegang token.
+      XENDIT_CALLBACK_TOKEN: "rusak",
+    });
+    expect(k.pembayaran.gateway).toBe("xendit");
+    expect(k.pembayaran.ambilTokenCallback).toBeNull();
   });
 
   it("menolak INVENTORY_SOURCE tidak dikenal, menyebut nama variabel saja", () => {

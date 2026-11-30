@@ -79,7 +79,7 @@ describe.skipIf(!URL_ADMIN)("webhook Xendit (PostgreSQL nyata + mock Xendit)", (
       created: new Date().toISOString(),
       data: {
         payment_id: `py-uji-${String(nEvent)}`,
-        payment_request_id: o.ref ?? "pr-00000000-0000-0000-0000-000000000000",
+        ...(o.ref === undefined ? {} : { payment_request_id: o.ref }),
         reference_id: pid,
         status,
         request_amount: o.jumlah ?? 150_000,
@@ -411,11 +411,87 @@ describe.skipIf(!URL_ADMIN)("webhook Xendit (PostgreSQL nyata + mock Xendit)", (
     expect(r.json()).toEqual({ hasil: "YATIM" });
     expect((await kirim(payload("bukan-uuid", "SUCCEEDED"))).json()).toEqual({ hasil: "YATIM" });
     expect(mock.permintaan.length).toBe(getSebelum);
-    expect(
-      await jumlah(`SELECT count(*) AS n FROM antrean_tinjauan WHERE jenis = 'PEMBAYARAN_YATIM'
-        AND entitas_jenis = 'webhook_event'`),
-    ).toBe(2);
+    // L2: satu baris tinjauan agregat per jam (hitungan + contoh), bukan satu per event.
+    const agregat = await q(`SELECT data FROM antrean_tinjauan WHERE jenis = 'PEMBAYARAN_YATIM'
+        AND entitas_jenis = 'yatim_per_jam'`);
+    expect(agregat).toHaveLength(1);
+    expect(agregat[0]?.["data"]).toMatchObject({ jumlah: 2 });
     expect((await kirim(payload("bukan-uuid", "SUCCEEDED"))).json()).toEqual({ hasil: "DUPLIKAT" });
+    // Banjir yatim: tetap satu baris, hitungan naik, contoh dibatasi 20, alert lonjakan sekali.
+    for (let i = 0; i < 25; i++) {
+      await kirim(payload(`yatim-${String(i)}`, "SUCCEEDED"));
+    }
+    const [b] = await q(`SELECT data FROM antrean_tinjauan WHERE entitas_jenis = 'yatim_per_jam'`);
+    const data = b?.["data"] as { jumlah: number; contoh: unknown[] };
+    expect(data.jumlah).toBe(27);
+    expect(data.contoh).toHaveLength(20);
+    expect(peristiwa.filter((p) => p.kode === "YATIM_MELONJAK" && p.alert === true)).toHaveLength(
+      1,
+    );
+  });
+
+  it("payload PAID dengan payment_request_id beda dari xendit_ref DB → tinjauan per tagihan Xendit + alert; GET tetap ref DB", async () => {
+    const t = await fx.buatTagihan();
+    const { pid, ref } = await bayarMenunggu(t);
+    mock.bayar(pid);
+    const refLain = "pr-0193a1b2-c3d4-7e5f-8a9b-0000000000dd";
+    expect((await kirim(payload(pid, "SUCCEEDED", { ref: refLain }))).json()).toEqual({
+      hasil: "DIPROSES",
+    });
+    const [tj] = await q(`SELECT data FROM antrean_tinjauan WHERE entitas_jenis = 'tagihan_xendit'
+      AND entitas_id = '${refLain.slice(3)}'`);
+    expect(tj?.["data"]).toMatchObject({ pembayaranId: pid, refDb: ref, xenditRef: refLain });
+    expect(peristiwa.some((p) => p.jenis === "REF_BEDA" && p.pembayaranId === pid && p.alert)).toBe(
+      true,
+    );
+    expect(mock.permintaan.some((x) => x.url.includes(refLain))).toBe(false);
+  });
+
+  it("20 replay webhook yang sudah diproses → 0 GET tambahan (L1)", async () => {
+    const t = await fx.buatTagihan();
+    const { pid } = await bayarMenunggu(t);
+    mock.bayar(pid);
+    expect((await kirim(payload(pid, "SUCCEEDED"), { id: "wh-l1" })).json()).toEqual({
+      hasil: "DIPROSES",
+    });
+    const getSebelum = mock.permintaan.length;
+    for (let i = 0; i < 20; i++) {
+      // Separuh event id sama (tercatat), separuh event id baru (status DB sudah final = payload).
+      const id = i % 2 === 0 ? "wh-l1" : `wh-l1-${String(i)}`;
+      const r = await kirim(payload(pid, "SUCCEEDED"), { id });
+      expect(r.json()).toEqual({ hasil: "DUPLIKAT" });
+    }
+    expect(mock.permintaan.length).toBe(getSebelum);
+  });
+
+  it("banjir token salah dari satu IP tidak membuat webhook bertoken benar kena 429 (M2)", async () => {
+    const appBatas = buatApp({
+      logger: false,
+      webhookXendit: {
+        layanan,
+        periksaToken: buatPemeriksaTokenCallback(TOKEN),
+        batasTokenSalahPerMenitPerIp: 5,
+        batasTokenBenarPerMenitPerIp: 1000,
+      },
+    });
+    const kirimKe = (token: string, body: string) =>
+      appBatas.inject({
+        method: "POST",
+        url: "/api/webhook/xendit",
+        headers: { "content-type": "application/json", "x-callback-token": token },
+        payload: body,
+      });
+    const t = await fx.buatTagihan();
+    const { pid } = await bayarMenunggu(t);
+    mock.bayar(pid);
+    const kode: number[] = [];
+    for (let i = 0; i < 20; i++) kode.push((await kirimKe("salah", "{}")).statusCode);
+    expect(kode.slice(0, 5)).toEqual([401, 401, 401, 401, 401]);
+    expect(kode.slice(5).every((k) => k === 429)).toBe(true);
+    const ok = await kirimKe(TOKEN, payload(pid, "SUCCEEDED"));
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json()).toEqual({ hasil: "DIPROSES" });
+    await appBatas.close();
   });
 
   it("GET timeout/5xx → 503 tanpa efek; ulang berikutnya diproses (TC-PAY-14)", async () => {
@@ -428,6 +504,18 @@ describe.skipIf(!URL_ADMIN)("webhook Xendit (PostgreSQL nyata + mock Xendit)", (
     expect(
       await jumlah(`SELECT count(*) AS n FROM webhook_event WHERE pembayaran_id = '${pid}'`),
     ).toBe(0);
+    // M1: GET gagal → job cek durable sudah di-commit sebelum 503.
+    const [ob] = await q(`SELECT jenis, status FROM outbox WHERE kunci_idempotensi = 'cek:${pid}'`);
+    expect(ob).toMatchObject({ jenis: "CEK_PEMBAYARAN", status: "MENUNGGU" });
+    // Juga untuk payload non-PAID (timeout).
+    const t2 = await fx.buatTagihan();
+    const b2 = await bayarMenunggu(t2);
+    mock.ganggu("ambil", { tundaMs: 600, kali: 1 });
+    expect((await kirim(payload(b2.pid, "EXPIRED"))).statusCode).toBe(503);
+    expect(
+      await jumlah(`SELECT count(*) AS n FROM outbox WHERE kunci_idempotensi = 'cek:${b2.pid}'`),
+    ).toBe(1);
+    mock.bersihkanGangguan();
     expect((await kirim(payload(pid, "SUCCEEDED"), { id: "wh-5xx" })).json()).toEqual({
       hasil: "DIPROSES",
     });

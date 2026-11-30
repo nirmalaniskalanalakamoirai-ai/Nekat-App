@@ -48,6 +48,7 @@ export {
   PREFIKS_KUNCI,
   type KonfigPembayaran,
   type NamaGatewayPembayaran,
+  type OpsiBacaKonfigPembayaran,
 } from "./pembayaran/konfigurasi.js";
 export {
   channelCode,

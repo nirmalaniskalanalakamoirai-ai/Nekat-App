@@ -99,6 +99,9 @@ describe.skipIf(!URL_ADMIN)("job pembayaran worker (PostgreSQL nyata + mock Xend
     await jadwalkanCekDb(fx.db, pid, new Date()); // ganda → satu baris
     await fx.q(`INSERT INTO outbox (jenis, kunci_idempotensi, payload)
       VALUES ('CEK_PEMBAYARAN', 'cek:rusak', '{"pembayaranId":"bukan-uuid"}')`);
+    // Jam DB vs jam proses bisa beda: pastikan baris rusak sudah jatuh tempo.
+    await fx.q(`UPDATE outbox SET kirim_setelah = now() - interval '1 second'
+      WHERE kunci_idempotensi = 'cek:rusak'`);
     expect(await sapuCek({ repo, kirim })).toEqual({ dikirim: 1, rusak: 1 });
     expect(dikirim).toEqual([pid]);
     expect(await sapuCek({ repo, kirim })).toEqual({ dikirim: 0, rusak: 0 });
@@ -212,13 +215,39 @@ describe.skipIf(!URL_ADMIN)("job pembayaran worker (PostgreSQL nyata + mock Xend
     expect(mock.tagihan.get(a.ref)?.status).toBe("CANCELED");
     expect(dikirim).toContain(b.pid);
     expect(alert).toContain(`REKON_YATIM_TERBAYAR:${b.pid}`);
+    // Dedup per tagihan Xendit (entitas = UUID di dalam pr-…), bukan per pembayaran.
     const [tj] = await fx.q(
-      `SELECT jenis FROM antrean_tinjauan WHERE entitas_id = '${b.pid}' AND entitas_jenis = 'pembayaran'`,
+      `SELECT jenis, data FROM antrean_tinjauan WHERE entitas_jenis = 'tagihan_xendit'
+        AND entitas_id = '${yatim.xenditRef.slice(3)}'`,
     );
-    expect(tj?.["jenis"]).toBe("PEMBAYARAN_YATIM");
+    expect(tj).toMatchObject({ jenis: "PEMBAYARAN_YATIM", data: { pembayaranId: b.pid } });
     const ob = await fx.q(
       `SELECT status FROM outbox WHERE jenis = 'BATAL_PEMBAYARAN_XENDIT' ORDER BY dibuat_pada`,
     );
     expect(ob.map((x) => x["status"])).toEqual(["TERKIRIM", "TERKIRIM"]);
+  });
+
+  it("tagihan yatim terbayar untuk baris tanpa xendit_ref (refDb NULL) → tetap tinjauan", async () => {
+    const t = await fx.buatTagihan();
+    const pid = await fx.buatPembayaran(t);
+    const h = await gateway.buatPembayaran({
+      pembayaranId: pid,
+      invoiceId: t.invoiceId,
+      jumlahRp: t.sisaBayarRp as never,
+      metode: "QRIS",
+      kanal: null,
+      kedaluwarsaPada: new Date(Date.now() + 3_600_000),
+      keterangan: "uji",
+      namaVa: "PT Uji Merchant",
+    });
+    mock.bayar(pid);
+    await catatPembatalanGagalDb(fx.db, pid, h.xenditRef, new Date(Date.now() - 1000));
+    await rekon(() => new Date(Date.now() + 4 * 86_400_000));
+    expect(dikirim).toContain(pid);
+    const [tj] = await fx.q(
+      `SELECT data FROM antrean_tinjauan WHERE entitas_jenis = 'tagihan_xendit'
+        AND entitas_id = '${h.xenditRef.slice(3)}'`,
+    );
+    expect(tj?.["data"]).toMatchObject({ pembayaranId: pid, refDb: null });
   });
 });

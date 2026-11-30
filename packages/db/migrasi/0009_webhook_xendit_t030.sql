@@ -20,6 +20,9 @@ CREATE TABLE "rekonsiliasi_harian" (
 );
 --> statement-breakpoint
 ALTER TABLE "outbox" DROP CONSTRAINT "outbox_jenis";--> statement-breakpoint
-ALTER TABLE "outbox" ADD CONSTRAINT "outbox_jenis" CHECK (jenis IN ('WA', 'PICKING', 'BATAL_PEMBAYARAN_XENDIT', 'CEK_PEMBAYARAN'));--> statement-breakpoint
+-- NOT VALID lalu VALIDATE: ADD tidak memindai tabel di bawah kunci ACCESS EXCLUSIVE; VALIDATE memindai
+-- dengan kunci SHARE UPDATE EXCLUSIVE (tulis outbox tetap jalan).
+ALTER TABLE "outbox" ADD CONSTRAINT "outbox_jenis" CHECK (jenis IN ('WA', 'PICKING', 'BATAL_PEMBAYARAN_XENDIT', 'CEK_PEMBAYARAN')) NOT VALID;--> statement-breakpoint
+ALTER TABLE "outbox" VALIDATE CONSTRAINT "outbox_jenis";--> statement-breakpoint
 CREATE TRIGGER "rekonsiliasi_harian_diubah_pada" BEFORE UPDATE ON "rekonsiliasi_harian"
   FOR EACH ROW EXECUTE FUNCTION set_diubah_pada();

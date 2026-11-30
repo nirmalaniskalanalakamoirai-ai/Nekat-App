@@ -22,10 +22,17 @@ export interface OpsiRuteWebhookXendit {
   readonly periksaToken: ((header: unknown) => boolean) | null;
   readonly jam?: () => Date;
   /**
-   * Batas laju per IP (permintaan/menit), sengaja longgar & terpisah dari rute lain (ADR §4.2.5).
-   * Melindungi dari banjir token salah; Xendit mengulang bila sesekali kena 429.
+   * Batas percobaan TOKEN SALAH per IP per menit (bawaan 30). Lewat batas → 429 (tetap tanpa efek).
+   * Hanya percobaan gagal yang dihitung, jadi banjir token salah tidak memakan kuota Xendit.
+   * IP klien = req.ip: di belakang reverse proxy WAJIB isi TRUST_PROXY, kalau tidak semua permintaan
+   * terlihat dari IP proxy dan berbagi satu bucket.
    */
-  readonly batasPerMenitPerIp?: number;
+  readonly batasTokenSalahPerMenitPerIp?: number;
+  /**
+   * Bucket TERPISAH & longgar untuk permintaan bertoken benar, per IP per menit (bawaan 3000). Pengaman
+   * bila token bocor; Xendit mengulang bila sesekali kena 429.
+   */
+  readonly batasTokenBenarPerMenitPerIp?: number;
 }
 
 export const PATH_WEBHOOK_XENDIT = "/api/webhook/xendit";
@@ -45,7 +52,14 @@ export const ruteWebhookXendit: FastifyPluginCallback<OpsiRuteWebhookXendit> = (
   selesai,
 ) => {
   const jam = opsi.jam ?? (() => new Date());
-  const laju = new BatasLaju({ maks: opsi.batasPerMenitPerIp ?? 600, jendelaMs: 60_000 });
+  const lajuSalah = new BatasLaju({
+    maks: opsi.batasTokenSalahPerMenitPerIp ?? 30,
+    jendelaMs: 60_000,
+  });
+  const lajuBenar = new BatasLaju({
+    maks: opsi.batasTokenBenarPerMenitPerIp ?? 3_000,
+    jendelaMs: 60_000,
+  });
 
   // Body mentah apa pun content-type-nya (Xendit mengirim JSON); parse dilakukan adapter (W2).
   r.removeAllContentTypeParsers();
@@ -74,17 +88,24 @@ export const ruteWebhookXendit: FastifyPluginCallback<OpsiRuteWebhookXendit> = (
       await reply.code(503).send(BALAS.BELUM_SIAP);
       return;
     }
-    if (!laju.ambil(req.ip)) {
-      await reply
-        .code(429)
-        .header("retry-after", String(laju.sisaDetik(req.ip)))
-        .send(BALAS.LAJU);
-      return;
-    }
-    // W1 / FP-03: tanpa isi payload di log.
+    // W1 / FP-03: token DULU (constant-time), sebelum apa pun dihitung. Tanpa isi payload di log.
     if (!opsi.periksaToken(req.headers[HEADER_TOKEN_CALLBACK])) {
+      if (!lajuSalah.ambil(req.ip)) {
+        await reply
+          .code(429)
+          .header("retry-after", String(lajuSalah.sisaDetik(req.ip)))
+          .send(BALAS.LAJU);
+        return;
+      }
       req.log.warn({ kode: "WEBHOOK_TOKEN_SALAH" }, "webhook xendit: token tidak valid");
       await reply.code(401).send(BALAS.TOKEN);
+      return;
+    }
+    if (!lajuBenar.ambil(req.ip)) {
+      await reply
+        .code(429)
+        .header("retry-after", String(lajuBenar.sisaDetik(req.ip)))
+        .send(BALAS.LAJU);
       return;
     }
   });
