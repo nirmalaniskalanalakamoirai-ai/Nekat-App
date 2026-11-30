@@ -311,3 +311,18 @@ DEFAULT SEMENTARA = rekomendasi. Detail: `docs/spec/T-010-notifikasi-job.md` §9
 | W-07 | Status kirim WA "tidak diketahui" (timeout ke Meta): API menjawab 200 dan OTP tetap berlaku walau pesan mungkin tidak sampai | Joseph | belum — DEFAULT: begitu (hindari kode ganda), alert bila berulang |
 | AD-01 | `keputusan.md` §10 masih menulis "H5, H11–H13 tetap terbuka", padahal sudah diputuskan (§14, §15) | Joseph | belum — ganti jadi "semua H1–H15 diputuskan, lihat §11–§15" di PR gabungan keputusan berikutnya |
 | AD-02 | CLAUDE.md "Harga final grup dikunci saat cut-off; jika tier lebih murah tercapai, selisih kembali sebagai saldo" vs K-15/K-22/P-19 (harga di-snapshot saat tagihan terbit, tidak pernah naik). Setelah tagihan terbit, boleh tier masih turun di cut-off? | Efan + Randy (harga), Joseph (CLAUDE.md) | belum — rekomendasi: teks CLAUDE.md "harga final di tagihan, tidak pernah naik; selisih (bila ada) ke saldo"; skema & ledger sudah mendukung penurunan (SELISIH_HARGA, P-23) |
+
+## Dari T-030 (webhook Xendit, PR #42) dan T-022a (engine grup, PR #43) — 30 Nov
+
+| # | Keputusan | Pemilik | Status |
+|---|---|---|---|
+| WH-01 | Ambang alert lonjakan webhook yatim (reference_id tak dikenal) | Joseph | belum — DEFAULT 20 per jam WIB + alert pada yatim pertama tiap jam; tinjau setelah pilot |
+| WH-02 | Batas laju webhook per IP | Joseph | belum — DEFAULT token salah 30/menit, token benar 3000/menit (env, per proses); pindah ke Redis/PG/proxy bila API > 1 instance |
+| WH-03 | Allowlist IP callback Xendit di reverse proxy untuk `/api/webhook/xendit` | Joseph | belum — rekomendasi: pasang sebagai lapis kedua; `TRUST_PROXY` wajib diisi di belakang proxy |
+| WH-04 | Pemisahan token callback test/live (token Xendit tanpa prefiks mode) | Joseph | belum — rekomendasi: secret store terpisah per lingkungan, rotasi tercatat |
+| WH-05 | Bayar ulang setelah NOMINAL_TIDAK_COCOK / LUNAS_TERLAMBAT selagi invoice masih DITERBITKAN | Randy + Joseph | belum — rekomendasi: T-029 menolak pembayaran baru bila ada tinjauan nominal terbuka atau LUNAS_TERLAMBAT pada invoice itu; diputuskan bersama K-47 |
+| GR-01 | Batas bisnis qty per baris / subtotal per akun per grup (F-06 tidak membatasi; kini hanya batas teknis 1.000.000 per baris) | Efan + Randy | belum — rekomendasi: angka dari konfigurasi (kosong = hanya batas teknis) + peringatan admin bila satu akun menyumbang > X% total grup |
+| GR-02 | Risiko sybil K-23: satu akun memasang qty besar (tidak dibatasi stok, P-08) agar minimum grup terpenuhi, lalu tidak membayar | Randy + Efan (+ Workflow Architect) | belum — rekomendasi: saat tagihan terbit (T-033) syarat dihitung ulang dari akun yang siap bayar; K-24 berlaku hanya bila total lunas memenuhi; UI "harga belum final sampai tagihan terbit" |
+| GR-03 | Batas laju grup: buat grup & tebak kode | Joseph | belum — DEFAULT 20 grup/akun/jam, 20 kode salah/akun/menit, 120 permintaan/akun/menit, 600/IP/menit (env) |
+| GR-04 | Host pengganti bila semua anggota sisa akunnya dibekukan | Randy | belum — DEFAULT kini: tetap anggota paling awal. Rekomendasi: grup BATAL bila tidak ada akun AKTIF |
+| GR-05 | Status peserta `KELUAR` terpisah dari BATAL | Joseph | belum — rekomendasi: tambah lewat migrasi di T-022b agar laporan membedakan keluar sukarela dan grup batal |
