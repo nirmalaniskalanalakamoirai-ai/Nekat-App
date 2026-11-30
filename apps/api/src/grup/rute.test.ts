@@ -1,6 +1,7 @@
 // Tes rute grup tanpa DB (T-022a): autentikasi bawaan 401, 503 tanpa layanan, validasi body ketat.
+import { Writable } from "node:stream";
 import { describe, expect, it } from "vitest";
-import { buatApp } from "../app.js";
+import { buatApp, samarkanUrlLog } from "../app.js";
 
 const AKUN = "00000000-0000-7000-8000-0000000000aa";
 const SJ = "00000000-0000-7000-8000-0000000000bb";
@@ -66,5 +67,59 @@ describe("rute grup (tanpa DB)", () => {
       expect(r.statusCode, JSON.stringify(payload)).toBe(400);
       expect(r.json()).toEqual({ kode: "INPUT_TIDAK_VALID", pesan: "Permintaan tidak valid." });
     }
+  });
+
+  it("401 memakai pesan khusus grup (bukan pesan tagihan)", async () => {
+    const r = await buatApp({ logger: false }).inject({ method: "GET", url: "/api/grup/ABCDEF" });
+    expect(r.json()).toEqual({
+      kode: "BELUM_MASUK",
+      pesan: "Silakan masuk dulu untuk ikut Belanja Bareng.",
+    });
+  });
+
+  it("JSON rusak / content-type salah → 400 INPUT_TIDAK_VALID (bukan 500)", async () => {
+    const app = appMasuk();
+    const rusak = await app.inject({
+      method: "PUT",
+      url: `/api/grup/ABCDEF/keranjang/${SJ}`,
+      headers: { "content-type": "application/json" },
+      payload: "{qty:",
+    });
+    expect(rusak.statusCode).toBe(400);
+    expect(rusak.json()).toMatchObject({ kode: "INPUT_TIDAK_VALID" });
+    const tipe = await app.inject({
+      method: "PUT",
+      url: `/api/grup/ABCDEF/keranjang/${SJ}`,
+      headers: { "content-type": "application/x-tidak-dikenal" },
+      payload: "qty=1",
+    });
+    expect(tipe.statusCode).toBe(400);
+  });
+});
+
+describe("penyamaran kode grup di log akses", () => {
+  it("samarkanUrlLog", () => {
+    expect(samarkanUrlLog("/api/grup/AB2CDE")).toBe("/api/grup/[kode]");
+    expect(samarkanUrlLog("/api/grup/ab2cde/keranjang/x?ref=Q")).toBe(
+      "/api/grup/[kode]/keranjang/x",
+    );
+    expect(samarkanUrlLog("/api/grup")).toBe("/api/grup");
+    expect(samarkanUrlLog("/api/katalog/produk?q=gula")).toBe("/api/katalog/produk");
+  });
+
+  it("log permintaan tidak memuat kode grup", async () => {
+    const baris: string[] = [];
+    const stream = new Writable({
+      write(chunk: Buffer, _enc, cb) {
+        baris.push(chunk.toString());
+        cb();
+      },
+    });
+    const app = buatApp({ logStream: stream });
+    await app.inject({ method: "GET", url: "/api/grup/QW7RTY" });
+    await app.close();
+    const log = baris.join("");
+    expect(log).toContain("/api/grup/[kode]");
+    expect(log).not.toContain("QW7RTY");
   });
 });

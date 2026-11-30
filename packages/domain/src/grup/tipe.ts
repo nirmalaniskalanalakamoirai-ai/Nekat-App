@@ -42,8 +42,12 @@ export type StatusSlot = "DIBUKA" | "DITUTUP" | "DIBATALKAN";
 /** Keputusan §3: minimal 3 akun berbeda. Konfigurasi `grup.min_akun` boleh menaikkan, tidak menurunkan. */
 export const MIN_AKUN_KEPUTUSAN = 3;
 
-/** Batas teknis (bukan aturan bisnis, F-06 tanpa batas qty): kolom `item_keranjang.qty` = integer PG. */
-export const QTY_MAKS_TEKNIS = 2_147_483_647;
+/**
+ * Batas teknis qty per baris (BUKAN aturan bisnis; F-06 tidak membatasi qty per akun): mencegah angka
+ * absurd dari salah ketik/penyalahgunaan. Total tetap dihitung BigInt + jenuh, jadi batas ini bukan
+ * satu-satunya pengaman overflow. Batas bisnis per baris/akun bila diperlukan: keputusan terbuka (GR).
+ */
+export const QTY_MAKS_TEKNIS = 1_000_000;
 
 /** Batas teknis jumlah baris per keranjang grup (pencegah penyalahgunaan; bukan batas qty F-06). */
 export const MAKS_BARIS_KERANJANG = 200;
@@ -65,7 +69,10 @@ export interface KonfigurasiGrup {
  */
 export interface StatusSyaratGrup {
   readonly akunBerbarang: number;
+  /** Jenuh di `Number.MAX_SAFE_INTEGER` bila jumlah sebenarnya lebih besar (lihat `totalJenuh`). */
   readonly totalGrup: Rupiah;
+  /** true = total sebenarnya melewati batas aman; dianggap ≥ minimum (tidak melempar galat). */
+  readonly totalJenuh: boolean;
   readonly terpenuhi: boolean;
   readonly kurangAkun: number;
   readonly kurangRupiah: Rupiah | null;

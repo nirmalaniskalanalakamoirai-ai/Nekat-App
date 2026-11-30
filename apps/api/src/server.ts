@@ -28,10 +28,17 @@ import { LayananAuthAdmin } from "./admin/layanan-auth.js";
 import type { OpsiRuteAdmin } from "./admin/rute.js";
 import { buatApp } from "./app.js";
 import { LayananGrup } from "./grup/layanan.js";
-import type { OpsiRuteGrup } from "./grup/rute.js";
+import { BATAS_GRUP_BAWAAN, type OpsiRuteGrup } from "./grup/rute.js";
 import { LayananKatalog } from "./katalog/layanan.js";
 import { muatKonfigLokasi } from "./lokasi.js";
 import type { OpsiRuteTagihan } from "./tagihan/rute.js";
+
+/** Bilangan bulat dari env; string kosong = default. */
+const angkaEnv = (min: number, maks: number, bawaan: number) =>
+  z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z.coerce.number().int().min(min).max(maks).default(bawaan),
+  );
 
 const skemaEnv = z.object({
   HOST: z.string().min(1).default("0.0.0.0"),
@@ -50,6 +57,22 @@ const skemaEnv = z.object({
       .regex(/^postgres(ql)?:\/\//)
       .optional(),
   ),
+  // Batas tunggu kunci & pernyataan SQL (ms). 0 = tanpa batas.
+  DB_LOCK_TIMEOUT_MS: angkaEnv(0, 600_000, 2_000),
+  DB_STATEMENT_TIMEOUT_MS: angkaEnv(0, 3_600_000, 15_000),
+  // Batas laju teknis rute grup (T-022a); lihat .env.example.
+  GRUP_BATAS_ENUMERASI_AKUN_PER_MENIT: angkaEnv(
+    1,
+    10_000,
+    BATAS_GRUP_BAWAAN.enumerasiPerAkunPerMenit,
+  ),
+  GRUP_BATAS_ENUMERASI_IP_PER_MENIT: angkaEnv(1, 100_000, BATAS_GRUP_BAWAAN.enumerasiPerIpPerMenit),
+  GRUP_BATAS_PERMINTAAN_AKUN_PER_MENIT: angkaEnv(
+    1,
+    100_000,
+    BATAS_GRUP_BAWAAN.permintaanPerAkunPerMenit,
+  ),
+  GRUP_BATAS_BUAT_AKUN_PER_JAM: angkaEnv(1, 10_000, BATAS_GRUP_BAWAAN.buatPerAkunPerJam),
   // Umur cache snapshot katalog (detik), 0 = tanpa cache.
   KATALOG_CACHE_DETIK: z.preprocess(
     (v) => (v === "" ? undefined : v),
@@ -109,7 +132,11 @@ let admin: OpsiRuteAdmin | null = null;
 let db: Db | null = null;
 let repoSaldo: RepoSaldo | null = null;
 if (env.data.DATABASE_URL !== undefined) {
-  db = buatDb(env.data.DATABASE_URL);
+  db = buatDb(env.data.DATABASE_URL, {
+    // 0 = tanpa batas (nilai PostgreSQL 0 juga berarti nonaktif).
+    lockTimeoutMs: env.data.DB_LOCK_TIMEOUT_MS,
+    statementTimeoutMs: env.data.DB_STATEMENT_TIMEOUT_MS,
+  });
   // T-021: rute saldo tetap 401 untuk semua permintaan sampai autentikasi pembeli (T-016) disuntikkan.
   repoSaldo = buatRepoSaldo(db);
   katalog = new LayananKatalog({
@@ -172,6 +199,12 @@ if (db) {
 // T-022a: rute grup tetap 401 untuk semua permintaan sampai autentikasi pembeli (T-016) disuntikkan.
 const grup: OpsiRuteGrup = {
   layanan: db && katalog ? new LayananGrup({ repo: buatRepoGrup(db), katalog }) : null,
+  batas: {
+    enumerasiPerAkunPerMenit: env.data.GRUP_BATAS_ENUMERASI_AKUN_PER_MENIT,
+    enumerasiPerIpPerMenit: env.data.GRUP_BATAS_ENUMERASI_IP_PER_MENIT,
+    permintaanPerAkunPerMenit: env.data.GRUP_BATAS_PERMINTAAN_AKUN_PER_MENIT,
+    buatPerAkunPerJam: env.data.GRUP_BATAS_BUAT_AKUN_PER_JAM,
+  },
 };
 
 let lokasi;

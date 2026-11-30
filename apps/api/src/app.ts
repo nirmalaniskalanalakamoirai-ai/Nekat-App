@@ -1,4 +1,4 @@
-import Fastify, { type FastifyServerOptions } from "fastify";
+import Fastify, { type FastifyRequest, type FastifyServerOptions } from "fastify";
 import {
   serializerCompiler,
   validatorCompiler,
@@ -26,6 +26,26 @@ export const REDAKSI_LOG = [
   "headers['x-callback-token']",
   'headers["set-cookie"]',
 ];
+
+/**
+ * Kode grup = kapabilitas link undangan (T-024): disamarkan di log akses (`/api/grup/[kode]/…`).
+ * Query string juga dibuang (bisa memuat parameter undangan `ref`).
+ */
+export function samarkanUrlLog(url: string): string {
+  const tanpaQuery = url.split("?")[0] ?? "";
+  return tanpaQuery.replace(/^\/api\/grup\/[^/]+/i, "/api/grup/[kode]");
+}
+
+/** Serializer `req` log akses: seperti bawaan Fastify, dengan URL disamarkan. */
+function serialisasiReq(req: FastifyRequest) {
+  return {
+    method: req.method,
+    url: samarkanUrlLog(req.url),
+    hostname: req.hostname,
+    remoteAddress: req.ip,
+    remotePort: req.socket.remotePort ?? 0,
+  };
+}
 
 const skemaHealth = z.object({ status: z.literal("ok") });
 
@@ -109,6 +129,7 @@ export function buatApp(opsi: OpsiApp = {}) {
       ? false
       : {
           redact: { paths: REDAKSI_LOG, censor: "[disensor]" },
+          serializers: { req: serialisasiReq },
           ...(opsi.logStream ? { stream: opsi.logStream } : {}),
         };
 

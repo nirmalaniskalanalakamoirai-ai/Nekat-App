@@ -23,13 +23,19 @@ export const GALAT_BELUM_MASUK = {
   pesan: "Silakan masuk dulu untuk melihat tagihan.",
 } as const;
 
-/** Buat hook onRequest. Sesi dengan akunId rusak diperlakukan sebagai tidak masuk (401), bukan 500. */
-export function hookAutentikasi(autentikasi: AutentikasiPembeli) {
+/**
+ * Buat hook onRequest. Sesi dengan akunId rusak diperlakukan sebagai tidak masuk (401), bukan 500.
+ * `galat` = isi respons 401 (pesan per fitur; bawaan pesan tagihan untuk kompatibilitas T-021/T-029).
+ */
+export function hookAutentikasi(
+  autentikasi: AutentikasiPembeli,
+  galat: { readonly kode: string; readonly pesan: string } = GALAT_BELUM_MASUK,
+) {
   return async (req: FastifyRequest, reply: FastifyReply): Promise<void> => {
     const sesi = await autentikasi(req);
     const akunId = sesi?.akunId.toLowerCase();
     if (akunId === undefined || !POLA_UUID.test(akunId)) {
-      await reply.code(401).header("cache-control", "no-store").send(GALAT_BELUM_MASUK);
+      await reply.code(401).header("cache-control", "no-store").send(galat);
       return;
     }
     req.akunSesi = { akunId };

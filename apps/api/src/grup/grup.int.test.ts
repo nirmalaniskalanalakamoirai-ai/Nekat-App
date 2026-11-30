@@ -16,6 +16,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buatApp } from "../app.js";
 import { LayananKatalog } from "../katalog/layanan.js";
 import { LayananGrup } from "./layanan.js";
+import type { BatasGrup } from "./rute.js";
 
 const URL_ADMIN = process.env["DATABASE_URL_TEST"];
 
@@ -55,7 +56,9 @@ describe.skipIf(!URL_ADMIN)("engine grup T-022a (PostgreSQL nyata)", () => {
       cacheMs: 0,
     });
 
-  const buatAppUji = (o: { repoAcak?: (n: number) => Uint8Array; batasKode?: number } = {}) =>
+  const buatAppUji = (
+    o: { repoAcak?: (n: number) => Uint8Array; batas?: Partial<BatasGrup> } = {},
+  ) =>
     buatApp({
       logger: false,
       grup: {
@@ -68,9 +71,13 @@ describe.skipIf(!URL_ADMIN)("engine grup T-022a (PostgreSQL nyata)", () => {
           const h = req.headers["x-uji-akun"];
           return Promise.resolve(typeof h === "string" ? { akunId: h } : null);
         },
-        ...(o.batasKode !== undefined
-          ? { batasKodePerAkunPerMenit: o.batasKode, batasKodePerIpPerMenit: 1_000 }
-          : { batasKodePerAkunPerMenit: 10_000, batasKodePerIpPerMenit: 10_000 }),
+        batas: {
+          enumerasiPerAkunPerMenit: 10_000,
+          enumerasiPerIpPerMenit: 10_000,
+          permintaanPerAkunPerMenit: 10_000,
+          buatPerAkunPerJam: 10_000,
+          ...o.batas,
+        },
       },
     });
 
@@ -160,6 +167,7 @@ describe.skipIf(!URL_ADMIN)("engine grup T-022a (PostgreSQL nyata)", () => {
       ["sj2", "Teh Uji Tanpa Mitra", 100, false],
       ["sj3", "Kopi Rahasia Uji", 100, true],
       ["sjHabis", "Minyak Habis Uji", 0, true],
+      ["sjMahal", "Barang Uji Harga Naik", 100, true],
     ] as const) {
       const p = await satu(`INSERT INTO produk (kategori_id, nama, bebas_ppn)
         SELECT id, '${nama}', true FROM kategori WHERE kode = 'gula' RETURNING id`);
@@ -317,13 +325,38 @@ describe.skipIf(!URL_ADMIN)("engine grup T-022a (PostgreSQL nyata)", () => {
     expect((await minta(a, "GET", `/api/grup/${kode.toLowerCase()}`)).status).toBe(200);
   });
 
-  it("anti enumerasi: batas permintaan ber-kode per akun → 429", async () => {
-    const a2 = buatAppUji({ batasKode: 3 });
+  it("anti enumerasi: hanya hasil 404 yang dihitung; setelah batas → 429", async () => {
+    const a2 = buatAppUji({ batas: { enumerasiPerAkunPerMenit: 3 } });
     const a = await buatAkun();
+    const kode = kodeDari(await buatGrup(a));
+    // Membuka grup yang ada berkali-kali tidak menghabiskan jatah enumerasi.
+    for (let i = 0; i < 5; i++) {
+      expect((await minta(a, "GET", `/api/grup/${kode}`, undefined, a2)).status).toBe(200);
+    }
     const hasil: number[] = [];
-    for (let i = 0; i < 5; i++)
+    for (let i = 0; i < 4; i++)
       hasil.push((await minta(a, "GET", "/api/grup/ZZZZZZ", undefined, a2)).status);
-    expect(hasil).toEqual([404, 404, 404, 429, 429]);
+    expect(hasil).toEqual([404, 404, 404, 429]);
+    // Diblokir untuk semua rute ber-kode sampai jendela habis.
+    const r = await minta(a, "GET", `/api/grup/${kode}`, undefined, a2);
+    expect(r.status).toBe(429);
+    expect(r.json["kode"]).toBe("TERLALU_SERING");
+  });
+
+  it("batas buat grup per akun & batas permintaan umum → 429", async () => {
+    const a2 = buatAppUji({ batas: { buatPerAkunPerJam: 2 } });
+    const a = await buatAkun();
+    const s1 = await minta(a, "POST", "/api/grup", { slotKirimId: v("slot"), tujuan: dp() }, a2);
+    const s2 = await minta(a, "POST", "/api/grup", { slotKirimId: v("slotB"), tujuan: dp() }, a2);
+    const s3 = await minta(a, "POST", "/api/grup", { slotKirimId: v("slotC"), tujuan: dp() }, a2);
+    expect([s1.status, s2.status, s3.status]).toEqual([201, 201, 429]);
+
+    const a3 = buatAppUji({ batas: { permintaanPerAkunPerMenit: 2 } });
+    const kode = kodeDari(s1);
+    const st: number[] = [];
+    for (let i = 0; i < 3; i++)
+      st.push((await minta(a, "GET", `/api/grup/${kode}`, undefined, a3)).status);
+    expect(st).toEqual([200, 200, 429]);
   });
 
   it("tabrakan kode → dicoba ulang; selalu tabrakan → 503 KODE_GAGAL_DIBUAT (M-10)", async () => {
@@ -486,10 +519,15 @@ describe.skipIf(!URL_ADMIN)("engine grup T-022a (PostgreSQL nyata)", () => {
     // Syarat terpenuhi: sj1 harga grup, sj2 tanpa Mitra Grosir → harga satuan + keterangan (K-27).
     const ra = await minta(a, "GET", `/api/grup/${kode}`);
     expect(syaratDari(ra)["terpenuhi"]).toBe(true);
-    expect(barisDari(ra).map((x) => x["harga"])).toMatchObject([
-      { hargaAktif: 1100, keteranganHarga: "GRUP_BERLAKU" },
-      { hargaAktif: 1200, keteranganHarga: "GROSIR_TIDAK_TERSEDIA", hargaCoret: null },
-    ]);
+    // Urutan baris mengikuti waktu tambah (paralel → tidak tentu): cari per satuan jual.
+    const hargaDari = (sj: string) =>
+      barisDari(ra).find((x) => x["satuanJualId"] === v(sj))?.["harga"];
+    expect(hargaDari("sj1")).toMatchObject({ hargaAktif: 1100, keteranganHarga: "GRUP_BERLAKU" });
+    expect(hargaDari("sj2")).toMatchObject({
+      hargaAktif: 1200,
+      keteranganHarga: "GROSIR_TIDAK_TERSEDIA",
+      hargaCoret: null,
+    });
     // Respons terakhir yang diserialkan melihat 3 akun.
     expect(Math.max(...hasil.map((x) => syaratDari(x)["akunBerbarang"] as number))).toBe(3);
   });
@@ -584,6 +622,12 @@ describe.skipIf(!URL_ADMIN)("engine grup T-022a (PostgreSQL nyata)", () => {
     await q(`UPDATE slot_kirim SET status = 'DITUTUP' WHERE id = '${tmp}'`);
     expect((await taruh(h, kode, "sj1", 2)).json["kode"]).toBe("SLOT_DITUTUP");
     expect((await gabung(await buatAkun(), kode)).json["kode"]).toBe("SLOT_DITUTUP");
+    const k = await minta(h, "POST", `/api/grup/${kode}/keluar`);
+    expect(k.status).toBe(409);
+    expect(k.json["kode"]).toBe("SLOT_DITUTUP");
+    expect(await nilai(`SELECT status AS v FROM peserta_grup WHERE akun_id = '${h}'`)).toBe(
+      "AKTIF",
+    );
     const rl = await minta(await buatAkun(), "GET", `/api/grup/${kode}`);
     expect((rl.json["grup"] as Record<string, unknown>)["bisaGabung"]).toBe(false);
   });
@@ -618,5 +662,85 @@ describe.skipIf(!URL_ADMIN)("engine grup T-022a (PostgreSQL nyata)", () => {
     expect(r.status).toBe(200);
     expect(syaratDari(r)["akunBerbarang"]).toBe(2);
     expect(grupDari(r)["status"]).toBe("DIBUKA");
+  });
+
+  it("K-33: host pengganti mengutamakan akun AKTIF (anggota paling awal dibekukan dilewati)", async () => {
+    const [h, a, b] = [await buatAkun(), await buatAkun(), await buatAkun()];
+    const kode = kodeDari(await buatGrup(h));
+    await gabung(a, kode);
+    await gabung(b, kode);
+    await q(`UPDATE akun SET status = 'DIBEKUKAN', dibekukan_alasan = 'uji' WHERE id = '${a}'`);
+    expect((await minta(h, "POST", `/api/grup/${kode}/keluar`)).json).toMatchObject({
+      hostDipindah: true,
+    });
+    expect(
+      await nilai(`SELECT host_akun_id::text AS v FROM grup WHERE kode_link = '${kode}'`),
+    ).toBe(b);
+  });
+
+  const hargaMahal = () =>
+    q(`UPDATE harga_level SET harga_jual_rp = CASE level WHEN 'SATUAN' THEN 9000000000000 ELSE 8000000000000 END
+      WHERE satuan_jual_id = '${v("sjMahal")}'`);
+  const hargaNormal = () =>
+    q(`UPDATE harga_level SET harga_jual_rp = CASE level WHEN 'SATUAN' THEN 1200 ELSE 1100 END
+      WHERE satuan_jual_id = '${v("sjMahal")}'`);
+
+  it("qty di atas batas teknis → 422; subtotal melewati batas aman ditolak SEBELUM commit", async () => {
+    const h = await buatAkun();
+    const kode = kodeDari(await buatGrup(h));
+    expect((await taruh(h, kode, "sj1", 1_000_001)).json["kode"]).toBe("QTY_TIDAK_VALID");
+    // Harga uji sangat besar (fiktif) agar qty × harga > 2^53.
+    await hargaMahal();
+    try {
+      const r = await taruh(h, kode, "sjMahal", 1_000_000);
+      expect(r.status).toBe(422);
+      expect(r.json["kode"]).toBe("QTY_TIDAK_VALID");
+      expect(
+        await nilai(
+          `SELECT count(*)::int AS v FROM item_keranjang WHERE satuan_jual_id = '${v("sjMahal")}'`,
+        ),
+      ).toBe(0);
+      expect((await minta(h, "GET", `/api/grup/${kode}`)).status).toBe(200);
+    } finally {
+      await hargaNormal();
+    }
+  });
+
+  it("DoS overflow: qty raksasa lalu harga naik → baca/hapus/keluar/gabung tetap jalan (jenuh)", async () => {
+    const [h, a, penyerang] = [await buatAkun(), await buatAkun(), await buatAkun()];
+    const kode = kodeDari(await buatGrup(h));
+    await gabung(a, kode);
+    await gabung(penyerang, kode);
+    await taruh(h, kode, "sj1", 1);
+    await taruh(a, kode, "sj1", 2);
+    await taruh(penyerang, kode, "sjMahal", 1);
+    // Data di luar batas teknis disisipkan langsung (kolom integer PG), lalu harga dinaikkan.
+    await q(`UPDATE item_keranjang SET qty = 2144521000 WHERE satuan_jual_id = '${v("sjMahal")}'
+      AND keranjang_id = (SELECT keranjang_id FROM peserta_grup WHERE akun_id = '${penyerang}')`);
+    await hargaMahal();
+    try {
+      const ga = await minta(a, "GET", `/api/grup/${kode}`);
+      expect(ga.status).toBe(200);
+      expect(syaratDari(ga)).toMatchObject({
+        totalGrup: Number.MAX_SAFE_INTEGER,
+        totalJenuh: true,
+        kurangRupiah: 0,
+      });
+      // Penyerang sendiri pun bisa membaca (subtotal ditampilkan jenuh).
+      const gp = await minta(penyerang, "GET", `/api/grup/${kode}`);
+      expect(gp.status).toBe(200);
+      expect(barisDari(gp)[0]?.["harga"]).toMatchObject({ subtotal: Number.MAX_SAFE_INTEGER });
+      expect((await minta(await buatAkun(), "GET", `/api/grup/${kode}`)).status).toBe(200);
+      expect((await minta(a, "DELETE", `/api/grup/${kode}/keranjang/${v("sj1")}`)).status).toBe(
+        200,
+      );
+      expect((await taruh(h, kode, "sj1", 2)).status).toBe(200);
+      expect((await gabung(await buatAkun(), kode)).status).toBe(200);
+      expect((await minta(a, "POST", `/api/grup/${kode}/keluar`)).status).toBe(200);
+      expect((await taruh(penyerang, kode, "sjMahal", 1)).status).toBe(200);
+      expect((await minta(penyerang, "POST", `/api/grup/${kode}/keluar`)).status).toBe(200);
+    } finally {
+      await hargaNormal();
+    }
   });
 });

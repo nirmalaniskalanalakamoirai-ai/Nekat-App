@@ -362,6 +362,7 @@ describe("harga baris grup (engine-harga §5.1/§5.2)", () => {
       subtotal: 2_400,
       subtotalSendiri: 2_400,
       subtotalGrup: 2_200,
+      jenuh: false,
     });
   });
 
@@ -416,10 +417,39 @@ describe("harga baris grup (engine-harga §5.1/§5.2)", () => {
     expect(r.baris[2]?.harga).toBeNull();
   });
 
-  it("overflow qty × harga → QTY_TIDAK_VALID (tanpa pembulatan diam-diam)", () => {
-    expect(kodeGalat(() => hargaBarisGrup(info(1), Number.MAX_SAFE_INTEGER, false))).toBe(
-      "QTY_TIDAK_VALID",
+  it("overflow qty × harga → jenuh, TIDAK melempar (jalur baca tidak boleh gagal)", () => {
+    const h = hargaBarisGrup(info(1), Number.MAX_SAFE_INTEGER, false);
+    expect(h).toMatchObject({ jenuh: true, subtotal: Number.MAX_SAFE_INTEGER });
+    const r = rincianKeranjangGrup(
+      [
+        { satuanJualId: sj(1), qty: Number.MAX_SAFE_INTEGER },
+        { satuanJualId: sj(2), qty: 1 },
+      ],
+      SP,
+      hitungSyaratGrup([], SP, K_UJI),
     );
+    expect(r).toMatchObject({ jenuh: true, total: Number.MAX_SAFE_INTEGER });
+    expect(hargaBarisGrup(info(1), 3, false)?.jenuh).toBe(false);
+  });
+
+  it("total syarat jenuh dihitung BigInt: tetap terpenuhi, tidak melempar", () => {
+    const besar = Number.MAX_SAFE_INTEGER;
+    const s = hitungSyaratGrup(
+      [
+        { akunId: "a", satuanJualId: sj(1), qty: besar },
+        { akunId: "b", satuanJualId: sj(1), qty: besar },
+        { akunId: "c", satuanJualId: sj(1), qty: 1 },
+      ],
+      SP,
+      K_UJI,
+    );
+    expect(s).toMatchObject({
+      totalJenuh: true,
+      totalGrup: Number.MAX_SAFE_INTEGER,
+      kurangRupiah: 0,
+      terpenuhi: true,
+    });
+    expect(hitungSyaratGrup([], SP, K_UJI).totalJenuh).toBe(false);
   });
 
   it("stok habis tetap punya harga (K-20 tampil), aturan tambah yang menolak", () => {
@@ -430,14 +460,26 @@ describe("harga baris grup (engine-harga §5.1/§5.2)", () => {
 
 describe("host pengganti (K-33)", () => {
   it("anggota paling awal bergabung; seri → id terkecil", () => {
-    const p = (id: string, t: number) => ({
+    const p = (id: string, t: number, akunAktif = true) => ({
       id,
       akunId: `a-${id}`,
       peran: "ANGGOTA",
       bergabungPada: menit(t),
+      akunAktif,
     });
     expect(pilihHostPengganti([p("c", 5), p("b", 2), p("a", 2)])?.id).toBe("a");
     expect(pilihHostPengganti([])).toBeNull();
+  });
+  it("akun AKTIF diutamakan walau bergabung lebih akhir; semua dibekukan → paling awal", () => {
+    const p = (id: string, t: number, akunAktif: boolean) => ({
+      id,
+      akunId: `a-${id}`,
+      peran: "ANGGOTA",
+      bergabungPada: menit(t),
+      akunAktif,
+    });
+    expect(pilihHostPengganti([p("a", 1, false), p("b", 9, true)])?.id).toBe("b");
+    expect(pilihHostPengganti([p("b", 9, false), p("a", 1, false)])?.id).toBe("a");
   });
 });
 

@@ -169,14 +169,22 @@ export interface PesertaUntukHost {
   readonly akunId: string;
   readonly peran: string;
   readonly bergabungPada: Date;
+  /** `akun.status = AKTIF` (bukan dibekukan, B-13). */
+  readonly akunAktif: boolean;
 }
 
 /**
  * K-33: host keluar sebelum tagihan terbit → peran host pindah ke anggota yang masuk grup paling awal
- * setelah host. `peserta` = peserta hidup SELAIN host yang keluar. `null` = tidak ada (grup batal).
- * Seri waktu diputus dengan id (uuid v7 urut waktu) agar deterministik.
+ * setelah host. `peserta` = peserta hidup SELAIN host yang keluar. Akun AKTIF diutamakan; bila semua
+ * akun sisa dibekukan, dipilih yang paling awal di antara mereka (grup tetap punya host, spes T-022a §5).
+ * `null` = tidak ada peserta sisa (grup batal). Seri waktu diputus dengan id (uuid v7) agar deterministik.
  */
 export function pilihHostPengganti<T extends PesertaUntukHost>(peserta: readonly T[]): T | null {
+  const aktif = peserta.filter((p) => p.akunAktif);
+  return palingAwal(aktif.length > 0 ? aktif : peserta);
+}
+
+function palingAwal<T extends PesertaUntukHost>(peserta: readonly T[]): T | null {
   let terpilih: T | null = null;
   for (const p of peserta) {
     if (

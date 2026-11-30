@@ -1,6 +1,8 @@
 // Port penyimpanan grup (T-022a). Implementasi PostgreSQL di @nekat/db (`buatRepoGrup`).
-// Semua mutasi = SATU transaksi dengan urutan kunci pembayaran.md §3.5: grup (FOR UPDATE) → slot_kirim
-// (FOR SHARE) → [kunci advisory akun×slot, U-03] → peserta (FOR UPDATE / insert) → akun (FOR SHARE).
+// Semua mutasi = SATU transaksi dengan urutan kunci pembayaran.md §3.5 butir 5: grup (FOR UPDATE) →
+// slot_kirim (FOR SHARE) → [stok SKU] → kunci advisory (akun × slot, U-03) → peserta (FOR UPDATE / insert)
+// → akun (FOR SHARE). Transaksi yang mengubah slot mengunci grup-grup slot itu lebih dulu (urut id) atau
+// tidak memegang kunci slot saat mengunci grup.
 // Tidak ada HTTP keluar di dalam transaksi; harga dari snapshot katalog yang disiapkan pemanggil.
 import type { BarisKeranjangGrup, SatuanPerId } from "./keranjang.js";
 import type { KonfigurasiGrup } from "./tipe.js";

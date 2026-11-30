@@ -1,8 +1,10 @@
 // Repositori engine grup inti (T-022a, port `RepoGrup`). Spesifikasi: docs/flow/group-order.md §3–§5, §8.
 //
-// Urutan kunci (pembayaran.md §3.5, ADR §3.2) di SEMUA mutasi:
-//   grup FOR UPDATE → slot_kirim FOR SHARE → advisory xact lock (akun × slot, U-03) → peserta_grup
-//   (FOR UPDATE / insert) → akun FOR SHARE.
+// Urutan kunci (pembayaran.md §3.5 butir 5) di SEMUA mutasi:
+//   grup FOR UPDATE → slot_kirim FOR SHARE → [stok SKU: tidak dipakai T-022a] → advisory xact lock
+//   (akun × slot, U-03) → peserta_grup (FOR UPDATE / insert) → akun FOR SHARE.
+// Buat grup belum punya baris grup: mulai dari slot_kirim. Transaksi yang MENGUBAH slot wajib mengunci
+// grup-grup di slot itu lebih dulu (urut id), atau tidak memegang kunci slot saat mengunci grup.
 // Tidak ada stok yang dikunci/dipotong: barang di keranjang tidak memotong stok (P-08); stok hanya dibaca
 // dari snapshot katalog yang disiapkan pemanggil sebelum transaksi. Tidak ada HTTP di dalam transaksi.
 //
@@ -23,6 +25,7 @@ import {
   kodeGrupDariAcak,
   namaSamaran,
   pilihHostPengganti,
+  rincianKeranjangGrup,
   STATUS_GRUP_AKHIR,
   STATUS_PENGUMPULAN,
   statusPengumpulan,
@@ -36,9 +39,10 @@ import {
   type RepoGrup,
   type SatuanPerId,
   type SlotTersimpan,
+  type StatusSyaratGrup,
   type TujuanKirim,
 } from "@nekat/domain";
-import { and, asc, count, eq, inArray, isNull, lte, notInArray, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gte, inArray, isNull, lte, notInArray, sql } from "drizzle-orm";
 import type { Db } from "../koneksi.js";
 import {
   akun,
@@ -199,19 +203,28 @@ function kolomTujuan(t: TujuanKirim) {
 }
 
 /**
- * Keputusan §3 + F-23: S&K & Kebijakan Privasi versi berlaku terbaru sudah disetujui. Versi yang tidak
- * mewajibkan setuju ulang cukup dengan persetujuan versi mana pun jenis itu. Dokumen belum ada → gagal
- * tertutup (belum bisa gabung).
+ * Keputusan §3 + F-23 (persetujuan ulang wajib sebelum gabung berikutnya): per jenis dokumen (S&K,
+ * Kebijakan Privasi), akun wajib menyetujui dokumen yang `berlaku_mulai` ≥ versi `wajib_setuju_ulang`
+ * terbaru yang sudah berlaku. Versi sesudahnya yang tidak mewajibkan setuju ulang tidak menuntut
+ * persetujuan baru, tetapi persetujuan atas versi SEBELUM versi wajib tidak cukup. Tanpa versi wajib
+ * sama sekali: cukup persetujuan atas versi mana pun yang sudah berlaku. Dokumen belum ada → gagal
+ * tertutup (belum bisa gabung; menunggu seed `dokumen_legal` + layar persetujuan T-017).
  */
-async function sudahSetujuSk(tx: Tx, akunId: string, sekarang: Date): Promise<boolean> {
+export async function sudahSetujuSk(tx: Pembaca, akunId: string, sekarang: Date): Promise<boolean> {
   for (const jenis of JENIS_DOKUMEN_LEGAL) {
-    const [d] = await tx
-      .select({ id: dokumenLegal.id, wajibSetujuUlang: dokumenLegal.wajibSetujuUlang })
+    const berlaku = and(eq(dokumenLegal.jenis, jenis), lte(dokumenLegal.berlakuMulai, sekarang));
+    const [ada] = await tx
+      .select({ id: dokumenLegal.id })
       .from(dokumenLegal)
-      .where(and(eq(dokumenLegal.jenis, jenis), lte(dokumenLegal.berlakuMulai, sekarang)))
-      .orderBy(sql`${dokumenLegal.berlakuMulai} DESC`, sql`${dokumenLegal.id} DESC`)
+      .where(berlaku)
       .limit(1);
-    if (!d) return false;
+    if (!ada) return false;
+    const [wajib] = await tx
+      .select({ berlakuMulai: dokumenLegal.berlakuMulai })
+      .from(dokumenLegal)
+      .where(and(berlaku, eq(dokumenLegal.wajibSetujuUlang, true)))
+      .orderBy(desc(dokumenLegal.berlakuMulai))
+      .limit(1);
     const [p] = await tx
       .select({ id: persetujuanLegal.id })
       .from(persetujuanLegal)
@@ -219,7 +232,8 @@ async function sudahSetujuSk(tx: Tx, akunId: string, sekarang: Date): Promise<bo
       .where(
         and(
           eq(persetujuanLegal.akunId, akunId),
-          d.wajibSetujuUlang ? eq(dokumenLegal.id, d.id) : eq(dokumenLegal.jenis, jenis),
+          berlaku,
+          wajib ? gte(dokumenLegal.berlakuMulai, wajib.berlakuMulai) : undefined,
         ),
       )
       .limit(1);
@@ -268,7 +282,7 @@ async function perbaruiSyarat(
   satuan: SatuanPerId,
   k: KonfigurasiGrup,
   sekarang: Date,
-): Promise<string> {
+): Promise<{ status: string; syarat: StatusSyaratGrup }> {
   const syarat = hitungSyaratGrup(await barisSemua(tx, g.id), satuan, {
     minAkun: g.minAkun,
     minTotalRp: k.minTotalRp,
@@ -293,7 +307,7 @@ async function perbaruiSyarat(
     .returning({ status: grup.status });
   // Tidak mungkin di bawah kunci grup (status dicek sebelumnya); tetap gagal tertutup.
   if (!b) throw galatGrup("GRUP_TUTUP");
-  return b.status;
+  return { status: b.status, syarat };
 }
 
 async function bacaKeadaan(tx: Pembaca, g: BarisGrup, akunId: string): Promise<KeadaanGrup> {
@@ -478,7 +492,7 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
         });
         await wajibAkunBolehIkut(tx, m.akunId, m.sekarang);
         // Anggota baru belum berbarang: syarat tidak berubah, tetapi cache disegarkan (harga terkini).
-        const status = await perbaruiSyarat(tx, g, m.satuan, m.konfig, m.sekarang);
+        const { status } = await perbaruiSyarat(tx, g, m.satuan, m.konfig, m.sekarang);
         return wajibAnggota(await bacaKeadaan(tx, { ...g, status }, m.akunId));
       }),
 
@@ -537,17 +551,27 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
             });
           }
         }
-        const status = await perbaruiSyarat(tx, g, m.satuan, m.konfig, m.sekarang);
-        return wajibAnggota(await bacaKeadaan(tx, { ...g, status }, m.akunId));
+        const { status, syarat } = await perbaruiSyarat(tx, g, m.satuan, m.konfig, m.sekarang);
+        const k = wajibAnggota(await bacaKeadaan(tx, { ...g, status }, m.akunId));
+        // Validasi rincian respons DI DALAM transaksi: penambahan yang membuat subtotal akun ini melewati
+        // batas bilangan bulat aman ditolak (rollback), sehingga data ter-commit selalu bisa dibaca
+        // tanpa galat. Mengurangi/menghapus tidak pernah ditolak karena nilai.
+        if (m.qty > qtyLama && rincianKeranjangGrup(k.barisSaya, m.satuan, syarat).jenuh) {
+          throw galatGrup("QTY_TIDAK_VALID");
+        }
+        return k;
       }),
 
     keluar: (m) =>
       db.transaction(async (tx): Promise<HasilKeluar> => {
         const g = await kunciGrup(tx, m.kode);
+        const s = await bacaSlot(tx, g.slotKirimId, "share");
+        if (!s) throw galatGrup("SLOT_TIDAK_DITEMUKAN");
         const p = await kunciPesertaSaya(tx, g.id, m.akunId);
         if (!p) throw galatGrup("GRUP_TIDAK_DITEMUKAN");
-        // K-22: setelah tagihan terbit tidak bisa keluar (K-40: tidak bisa batal setelah bayar).
-        cekGrupMasihMengumpulkan(g);
+        // K-22: setelah tagihan terbit tidak bisa keluar (K-40: tidak bisa batal setelah bayar). Slot
+        // ditutup / lewat cut-off → keluar ditolak (status grup diurus job cut-off T-023).
+        cekBolehUbahKeranjang(g, s, m.sekarang);
 
         // Status akhir peserta keluar sukarela = BATAL (skema belum punya KELUAR; lihat GR-03).
         await tx
@@ -564,18 +588,22 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
           return { hostDipindah: false, grupBatal: false };
         }
 
-        // K-33: host pindah ke anggota hidup yang paling awal bergabung.
+        // K-33: host pindah ke anggota hidup yang paling awal bergabung; akun AKTIF diutamakan.
         const sisa = await tx
           .select({
             id: pesertaGrup.id,
             akunId: pesertaGrup.akunId,
             peran: pesertaGrup.peran,
             bergabungPada: pesertaGrup.bergabungPada,
+            statusAkun: akun.status,
           })
           .from(pesertaGrup)
+          .innerJoin(akun, eq(akun.id, pesertaGrup.akunId))
           .where(and(eq(pesertaGrup.grupId, g.id), pesertaHidup))
-          .for("update");
-        const baru = pilihHostPengganti(sisa);
+          .for("update", { of: pesertaGrup });
+        const baru = pilihHostPengganti(
+          sisa.map((x) => ({ ...x, akunAktif: x.statusAkun === "AKTIF" })),
+        );
         if (!baru) {
           await tx
             .update(grup)
@@ -603,10 +631,15 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
         return { hostDipindah: true, grupBatal: false };
       }),
 
-    async baca(m) {
-      const [g] = await db.select(kolomGrup).from(grup).where(eq(grup.kodeLink, m.kode));
-      if (!g) return null;
-      return bacaKeadaan(db, g, m.akunId);
-    },
+    // Satu snapshot konsisten (grup, slot, peserta, barang) tanpa kunci.
+    baca: (m) =>
+      db.transaction(
+        async (tx) => {
+          const [g] = await tx.select(kolomGrup).from(grup).where(eq(grup.kodeLink, m.kode));
+          if (!g) return null;
+          return bacaKeadaan(tx, g, m.akunId);
+        },
+        { isolationLevel: "repeatable read", accessMode: "read only" },
+      ),
   };
 }

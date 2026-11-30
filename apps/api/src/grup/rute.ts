@@ -24,8 +24,8 @@ import {
 } from "fastify-type-provider-zod";
 import { z } from "zod";
 import { BatasLaju } from "../admin/http-util.js";
+import { PenghitungJendela } from "./batas.js";
 import {
-  GALAT_BELUM_MASUK,
   hookAutentikasi,
   tolakSemuaSampaiT016,
   type AutentikasiPembeli,
@@ -36,15 +36,34 @@ export interface OpsiRuteGrup {
   /** null = DB/katalog belum dikonfigurasi (503 setelah lolos autentikasi). */
   readonly layanan: LayananGrup | null;
   readonly autentikasi?: AutentikasiPembeli;
-  /**
-   * Anti enumerasi kode (B-02.2): batas permintaan ber-kode per akun & per IP per menit. Batas teknis,
-   * bukan aturan bisnis. Bawaan 60/akun, 120/IP.
-   */
-  readonly batasKodePerAkunPerMenit?: number;
-  readonly batasKodePerIpPerMenit?: number;
+  /** Batas laju teknis (bukan aturan bisnis); bawaan = `BATAS_GRUP_BAWAAN`. Dari env di server.ts. */
+  readonly batas?: Partial<BatasGrup>;
 }
 
+export interface BatasGrup {
+  /** Anti enumerasi (B-02.2): hasil 404 (kode tidak ada / format salah / bukan anggota) per akun/menit. */
+  readonly enumerasiPerAkunPerMenit: number;
+  readonly enumerasiPerIpPerMenit: number;
+  /** Semua permintaan grup (baca + mutasi keranjang) per akun/menit; lebih longgar. */
+  readonly permintaanPerAkunPerMenit: number;
+  /** POST /api/grup per akun per jam. */
+  readonly buatPerAkunPerJam: number;
+}
+
+export const BATAS_GRUP_BAWAAN: BatasGrup = {
+  enumerasiPerAkunPerMenit: 20,
+  enumerasiPerIpPerMenit: 60,
+  permintaanPerAkunPerMenit: 120,
+  buatPerAkunPerJam: 20,
+};
+
 const skemaGalat = z.object({ kode: z.string(), pesan: z.string() });
+
+/** 401 khusus grup (bukan pesan tagihan). */
+export const GALAT_BELUM_MASUK_GRUP = {
+  kode: "BELUM_MASUK",
+  pesan: "Silakan masuk dulu untuk ikut Belanja Bareng.",
+} as const;
 
 const GALAT = {
   INPUT_TIDAK_VALID: { kode: "INPUT_TIDAK_VALID", pesan: "Permintaan tidak valid." },
@@ -105,6 +124,8 @@ const skemaSyarat = z.object({
   minAkun: z.number().int().positive(),
   kurangAkun: z.number().int().nonnegative(),
   totalGrup: rp,
+  /** true = total sebenarnya melewati batas aman; `totalGrup` ditampilkan jenuh. */
+  totalJenuh: z.boolean(),
   /** `null` = minimum belanja grup belum dikonfigurasi (syarat total belum bisa terpenuhi). */
   minTotal: rp.nullable(),
   kurangRupiah: rp.nullable(),
@@ -218,6 +239,7 @@ const keSyarat = (s: KonteksGrup["syarat"]) => ({
   minAkun: s.minAkun,
   kurangAkun: s.kurangAkun,
   totalGrup: s.totalGrup,
+  totalJenuh: s.totalJenuh,
   minTotal: s.minTotal,
   kurangRupiah: s.kurangRupiah,
   terpenuhi: s.terpenuhi,
@@ -283,8 +305,13 @@ const keTujuan = (t: Tujuan): TujuanKirim =>
     : { jenis: "DROP_POINT", dropPointId: t.dropPointId.toLowerCase() };
 
 export const ruteGrup: FastifyPluginCallbackZod<OpsiRuteGrup> = (r, opsi, selesai) => {
-  const batasAkun = new BatasLaju({ maks: opsi.batasKodePerAkunPerMenit ?? 60, jendelaMs: 60_000 });
-  const batasIp = new BatasLaju({ maks: opsi.batasKodePerIpPerMenit ?? 120, jendelaMs: 60_000 });
+  const b: BatasGrup = { ...BATAS_GRUP_BAWAAN, ...opsi.batas };
+  const MENIT = 60_000;
+  const enumAkun = new PenghitungJendela({ maks: b.enumerasiPerAkunPerMenit, jendelaMs: MENIT });
+  const enumIp = new PenghitungJendela({ maks: b.enumerasiPerIpPerMenit, jendelaMs: MENIT });
+  const batasUmum = new BatasLaju({ maks: b.permintaanPerAkunPerMenit, jendelaMs: MENIT });
+  const batasBuat = new BatasLaju({ maks: b.buatPerAkunPerJam, jendelaMs: 60 * MENIT });
+  const pakaiKode = (url: string | undefined) => url?.includes(":kode") === true;
 
   r.setErrorHandler((err, req, reply) => {
     if (hasZodFastifySchemaValidationErrors(err)) {
@@ -297,6 +324,11 @@ export const ruteGrup: FastifyPluginCallbackZod<OpsiRuteGrup> = (r, opsi, selesa
       req.log.error({ galat: "GalatKatalogGrup" }, "grup: snapshot katalog gagal");
       return reply.code(503).send(GALAT.KATALOG);
     }
+    // Galat klien dari Fastify (JSON rusak, content-type, body terlalu besar, …) → 400 seragam.
+    const kodeStatus = (err as { statusCode?: unknown }).statusCode;
+    if (typeof kodeStatus === "number" && kodeStatus >= 400 && kodeStatus < 500) {
+      return reply.code(400).send(GALAT.INPUT_TIDAK_VALID);
+    }
     // Pesan galat DB bisa memuat parameter query; catat nama saja.
     req.log.error(
       { galat: err instanceof Error ? err.name : "unknown" },
@@ -305,9 +337,38 @@ export const ruteGrup: FastifyPluginCallbackZod<OpsiRuteGrup> = (r, opsi, selesa
     return reply.code(500).send(GALAT.INTERNAL);
   });
 
-  r.addHook("onRequest", hookAutentikasi(opsi.autentikasi ?? tolakSemuaSampaiT016));
+  r.addHook(
+    "onRequest",
+    hookAutentikasi(opsi.autentikasi ?? tolakSemuaSampaiT016, GALAT_BELUM_MASUK_GRUP),
+  );
   r.addHook("onSend", async (_req, reply: FastifyReply) => {
     void reply.header("cache-control", "no-store");
+  });
+
+  const tolak = (reply: FastifyReply, detik: number) =>
+    reply.code(429).header("retry-after", String(detik)).send(GALAT.TERLALU_SERING);
+
+  // Batas laju (setelah autentikasi & validasi). Enumerasi hanya DICEK di sini; dicatat di onResponse
+  // bila hasilnya 404, sehingga membuka grup yang ada tidak menghabiskan jatah.
+  r.addHook("preHandler", async (req, reply) => {
+    const akunId = req.akunSesi?.akunId;
+    if (!akunId) return;
+    const ka = `a:${akunId}`;
+    const ki = `i:${req.ip}`;
+    if (!batasUmum.ambil(ka)) return tolak(reply, batasUmum.sisaDetik(ka));
+    if (pakaiKode(req.routeOptions.url) && (enumAkun.penuh(ka) || enumIp.penuh(ki))) {
+      return tolak(reply, Math.max(enumAkun.sisaDetik(ka), enumIp.sisaDetik(ki)));
+    }
+    if (req.method === "POST" && req.routeOptions.url === "/api/grup" && !batasBuat.ambil(ka)) {
+      return tolak(reply, batasBuat.sisaDetik(ka));
+    }
+  });
+  r.addHook("onResponse", async (req, reply) => {
+    const akunId = req.akunSesi?.akunId;
+    if (akunId && reply.statusCode === 404 && pakaiKode(req.routeOptions.url)) {
+      enumAkun.catat(`a:${akunId}`);
+      enumIp.catat(`i:${req.ip}`);
+    }
   });
 
   const respons = <T extends z.ZodType>(ok: T, kodeOk: 200 | 201 = 200) => ({
@@ -322,20 +383,9 @@ export const ruteGrup: FastifyPluginCallbackZod<OpsiRuteGrup> = (r, opsi, selesa
     503: skemaGalat,
   });
 
-  /** Validasi kode + rate limit anti enumerasi. Mengembalikan kode kanonik atau null (sudah dibalas). */
-  async function kodeDari(
-    mentah: string,
-    akunId: string,
-    ip: string,
-    reply: FastifyReply,
-  ): Promise<string | null> {
-    if (!batasAkun.ambil(`a:${akunId}`) || !batasIp.ambil(`i:${ip}`)) {
-      const sisa = Math.max(batasAkun.sisaDetik(`a:${akunId}`), batasIp.sisaDetik(`i:${ip}`));
-      await reply.code(429).header("retry-after", String(sisa)).send(GALAT.TERLALU_SERING);
-      return null;
-    }
+  /** Normalisasi kode; format salah = tidak ada (404 tanpa info lain, B-02.2). */
+  async function kodeDari(mentah: string, reply: FastifyReply): Promise<string | null> {
     const kode = normalisasiKodeGrup(mentah);
-    // Format salah = tidak ada (tanpa info lain, B-02.2).
     if (kode === null) {
       await reply.code(404).send(GALAT.TIDAK_DITEMUKAN);
       return null;
@@ -348,7 +398,7 @@ export const ruteGrup: FastifyPluginCallbackZod<OpsiRuteGrup> = (r, opsi, selesa
     { schema: { body: skemaBodyBuat, response: respons(skemaKonteks, 201) } },
     async (req, reply) => {
       const sesi = req.akunSesi;
-      if (!sesi) return reply.code(401).send(GALAT_BELUM_MASUK);
+      if (!sesi) return reply.code(401).send(GALAT_BELUM_MASUK_GRUP);
       if (!opsi.layanan) return reply.code(503).send(GALAT.BELUM_SIAP);
       const k = await opsi.layanan.buat(
         sesi.akunId,
@@ -364,9 +414,9 @@ export const ruteGrup: FastifyPluginCallbackZod<OpsiRuteGrup> = (r, opsi, selesa
     { schema: { params: skemaParamKode, body: skemaBodyGabung, response: respons(skemaKonteks) } },
     async (req, reply) => {
       const sesi = req.akunSesi;
-      if (!sesi) return reply.code(401).send(GALAT_BELUM_MASUK);
+      if (!sesi) return reply.code(401).send(GALAT_BELUM_MASUK_GRUP);
       if (!opsi.layanan) return reply.code(503).send(GALAT.BELUM_SIAP);
-      const kode = await kodeDari(req.params.kode, sesi.akunId, req.ip, reply);
+      const kode = await kodeDari(req.params.kode, reply);
       if (kode === null) return reply;
       const k = await opsi.layanan.gabung(sesi.akunId, kode, keTujuan(req.body.tujuan));
       if (!k) return reply.code(404).send(GALAT.TIDAK_DITEMUKAN);
@@ -379,9 +429,9 @@ export const ruteGrup: FastifyPluginCallbackZod<OpsiRuteGrup> = (r, opsi, selesa
     { schema: { params: skemaParamKode, response: respons(skemaBaca) } },
     async (req, reply) => {
       const sesi = req.akunSesi;
-      if (!sesi) return reply.code(401).send(GALAT_BELUM_MASUK);
+      if (!sesi) return reply.code(401).send(GALAT_BELUM_MASUK_GRUP);
       if (!opsi.layanan) return reply.code(503).send(GALAT.BELUM_SIAP);
-      const kode = await kodeDari(req.params.kode, sesi.akunId, req.ip, reply);
+      const kode = await kodeDari(req.params.kode, reply);
       if (kode === null) return reply;
       const h = await opsi.layanan.baca(sesi.akunId, kode);
       if (!h) return reply.code(404).send(GALAT.TIDAK_DITEMUKAN);
@@ -406,13 +456,12 @@ export const ruteGrup: FastifyPluginCallbackZod<OpsiRuteGrup> = (r, opsi, selesa
 
   const ubah = async (
     akunId: string,
-    ip: string,
     p: { kode: string; satuanJualId: string },
     qty: number,
     reply: FastifyReply,
   ) => {
     if (!opsi.layanan) return reply.code(503).send(GALAT.BELUM_SIAP);
-    const kode = await kodeDari(p.kode, akunId, ip, reply);
+    const kode = await kodeDari(p.kode, reply);
     if (kode === null) return reply;
     const k = await opsi.layanan.ubahItem(akunId, kode, p.satuanJualId.toLowerCase(), qty);
     if (!k) return reply.code(404).send(GALAT.TIDAK_DITEMUKAN);
@@ -424,8 +473,8 @@ export const ruteGrup: FastifyPluginCallbackZod<OpsiRuteGrup> = (r, opsi, selesa
     { schema: { params: skemaParamItem, body: skemaBodyQty, response: respons(skemaKonteks) } },
     async (req, reply) => {
       const sesi = req.akunSesi;
-      if (!sesi) return reply.code(401).send(GALAT_BELUM_MASUK);
-      return ubah(sesi.akunId, req.ip, req.params, req.body.qty, reply);
+      if (!sesi) return reply.code(401).send(GALAT_BELUM_MASUK_GRUP);
+      return ubah(sesi.akunId, req.params, req.body.qty, reply);
     },
   );
 
@@ -434,8 +483,8 @@ export const ruteGrup: FastifyPluginCallbackZod<OpsiRuteGrup> = (r, opsi, selesa
     { schema: { params: skemaParamItem, response: respons(skemaKonteks) } },
     async (req, reply) => {
       const sesi = req.akunSesi;
-      if (!sesi) return reply.code(401).send(GALAT_BELUM_MASUK);
-      return ubah(sesi.akunId, req.ip, req.params, 0, reply);
+      if (!sesi) return reply.code(401).send(GALAT_BELUM_MASUK_GRUP);
+      return ubah(sesi.akunId, req.params, 0, reply);
     },
   );
 
@@ -444,9 +493,9 @@ export const ruteGrup: FastifyPluginCallbackZod<OpsiRuteGrup> = (r, opsi, selesa
     { schema: { params: skemaParamKode, response: respons(skemaKeluar) } },
     async (req, reply) => {
       const sesi = req.akunSesi;
-      if (!sesi) return reply.code(401).send(GALAT_BELUM_MASUK);
+      if (!sesi) return reply.code(401).send(GALAT_BELUM_MASUK_GRUP);
       if (!opsi.layanan) return reply.code(503).send(GALAT.BELUM_SIAP);
-      const kode = await kodeDari(req.params.kode, sesi.akunId, req.ip, reply);
+      const kode = await kodeDari(req.params.kode, reply);
       if (kode === null) return reply;
       const h = await opsi.layanan.keluar(sesi.akunId, kode);
       if (!h) return reply.code(404).send(GALAT.TIDAK_DITEMUKAN);
