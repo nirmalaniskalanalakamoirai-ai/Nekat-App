@@ -1,5 +1,11 @@
 # Progress
 
+**Update 30 Nov larut WIB — T-016c (branch `task/T-016c-auth-saldo-tagihan`, belum PR):**
+- Selesai: rute saldo & tagihan memakai sesi login T-016 (login nonaktif → 401), mutasi wajib CSRF (403 `CSRF_TIDAK_VALID`), akun DIBEKUKAN/DIHAPUS → 403 `AKUN_DIBEKUKAN`/`AKUN_DIHAPUS`, satu sumber `AutentikasiPembeli` (`apps/api/src/pembeli/autentikasi.ts`), X-06 batas bayar per akun, web tagihan 401 → `/masuk?kembali=…` + kirim CSRF. Tes PG16 nyata.
+- Catatan merge dengan #43 (T-022a): `pembeli/autentikasi.ts` & `server.ts` sama-sama berubah (pola sama: `hookAutentikasi(auth, galat)` dan `buatAutentikasiPembeli(masuk.layanan)`); konflik aditif. Setelah merge, rute grup ikut menjawab 403 untuk CSRF/akun dibekukan.
+- Temuan (sudah ada di main): tes integrasi kadang melapor "Unhandled error 57P01" saat DROP DATABASE … WITH (FORCE) di teardown (semua tes lulus, tapi `pnpm test` keluar kode 1). Usul task kecil: perbaiki teardown + pasang `pool.on("error")` di `buatDb` (pool tanpa listener bisa menjatuhkan proses saat koneksi idle putus).
+- Butuh keputusan: C16-01, C16-02, C16-03.
+
 **Update 30 Nov larut WIB (T-017):**
 - **T-017 persetujuan S&K & Kebijakan Privasi → branch `task/T-017-persetujuan-sk`** (PR belum dibuka): Backend Architect. Aturan F-23 satu sumber di `@nekat/domain` (semantik sama dengan `sudahSetujuSk` PR #43; langkah penyatuan di `docs/spec/T-017-persetujuan-sk.md` §6), manifes `docs/legal/versi.json` + CLI `pnpm db:muat-legal` (manual, idempoten, hash isi), `GET /api/legal/:jenis`, `GET/POST /api/persetujuan`, web `/legal/syarat`, `/legal/privasi`, H-08 `/persetujuan`, layar masuk meneruskan ke H-08. Tanpa migrasi. Tes dengan PG16 lulus (lihat laporan); flake teardown 57P01 di `admin.int.test.ts`/`masuk.int.test.ts` sudah ada di main.
 - Selanjutnya: Evidence Collector (QA browser H-08) → Code Reviewer → buka PR. Konflik aditif dengan #42/#43 di `app.ts`/`server.ts`/`packages/db/src/index.ts`.

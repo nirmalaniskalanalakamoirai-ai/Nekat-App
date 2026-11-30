@@ -73,6 +73,7 @@ export {
   type RepoMasukPembeli,
   type RingkasanAkunSaya,
   type SesiPembeliAktif,
+  type StatusAkunPembeli,
 } from "./repo/masuk-pembeli.js";
 // T-029: pembayaran Xendit (siapkan/simpan instruksi/gagal/ganti metode).
 export { buatRepoPembayaran } from "./repo/pembayaran.js";

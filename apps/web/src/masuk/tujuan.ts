@@ -24,6 +24,18 @@ export function linkMasuk(asal: string): string {
   return t === BAWAAN ? "/masuk" : `/masuk?kembali=${encodeURIComponent(t)}`;
 }
 
+/**
+ * T-016c: rute pembeli (saldo, tagihan, …) yang menjawab 401 (belum masuk / sesi habis) diarahkan ke
+ * layar masuk dengan halaman asal. Status lain (403 akun dibekukan/CSRF, 404, 5xx) → null (tampilkan
+ * pesan di halaman). `asal` = pathname + search halaman saat ini.
+ */
+export function tujuanBilaBelumMasuk(
+  status: number | null | undefined,
+  asal: string,
+): string | null {
+  return status === 401 ? linkMasuk(asal) : null;
+}
+
 /** Format hitung mundur m:ss. */
 export function formatMenitDetik(detik: number): string {
   const d = Math.max(0, Math.ceil(detik));

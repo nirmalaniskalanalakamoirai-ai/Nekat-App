@@ -36,11 +36,12 @@ import { buatApp } from "./app.js";
 import { LayananKatalog } from "./katalog/layanan.js";
 import { LayananLegalPg, type LayananLegal } from "./legal/layanan.js";
 import { muatKonfigLokasi } from "./lokasi.js";
+import { buatAutentikasiPembeli } from "./masuk/autentikasi.js";
 import { bacaKonfigMasuk, type KonfigMasuk } from "./masuk/konfig.js";
 import { hmacHp } from "./masuk/kripto.js";
 import { LayananMasukPembeli, type PeristiwaMasuk } from "./masuk/layanan.js";
 import { bolehEndpointDev, type OpsiRuteMasuk } from "./masuk/rute.js";
-import type { OpsiRuteTagihan } from "./tagihan/rute.js";
+import { BATAS_BAYAR_PER_AKUN_PER_MENIT_BAWAAN, type OpsiRuteTagihan } from "./tagihan/rute.js";
 
 const skemaEnv = z.object({
   HOST: z.string().min(1).default("0.0.0.0"),
@@ -80,6 +81,11 @@ const skemaEnv = z.object({
             .filter((x) => x !== "")
         : [],
     z.array(z.string().refine(alamatAtauCidr)).max(16),
+  ),
+  // X-06 (T-016c): maks POST /api/tagihan/:id/bayar per akun per menit; lihat .env.example.
+  TAGIHAN_BATAS_BAYAR_AKUN_PER_MENIT: z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z.coerce.number().int().min(1).max(1_000).default(BATAS_BAYAR_PER_AKUN_PER_MENIT_BAWAAN),
   ),
 });
 
@@ -231,12 +237,24 @@ if (db && konfigMasuk) {
   };
 }
 
-// T-029: rute bayar tetap 401 untuk semua permintaan sampai autentikasi pembeli (T-016) disuntikkan.
-let tagihan: OpsiRuteTagihan = { layanan: null, repoBaca: null };
+// T-016c: rute pembeli (saldo T-021, tagihan T-029) memakai sesi login OTP T-016 (cookie + CSRF untuk
+// mutasi; akun dibekukan/dihapus 403). Login nonaktif → tanpa `autentikasi` → bawaan 401 (gagal tertutup).
+// Pola sama dengan rute grup T-022a.
+const autentikasiPembeli = masuk?.layanan
+  ? { autentikasi: buatAutentikasiPembeli(masuk.layanan) }
+  : {};
+
+let tagihan: OpsiRuteTagihan = {
+  layanan: null,
+  repoBaca: null,
+  ...autentikasiPembeli,
+  batasBayarPerAkunPerMenit: env.data.TAGIHAN_BATAS_BAYAR_AKUN_PER_MENIT,
+};
 const gatewayBayar = buatPaymentGateway(konfigPembayaran);
 if (db) {
   const repoPembayaran = buatRepoPembayaran(db);
   tagihan = {
+    ...tagihan,
     repoBaca: repoPembayaran,
     layanan: gatewayBayar
       ? new LayananBayar({
@@ -289,14 +307,14 @@ const app = buatApp({
   admin,
   masuk,
   trustProxy: env.data.TRUST_PROXY,
-  saldo: { repo: repoSaldo },
+  saldo: { repo: repoSaldo, ...autentikasiPembeli },
   tagihan,
   legal,
 });
 app.log.info({ waMode: konfigWa.mode, nodeEnv: konfigWa.nodeEnv }, "gateway WhatsApp");
 if (!masuk) {
   app.log.warn(
-    "Login pembeli belum dikonfigurasi (DATABASE_URL/HP_HMAC_KUNCI/OTP_KODE_KUNCI/SESI_PEMBELI_KUNCI): /api/masuk 503",
+    "Login pembeli belum dikonfigurasi (DATABASE_URL/HP_HMAC_KUNCI/OTP_KODE_KUNCI/SESI_PEMBELI_KUNCI): /api/masuk 503, rute saldo & tagihan 401",
   );
 }
 if (galatLegal)

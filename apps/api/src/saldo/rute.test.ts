@@ -1,4 +1,5 @@
-// Rute saldo (T-021): 401 sampai T-016, DTO tanpa data internal, akun hanya dari sesi.
+// Rute saldo (T-021, T-016c): 401 tanpa login, 403 akun dibekukan/dihapus, DTO tanpa data internal,
+// akun hanya dari sesi.
 import type { HalamanRiwayat, RepoSaldo } from "@nekat/db";
 import { keRupiah } from "@nekat/shared";
 import { describe, expect, it } from "vitest";
@@ -94,5 +95,30 @@ describe("GET /api/saldo", () => {
     }
     const tanpaRepo = buatApp({ logger: false, saldo: { repo: null, autentikasi: auth } });
     expect((await tanpaRepo.inject({ method: "GET", url: "/api/saldo" })).statusCode).toBe(503);
+  });
+
+  it.each(["AKUN_DIBEKUKAN", "AKUN_DIHAPUS"] as const)(
+    "sesi ditolak %s → 403 dengan kode itu, repo tidak disentuh, no-store",
+    async (tolak) => {
+      const repo = repoPalsu();
+      const app = buatApp({
+        logger: false,
+        saldo: { repo, autentikasi: () => Promise.resolve({ tolak }) },
+      });
+      const r = await app.inject({ method: "GET", url: "/api/saldo?batas=999" });
+      expect(r.statusCode).toBe(403);
+      expect(r.json()).toEqual({ kode: tolak, pesan: expect.any(String) as string });
+      expect(r.headers["cache-control"]).toBe("no-store");
+      expect(repo.panggilan).toHaveLength(0);
+    },
+  );
+
+  it("respons sukses tidak boleh di-cache (no-store)", async () => {
+    const app = buatApp({
+      logger: false,
+      saldo: { repo: repoPalsu(), autentikasi: () => Promise.resolve({ akunId: AKUN }) },
+    });
+    const r = await app.inject({ method: "GET", url: "/api/saldo" });
+    expect(r.headers["cache-control"]).toBe("no-store");
   });
 });
