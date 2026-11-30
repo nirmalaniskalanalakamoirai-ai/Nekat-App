@@ -1,6 +1,6 @@
 // @nekat/adapters — InventorySource, PaymentGateway (Xendit), WhatsAppGateway, Clock (ADR-0001 §3.1, §4).
 // T-018: InventorySource (LocalInventory + toggle). T-019: GudangApiInventory.
-// T-029: PaymentGateway (XenditGateway QRIS/VA + GatewayPalsu). Menyusul: T-016 (WhatsApp).
+// T-029: PaymentGateway (XenditGateway QRIS/VA + GatewayPalsu). T-030: webhook Xendit (token, parse, redaksi). Menyusul: T-016 (WhatsApp).
 
 export const NAMA_PAKET = "@nekat/adapters";
 
@@ -65,3 +65,12 @@ export {
   type PerilakuPalsu,
 } from "./pembayaran/palsu.js";
 export { buatPaymentGateway } from "./pembayaran/pabrik.js";
+export {
+  BATAS_BODY_WEBHOOK_BYTE,
+  buatPemeriksaTokenCallback,
+  HEADER_ID_WEBHOOK,
+  HEADER_TOKEN_CALLBACK,
+  parseWebhookXendit,
+  redaksiPayloadXendit,
+  type HasilParseWebhook,
+} from "./pembayaran/webhook-xendit.js";

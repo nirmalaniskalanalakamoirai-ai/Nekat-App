@@ -12,6 +12,7 @@ import { ruteKatalog } from "./katalog/rute.js";
 import { ruteSaldo, type OpsiRuteSaldo } from "./saldo/rute.js";
 import { keZonaLayanan, type KonfigLokasi } from "./lokasi.js";
 import { ruteTagihan, type OpsiRuteTagihan } from "./tagihan/rute.js";
+import { ruteWebhookXendit, type OpsiRuteWebhookXendit } from "./webhook/xendit.js";
 
 /** Header yang tidak boleh pernah muncul di log (ADR-0001 §7). PII di body ditambah per rute. */
 export const REDAKSI_LOG = [
@@ -54,6 +55,10 @@ export interface OpsiApp {
    * Tanpa repo: 503 setelah lolos autentikasi.
    */
   readonly saldo?: OpsiRuteSaldo | null;
+  /**
+   * Webhook Xendit (T-030). Tanpa layanan/token: POST /api/webhook/xendit menjawab 503 (fail closed).
+   */
+  readonly webhookXendit?: OpsiRuteWebhookXendit | null;
 }
 
 const skemaGalat = z.object({ kode: z.string(), pesan: z.string() });
@@ -176,6 +181,8 @@ export function buatApp(opsi: OpsiApp = {}) {
   void app.register(ruteTagihan, opsi.tagihan ?? { layanan: null, repoBaca: null });
   // T-021 saldo pengguna: GET /api/saldo (saldo + riwayat). Ditolak 401 sampai login pembeli (T-016).
   void app.register(ruteSaldo, opsi.saldo ?? { repo: null });
+  // T-030 webhook Xendit: plugin terpisah (parser body mentah + batas ukuran, tanpa sesi/CSRF).
+  void app.register(ruteWebhookXendit, opsi.webhookXendit ?? { layanan: null, periksaToken: null });
 
   return app;
 }

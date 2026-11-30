@@ -1,0 +1,463 @@
+// Repositori konfirmasi pembayaran (T-030, port RepoKonfirmasi — docs/flow/pembayaran.md §6, §6.2, §6.3).
+//
+// `terapkan` = SATU transaksi (W6 / J-13) dengan urutan kunci §3.5 (ADR §3.2):
+//   grup (FOR UPDATE) → peserta invoice (FOR UPDATE, urut id) → invoice (FOR UPDATE) → pembayaran
+//   (FOR UPDATE) → [ledger: akun FOR SHARE → akun_saldo FOR UPDATE, di dalam `kredit`]
+// Baru SETELAH semua kunci dipegang: insert `webhook_event` (dedup UK) → keputusan §6.2 dari kondisi
+// terkunci → efek → `webhook_payload` + `webhook_proses` + outbox WA + log_audit. Galat apa pun = rollback
+// (rute menjawab 5xx; tidak ada event "tercatat tapi tidak diproses").
+// Insert event sesudah kunci (bukan sebelum) agar dua transaksi tidak saling menunggu di indeks unik
+// sambil memegang kunci grup (deadlock).
+import {
+  hasilDariAksi,
+  putuskanKonfirmasi,
+  type AksiKonfirmasi,
+  type HasilTerapkan,
+  type PembayaranUntukKonfirmasi,
+  type RepoKonfirmasi,
+  type StatusPembayaran,
+  type StatusTagihan,
+} from "@nekat/domain";
+import { and, eq, inArray, sql } from "drizzle-orm";
+import type { Db } from "../koneksi.js";
+import {
+  antreanTinjauan,
+  grup,
+  invoice,
+  invoicePeserta,
+  logAudit,
+  outbox,
+  pembayaran,
+  pesertaGrup,
+  webhookEvent,
+  webhookPayload,
+  webhookProses,
+} from "../skema/index.js";
+import { kredit, type Tx } from "./ledger-saldo.js";
+
+/** Status peserta yang sudah membayar (cache `grup.akun_lunas`, K-12). */
+const STATUS_PESERTA_SUDAH_BAYAR = [
+  "LUNAS",
+  "TERKUNCI",
+  "DIPROSES",
+  "DIKIRIM",
+  "SIAP_DIAMBIL",
+  "DITERIMA",
+  "DITOLAK",
+  "DANA_DITAHAN",
+  "TIDAK_DIAMBIL",
+] as const;
+
+const JAM_MS = 3_600_000;
+
+/** Kunci outbox WA (T-010 §2.1): `wa:{template}:{ref_jenis}:{ref_id}:{akun_id}`. */
+export const kunciWaPembayaran = (
+  template: "pembayaran_diterima" | "pembayaran_terlambat",
+  pembayaranId: string,
+  akunId: string,
+) => `wa:${template}:pembayaran:${pembayaranId}:${akunId}`;
+
+export const kunciCek = (pembayaranId: string) => `cek:${pembayaranId}`;
+export const kunciBatalXendit = (pembayaranId: string, xenditRef: string) =>
+  `batal-xendit:${pembayaranId}:${xenditRef}`;
+
+/** Teks external_id yatim untuk tinjauan: dipotong & hanya karakter aman (bukan PII, tetap dibatasi). */
+const externalIdAman = (s: string) => s.slice(0, 100).replace(/[^A-Za-z0-9_.:-]/g, "?");
+
+async function sisipkanOutboxWa(
+  tx: Tx,
+  o: {
+    readonly template: "pembayaran_diterima" | "pembayaran_terlambat";
+    readonly peristiwa: "TAGIHAN_LUNAS" | "PEMBAYARAN_TERLAMBAT";
+    readonly pembayaranId: string;
+    readonly invoiceId: string;
+    readonly grupId: string;
+    readonly akunId: string;
+    readonly nominalRp: number;
+    readonly sekarang: Date;
+    readonly basiJam: number;
+  },
+): Promise<void> {
+  // Payload hanya id + nominal milik penerima (T-010 §1.0). Tanpa nomor HP; pengirim (T-035) yang
+  // mengambil nomor & nama grup tepat sebelum kirim. Kolom akun_id/kritis menyusul migrasi T-010 (W-02).
+  await tx
+    .insert(outbox)
+    .values({
+      grupId: o.grupId,
+      jenis: "WA",
+      kunciIdempotensi: kunciWaPembayaran(o.template, o.pembayaranId, o.akunId),
+      payload: {
+        template: o.template,
+        versi: 1,
+        peristiwa: o.peristiwa,
+        kritis: true,
+        akunId: o.akunId,
+        ref: { jenis: "pembayaran", id: o.pembayaranId },
+        parameter: { nominalRp: o.nominalRp, grupId: o.grupId, invoiceId: o.invoiceId },
+      },
+      kirimSetelah: o.sekarang,
+      kedaluwarsaPesan: new Date(o.sekarang.getTime() + o.basiJam * JAM_MS),
+    })
+    .onConflictDoNothing({ target: outbox.kunciIdempotensi });
+}
+
+async function tinjauan(
+  tx: Tx,
+  jenis: "NOMINAL_TIDAK_COCOK" | "DANA_DITAHAN" | "PEMBAYARAN_YATIM",
+  entitasJenis: string,
+  entitasId: string,
+  data: Record<string, unknown>,
+): Promise<void> {
+  await tx
+    .insert(antreanTinjauan)
+    .values({ jenis, entitasJenis, entitasId, data })
+    .onConflictDoNothing();
+}
+
+/** Satu transisi pembayaran bersyarat; 0 baris = pelanggaran invarian di dalam kunci → rollback. */
+async function ubahPembayaran(
+  tx: Tx,
+  id: string,
+  dari: readonly StatusPembayaran[],
+  set: Partial<typeof pembayaran.$inferInsert>,
+): Promise<void> {
+  const r = await tx
+    .update(pembayaran)
+    .set(set)
+    .where(and(eq(pembayaran.id, id), inArray(pembayaran.status, [...dari])))
+    .returning({ id: pembayaran.id });
+  if (r.length !== 1) throw new Error("transisi pembayaran tidak berlaku di dalam kunci");
+}
+
+export function buatRepoKonfirmasi(db: Db): RepoKonfirmasi {
+  return {
+    async cariPembayaran(id) {
+      const [b] = await db
+        .select({
+          id: pembayaran.id,
+          invoiceId: pembayaran.invoiceId,
+          metode: pembayaran.metode,
+          kanal: pembayaran.kanal,
+          jumlahRp: pembayaran.jumlahRp,
+          status: pembayaran.status,
+          xenditRef: pembayaran.xenditRef,
+        })
+        .from(pembayaran)
+        .where(eq(pembayaran.id, id));
+      if (!b) return null;
+      return {
+        ...b,
+        metode: b.metode as PembayaranUntukKonfirmasi["metode"],
+        status: b.status as StatusPembayaran,
+      };
+    },
+
+    async catatYatim(e, diterimaPada) {
+      return db.transaction(async (tx) => {
+        const [ev] = await tx
+          .insert(webhookEvent)
+          .values({
+            gateway: e.gateway,
+            eventIdGateway: e.eventIdGateway,
+            externalId: e.externalId.slice(0, 200),
+            status: e.status,
+            pembayaranId: null,
+            diterimaPada,
+          })
+          .onConflictDoNothing()
+          .returning({ id: webhookEvent.id });
+        if (!ev) return { baru: false };
+        await tx
+          .insert(webhookPayload)
+          .values({ webhookEventId: ev.id, payloadRedaksi: e.payloadRedaksi });
+        await tx.insert(webhookProses).values({ webhookEventId: ev.id, hasil: "YATIM" });
+        // K-58: tidak pernah otomatis LUNAS; admin meninjau dengan bukti Xendit.
+        await tinjauan(tx, "PEMBAYARAN_YATIM", "webhook_event", ev.id, {
+          externalId: externalIdAman(e.externalId),
+          status: e.status,
+          jenisProduk: e.jenisProduk,
+        });
+        return { baru: true };
+      });
+    },
+
+    async jadwalkanCek(pembayaranId, sekarang) {
+      await jadwalkanCekDb(db, pembayaranId, sekarang);
+    },
+
+    terapkan: (m) =>
+      db.transaction(async (tx): Promise<HasilTerapkan> => {
+        const pid = m.pembayaranId;
+        // grup_id & invoice_id tidak pernah berubah: aman dibaca sebelum mengunci.
+        const [ref] = await tx
+          .select({ invoiceId: pembayaran.invoiceId, grupId: invoice.grupId })
+          .from(pembayaran)
+          .innerJoin(invoice, eq(invoice.id, pembayaran.invoiceId))
+          .where(eq(pembayaran.id, pid));
+        if (!ref) throw new Error("pembayaran tidak ditemukan");
+
+        // 1. grup
+        const [g] = await tx
+          .select({ status: grup.status })
+          .from(grup)
+          .where(eq(grup.id, ref.grupId))
+          .for("update");
+        if (!g) throw new Error("grup tidak ditemukan");
+        // 2. peserta invoice (aktif), urut id
+        const peserta = await tx
+          .select({ id: pesertaGrup.id, status: pesertaGrup.status })
+          .from(pesertaGrup)
+          .innerJoin(
+            invoicePeserta,
+            and(
+              eq(invoicePeserta.pesertaId, pesertaGrup.id),
+              eq(invoicePeserta.invoiceId, ref.invoiceId),
+              eq(invoicePeserta.aktif, true),
+            ),
+          )
+          .orderBy(pesertaGrup.id)
+          .for("update", { of: pesertaGrup });
+        // 3. invoice
+        const [inv] = await tx
+          .select({
+            status: invoice.status,
+            kedaluwarsaPada: invoice.kedaluwarsaPada,
+            pembayarAkunId: invoice.pembayarAkunId,
+          })
+          .from(invoice)
+          .where(eq(invoice.id, ref.invoiceId))
+          .for("update");
+        // 4. pembayaran
+        const [p] = await tx
+          .select({ status: pembayaran.status, jumlahRp: pembayaran.jumlahRp })
+          .from(pembayaran)
+          .where(eq(pembayaran.id, pid))
+          .for("update");
+        if (!inv || !p) throw new Error("invoice/pembayaran hilang di dalam kunci");
+
+        // W6 dedup: UK (gateway, event_id_gateway) & UK (gateway, external_id, status).
+        let eventId: string | null = null;
+        if (m.event) {
+          const [ev] = await tx
+            .insert(webhookEvent)
+            .values({
+              gateway: m.event.gateway,
+              eventIdGateway: m.event.eventIdGateway,
+              externalId: pid,
+              status: m.event.status,
+              pembayaranId: pid,
+              diterimaPada: m.diterimaPada ?? m.sekarang,
+            })
+            .onConflictDoNothing()
+            .returning({ id: webhookEvent.id });
+          if (!ev) {
+            return { hasil: "DUPLIKAT", aksi: "ABAIKAN", eventDuplikat: true, danaDitahan: false };
+          }
+          eventId = ev.id;
+        }
+
+        const aksi: AksiKonfirmasi = putuskanKonfirmasi(m.konfirmasi, {
+          pembayaranStatus: p.status as StatusPembayaran,
+          invoiceStatus: inv.status as StatusTagihan,
+          invoiceKedaluwarsaPada: inv.kedaluwarsaPada,
+          grupMenerimaBayar: g.status === "TAGIHAN_TERBIT",
+          pesertaMenungguBayar:
+            peserta.length > 0 && peserta.every((x) => x.status === "MENUNGGU_BAYAR"),
+        });
+        const paidAt = m.konfirmasi.paidAt;
+        const waktuWebhook = m.diterimaPada; // W7; NULL untuk job cek (tidak ada webhook)
+        let danaDitahan = false;
+
+        switch (aksi.jenis) {
+          case "LUNAS": {
+            // I3 (§4.1): pembayaran & invoice LUNAS (lunas_pada = paid_at, F-11), peserta → LUNAS (A4).
+            await ubahPembayaran(tx, pid, ["MENUNGGU"], {
+              status: "LUNAS",
+              paidAtGateway: paidAt,
+              webhookDiterimaPada: waktuWebhook,
+            });
+            const ri = await tx
+              .update(invoice)
+              .set({ status: "LUNAS", lunasPada: paidAt })
+              .where(and(eq(invoice.id, ref.invoiceId), eq(invoice.status, "DITERBITKAN")))
+              .returning({ id: invoice.id });
+            if (ri.length !== 1) throw new Error("invoice tidak DITERBITKAN di dalam kunci");
+            await tx
+              .update(pesertaGrup)
+              .set({ status: "LUNAS" })
+              .where(
+                and(
+                  inArray(
+                    pesertaGrup.id,
+                    peserta.map((x) => x.id),
+                  ),
+                  eq(pesertaGrup.status, "MENUNGGU_BAYAR"),
+                ),
+              );
+            // Cache akun lunas (K-12) dihitung ulang dari data di dalam kunci grup. Evaluasi syarat grup
+            // (G3/G4) dijalankan cut-off (J-05), bukan di sini.
+            await tx.execute(sql`
+              UPDATE ${grup} SET akun_lunas = (
+                SELECT count(DISTINCT ${pesertaGrup.akunId}) FROM ${pesertaGrup}
+                 WHERE ${pesertaGrup.grupId} = ${ref.grupId}
+                   AND ${pesertaGrup.status} IN (${sql.join(
+                     STATUS_PESERTA_SUDAH_BAYAR.map((s) => sql`${s}`),
+                     sql`, `,
+                   )})
+              ) WHERE ${grup.id} = ${ref.grupId}`);
+            await sisipkanOutboxWa(tx, {
+              template: "pembayaran_diterima",
+              peristiwa: "TAGIHAN_LUNAS",
+              pembayaranId: pid,
+              invoiceId: ref.invoiceId,
+              grupId: ref.grupId,
+              akunId: inv.pembayarAkunId,
+              nominalRp: p.jumlahRp,
+              sekarang: m.sekarang,
+              basiJam: 24,
+            });
+            break;
+          }
+          case "TERLAMBAT": {
+            // §6.3: status invoice/peserta/grup TIDAK berubah. Seluruh nominal pembayaran ini → saldo
+            // pembayar. Tidak dihitung dua kali: saldo yang dipakai invoice punya jalur sendiri
+            // (SALDO_BALIK / tetap melekat pada invoice LUNAS), di sini hanya jumlah_rp pembayaran ini.
+            await ubahPembayaran(tx, pid, ["MENUNGGU", "KEDALUWARSA", "GAGAL"], {
+              status: "LUNAS_TERLAMBAT",
+              paidAtGateway: paidAt,
+              webhookDiterimaPada: waktuWebhook,
+            });
+            const k = await kredit(tx, {
+              akunId: inv.pembayarAkunId,
+              jumlahRp: p.jumlahRp,
+              sumber: { jenis: "BAYAR_TERLAMBAT", pembayaranId: pid },
+              // Masa tahan pencairan K-34: nilai konfigurasi belum ada (pencairan dikunci sampai H5).
+              dapatDicairkanSejak: null,
+            });
+            if (!k.ok) {
+              // F-10 / FP-13: akun dibekukan/tidak aktif → tanpa kredit, dana ditahan + tinjauan. Saat admin
+              // melepas, kredit ditulis dengan kunci yang sama `bayar_terlambat:{pembayaran_id}`.
+              danaDitahan = true;
+              await tinjauan(tx, "DANA_DITAHAN", "pembayaran", pid, {
+                kode: k.kode,
+                jenis: "BAYAR_TERLAMBAT",
+                jumlahRp: p.jumlahRp,
+                invoiceId: ref.invoiceId,
+              });
+            } else if (!k.duplikat) {
+              await sisipkanOutboxWa(tx, {
+                template: "pembayaran_terlambat",
+                peristiwa: "PEMBAYARAN_TERLAMBAT",
+                pembayaranId: pid,
+                invoiceId: ref.invoiceId,
+                grupId: ref.grupId,
+                akunId: inv.pembayarAkunId,
+                nominalRp: p.jumlahRp,
+                sekarang: m.sekarang,
+                basiJam: 72,
+              });
+            }
+            break;
+          }
+          case "NOMINAL_TIDAK_COCOK": {
+            // W5 / K-58: tidak pernah auto-LUNAS. Invoice tetap DITERBITKAN sampai admin memutuskan.
+            if (aksi.ubahStatus) {
+              await ubahPembayaran(tx, pid, ["MENUNGGU"], {
+                status: "NOMINAL_TIDAK_COCOK",
+                paidAtGateway: paidAt,
+                webhookDiterimaPada: waktuWebhook,
+              });
+            }
+            await tinjauan(tx, "NOMINAL_TIDAK_COCOK", "pembayaran", pid, {
+              jumlahDbRp: p.jumlahRp,
+              jumlahGatewayRp: m.konfirmasi.jumlahGatewayRp,
+              mataUang: m.konfirmasi.mataUang.slice(0, 8),
+              statusPembayaran: p.status,
+              invoiceId: ref.invoiceId,
+            });
+            break;
+          }
+          case "KEDALUWARSA":
+            // Invoice tidak ikut kedaluwarsa (job TTL §7); UK satu-hidup lepas → pembeli bisa bayar ulang.
+            await ubahPembayaran(tx, pid, ["MENUNGGU"], { status: "KEDALUWARSA" });
+            break;
+          case "GAGAL":
+            await ubahPembayaran(tx, pid, ["MENUNGGU"], {
+              status: "GAGAL",
+              alasanGagal: "GAGAL_GATEWAY",
+            });
+            break;
+          case "CATAT":
+          case "ABAIKAN":
+            break;
+        }
+
+        const hasil = hasilDariAksi(aksi);
+        if (eventId !== null && m.event) {
+          await tx
+            .insert(webhookPayload)
+            .values({ webhookEventId: eventId, payloadRedaksi: m.event.payloadRedaksi });
+          await tx.insert(webhookProses).values({ webhookEventId: eventId, hasil });
+        }
+        if (aksi.jenis !== "CATAT" && aksi.jenis !== "ABAIKAN") {
+          await tx.insert(logAudit).values({
+            jenis: "PEMBAYARAN_KONFIRMASI",
+            aktor: "SISTEM",
+            refJenis: "pembayaran",
+            refId: pid,
+            data: {
+              aksi: aksi.jenis,
+              hasil,
+              sumber: m.event ? "WEBHOOK" : "CEK",
+              statusAsal: p.status,
+              ...(aksi.jenis === "TERLAMBAT" ? { dalamTtl: aksi.dalamTtl } : {}),
+              ...(danaDitahan ? { danaDitahan } : {}),
+            },
+          });
+        }
+        return { hasil, aksi: aksi.jenis, eventDuplikat: false, danaDitahan };
+      }),
+  };
+}
+
+/**
+ * Permintaan durable job `cek:{pembayaran_id}` (outbox CEK_PEMBAYARAN, migrasi 0009). Dipanggil API sebelum
+ * respons dikirim (W5b) dan dari T-029 (SEDANG_DIPERIKSA). Baris lama (sudah dikirim/klaim) dibuka lagi:
+ * job cek idempoten, jadi eksekusi tambahan aman.
+ */
+export async function jadwalkanCekDb(db: Db, pembayaranId: string, sekarang: Date): Promise<void> {
+  await db
+    .insert(outbox)
+    .values({
+      jenis: "CEK_PEMBAYARAN",
+      kunciIdempotensi: kunciCek(pembayaranId),
+      payload: { pembayaranId },
+      kirimSetelah: sekarang,
+    })
+    .onConflictDoUpdate({
+      target: outbox.kunciIdempotensi,
+      set: { status: "MENUNGGU", kirimSetelah: sekarang, percobaan: 0, galatTerakhir: null },
+      setWhere: eq(outbox.jenis, "CEK_PEMBAYARAN"),
+    });
+}
+
+/**
+ * X-05: tagihan gateway yang gagal dibatalkan (T-029 best-effort) dicatat sebagai outbox
+ * BATAL_PEMBAYARAN_XENDIT; rekonsiliasi harian mencoba menutupnya lagi.
+ */
+export async function catatPembatalanGagalDb(
+  db: Db,
+  pembayaranId: string,
+  xenditRef: string,
+  sekarang: Date,
+): Promise<void> {
+  await db
+    .insert(outbox)
+    .values({
+      jenis: "BATAL_PEMBAYARAN_XENDIT",
+      kunciIdempotensi: kunciBatalXendit(pembayaranId, xenditRef),
+      payload: { pembayaranId, xenditRef, alasan: "BATAL_GAGAL" },
+      kirimSetelah: sekarang,
+    })
+    .onConflictDoNothing({ target: outbox.kunciIdempotensi });
+}

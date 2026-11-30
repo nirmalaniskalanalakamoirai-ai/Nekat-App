@@ -26,6 +26,11 @@ export interface KonfigPembayaran {
   readonly kanalVa: readonly string[];
   /** Hanya bila gateway = xendit. Fungsi agar kunci tidak ikut ter-serialisasi saat objek dicatat. */
   readonly ambilKunci: (() => string) | null;
+  /**
+   * T-030: token verifikasi webhook (`x-callback-token`). Wajib bila gateway = xendit; null = rute webhook
+   * menjawab 503 (fail closed). Fungsi agar nilai tidak ikut ter-serialisasi.
+   */
+  readonly ambilTokenCallback: (() => string) | null;
 }
 
 export class KonfigPembayaranTidakValidError extends Error {
@@ -51,6 +56,11 @@ const POLA_NAMA_MERCHANT = /^[A-Za-z0-9][A-Za-z0-9 .,&-]{2,63}$/;
  * menyusup ke header. Format pasti kunci Xendit perlu diverifikasi di sandbox (asumsi X-02).
  */
 const POLA_KUNCI = /^[A-Za-z0-9_+/=]{20,200}$/;
+/**
+ * Token callback webhook (asumsi X-09): karakter aman header, 20–200. Format pasti dari dashboard Xendit
+ * (tanpa prefiks mode), jadi pemisahan test/live dijaga lewat secret store per lingkungan + pagar di bawah.
+ */
+const POLA_TOKEN_CALLBACK = /^[A-Za-z0-9_+/=.-]{20,200}$/;
 
 /** NODE_ENV yang dikenal. Nilai lain/kosong → gagal start (pagar mode tidak boleh gagal terbuka). */
 export const NODE_ENV_DIKENAL = ["development", "test", "staging", "production"] as const;
@@ -109,6 +119,24 @@ export function bacaKonfigPembayaran(env: Env): KonfigPembayaran {
     salah.push("XENDIT_SECRET_KEY");
   }
 
+  // T-030 (FP-02): token callback. Pagar: wajib untuk gateway xendit; bukan kunci API (salah tempel);
+  // tidak boleh berprefiks kunci Xendit mode mana pun; tidak boleh sama dengan XENDIT_SECRET_KEY.
+  let ambilTokenCallback: (() => string) | null = null;
+  const token = ambil(env, "XENDIT_CALLBACK_TOKEN");
+  if (token !== undefined) {
+    if (
+      !POLA_TOKEN_CALLBACK.test(token) ||
+      token === kunci ||
+      Object.values(PREFIKS_KUNCI).some((p) => token.startsWith(p))
+    ) {
+      salah.push("XENDIT_CALLBACK_TOKEN");
+    } else if (gateway !== "nonaktif") {
+      ambilTokenCallback = () => token;
+    }
+  } else if (gateway === "xendit") {
+    salah.push("XENDIT_CALLBACK_TOKEN");
+  }
+
   if (salah.length > 0) throw new KonfigPembayaranTidakValidError([...new Set(salah)]);
-  return { gateway, mode, namaMerchant, kanalVa, ambilKunci };
+  return { gateway, mode, namaMerchant, kanalVa, ambilKunci, ambilTokenCallback };
 }
