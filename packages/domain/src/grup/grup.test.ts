@@ -460,3 +460,15 @@ describe("kode grup & samaran", () => {
     expect(namaSamaran("  ")).toBe("Anggota");
   });
 });
+
+describe("snapshot katalog → peta satuan internal (PG-6)", () => {
+  it("satuan di peta adalah objek yang SAMA dengan entri kartu/detail", () => {
+    const p = snapshot.produkPerId.get(uid(1001));
+    expect(SP.get(sj(1))?.satuan).toBe(p?.varian[0]?.satuan[0]);
+    expect(SP.get(sj(1))?.tabel.idSatuanJual).toBe(sj(1));
+  });
+  it("satuan yang tidak tayang tidak ada di peta", () => {
+    const s = susunKatalog(masukan([ubahSatuan(produkSederhana(9), { satuanRp: null })]));
+    expect(s.satuanPerId.size).toBe(0);
+  });
+});
