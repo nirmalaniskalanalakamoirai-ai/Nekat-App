@@ -6,8 +6,9 @@
 //   DELETE /api/grup/:kode/keranjang/:satuanJualId     hapus baris → KonteksBelanja
 //   POST   /api/grup/:kode/keluar                      keluar grup (host → K-33)
 //
-// Semua di belakang hook autentikasi pembeli (pola apps/api/src/pembeli/autentikasi.ts): bawaan menolak
-// 401 sampai T-016 disuntikkan. `akunId` hanya dari sesi; body ketat (field lain → 400, CWE-639).
+// Semua di belakang hook autentikasi pembeli: server.ts menyuntikkan `buatAutentikasiPembeli` T-016
+// (sesi cookie + CSRF pada mutasi; gagal → 401); tanpa login terkonfigurasi bawaan menolak 401.
+// `akunId` hanya dari sesi; body ketat (field lain → 400, CWE-639).
 // Harga/nominal hanya dari server. Respons `Cache-Control: no-store`. Tidak ada log body.
 import {
   GalatGrup,
@@ -25,11 +26,8 @@ import {
 import { z } from "zod";
 import { BatasLaju } from "../admin/http-util.js";
 import { PenghitungJendela } from "./batas.js";
-import {
-  hookAutentikasi,
-  tolakSemuaSampaiT016,
-  type AutentikasiPembeli,
-} from "../pembeli/autentikasi.js";
+import type { AutentikasiPembeli } from "../masuk/autentikasi.js";
+import { hookAutentikasi, tolakSemuaSampaiT016 } from "../pembeli/autentikasi.js";
 import { GalatKatalogGrup, rincianSaya, type KonteksGrup, type LayananGrup } from "./layanan.js";
 
 export interface OpsiRuteGrup {
