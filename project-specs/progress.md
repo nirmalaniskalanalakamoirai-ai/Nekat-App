@@ -1,5 +1,13 @@
 # Progress
 
+**Update 1 Des WIB (mode kebut):**
+- Manusia: #43 (T-022a engine grup) dan #44 (T-016b redirect) di-merge.
+- **T-016c → PR #45**: saldo, tagihan & grup memakai login OTP (sesi + CSRF); CSRF gagal 403; akun dibekukan/dihapus 403; batas bayar per akun (X-06); klien tagihan kini mengirim CSRF; `pool.on("error")` + `tutupDb` (flake 57P01 di tes hilang). Code Reviewer + Security Auditor LULUS. 873 tes. Baru C16-01–C16-03.
+- **T-017 S&K → PR #46** (merge setelah #45): pemuat dokumen hukum, API + layar persetujuan H-08, F-23 satu sumber (gerbang grup ikut). Code Reviewer + Security Auditor 2 putaran → LULUS. 975 tes. Baru SK-01–SK-08; **SK-04: isi dokumen hukum belum selaras keputusan → konsultan hukum sebelum pilot**.
+- Butir C16-*/SK-* masuk `keputusan-terbuka.md` lewat PR #45/#46 dan sudah ada di tabel issue #5/#7.
+- Butuh manusia: merge #37, #42, #45 → #46; X-01 kunci sandbox Xendit; N-03; SK-04; GR-02.
+- Berikutnya: T-023 cut-off (hitung total BigInt dari baris, bukan cache), T-024 link grup, T-022b, T-027/T-028 UI grup.
+
 **Update 30 Nov malam WIB (mode kebut):**
 - Manusia: branch lama `task/T-016-otp-login` dihapus → gitleaks hijau lagi; #40 (T-049) dan #41 (T-016) di-merge.
 - **T-030 webhook Xendit → PR #42**: Payments + Code Reviewer 2 putaran + Security Auditor 2 audit (probe PG16: token palsu, PAID palsu, nominal diubah, 30 webhook paralel → 1 LUNAS/1 kredit, banjir rate limit) → LULUS. 804 tes setelah merge main. Migrasi 0009. Baru WH-01–WH-05.
