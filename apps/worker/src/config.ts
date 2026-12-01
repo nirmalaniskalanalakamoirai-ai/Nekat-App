@@ -1,7 +1,10 @@
 import {
   bacaKonfigInventory,
+  bacaKonfigPembayaran,
   KonfigInventoryTidakValidError,
+  KonfigPembayaranTidakValidError,
   type KonfigInventory,
+  type KonfigPembayaran,
 } from "@nekat/adapters";
 import { z } from "zod";
 
@@ -18,6 +21,11 @@ export interface KonfigurasiWorker {
   readonly databaseUrl: string;
   /** Toggle InventorySource (T-018), dibaca sekali saat start. */
   readonly inventory: KonfigInventory;
+  /**
+   * Gateway pembayaran (T-030: job cek & rekonsiliasi). Pagar mode test/live sama dengan API (FP-02);
+   * `nonaktif` → job pembayaran tidak didaftarkan.
+   */
+  readonly pembayaran: KonfigPembayaran;
 }
 
 /**
@@ -34,8 +42,16 @@ export function bacaKonfigurasi(env: NodeJS.ProcessEnv): KonfigurasiWorker {
     if (!(e instanceof KonfigInventoryTidakValidError)) throw e;
     nama.push(...e.variabel);
   }
-  if (!hasil.success || inventory === null) {
+  let pembayaran: KonfigPembayaran | null = null;
+  try {
+    // Worker tidak melayani webhook → token callback tidak dibaca (least privilege).
+    pembayaran = bacaKonfigPembayaran(env, { bacaTokenCallback: false });
+  } catch (e) {
+    if (!(e instanceof KonfigPembayaranTidakValidError)) throw e;
+    nama.push(...e.variabel);
+  }
+  if (!hasil.success || inventory === null || pembayaran === null) {
     throw new Error(`Konfigurasi worker tidak valid: ${[...new Set(nama)].join(", ")}`);
   }
-  return { databaseUrl: hasil.data.DATABASE_URL, inventory };
+  return { databaseUrl: hasil.data.DATABASE_URL, inventory, pembayaran };
 }

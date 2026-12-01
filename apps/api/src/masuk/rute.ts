@@ -284,7 +284,9 @@ export const ruteMasuk: FastifyPluginCallbackZod<OpsiRuteMasuk> = (r, opsi, sele
       const l = siap(reply);
       if (!l) return reply;
       const token = bacaCookie(req.headers.cookie, COOKIE_SESI_PEMBELI);
-      const s = token ? await l.sesi(token) : null;
+      const s0 = token ? await l.sesi(token) : null;
+      // Akun DIHAPUS: diperlakukan belum masuk (perilaku T-016 dipertahankan; cookie dihapus).
+      const s = s0?.statusAkun === "DIHAPUS" ? null : s0;
       const a = s ? await l.saya(s.akunId) : null;
       if (!token || !s || !a) {
         if (token) void reply.header("set-cookie", hapusCookieSesiPembeli());

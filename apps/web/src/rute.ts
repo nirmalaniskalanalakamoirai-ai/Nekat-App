@@ -67,6 +67,21 @@ export const RUTE_PEMBELI: readonly DefinisiRute[] = [
     tataLetak: "fokus",
     perluLogin: true,
   },
+  // T-017: dokumen legal publik (dibuka juga dari lembar H-08 / tautan footer & akun).
+  {
+    path: "/legal/syarat",
+    judul: "Syarat & Ketentuan",
+    kodeHalaman: "H-08",
+    tataLetak: "navigasi",
+    perluLogin: false,
+  },
+  {
+    path: "/legal/privasi",
+    judul: "Kebijakan Privasi",
+    kodeHalaman: "H-08",
+    tataLetak: "navigasi",
+    perluLogin: false,
+  },
   {
     path: "/checkout",
     judul: "Checkout",

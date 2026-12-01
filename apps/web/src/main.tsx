@@ -1,9 +1,10 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { StrictMode, type ReactElement } from "react";
+import { lazy, StrictMode, Suspense, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import { createBrowserRouter, RouterProvider, type RouteObject } from "react-router";
 import { HalamanGrup } from "./grup/HalamanGrup";
-import { Beranda } from "./halaman/Beranda";
+import { Katalog } from "./halaman/Katalog";
+import { Keranjang } from "./halaman/Keranjang";
 import { PilihZona } from "./halaman/PilihZona";
 import { Segera, TidakDitemukan } from "./halaman/Segera";
 import { AppShell } from "./layout/AppShell";
@@ -29,6 +30,19 @@ terapkanTema();
 // H-06: `beforeinstallprompt` bisa datang sebelum halaman grup dirender; tangkap sejak awal.
 mulaiTangkapPasang();
 
+// T-017: dokumen legal & H-08 dimuat lazy (jarang dibuka; menjaga ukuran bundel awal).
+const HalamanLegal = lazy(() =>
+  import("./legal/HalamanLegal").then((m) => ({ default: m.HalamanLegal })),
+);
+const HalamanPersetujuan = lazy(() =>
+  import("./legal/HalamanPersetujuan").then((m) => ({ default: m.HalamanPersetujuan })),
+);
+const memuat = (
+  <p className="l-container" role="status">
+    Memuat…
+  </p>
+);
+
 const akar = document.getElementById("root");
 if (!akar) {
   throw new Error("Elemen #root tidak ditemukan");
@@ -37,22 +51,48 @@ if (!akar) {
 // Halaman yang sudah dibuat; sisanya "sedang disiapkan".
 const HALAMAN_JADI: Record<string, ReactElement> = {
   "/zona": <PilihZona />,
+  "/keranjang": <Keranjang />,
   "/masuk": <HalamanMasuk />,
+  // T-017: H-08 persetujuan S&K/Kebijakan Privasi + halaman dokumen publik.
+  "/persetujuan": (
+    <Suspense fallback={memuat}>
+      <HalamanPersetujuan />
+    </Suspense>
+  ),
+  "/legal/syarat": (
+    <Suspense fallback={memuat}>
+      <HalamanLegal slug="syarat" />
+    </Suspense>
+  ),
+  "/legal/privasi": (
+    <Suspense fallback={memuat}>
+      <HalamanLegal slug="privasi" />
+    </Suspense>
+  ),
   // T-029: instruksi bayar QRIS/VA + status (data dari API; 401 sampai login pembeli T-016).
   "/tagihan/:id": <HalamanTagihan />,
   // T-024: link unik grup (H-05) dari WhatsApp.
   "/g/:kode": <HalamanGrup />,
 };
 
-const anak: RouteObject[] = RUTE_PEMBELI.map((r) =>
+// H-02: `/`, `/k/:kategori/:sub?`, `/cari` memakai SATU elemen Katalog di route layout tanpa path,
+// sehingga berpindah antar-ketiganya tidak me-mount ulang halaman (kolom cari tetap fokus).
+const RUTE_KATALOG = new Set(["/", "/k/:kategori/:sub?", "/cari"]);
+
+const anakKatalog: RouteObject[] = RUTE_PEMBELI.filter((r) => RUTE_KATALOG.has(r.path)).map((r) =>
   r.path === "/"
-    ? { index: true, element: <Beranda />, handle: { judul: r.judul } }
-    : {
-        path: r.path,
-        element: HALAMAN_JADI[r.path] ?? <Segera judul={r.judul} kodeHalaman={r.kodeHalaman} />,
-        handle: { judul: r.judul },
-      },
+    ? { index: true, element: null, handle: { judul: r.judul } }
+    : { path: r.path, element: null, handle: { judul: r.judul } },
 );
+
+const anak: RouteObject[] = [
+  { element: <Katalog />, children: anakKatalog },
+  ...RUTE_PEMBELI.filter((r) => !RUTE_KATALOG.has(r.path)).map((r) => ({
+    path: r.path,
+    element: HALAMAN_JADI[r.path] ?? <Segera judul={r.judul} kodeHalaman={r.kodeHalaman} />,
+    handle: { judul: r.judul },
+  })),
+];
 
 const router = createBrowserRouter([
   // H-14 Panel admin (T-036): kerangka sendiri (bukan AppShell pembeli), dimuat lazy.

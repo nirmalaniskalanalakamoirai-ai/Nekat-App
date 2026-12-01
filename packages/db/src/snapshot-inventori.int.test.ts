@@ -6,7 +6,7 @@ import { sql } from "drizzle-orm";
 import pg from "pg";
 import { keRupiah } from "@nekat/shared";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { buatDb, jalankanMigrasi, type Db } from "./koneksi.js";
+import { buatDb, jalankanMigrasi, tutupDb, type Db } from "./koneksi.js";
 import { buatPenyimpanIdempotensiPg } from "./repo/idempotensi-inventori.js";
 import { buatRepoOutboxPicking } from "./repo/outbox-picking.js";
 import {
@@ -76,7 +76,7 @@ describe.skipIf(!URL_ADMIN)("snapshot inventori & outbox picking (PostgreSQL nya
   });
 
   afterAll(async () => {
-    await db.$client.end();
+    await tutupDb(db);
     const admin = new pg.Client({ connectionString: URL_ADMIN });
     await admin.connect();
     await admin.query(`DROP DATABASE IF EXISTS ${namaDb} WITH (FORCE)`);

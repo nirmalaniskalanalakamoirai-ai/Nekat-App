@@ -4,6 +4,7 @@ import {
   bacaKonfigPembayaran,
   bacaKonfigWhatsApp,
   buatPaymentGateway,
+  buatPemeriksaTokenCallback,
   buatWhatsAppGateway,
   LogGateway,
   type KonfigInventory,
@@ -11,6 +12,7 @@ import {
   type KonfigWhatsApp,
 } from "@nekat/adapters";
 import {
+  bacaDokumenLegal,
   bacaStatusLokasiDb,
   buatDb,
   buatPembacaSnapshotInventori,
@@ -18,15 +20,19 @@ import {
   buatRepoAuthAdmin,
   buatRepoGrup,
   buatRepoKatalog,
+  buatRepoKonfirmasi,
   buatRepoMasukPembeli,
   buatRepoPembayaran,
+  buatRepoPersetujuanLegal,
   buatRepoSaldo,
+  catatPembatalanGagalDb,
+  jadwalkanCekDb,
   rencanakanSinkronLokasi,
   teksPerubahanLokasi,
   type Db,
   type RepoSaldo,
 } from "@nekat/db";
-import { KONFIGURASI_HARGA_BAWAAN, LayananBayar } from "@nekat/domain";
+import { KONFIGURASI_HARGA_BAWAAN, LayananBayar, LayananKonfirmasi } from "@nekat/domain";
 import { z } from "zod";
 import { alamatAtauCidr, bacaKonfigAdmin, type KonfigAdmin } from "./admin/konfig.js";
 import { LayananAuthAdmin } from "./admin/layanan-auth.js";
@@ -35,13 +41,15 @@ import { buatApp } from "./app.js";
 import { LayananGrup } from "./grup/layanan.js";
 import { BATAS_GRUP_BAWAAN, type OpsiRuteGrup } from "./grup/rute.js";
 import { LayananKatalog } from "./katalog/layanan.js";
+import { LayananLegalPg, type LayananLegal } from "./legal/layanan.js";
 import { muatKonfigLokasi } from "./lokasi.js";
 import { buatAutentikasiPembeli } from "./masuk/autentikasi.js";
 import { bacaKonfigMasuk, type KonfigMasuk } from "./masuk/konfig.js";
 import { hmacHp } from "./masuk/kripto.js";
 import { LayananMasukPembeli, type PeristiwaMasuk } from "./masuk/layanan.js";
 import { bolehEndpointDev, type OpsiRuteMasuk } from "./masuk/rute.js";
-import type { OpsiRuteTagihan } from "./tagihan/rute.js";
+import { BATAS_BAYAR_PER_AKUN_PER_MENIT_BAWAAN, type OpsiRuteTagihan } from "./tagihan/rute.js";
+import type { OpsiRuteWebhookXendit } from "./webhook/xendit.js";
 
 /** Bilangan bulat dari env; string kosong = default. */
 const angkaEnv = (min: number, maks: number, bawaan: number) =>
@@ -59,6 +67,11 @@ const skemaEnv = z.object({
   ),
   // Path config zona (T-015). File tidak ada = zona belum diatur (rute zona 503).
   LOKASI_CONFIG: z.string().min(1).default("config/lokasi.json"),
+  // Folder dokumen legal + manifes versi.json (T-017). Teks dibaca sekali saat start.
+  LEGAL_DIR: z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z.string().min(1).default("docs/legal"),
+  ),
   // Katalog (T-025). Kosong = katalog belum siap (rute katalog 503).
   DATABASE_URL: z.preprocess(
     (v) => (v === "" ? undefined : v),
@@ -104,6 +117,11 @@ const skemaEnv = z.object({
             .filter((x) => x !== "")
         : [],
     z.array(z.string().refine(alamatAtauCidr)).max(16),
+  ),
+  // X-06 (T-016c): maks POST /api/tagihan/:id/bayar per akun per menit; lihat .env.example.
+  TAGIHAN_BATAS_BAYAR_AKUN_PER_MENIT: z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z.coerce.number().int().min(1).max(1_000).default(BATAS_BAYAR_PER_AKUN_PER_MENIT_BAWAAN),
   ),
 });
 
@@ -259,12 +277,26 @@ if (db && konfigMasuk) {
   };
 }
 
-// T-029: rute bayar tetap 401 untuk semua permintaan sampai autentikasi pembeli (T-016) disuntikkan.
-let tagihan: OpsiRuteTagihan = { layanan: null, repoBaca: null };
+// T-016c: rute pembeli (saldo T-021, tagihan T-029) memakai sesi login OTP T-016 (cookie + CSRF untuk
+// mutasi; akun dibekukan/dihapus 403). Login nonaktif → tanpa `autentikasi` → bawaan 401 (gagal tertutup).
+// Pola sama dengan rute grup T-022a.
+const autentikasiPembeli = masuk?.layanan
+  ? { autentikasi: buatAutentikasiPembeli(masuk.layanan) }
+  : {};
+
+let tagihan: OpsiRuteTagihan = {
+  layanan: null,
+  repoBaca: null,
+  ...autentikasiPembeli,
+  batasBayarPerAkunPerMenit: env.data.TAGIHAN_BATAS_BAYAR_AKUN_PER_MENIT,
+};
+let webhookXendit: OpsiRuteWebhookXendit = { layanan: null, periksaToken: null };
 const gatewayBayar = buatPaymentGateway(konfigPembayaran);
 if (db) {
+  const dbBayar = db;
   const repoPembayaran = buatRepoPembayaran(db);
   tagihan = {
+    ...tagihan,
     repoBaca: repoPembayaran,
     layanan: gatewayBayar
       ? new LayananBayar({
@@ -275,15 +307,60 @@ if (db) {
           catat: (p) => {
             app.log.info({ pembayaranId: p.pembayaranId, jenis: p.jenis, kode: p.kode }, "pay");
           },
+          // T-030 (X-05): gateway sudah PAID → job durable cek; batal gagal → rekonsiliasi.
+          jadwalkanCek: (id) => jadwalkanCekDb(dbBayar, id, new Date()),
+          catatPembatalanGagal: (id, ref) => catatPembatalanGagalDb(dbBayar, id, ref, new Date()),
         })
       : null,
   };
+  // T-030 webhook: aktif hanya bila gateway + token callback ada (bacaKonfigPembayaran mewajibkan token
+  // untuk xendit). Selain itu 503.
+  const token = konfigPembayaran.ambilTokenCallback;
+  if (gatewayBayar && token) {
+    webhookXendit = {
+      periksaToken: buatPemeriksaTokenCallback(token()),
+      layanan: new LayananKonfirmasi({
+        repo: buatRepoKonfirmasi(db),
+        gateway: gatewayBayar,
+        // Hanya id & kode; alert = log level error untuk error tracking/alert (N-08).
+        catat: (p) => {
+          const isi = { pembayaranId: p.pembayaranId, jenis: p.jenis, kode: p.kode };
+          if (p.alert) app.log.error({ ...isi, alert: true }, "webhook-xendit");
+          else app.log.info(isi, "webhook-xendit");
+        },
+      }),
+    };
+  }
+}
+
+// T-017: teks S&K/Kebijakan Privasi dari berkas; versi berlaku dari dokumen_legal (`pnpm db:muat-legal`).
+// Berkas/manifes rusak → API tetap jalan, rute legal 503 (gerbang grup tetap gagal tertutup).
+let legal: LayananLegal | null = null;
+let galatLegal: string | null = null;
+if (db) {
+  try {
+    const berkas = await bacaDokumenLegal(env.data.LEGAL_DIR);
+    legal = new LayananLegalPg({
+      repo: buatRepoPersetujuanLegal(db),
+      berkas,
+      cacheMs: 60_000,
+      lapor: (p) => {
+        app.log.error(
+          { legal: p, alert: "LEGAL_TEKS_TIDAK_COCOK" },
+          "legal: isi berkas tidak cocok dengan hash versi berlaku (buat versi baru, jangan ubah isi)",
+        );
+      },
+    });
+  } catch (err) {
+    galatLegal = (err as Error).message;
+  }
 }
 
 // T-022a: rute grup memakai sesi login OTP T-016 (cookie + CSRF untuk mutasi). Login nonaktif → 401.
+// T-016c: instance autentikasi yang SAMA dengan saldo & tagihan (403 CSRF / akun dibekukan / dihapus).
 const grup: OpsiRuteGrup = {
   layanan: db && katalog ? new LayananGrup({ repo: buatRepoGrup(db), katalog }) : null,
-  ...(masuk?.layanan ? { autentikasi: buatAutentikasiPembeli(masuk.layanan) } : {}),
+  ...autentikasiPembeli,
   batas: {
     enumerasiPerAkunPerMenit: env.data.GRUP_BATAS_ENUMERASI_AKUN_PER_MENIT,
     enumerasiPerIpPerMenit: env.data.GRUP_BATAS_ENUMERASI_IP_PER_MENIT,
@@ -307,16 +384,21 @@ const app = buatApp({
   admin,
   masuk,
   trustProxy: env.data.TRUST_PROXY,
-  saldo: { repo: repoSaldo },
+  saldo: { repo: repoSaldo, ...autentikasiPembeli },
   tagihan,
+  legal,
+  webhookXendit,
   grup,
 });
 app.log.info({ waMode: konfigWa.mode, nodeEnv: konfigWa.nodeEnv }, "gateway WhatsApp");
 if (!masuk) {
   app.log.warn(
-    "Login pembeli belum dikonfigurasi (DATABASE_URL/HP_HMAC_KUNCI/OTP_KODE_KUNCI/SESI_PEMBELI_KUNCI): /api/masuk 503",
+    "Login pembeli belum dikonfigurasi (DATABASE_URL/HP_HMAC_KUNCI/OTP_KODE_KUNCI/SESI_PEMBELI_KUNCI): /api/masuk 503, rute saldo & tagihan 401",
   );
 }
+if (galatLegal)
+  app.log.error({ legal: galatLegal }, "legal: manifes/berkas tidak bisa dibaca: rute legal 503");
+else if (!legal) app.log.warn("DATABASE_URL belum diisi: rute legal & persetujuan menjawab 503");
 if (!lokasi) app.log.warn("config/lokasi.json belum ada: rute zona menjawab 503");
 if (!katalog) app.log.warn("DATABASE_URL belum diisi: rute katalog menjawab 503");
 if (!tagihan.layanan) {
@@ -327,6 +409,11 @@ if (!tagihan.layanan) {
   app.log.info(
     { gateway: gatewayBayar?.nama, mode: gatewayBayar?.mode },
     "gateway pembayaran aktif",
+  );
+}
+if (!webhookXendit.layanan) {
+  app.log.warn(
+    "Webhook Xendit nonaktif (gateway/token/DATABASE_URL): POST /api/webhook/xendit 503",
   );
 }
 if (!admin) app.log.warn("Panel admin belum dikonfigurasi (DATABASE_URL/ADMIN_*): /api/admin 503");

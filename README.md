@@ -29,8 +29,18 @@ Menjalankan app secara lokal:
 ```bash
 pnpm --filter @nekat/web dev                   # PWA (Vite), http://localhost:5173
 pnpm build && pnpm --filter @nekat/api start   # API, cek http://localhost:3000/health
-DATABASE_URL=postgres://... pnpm --filter @nekat/worker start   # worker pg-boss
+NODE_ENV=development DATABASE_URL=postgres://... pnpm --filter @nekat/worker start   # worker pg-boss
 ```
+
+Env worker: `NODE_ENV` (wajib, pagar mode test/live), `DATABASE_URL`, `INVENTORY_*`, dan untuk job
+pembayaran T-030 (cek status & rekonsiliasi harian) `PEMBAYARAN_GATEWAY`, `PEMBAYARAN_NAMA_MERCHANT`,
+`XENDIT_SECRET_KEY`, `XENDIT_KANAL_VA`. Worker **tidak** membaca `XENDIT_CALLBACK_TOKEN` (least privilege:
+token hanya untuk API yang melayani webhook). `PEMBAYARAN_GATEWAY` kosong/`nonaktif` → job pembayaran tidak
+didaftarkan.
+
+Webhook Xendit (T-030, `POST /api/webhook/xendit`): batas laju dihitung per IP klien (`req.ip`). Bila API
+berada di belakang reverse proxy, **`TRUST_PROXY` wajib diisi** alamat proxy itu; tanpa itu semua
+permintaan terlihat dari IP proxy dan berbagi satu bucket (banjir token salah bisa menahan webhook sah).
 
 Zona & drop point (T-015b): `config/lokasi.json` adalah satu-satunya sumber koordinat dan radius;
 tabel `gudang`/`zona`/`drop_point` hanya cerminannya (tanpa koordinat). Setiap kali config
@@ -48,6 +58,17 @@ Zona/drop point/gudang yang masih dipakai slot kirim DIBUKA atau grup belum fina
 (dan zonanya tidak pindah gudang) tanpa `--paksa`.
 Drop point tidak boleh pindah zona (pakai kode baru). API memperingatkan di log saat start bila DB
 belum sesuai config.
+
+Dokumen legal (T-017): versi S&K & Kebijakan Privasi ada di `docs/legal/versi.json`. Memuat versi
+baru ke tabel `dokumen_legal` dilakukan manual (bukan otomatis saat deploy), setelah `pnpm build`:
+
+```bash
+DATABASE_URL=postgres://... pnpm db:muat-legal --kering   # pratinjau
+DATABASE_URL=postgres://... pnpm db:muat-legal            # terapkan (idempoten, dicatat di log_audit)
+# opsi: --folder <path> (default $LEGAL_DIR atau docs/legal), --izinkan-draf (dev/staging: dokumen masih DRAF)
+```
+
+Isi berkas yang sudah dimuat tidak boleh diubah tanpa entri versi baru (hash diperiksa CLI & API).
 
 Daftar variabel ada di `.env.example`. Untuk dev lokal boleh salin ke `.env` (diabaikan git) lalu
 muat ke shell; app belum membaca file `.env` sendiri.
