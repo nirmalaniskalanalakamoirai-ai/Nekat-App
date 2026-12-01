@@ -8,7 +8,7 @@ import {
   type PermintaanBayar,
   type TagihanBayar,
 } from "@nekat/shared";
-import { ambilCsrfPembeli, apiMasuk } from "../masuk/api";
+import { ambilCsrfPembeli, apiMasuk, GalatMasuk } from "../masuk/api";
 
 export class GalatTagihan extends Error {
   constructor(
@@ -50,6 +50,8 @@ export function ambilStatus(id: string): Promise<DataTagihan> {
   return minta(`/api/tagihan/${encodeURIComponent(id)}/pembayaran`);
 }
 
+const PESAN_GANGGUAN = "Terjadi gangguan. Coba lagi.";
+
 const GALAT_BELUM_MASUK = () =>
   new GalatTagihan(401, "BELUM_MASUK", "Sesi kamu habis. Masuk lagi untuk lanjut.");
 
@@ -57,7 +59,12 @@ const GALAT_BELUM_MASUK = () =>
 async function csrf(segarkan: boolean): Promise<string> {
   const ada = segarkan ? null : ambilCsrfPembeli();
   if (ada) return ada;
-  const saya = await apiMasuk.saya().catch(() => {
+  const saya = await apiMasuk.saya().catch((e: unknown) => {
+    // Hanya galat jaringan sungguhan (status 0) yang jadi "Gagal terhubung"; galat server lain
+    // (mis. 503 MASUK_BELUM_SIAP) diteruskan status & kodenya dengan pesan gangguan umum.
+    if (e instanceof GalatMasuk && e.status !== 0) {
+      throw new GalatTagihan(e.status, e.kode, PESAN_GANGGUAN);
+    }
     throw new GalatTagihan(0, "JARINGAN", "Gagal terhubung. Periksa sinyal lalu coba lagi.");
   });
   if (!saya) throw GALAT_BELUM_MASUK();

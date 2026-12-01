@@ -11,7 +11,7 @@ import {
 import { sql } from "drizzle-orm";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { buatDb, jalankanMigrasi, type Db } from "./koneksi.js";
+import { buatDb, jalankanMigrasi, tutupDb, type Db } from "./koneksi.js";
 import { buatRepoInventoriLokal } from "./repo/inventori-lokal.js";
 import { buatRepoKatalog } from "./repo/katalog.js";
 import { jalankanSeed } from "./seed.js";
@@ -88,7 +88,7 @@ describe.skipIf(!URL_ADMIN)("repo katalog (PostgreSQL nyata)", () => {
   });
 
   afterAll(async () => {
-    await db.$client.end();
+    await tutupDb(db);
     const admin = new pg.Client({ connectionString: URL_ADMIN });
     await admin.connect();
     await admin.query(`DROP DATABASE IF EXISTS ${namaDb} WITH (FORCE)`);

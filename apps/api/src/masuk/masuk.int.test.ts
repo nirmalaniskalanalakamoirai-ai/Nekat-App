@@ -10,6 +10,7 @@ import {
   jalankanMigrasi,
   type Db,
   type RepoMasukPembeli,
+  tutupDb,
 } from "@nekat/db";
 import { KEBIJAKAN_OTP_BAWAAN, type KebijakanOtp } from "@nekat/domain";
 import Fastify from "fastify";
@@ -129,7 +130,7 @@ describe.skipIf(!URL_UJI)("login OTP pembeli (PostgreSQL nyata)", () => {
   });
 
   afterAll(async () => {
-    await db.$client.end();
+    await tutupDb(db);
     const a = buatDb(URL_UJI ?? "");
     await a.$client.query(`DROP DATABASE IF EXISTS ${namaDb} WITH (FORCE)`);
     await a.$client.end();

@@ -10,6 +10,7 @@ import {
   jalankanMigrasi,
   jalankanSeed,
   type Db,
+  tutupDb,
 } from "@nekat/db";
 import { KEBIJAKAN_KUNCI_BAWAAN } from "@nekat/domain";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -107,7 +108,7 @@ describe.skipIf(!URL_ADMIN)("panel admin (PostgreSQL nyata)", () => {
   });
 
   afterAll(async () => {
-    await db.$client.end();
+    await tutupDb(db);
     const a = buatDb(URL_ADMIN ?? "");
     await a.$client.query(`DROP DATABASE IF EXISTS ${namaDb} WITH (FORCE)`);
     await a.$client.end();

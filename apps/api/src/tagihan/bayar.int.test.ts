@@ -2,7 +2,14 @@
 // Bukan uji ke Xendit nyata. Jalan bila DATABASE_URL_TEST diisi. SEMUA DATA FIKTIF; angka rupiah = data uji.
 import { randomBytes } from "node:crypto";
 import { XenditGateway } from "@nekat/adapters";
-import { buatDb, buatRepoPembayaran, jalankanMigrasi, jalankanSeed, type Db } from "@nekat/db";
+import {
+  buatDb,
+  buatRepoPembayaran,
+  jalankanMigrasi,
+  jalankanSeed,
+  tutupDb,
+  type Db,
+} from "@nekat/db";
 import { LayananBayar, type PeristiwaBayar } from "@nekat/domain";
 import { tagihanBayarSchema, type TagihanBayar } from "@nekat/shared";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -126,7 +133,7 @@ describe.skipIf(!URL_ADMIN)("bayar tagihan QRIS/VA (PostgreSQL nyata + mock Xend
   afterAll(async () => {
     await app.close();
     await mock.tutup();
-    await db.$client.end();
+    await tutupDb(db);
     const a = buatDb(URL_ADMIN ?? "");
     await a.$client.query(`DROP DATABASE IF EXISTS ${namaDb} WITH (FORCE)`);
     await a.$client.end();

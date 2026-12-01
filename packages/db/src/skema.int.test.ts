@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto";
 import { sql } from "drizzle-orm";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { buatDb, jalankanMigrasi, type Db } from "./koneksi.js";
+import { buatDb, jalankanMigrasi, tutupDb, type Db } from "./koneksi.js";
 import { jalankanSeed, KATA_TERLARANG, SEED_KATEGORI } from "./seed.js";
 
 const URL_ADMIN = process.env["DATABASE_URL_TEST"];
@@ -47,7 +47,7 @@ describe.skipIf(!URL_ADMIN)("skema database T-013a (PostgreSQL nyata)", () => {
   });
 
   afterAll(async () => {
-    await db.$client.end();
+    await tutupDb(db);
     const admin = new pg.Client({ connectionString: URL_ADMIN });
     await admin.connect();
     await admin.query(`DROP DATABASE IF EXISTS ${namaDb} WITH (FORCE)`);

@@ -18,3 +18,15 @@ export function buatDb(databaseUrl: string): Db {
 export async function jalankanMigrasi(db: Db): Promise<void> {
   await migrate(db, { migrationsFolder: FOLDER_MIGRASI, migrationsSchema: "public" });
 }
+
+/**
+ * Tutup pool dengan aman (T-016c). `pool.end()` selesai SEBELUM socket klien idle benar-benar tertutup;
+ * bila server memutus koneksi di jeda itu (restart DB, DROP DATABASE … WITH (FORCE) di teardown tes →
+ * FATAL 57P01), pool memancarkan `error`. Tanpa listener Node menganggapnya galat tak tertangani.
+ * Pool sedang ditutup, jadi galat itu aman diabaikan.
+ * CATATAN: pool yang MASIH dipakai juga butuh listener `error` (lihat progress.md, usul setelah #43).
+ */
+export async function tutupDb(db: Db): Promise<void> {
+  db.$client.on("error", () => undefined);
+  await db.$client.end();
+}

@@ -4,8 +4,6 @@ export const T = {
   judulGabungan: "Tagihan gabungan grup",
   nomor: (n: string) => `No. tagihan ${n}`,
   memuat: "Memuat tagihan…",
-  belumMasuk: "Silakan masuk dulu untuk melihat tagihan.",
-  masuk: "Masuk",
   tidakDitemukan: "Tagihan tidak ditemukan.",
   gangguan: "Pembayaran sedang gangguan. Coba lagi beberapa menit.",
   cobaLagi: "Coba lagi",

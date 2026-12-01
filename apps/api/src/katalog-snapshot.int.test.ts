@@ -9,6 +9,7 @@ import {
   jalankanMigrasi,
   jalankanSeed,
   type Db,
+  tutupDb,
 } from "@nekat/db";
 import { KONFIGURASI_HARGA_BAWAAN } from "@nekat/domain";
 import { LABEL_STOK_HABIS, LABEL_STOK_TIDAK_DIKETAHUI } from "@nekat/shared";
@@ -67,7 +68,7 @@ describe.skipIf(!URL_ADMIN)("katalog dari snapshot lokal (PostgreSQL nyata)", ()
   });
 
   afterAll(async () => {
-    await db.$client.end();
+    await tutupDb(db);
     await sqlAdmin(`DROP DATABASE IF EXISTS ${namaDb} WITH (FORCE)`);
   });
 
