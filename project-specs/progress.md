@@ -1,17 +1,12 @@
 # Progress
 
-**Update 30 Nov larut WIB — T-016c (branch `task/T-016c-auth-saldo-tagihan`, belum PR):**
-- Selesai: rute saldo & tagihan memakai sesi login T-016 (login nonaktif → 401), mutasi wajib CSRF (403 `CSRF_TIDAK_VALID`), akun DIBEKUKAN/DIHAPUS → 403 `AKUN_DIBEKUKAN`/`AKUN_DIHAPUS`, satu sumber `AutentikasiPembeli` (`apps/api/src/pembeli/autentikasi.ts`), X-06 batas bayar per akun, web tagihan 401 → `/masuk?kembali=…` + kirim CSRF. Tes PG16 nyata.
-- Catatan merge dengan #43 (T-022a): `pembeli/autentikasi.ts` & `server.ts` sama-sama berubah (pola sama: `hookAutentikasi(auth, galat)` dan `buatAutentikasiPembeli(masuk.layanan)`); konflik aditif. Setelah merge, rute grup ikut menjawab 403 untuk CSRF/akun dibekukan.
-- Tes integrasi "Unhandled error 57P01" (sudah ada di main, `pnpm test` exit 1) → diperbaiki: semua teardown memakai `tutupDb` (@nekat/db), dan `buatDb` memasang `pool.on("error")` (catat SQLSTATE, tidak crash). Rute grup memakai instance autentikasi yang sama dengan saldo/tagihan.
-- Butuh keputusan: C16-01, C16-02, C16-03.
-
-**Update 30 Nov larut WIB (T-017):**
-- **T-017 persetujuan S&K & Kebijakan Privasi → branch `task/T-017-persetujuan-sk`** (PR belum dibuka): Backend Architect. Aturan F-23 satu sumber di `@nekat/domain` (semantik sama dengan `sudahSetujuSk` PR #43; langkah penyatuan di `docs/spec/T-017-persetujuan-sk.md` §6), manifes `docs/legal/versi.json` + CLI `pnpm db:muat-legal` (manual, idempoten, hash isi), `GET /api/legal/:jenis`, `GET/POST /api/persetujuan`, web `/legal/syarat`, `/legal/privasi`, H-08 `/persetujuan`, layar masuk meneruskan ke H-08. Tanpa migrasi. Tes dengan PG16 lulus (lihat laporan); flake teardown 57P01 di `admin.int.test.ts`/`masuk.int.test.ts` sudah ada di main.
-- Selanjutnya: Evidence Collector (QA browser H-08) → Code Reviewer → buka PR. Konflik aditif dengan #42/#43 di `app.ts`/`server.ts`/`packages/db/src/index.ts`.
-- Butuh keputusan: SK-01–SK-07 (SK-02 & SK-04 sebelum dokumen dimuat di production).
-- Putaran perbaikan 1 (Code Reviewer + Security Auditor): merge T-016c (akun DIBEKUKAN ditolak 403), POST membawa `hashIsi` (409 bila beda), teks H-08 per versi (`?versi=`) + tombol diblokir saat teks ≠ versi status, CLI memakai jam DB + jeda minimal 5 menit. Dicatat tanpa dikerjakan: SK-08. Tes render komponen H-08 → Evidence Collector (belum ada jsdom).
-- Persiapan PR: merge main (#43, #44) + T-016c (#45); F-23 disatukan — gerbang grup memakai `sudahSetujuSk` tunggal dari `repo/persetujuan-legal.ts` (salinan di `grup.ts` dihapus). H-08: pesan sendiri untuk akun dibekukan; alasan tombol saat teks gagal dimuat.
+**Update 1 Des WIB (mode kebut):**
+- Manusia: #43 (T-022a engine grup) dan #44 (T-016b redirect) di-merge.
+- **T-016c → PR #45**: saldo, tagihan & grup memakai login OTP (sesi + CSRF); CSRF gagal 403; akun dibekukan/dihapus 403; batas bayar per akun (X-06); klien tagihan kini mengirim CSRF; `pool.on("error")` + `tutupDb` (flake 57P01 di tes hilang). Code Reviewer + Security Auditor LULUS. 873 tes. Baru C16-01–C16-03.
+- **T-017 S&K → PR #46** (merge setelah #45): pemuat dokumen hukum, API + layar persetujuan H-08, F-23 satu sumber (gerbang grup ikut). Code Reviewer + Security Auditor 2 putaran → LULUS. 975 tes. Baru SK-01–SK-08; **SK-04: isi dokumen hukum belum selaras keputusan → konsultan hukum sebelum pilot**.
+- Butir C16-*/SK-* masuk `keputusan-terbuka.md` lewat PR #45/#46 dan sudah ada di tabel issue #5/#7.
+- Butuh manusia: merge #37, #42, #45 → #46; X-01 kunci sandbox Xendit; N-03; SK-04; GR-02.
+- Berikutnya: T-023 cut-off (hitung total BigInt dari baris, bukan cache), T-024 link grup, T-022b, T-027/T-028 UI grup.
 
 **Update 30 Nov malam WIB (mode kebut):**
 - Manusia: branch lama `task/T-016-otp-login` dihapus → gitleaks hijau lagi; #40 (T-049) dan #41 (T-016) di-merge.
