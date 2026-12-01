@@ -64,6 +64,13 @@
       "when": 1795789038125,
       "tag": "0008_pembayaran_xendit_t029",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1796126400000,
+      "tag": "0010_cutoff_grup_t023",
+      "breakpoints": true
     }
   ]
 }

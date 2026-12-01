@@ -1,18 +1,25 @@
 // Entry proses worker (dijalankan terpisah dari API, ADR-0001 §3.1). Tidak diimpor oleh tes.
+import { hostname } from "node:os";
+import { randomBytes } from "node:crypto";
 import { buatInventorySource, type PeristiwaInventori } from "@nekat/adapters";
 import {
   buatDb,
+  buatPembacaSnapshotInventori,
   buatPemetaanSumberPg,
   buatPenyimpanIdempotensiPg,
+  buatRepoCutoff,
   buatRepoInventoriLokal,
+  buatRepoKatalog,
   buatRepoOutboxPicking,
   buatRepoSinkronInventori,
 } from "@nekat/db";
-import type { InventorySource } from "@nekat/domain";
+import { KONFIGURASI_HARGA_BAWAAN, type InventorySource } from "@nekat/domain";
 import { bacaKonfigurasi } from "./config.js";
+import { buatPortHargaCutoff } from "./cutoff/harga.js";
+import { buatPortStokCutoff, jalankanCutoff } from "./cutoff/job.js";
 import { kirimOutboxPicking } from "./inventori/picking.js";
 import { PengumpulPeristiwaSinkron, sinkronInventori } from "./inventori/sinkron.js";
-import { buatWorker, daftarkanJobInventori } from "./worker.js";
+import { buatWorker, daftarkanJobCutoff, daftarkanJobInventori } from "./worker.js";
 
 let konfigurasi;
 try {
@@ -81,6 +88,32 @@ await daftarkanJobInventori(boss, {
         }
       : null,
   kirimPicking: () => kirimOutboxPicking({ inventory, repo: repoOutbox }),
+});
+
+// J-05 cut-off (T-023). Pemegang lease unik per proses (tanpa data rahasia).
+const repoCutoff = buatRepoCutoff(db);
+const pemegangCutoff = `${hostname()}:${String(process.pid)}:${randomBytes(4).toString("hex")}`;
+const portStokCutoff = buatPortStokCutoff({ inventory, repo: repoCutoff });
+const portHargaCutoff = buatPortHargaCutoff({
+  repo: buatRepoKatalog(db),
+  snapshot: buatPembacaSnapshotInventori(db),
+  sumber: konfigurasi.inventory.sumber,
+  konfigurasiHarga: KONFIGURASI_HARGA_BAWAAN,
+  maksUmurDataMenit: konfigurasi.inventory.maksUmurDataMenit,
+});
+await daftarkanJobCutoff(boss, async () => {
+  const h = await jalankanCutoff({
+    repo: repoCutoff,
+    stok: portStokCutoff,
+    harga: portHargaCutoff,
+    pemegang: pemegangCutoff,
+    // Hanya kode & ID (tanpa PII/nominal).
+    catat: (p) => {
+      if (p.kode === "CUTOFF_GRUP") return;
+      console.warn(`[worker] ${p.kode} slot=${p.slotId}${p.grupId ? ` grup=${p.grupId}` : ""}`);
+    },
+  });
+  if (h.slotDiproses > 0) console.info(`[worker] cut-off: ${JSON.stringify(h)}`);
 });
 console.info("[worker] pg-boss berjalan");
 

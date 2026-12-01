@@ -1,0 +1,613 @@
+// Tes unit cut-off grup (T-023). SEMUA ANGKA FIKTIF (bukan harga/margin/modal NEKAT; keputusan #6):
+// nilai rupiah di sini hanya data uji agar rumus engine-harga §5.4–§5.5 bisa diperiksa.
+import { describe, expect, it } from "vitest";
+import {
+  alokasiFifo,
+  evaluasiCutoff,
+  kunciJobCutoff,
+  kunciKonfirmasiStokCutoff,
+  kunciPickingCutoff,
+  kunciWaCutoff,
+  type BarisCutoff,
+  type DataGrupCutoff,
+  type EksternalCutoff,
+  type HargaCutoffSatuan,
+  type InvoiceCutoff,
+  type KeputusanCutoff,
+  type PesertaCutoff,
+} from "./cutoff.js";
+
+let urut = 0;
+/** UUID uji yang terurut menurut waktu pembuatan (deterministik). */
+const id = () => {
+  urut++;
+  return `00000000-0000-4000-8000-${urut.toString(16).padStart(12, "0")}`;
+};
+
+const GRUP = "0000000a-0000-4000-8000-000000000001";
+const SJ = "0000000b-0000-4000-8000-000000000001";
+const SJ2 = "0000000b-0000-4000-8000-000000000002";
+const SKU = "0000000c-0000-4000-8000-000000000001";
+const SKU2 = "0000000c-0000-4000-8000-000000000002";
+const T0 = new Date("2030-01-01T00:00:00Z");
+const menit = (m: number) => new Date(T0.getTime() + m * 60_000);
+
+interface Anggota {
+  peserta: PesertaCutoff;
+  invoice: InvoiceCutoff;
+  baris: BarisCutoff[];
+}
+
+/** Satu anggota bayar sendiri, LUNAS, dengan satu baris barang + opsional biaya admin & ongkir. */
+function anggota(o: {
+  qty?: number;
+  harga?: number;
+  potongan?: number;
+  subsidi?: number;
+  admin?: number;
+  ongkir?: number;
+  lunasMenit?: number;
+  status?: string;
+  satuanJualId?: string;
+  skuId?: string;
+  isi?: number;
+  bebasPpn?: boolean;
+  level?: string;
+}): Anggota {
+  const akunId = id();
+  const pesertaId = id();
+  const invoiceId = id();
+  const qty = o.qty ?? 1;
+  const harga = o.harga ?? 1_000;
+  const potongan = o.potongan ?? 0;
+  const subsidi = o.subsidi ?? 0;
+  const baris: BarisCutoff[] = [
+    {
+      id: id(),
+      invoiceId,
+      pesertaId,
+      jenis: "BARANG",
+      satuanJualId: o.satuanJualId ?? SJ,
+      skuId: o.skuId ?? SKU,
+      isiSatuanDasar: o.isi ?? 1,
+      qty,
+      levelHarga: o.level ?? "MITRA_GROSIR",
+      hargaDibayarRp: harga,
+      potonganBarisRp: potongan,
+      subsidiOngkirBarisRp: subsidi,
+      bebasPpn: o.bebasPpn ?? true,
+      nilaiRp: harga * qty,
+      dibatalkan: false,
+    },
+  ];
+  const nonBarang = (jenis: string, nilai: number): BarisCutoff => ({
+    id: id(),
+    invoiceId,
+    pesertaId,
+    jenis,
+    satuanJualId: null,
+    skuId: null,
+    isiSatuanDasar: null,
+    qty: 1,
+    levelHarga: null,
+    hargaDibayarRp: null,
+    potonganBarisRp: 0,
+    subsidiOngkirBarisRp: 0,
+    bebasPpn: null,
+    nilaiRp: nilai,
+    dibatalkan: false,
+  });
+  if (potongan > 0) baris.push(nonBarang("DISKON", -potongan));
+  if (o.admin) baris.push(nonBarang("BIAYA_ADMIN", o.admin));
+  if (o.ongkir) baris.push(nonBarang("ONGKIR", o.ongkir));
+  if (subsidi > 0) baris.push(nonBarang("SUBSIDI_ONGKIR", -subsidi));
+  const total = baris.reduce((s, b) => s + b.nilaiRp, 0);
+  const status = o.status ?? "LUNAS";
+  return {
+    peserta: {
+      id: pesertaId,
+      akunId,
+      status,
+      invoiceId,
+      caraKirim: "DROP_POINT",
+      dropPointId: null,
+      berbarang: true,
+    },
+    invoice: {
+      id: invoiceId,
+      status:
+        status === "LUNAS" ? "LUNAS" : status === "DIKELUARKAN" ? "KEDALUWARSA" : "DITERBITKAN",
+      pembayarAkunId: akunId,
+      totalRp: total,
+      lunasPada: status === "LUNAS" ? menit(o.lunasMenit ?? 0) : null,
+      sudahKembaliRp: 0,
+    },
+    baris,
+  };
+}
+
+function grup(xs: readonly Anggota[], over: Partial<DataGrupCutoff> = {}): DataGrupCutoff {
+  return {
+    grupId: GRUP,
+    status: "TAGIHAN_TERBIT",
+    minAkun: 3,
+    tagihanDiterbitkan: true,
+    invoice: xs.map((x) => x.invoice),
+    peserta: xs.map((x) => x.peserta),
+    baris: xs.flatMap((x) => x.baris),
+    akunAktif: new Set(xs.map((x) => x.peserta.akunId)),
+    ...over,
+  };
+}
+
+const hargaCutoff = (modal: number | null, mitra: number | null, satuan?: number) =>
+  ({ modalRp: modal, hargaPerLevel: { MITRA_GROSIR: mitra, SATUAN: satuan ?? null } }) as const;
+
+function eks(o: {
+  stok?: number | null;
+  stok2?: number;
+  harga?: HargaCutoffSatuan | null;
+  harga2?: HargaCutoffSatuan;
+  ppn?: { pembilang: number; penyebut: number } | null;
+}): EksternalCutoff {
+  return {
+    stok:
+      o.stok === null
+        ? null
+        : new Map([
+            [SKU, o.stok ?? 1_000_000],
+            [SKU2, o.stok2 ?? 1_000_000],
+          ]),
+    harga:
+      o.harga === null
+        ? null
+        : new Map([
+            [SJ, o.harga ?? hargaCutoff(500, 1_000)],
+            [SJ2, o.harga2 ?? hargaCutoff(500, 1_000)],
+          ]),
+    ppnFaktor: o.ppn ?? null,
+  };
+}
+
+function kunci(k: KeputusanCutoff) {
+  if (k.jenis !== "KUNCI_HARGA") throw new Error(`diharapkan KUNCI_HARGA, ternyata ${k.jenis}`);
+  return k.hasil;
+}
+
+const tiga = (o: Parameters<typeof anggota>[0] = {}) => [anggota(o), anggota(o), anggota(o)];
+
+describe("evaluasiCutoff — status & syarat", () => {
+  it("grup DIBUKA/AKTIF tanpa tagihan → BATAL_TANPA_TAGIHAN; WA hanya ke akun berbarang", () => {
+    const xs = tiga();
+    const tanpaBarang = { ...anggota({}).peserta, status: "AKTIF", berbarang: false };
+    for (const status of ["DIBUKA", "AKTIF"]) {
+      const k = evaluasiCutoff(
+        grup(xs, {
+          status,
+          tagihanDiterbitkan: false,
+          peserta: [...xs.map((x) => ({ ...x.peserta, status: "AKTIF" })), tanpaBarang],
+        }),
+      );
+      expect(k.jenis).toBe("BATAL_TANPA_TAGIHAN");
+      if (k.jenis !== "BATAL_TANPA_TAGIHAN") return;
+      expect(k.pesertaDibatalkan).toHaveLength(4);
+      expect(k.pesan.map((p) => p.akunId).sort()).toEqual(xs.map((x) => x.peserta.akunId).sort());
+      expect(k.pesan.every((p) => p.template === "grup_batal" && p.nominalRp === 0)).toBe(true);
+    }
+  });
+
+  it("status lain (HARGA_TERKUNCI, DITAHAN, BATAL, CUT_OFF) → DILEWATI", () => {
+    for (const status of ["HARGA_TERKUNCI", "DITAHAN", "BATAL", "CUT_OFF", "SELESAI"]) {
+      expect(evaluasiCutoff(grup(tiga(), { status })).jenis).toBe("DILEWATI");
+    }
+  });
+
+  it("tagihan masih DITERBITKAN atau peserta MENUNGGU_BAYAR → MENUNGGU_TAGIHAN (tunggu J-01)", () => {
+    const xs = [...tiga(), anggota({ status: "MENUNGGU_BAYAR" })];
+    expect(evaluasiCutoff(grup(xs)).jenis).toBe("MENUNGGU_TAGIHAN");
+    const ys = tiga();
+    const p0 = ys[0];
+    if (!p0) throw new Error("fixture");
+    p0.peserta = { ...p0.peserta, status: "MENUNGGU_BAYAR" };
+    p0.invoice = { ...p0.invoice, status: "KEDALUWARSA", lunasPada: null };
+    expect(evaluasiCutoff(grup(ys)).jenis).toBe("MENUNGGU_TAGIHAN");
+  });
+
+  it("peserta LUNAS dengan invoice tidak LUNAS → DITAHAN DATA_TIDAK_KONSISTEN", () => {
+    const xs = tiga();
+    const x = xs[0];
+    if (!x) throw new Error("fixture");
+    x.invoice = { ...x.invoice, status: "KEDALUWARSA" };
+    const k = evaluasiCutoff(grup(xs));
+    expect(k).toMatchObject({ jenis: "DITAHAN", alasan: "DATA_TIDAK_KONSISTEN" });
+  });
+});
+
+describe("evaluasiCutoff — grup gagal (akun lunas < minAkun)", () => {
+  it("2 akun lunas + 1 dikeluarkan → BATAL; refund = seluruh dana (barang + biaya admin + ongkir − subsidi)", () => {
+    const a = anggota({ qty: 2, harga: 1_000, admin: 300, ongkir: 400, subsidi: 100 });
+    const b = anggota({ qty: 1, harga: 1_500, potongan: 200 });
+    const c = anggota({ status: "DIKELUARKAN" });
+    const k = evaluasiCutoff(grup([a, b, c]));
+    expect(k.jenis).toBe("BATAL_KURANG_AKUN_LUNAS");
+    if (k.jenis !== "BATAL_KURANG_AKUN_LUNAS") return;
+    expect(k.akunLunas).toBe(2);
+    expect(k.refund).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ pesertaId: a.peserta.id, jumlahRp: a.invoice.totalRp }),
+        expect.objectContaining({ pesertaId: b.peserta.id, jumlahRp: b.invoice.totalRp }),
+      ]),
+    );
+    expect(a.invoice.totalRp).toBe(2_000 + 300 + 400 - 100);
+    expect(b.invoice.totalRp).toBe(1_500 - 200);
+    // Akun yang dikeluarkan (berbarang, tanpa dana) mendapat WA-08b.
+    expect(k.pesanTanpaDana).toEqual([
+      { akunId: c.peserta.akunId, template: "grup_batal", nominalRp: 0 },
+    ]);
+  });
+
+  it("refund dikurangi dana yang sudah kembali; jumlah tidak cocok → DITAHAN (tidak menebak)", () => {
+    const xs = [anggota({ qty: 2 }), anggota({})];
+    const x0 = xs[0];
+    if (!x0) throw new Error("fixture");
+    x0.invoice = { ...x0.invoice, sudahKembaliRp: 1 };
+    expect(evaluasiCutoff(grup(xs))).toMatchObject({
+      jenis: "DITAHAN",
+      alasan: "DATA_TIDAK_KONSISTEN",
+    });
+  });
+
+  it("akun dibekukan tidak dihitung (B-13.2): 3 lunas, 1 beku → BATAL dengan refund ke ketiganya", () => {
+    const xs = tiga();
+    const beku = xs[2]?.peserta.akunId ?? "";
+    const k = evaluasiCutoff(
+      grup(xs, { akunAktif: new Set(xs.map((x) => x.peserta.akunId).filter((a) => a !== beku)) }),
+    );
+    expect(k.jenis).toBe("BATAL_KURANG_AKUN_LUNAS");
+    if (k.jenis === "BATAL_KURANG_AKUN_LUNAS") expect(k.refund).toHaveLength(3);
+  });
+
+  it("≥ minAkun aktif tetapi pembayar lain dibekukan → DITAHAN AKUN_TIDAK_AKTIF + WA-09", () => {
+    const xs = [...tiga(), anggota({})];
+    const beku = xs[3]?.peserta.akunId ?? "";
+    const k = evaluasiCutoff(
+      grup(xs, { akunAktif: new Set(xs.map((x) => x.peserta.akunId).filter((a) => a !== beku)) }),
+    );
+    expect(k).toMatchObject({ jenis: "DITAHAN", alasan: "AKUN_TIDAK_AKTIF" });
+    if (k.jenis === "DITAHAN") {
+      expect(k.pesan).toHaveLength(4);
+      expect(k.pesan.every((p) => p.template === "grup_ditahan")).toBe(true);
+    }
+  });
+});
+
+describe("evaluasiCutoff — kunci harga", () => {
+  it("tanpa data luar → BUTUH_EKSTERNAL berisi kebutuhan stok per SKU (satuan dasar, terurut)", () => {
+    const xs = [
+      anggota({ qty: 2, isi: 12, skuId: SKU2, satuanJualId: SJ2 }),
+      anggota({ qty: 3 }),
+      anggota({ qty: 1, isi: 12, skuId: SKU2, satuanJualId: SJ2 }),
+    ];
+    const k = evaluasiCutoff(grup(xs));
+    expect(k).toEqual({
+      jenis: "BUTUH_EKSTERNAL",
+      kebutuhanStok: [
+        { skuId: SKU, qtySatuanDasar: 3 },
+        { skuId: SKU2, qtySatuanDasar: 36 },
+      ],
+      satuanJualIds: [SJ, SJ2],
+    });
+    // Peta yang tidak memuat SKU yang dibutuhkan juga → BUTUH_EKSTERNAL (bukan DITAHAN).
+    const kurang: EksternalCutoff = { ...eks({}), stok: new Map([[SKU, 10]]) };
+    expect(evaluasiCutoff(grup(xs), kurang).jenis).toBe("BUTUH_EKSTERNAL");
+  });
+
+  it("stok gagal dikonfirmasi → DITAHAN STOK_TIDAK_TERKONFIRMASI; harga gagal → HARGA_TIDAK_TERSEDIA", () => {
+    expect(evaluasiCutoff(grup(tiga()), eks({ stok: null }))).toMatchObject({
+      jenis: "DITAHAN",
+      alasan: "STOK_TIDAK_TERKONFIRMASI",
+    });
+    expect(evaluasiCutoff(grup(tiga()), eks({ harga: null }))).toMatchObject({
+      jenis: "DITAHAN",
+      alasan: "HARGA_TIDAK_TERSEDIA",
+    });
+    expect(evaluasiCutoff(grup(tiga()), eks({ harga: hargaCutoff(null, null) }))).toMatchObject({
+      jenis: "DITAHAN",
+      alasan: "HARGA_TIDAK_TERSEDIA",
+    });
+  });
+
+  it("harga cut-off sama → F = D, tanpa kredit; WA-07 ke semua", () => {
+    const h = kunci(
+      evaluasiCutoff(grup(tiga({ qty: 2 })), eks({ harga: hargaCutoff(500, 1_000) })),
+    );
+    expect(h.akunLunas).toBe(3);
+    expect(h.baris.every((b) => b.hargaFinalRp === 1_000 && b.selisihRp === 0)).toBe(true);
+    expect(h.baris.every((b) => b.nilaiBersihFinalRp === 2_000 && b.modalCutoffRp === 500)).toBe(
+      true,
+    );
+    expect(h.pesan.every((p) => p.template === "grup_dikunci" && p.nominalRp === 0)).toBe(true);
+    expect(h.peserta.every((p) => p.statusBaru === "TERKUNCI")).toBe(true);
+    expect(h.totalTeralokasi).toBe(6);
+    expect(h.totalLunasRp).toBe(6_000n);
+    expect(h.picking).toHaveLength(3);
+  });
+
+  it("tier/harga turun (H_c < D) → F = H_c, selisih (D − F) × a ke pembayar; WA-07b", () => {
+    const h = kunci(evaluasiCutoff(grup(tiga({ qty: 3 })), eks({ harga: hargaCutoff(500, 900) })));
+    for (const b of h.baris) {
+      expect(b).toMatchObject({ hargaFinalRp: 900, selisihRp: 300, refundAlokasiRp: 0 });
+      expect(b.nilaiBersihFinalRp).toBe(2_700);
+    }
+    expect(h.peserta.every((p) => p.selisihRp === 300)).toBe(true);
+    expect(h.pesan.every((p) => p.template === "grup_dikunci_poin" && p.nominalRp === 300)).toBe(
+      true,
+    );
+  });
+
+  it("harga cut-off naik (H_c > D) → F = D, tidak ada tagihan tambahan (P-19, PG-7)", () => {
+    const h = kunci(evaluasiCutoff(grup(tiga()), eks({ harga: hargaCutoff(500, 1_200) })));
+    expect(h.baris.every((b) => b.hargaFinalRp === 1_000 && b.selisihRp === 0)).toBe(true);
+  });
+
+  it("sel harga cut-off tidak valid → F = D + tanda peringatan", () => {
+    const h = kunci(evaluasiCutoff(grup(tiga()), eks({ harga: hargaCutoff(500, null) })));
+    expect(h.baris.every((b) => b.hargaFinalRp === 1_000 && b.hargaCutoffTidakValid)).toBe(true);
+  });
+
+  it("modal cut-off > D atau = D (margin 0) → DITAHAN DI_BAWAH_MODAL, tanpa kredit (P-09, P-16)", () => {
+    expect(evaluasiCutoff(grup(tiga()), eks({ harga: hargaCutoff(1_001, 1_200) }))).toMatchObject({
+      jenis: "DITAHAN",
+      alasan: "DI_BAWAH_MODAL",
+    });
+    expect(evaluasiCutoff(grup(tiga()), eks({ harga: hargaCutoff(1_000, 1_200) }))).toMatchObject({
+      jenis: "DITAHAN",
+      alasan: "DI_BAWAH_MODAL",
+    });
+  });
+
+  it("nilai bersih setelah diskon < modal cut-off → DITAHAN (P-26, PG-4)", () => {
+    // D × q − P = 2 000 − 500 = 1 500 < Mc × q = 800 × 2.
+    const xs = tiga({ qty: 2, potongan: 500 });
+    expect(evaluasiCutoff(grup(xs), eks({ harga: hargaCutoff(800, 900) }))).toMatchObject({
+      jenis: "DITAHAN",
+      alasan: "DI_BAWAH_MODAL",
+    });
+  });
+
+  it("kredit dibatasi pagar modal (P-23): T' = max(T, L), sisanya tercatat ditahanPagar", () => {
+    // D=1 000, q=2, P=300 → B=1 700. H_c=800 → T = 1 600 − 300 = 1 300. Mc=700 → L = 1 400.
+    // T' = 1 400, selisih = 1 700 − 1 400 = 300 (bukan 400), ditahan 100.
+    const h = kunci(
+      evaluasiCutoff(grup(tiga({ qty: 2, potongan: 300 })), eks({ harga: hargaCutoff(700, 800) })),
+    );
+    for (const b of h.baris) {
+      expect(b).toMatchObject({
+        hargaFinalRp: 800,
+        nilaiBersihFinalRp: 1_400,
+        selisihRp: 300,
+        ditahanPagarRp: 100,
+      });
+    }
+  });
+
+  it("subsidi ongkir baris ikut lantai nilai bersih (CHECK DB): L = S + Mc × a", () => {
+    // D=1 000, q=1, S=200, Mc=700 → lolos (1 000 − 200 ≥ 700). H_c=750 → T=750, L=900 → T'=900.
+    const h = kunci(
+      evaluasiCutoff(
+        grup(tiga({ subsidi: 200, ongkir: 500 })),
+        eks({ harga: hargaCutoff(700, 750) }),
+      ),
+    );
+    for (const b of h.baris) expect(b).toMatchObject({ nilaiBersihFinalRp: 900, selisihRp: 100 });
+  });
+
+  it("PPN: produk kena PPN tanpa φ → DITAHAN; dengan φ pagar memakai nilai tanpa PPN (≥ₚ)", () => {
+    const xs = tiga({ bebasPpn: false });
+    expect(evaluasiCutoff(grup(xs), eks({ harga: hargaCutoff(900, 950) }))).toMatchObject({
+      jenis: "DITAHAN",
+      alasan: "PPN_BELUM_DIKONFIGURASI",
+    });
+    // φ = 11/10: F = 950 → tanpa PPN 950 × 10 = 9 500 ≤ 900 × 11 = 9 900 → di bawah modal.
+    expect(
+      evaluasiCutoff(
+        grup(xs),
+        eks({ harga: hargaCutoff(900, 950), ppn: { pembilang: 11, penyebut: 10 } }),
+      ),
+    ).toMatchObject({ jenis: "DITAHAN", alasan: "DI_BAWAH_MODAL" });
+    // Mc=800: F=950 → 9 500 > 8 800 lolos; L = ⌈800 × 11 / 10⌉ = 880 ≤ T=950.
+    const h = kunci(
+      evaluasiCutoff(
+        grup(xs),
+        eks({ harga: hargaCutoff(800, 950), ppn: { pembilang: 11, penyebut: 10 } }),
+      ),
+    );
+    expect(h.baris.every((b) => b.hargaFinalRp === 950 && b.selisihRp === 50)).toBe(true);
+    // φ rusak → diperlakukan belum dikonfigurasi (gagal tertutup).
+    expect(
+      evaluasiCutoff(
+        grup(xs),
+        eks({ harga: hargaCutoff(800, 950), ppn: { pembilang: 9, penyebut: 10 } }),
+      ),
+    ).toMatchObject({ jenis: "DITAHAN", alasan: "PPN_BELUM_DIKONFIGURASI" });
+  });
+
+  it("stok kurang → alokasi FIFO waktu bayar (F-09), refund unit tak teralokasi, WA-11", () => {
+    const awal = anggota({ qty: 3, lunasMenit: -30 });
+    const tengah = anggota({ qty: 3, lunasMenit: -20 });
+    const akhir = anggota({ qty: 3, lunasMenit: -10 });
+    // Urutan masukan sengaja diacak: FIFO memakai lunas_pada, bukan urutan baris.
+    const h = kunci(
+      evaluasiCutoff(grup([akhir, awal, tengah]), eks({ stok: 5, harga: hargaCutoff(500, 1_000) })),
+    );
+    const per = (a: Anggota) => h.baris.find((b) => b.pesertaId === a.peserta.id);
+    expect(per(awal)?.qtyTeralokasi).toBe(3);
+    expect(per(tengah)).toMatchObject({ qtyTeralokasi: 2, refundAlokasiRp: 1_000 });
+    expect(per(akhir)).toMatchObject({
+      qtyTeralokasi: 0,
+      hargaFinalRp: null,
+      nilaiBersihFinalRp: 0,
+      refundAlokasiRp: 3_000,
+    });
+    const pAkhir = h.peserta.find((p) => p.id === akhir.peserta.id);
+    expect(pAkhir).toMatchObject({ statusBaru: "DIREFUND", refundAlokasiRp: 3_000 });
+    const tpl = new Map(h.pesan.map((p) => [p.akunId, p]));
+    expect(tpl.get(awal.peserta.akunId)?.template).toBe("grup_dikunci");
+    expect(tpl.get(tengah.peserta.akunId)).toMatchObject({
+      template: "alokasi_parsial",
+      nominalRp: 1_000,
+    });
+    expect(tpl.get(akhir.peserta.akunId)?.template).toBe("alokasi_parsial");
+    expect(h.totalTeralokasi).toBe(5);
+  });
+
+  it("A8 (semua baris a = 0): barang + ongkir bersih kembali; biaya admin dicatat (CO-04)", () => {
+    const xs = tiga({ qty: 2, admin: 300, ongkir: 500, subsidi: 100 });
+    const h = kunci(evaluasiCutoff(grup(xs), eks({ stok: 0, harga: null })));
+    for (const p of h.peserta) {
+      expect(p).toMatchObject({
+        statusBaru: "DIREFUND",
+        refundAlokasiRp: 2_000,
+        refundOngkirRp: 400,
+        biayaAdminTertahanRp: 300,
+        selisihRp: 0,
+      });
+    }
+    expect(h.totalTeralokasi).toBe(0);
+    expect(h.picking).toHaveLength(0);
+  });
+
+  it("satuan isi > 1: alokasi unit utuh (⌊sisa / isi⌋) dan picking dalam satuan dasar", () => {
+    const a = anggota({ qty: 2, isi: 12, satuanJualId: SJ2, skuId: SKU2, lunasMenit: -2 });
+    const b = anggota({ qty: 1, isi: 12, satuanJualId: SJ2, skuId: SKU2, lunasMenit: -1 });
+    const c = anggota({ qty: 1 });
+    const h = kunci(evaluasiCutoff(grup([a, b, c]), eks({ stok2: 30 })));
+    expect(h.baris.find((x) => x.pesertaId === a.peserta.id)?.qtyTeralokasi).toBe(2);
+    expect(h.baris.find((x) => x.pesertaId === b.peserta.id)?.qtyTeralokasi).toBe(0);
+    expect(h.picking.find((p) => p.pesertaId === a.peserta.id)).toMatchObject({
+      skuId: SKU2,
+      qty: 24,
+    });
+  });
+
+  it("host bayar semua (satu invoice gabungan): kredit & WA-07b ke host, anggota WA-07", () => {
+    const xs = tiga({ qty: 1 });
+    const host = xs[0];
+    if (!host) throw new Error("fixture");
+    const invoiceId = host.invoice.id;
+    const baris = xs.flatMap((x) => x.baris.map((b) => ({ ...b, invoiceId })));
+    const total = baris.reduce((s, b) => s + b.nilaiRp, 0);
+    const d = grup(xs, {
+      invoice: [{ ...host.invoice, totalRp: total }],
+      peserta: xs.map((x) => ({ ...x.peserta, invoiceId })),
+      baris,
+    });
+    const h = kunci(evaluasiCutoff(d, eks({ harga: hargaCutoff(500, 900) })));
+    expect(h.peserta.every((p) => p.pembayarAkunId === host.peserta.akunId)).toBe(true);
+    const tpl = new Map(h.pesan.map((p) => [p.akunId, p]));
+    expect(tpl.get(host.peserta.akunId)).toMatchObject({
+      template: "grup_dikunci_poin",
+      nominalRp: 300,
+    });
+    expect(tpl.get(xs[1]?.peserta.akunId ?? "")?.template).toBe("grup_dikunci");
+  });
+
+  it("angka di atas batas aman → DITAHAN DATA_TIDAK_KONSISTEN (BigInt, tidak dipotong diam-diam)", () => {
+    const besar = Math.floor(Number.MAX_SAFE_INTEGER / 2);
+    const xs = tiga({ qty: 3, harga: besar });
+    const k = evaluasiCutoff(grup(xs), eks({ harga: hargaCutoff(1, besar) }));
+    expect(k).toMatchObject({ jenis: "DITAHAN", alasan: "DATA_TIDAK_KONSISTEN" });
+  });
+
+  it("Σ kredit melebihi sisa dana invoice → DITAHAN (pagar dana sama dengan ledger T-021)", () => {
+    const xs = tiga({ qty: 2 });
+    const x0 = xs[0];
+    if (!x0) throw new Error("fixture");
+    x0.invoice = { ...x0.invoice, sudahKembaliRp: x0.invoice.totalRp };
+    expect(evaluasiCutoff(grup(xs), eks({ stok: 0 }))).toMatchObject({
+      jenis: "DITAHAN",
+      alasan: "DATA_TIDAK_KONSISTEN",
+    });
+  });
+});
+
+describe("invarian uang (properti, data acak deterministik)", () => {
+  it("per baris: refund + selisih + T' = B; T' ≥ₚ lantai; Mc < F ≤ D; kredit ≥ 0", () => {
+    let benih = 12345;
+    const acak = (n: number) => {
+      benih = (benih * 1_103_515_245 + 12_345) % 2_147_483_648;
+      return benih % n;
+    };
+    let diperiksa = 0;
+    for (let i = 0; i < 400; i++) {
+      const D = 100 + acak(5_000);
+      const q = 1 + acak(20);
+      const P = acak(Math.floor((D * q) / 3));
+      const S = acak(50);
+      const Mc = 1 + acak(D);
+      const Hc = 1 + acak(D * 2);
+      const stok = acak(3 * q * 3);
+      const xs = tiga({ qty: q, harga: D, potongan: P, subsidi: S, ongkir: S + acak(100) });
+      const k = evaluasiCutoff(grup(xs), eks({ stok, harga: hargaCutoff(Mc, Hc) }));
+      if (k.jenis === "DITAHAN") {
+        expect(k.alasan).toBe("DI_BAWAH_MODAL");
+        continue;
+      }
+      const h = kunci(k);
+      for (const b of h.baris) {
+        const B = D * b.qtyPesan - P;
+        const tp = b.nilaiBersihFinalRp ?? 0;
+        expect(b.refundAlokasiRp + b.selisihRp + tp).toBe(B);
+        expect(b.refundAlokasiRp).toBeGreaterThanOrEqual(0);
+        expect(b.selisihRp).toBeGreaterThanOrEqual(0);
+        if (b.qtyTeralokasi > 0) {
+          expect(b.hargaFinalRp).not.toBeNull();
+          expect(b.hargaFinalRp ?? 0).toBeLessThanOrEqual(D);
+          expect(b.hargaFinalRp ?? 0).toBeGreaterThan(Mc);
+          expect(tp).toBeGreaterThanOrEqual(Mc * b.qtyTeralokasi + S);
+        }
+        diperiksa++;
+      }
+    }
+    expect(diperiksa).toBeGreaterThan(300);
+  });
+});
+
+describe("alokasiFifo & kunci", () => {
+  it("unit utuh, stok negatif/rusak = 0", () => {
+    const b = (bid: string, qty: number, isi: number) => ({
+      id: bid,
+      skuId: SKU,
+      qty,
+      isiSatuanDasar: isi,
+    });
+    expect(
+      Object.fromEntries(
+        alokasiFifo([b("1", 2, 5), b("2", 3, 1), b("3", 1, 1)], new Map([[SKU, 12]])),
+      ),
+    ).toEqual({ "1": 2, "2": 2, "3": 0 });
+    expect(Object.fromEntries(alokasiFifo([b("1", 2, 1)], new Map([[SKU, -5]])))).toEqual({
+      "1": 0,
+    });
+  });
+
+  it("kunci kanonik huruf kecil; WA 07/07b/11 berbagi satu kunci, 08/08b berbagi satu kunci", () => {
+    const slot = "0000000D-0000-4000-8000-000000000001";
+    expect(kunciJobCutoff(slot)).toBe(`cutoff:${slot.toLowerCase()}`);
+    const akun = "0000000e-0000-4000-8000-000000000001";
+    const k = (t: Parameters<typeof kunciWaCutoff>[0]) => kunciWaCutoff(t, GRUP, akun);
+    expect(k("grup_dikunci")).toBe(`wa:grup_dikunci:grup:${GRUP}:${akun}`);
+    expect(k("grup_dikunci_poin")).toBe(k("grup_dikunci"));
+    expect(k("alokasi_parsial")).toBe(k("grup_dikunci"));
+    expect(k("grup_batal_dana")).toBe(k("grup_batal"));
+    expect(k("grup_ditahan")).toBe(`wa:grup_ditahan:grup:${GRUP}:${akun}`);
+    expect(kunciPickingCutoff(GRUP)).toBe(`picking:${GRUP}:v1`);
+    const keb = [
+      { skuId: SKU2, qtySatuanDasar: 1 },
+      { skuId: SKU, qtySatuanDasar: 1 },
+    ];
+    expect(kunciKonfirmasiStokCutoff(GRUP, keb, SKU)).toBe(`konfirmasi:${GRUP}:v1`);
+    expect(kunciKonfirmasiStokCutoff(GRUP, keb, SKU2)).toBe(`konfirmasi:${GRUP}:v2`);
+    expect(() => kunciJobCutoff("bukan-uuid")).toThrow();
+  });
+});
