@@ -15,6 +15,7 @@ import { ruteLegal, type OpsiRuteLegal } from "./legal/rute.js";
 import { keZonaLayanan, type KonfigLokasi } from "./lokasi.js";
 import { ruteMasuk, type OpsiRuteMasuk } from "./masuk/rute.js";
 import { ruteTagihan, type OpsiRuteTagihan } from "./tagihan/rute.js";
+import { ruteWebhookXendit, type OpsiRuteWebhookXendit } from "./webhook/xendit.js";
 
 /** Header yang tidak boleh pernah muncul di log (ADR-0001 §7). PII di body ditambah per rute. */
 export const REDAKSI_LOG = [
@@ -89,6 +90,10 @@ export interface OpsiApp {
    * sesi login pembeli dari `masuk` (tanpa itu 503).
    */
   readonly legal?: OpsiRuteLegal["legal"];
+  /**
+   * Webhook Xendit (T-030). Tanpa layanan/token: POST /api/webhook/xendit menjawab 503 (fail closed).
+   */
+  readonly webhookXendit?: OpsiRuteWebhookXendit | null;
   /**
    * Grup & keranjang grup (T-022a). Tanpa `autentikasi` (hook login pembeli T-016) rute selalu 401.
    * Tanpa layanan: 503 setelah lolos autentikasi.
@@ -274,6 +279,9 @@ export function buatApp(opsi: OpsiApp = {}) {
     masuk: opsi.masuk?.layanan ?? null,
     originDiizinkan: opsi.masuk?.originDiizinkan ?? [],
   });
+  // T-030 webhook Xendit: plugin terpisah (parser body mentah + batas ukuran, tanpa sesi/CSRF).
+  void app.register(ruteWebhookXendit, opsi.webhookXendit ?? { layanan: null, periksaToken: null });
+
   // T-022a grup & keranjang grup. Ditolak 401 sampai login pembeli (T-016).
   void app.register(ruteGrup, opsi.grup ?? { layanan: null });
 

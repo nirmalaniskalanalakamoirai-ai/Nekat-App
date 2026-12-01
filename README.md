@@ -29,8 +29,18 @@ Menjalankan app secara lokal:
 ```bash
 pnpm --filter @nekat/web dev                   # PWA (Vite), http://localhost:5173
 pnpm build && pnpm --filter @nekat/api start   # API, cek http://localhost:3000/health
-DATABASE_URL=postgres://... pnpm --filter @nekat/worker start   # worker pg-boss
+NODE_ENV=development DATABASE_URL=postgres://... pnpm --filter @nekat/worker start   # worker pg-boss
 ```
+
+Env worker: `NODE_ENV` (wajib, pagar mode test/live), `DATABASE_URL`, `INVENTORY_*`, dan untuk job
+pembayaran T-030 (cek status & rekonsiliasi harian) `PEMBAYARAN_GATEWAY`, `PEMBAYARAN_NAMA_MERCHANT`,
+`XENDIT_SECRET_KEY`, `XENDIT_KANAL_VA`. Worker **tidak** membaca `XENDIT_CALLBACK_TOKEN` (least privilege:
+token hanya untuk API yang melayani webhook). `PEMBAYARAN_GATEWAY` kosong/`nonaktif` → job pembayaran tidak
+didaftarkan.
+
+Webhook Xendit (T-030, `POST /api/webhook/xendit`): batas laju dihitung per IP klien (`req.ip`). Bila API
+berada di belakang reverse proxy, **`TRUST_PROXY` wajib diisi** alamat proxy itu; tanpa itu semua
+permintaan terlihat dari IP proxy dan berbagi satu bucket (banjir token salah bisa menahan webhook sah).
 
 Zona & drop point (T-015b): `config/lokasi.json` adalah satu-satunya sumber koordinat dan radius;
 tabel `gudang`/`zona`/`drop_point` hanya cerminannya (tanpa koordinat). Setiap kali config
