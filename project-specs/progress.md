@@ -3,7 +3,7 @@
 **Update 30 Nov larut WIB — T-016c (branch `task/T-016c-auth-saldo-tagihan`, belum PR):**
 - Selesai: rute saldo & tagihan memakai sesi login T-016 (login nonaktif → 401), mutasi wajib CSRF (403 `CSRF_TIDAK_VALID`), akun DIBEKUKAN/DIHAPUS → 403 `AKUN_DIBEKUKAN`/`AKUN_DIHAPUS`, satu sumber `AutentikasiPembeli` (`apps/api/src/pembeli/autentikasi.ts`), X-06 batas bayar per akun, web tagihan 401 → `/masuk?kembali=…` + kirim CSRF. Tes PG16 nyata.
 - Catatan merge dengan #43 (T-022a): `pembeli/autentikasi.ts` & `server.ts` sama-sama berubah (pola sama: `hookAutentikasi(auth, galat)` dan `buatAutentikasiPembeli(masuk.layanan)`); konflik aditif. Setelah merge, rute grup ikut menjawab 403 untuk CSRF/akun dibekukan.
-- Temuan (sudah ada di main): tes integrasi kadang melapor "Unhandled error 57P01" saat DROP DATABASE … WITH (FORCE) di teardown (semua tes lulus, tapi `pnpm test` keluar kode 1). Usul task kecil: perbaiki teardown + pasang `pool.on("error")` di `buatDb` (pool tanpa listener bisa menjatuhkan proses saat koneksi idle putus).
+- Tes integrasi "Unhandled error 57P01" (sudah ada di main, `pnpm test` exit 1) → diperbaiki: teardown memakai `tutupDb` (@nekat/db). Sisa: pasang `pool.on("error")` di `buatDb` untuk pool yang masih dipakai (koneksi idle putus bisa menjatuhkan proses) — ditunda sampai #43 di-merge karena #43 mengubah baris yang sama di `koneksi.ts`.
 - Butuh keputusan: C16-01, C16-02, C16-03.
 
 **Update 30 Nov malam WIB (mode kebut):**
