@@ -183,6 +183,9 @@ tidak memperlambat API dan worker bisa di-restart sendiri.
   (UPDATE akun) sampai transaksi ledger selesai, jadi status akun yang dicek tidak berubah sebelum commit; karena itu
   transaksi yang meng-UPDATE `akun` tidak boleh sudah memegang `akun_saldo`. Beberapa invoice/akun dalam satu
   transaksi: kunci semuanya di awal, urut id (`kunciLedgerBatch` di `@nekat/db`).
+  **T-022a (tambahan, berlaku):** `grup` → `slot_kirim` (FOR SHARE) → `stok_sku` → kunci advisory `(akun, slot)`
+  (U-03) → `peserta` → … seperti di atas. Buat grup mulai dari `slot_kirim`. Transaksi yang mengubah slot mengunci
+  grup-grup slot itu dulu (urut `grup_id`) atau tidak memegang kunci slot saat mengunci grup (pembayaran.md §3.5).
 
 | Operasi | Baris yang dikunci (berurutan) | Cek di dalam transaksi |
 |---|---|---|
@@ -190,6 +193,8 @@ tidak memperlambat API dan worker bisa di-restart sendiri.
 | Webhook PAID / bayar penuh dengan saldo / konfirmasi COD | grup → peserta → akun_saldo (bila debit) | grup ∈ {DIBUKA, BELUM_AKTIF, AKTIF}, atau grup = CUT_OFF dengan `evaluasi_dimulai_pada IS NULL` dan `waktu_bayar ≤ cut-off` (masa tenggang, flow B-11.5; basis `waktu_bayar` menunggu F-11, lihat §4.2); selain itu → jalur bayar terlambat ke saldo (flow P17); hitung ulang akun terhitung dari data peserta |
 | Batal oleh pengguna / akun dibekukan admin | grup → stok SKU → peserta → akun_saldo (refund). Pesanan MENUNGGU_BAYAR (flow P6) dan admin batalkan grup (flow G15): **semua grup pesanan urut `grup_id`** → stok SKU → peserta → `pesanan` → akun_saldo | sebelum cut-off; lepas reservasi; hitung ulang akun terhitung |
 | Cut-off per grup (§3.3) | grup → stok SKU → peserta → akun_saldo (kredit selisih) | status grup = CUT_OFF; tulis harga final, alokasi, ledger, outbox dalam satu transaksi |
+| Buat grup (T-022a) | slot_kirim (FOR SHARE) → advisory `(akun, slot)` → insert grup/peserta → akun (FOR SHARE) | slot DIBUKA & sebelum batas; zona; maks 1 grup per akun per slot (U-03); S&K; akun AKTIF |
+| Gabung / ubah keranjang / keluar grup (T-022a) | grup → slot_kirim (FOR SHARE) → advisory `(akun, slot)` (gabung) → peserta → akun (FOR SHARE) | grup DIBUKA/AKTIF tanpa tagihan (K-22); slot DIBUKA & sebelum cut-off; syarat grup dihitung ulang (DIBUKA ⇄ AKTIF) |
 | Debit/kredit saldo lain (koreksi admin) | akun_saldo | `saldo + jumlah ≥ 0` |
 
 - `UNIQUE` parsial `peserta(grup_id, akun_id) WHERE status` aktif (bukan BATAL/KEDALUWARSA/DIREFUND) mencegah satu

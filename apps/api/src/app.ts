@@ -1,4 +1,4 @@
-import Fastify, { type FastifyServerOptions } from "fastify";
+import Fastify, { type FastifyRequest, type FastifyServerOptions } from "fastify";
 import {
   serializerCompiler,
   validatorCompiler,
@@ -7,6 +7,7 @@ import {
 import { z } from "zod";
 import { tentukanZona } from "@nekat/domain";
 import { ruteAdmin, type OpsiRuteAdmin } from "./admin/rute.js";
+import { ruteGrup, type OpsiRuteGrup } from "./grup/rute.js";
 import type { LayananKatalog } from "./katalog/layanan.js";
 import { ruteKatalog } from "./katalog/rute.js";
 import { ruteSaldo, type OpsiRuteSaldo } from "./saldo/rute.js";
@@ -32,6 +33,26 @@ export const REDAKSI_LOG = [
   "body.nomorHp",
   "body.kode",
 ];
+
+/**
+ * Kode grup = kapabilitas link undangan (T-024): disamarkan di log akses (`/api/grup/[kode]/…`).
+ * Query string juga dibuang (bisa memuat parameter undangan `ref`).
+ */
+export function samarkanUrlLog(url: string): string {
+  const tanpaQuery = url.split("?")[0] ?? "";
+  return tanpaQuery.replace(/^\/+api\/+grup\/+[^/?]+/i, "/api/grup/[kode]");
+}
+
+/** Serializer `req` log akses: seperti bawaan Fastify, dengan URL disamarkan. */
+function serialisasiReq(req: FastifyRequest) {
+  return {
+    method: req.method,
+    url: samarkanUrlLog(req.url),
+    hostname: req.hostname,
+    remoteAddress: req.ip,
+    remotePort: req.socket.remotePort ?? 0,
+  };
+}
 
 const skemaHealth = z.object({ status: z.literal("ok") });
 
@@ -68,6 +89,11 @@ export interface OpsiApp {
    * sesi login pembeli dari `masuk` (tanpa itu 503).
    */
   readonly legal?: OpsiRuteLegal["legal"];
+  /**
+   * Grup & keranjang grup (T-022a). Tanpa `autentikasi` (hook login pembeli T-016) rute selalu 401.
+   * Tanpa layanan: 503 setelah lolos autentikasi.
+   */
+  readonly grup?: OpsiRuteGrup | null;
 }
 
 const skemaGalat = z.object({ kode: z.string(), pesan: z.string() });
@@ -156,7 +182,11 @@ export function buatApp(opsi: OpsiApp = {}) {
       ? false
       : {
           redact: { paths: REDAKSI_LOG, censor: "[disensor]" },
-          serializers: { err: serialisasiGalatAman, error: serialisasiGalatAman },
+          serializers: {
+            req: serialisasiReq,
+            err: serialisasiGalatAman,
+            error: serialisasiGalatAman,
+          },
           ...(opsi.logStream ? { stream: opsi.logStream } : {}),
         };
 
@@ -168,6 +198,12 @@ export function buatApp(opsi: OpsiApp = {}) {
   app.setSerializerCompiler(serializerCompiler);
 
   // Liveness saja. `/ready` (cek DB) menyusul setelah T-013.
+  // 404 rute tidak dikenal tanpa mencatat URL mentah (bawaan Fastify mencatat "Route … not found"
+  // berisi URL, yang bisa memuat kode grup = kapabilitas link T-024). Log akses tetap lewat serializer.
+  app.setNotFoundHandler((_req, reply) => {
+    void reply.code(404).send({ kode: "TIDAK_DITEMUKAN", pesan: "Halaman tidak ditemukan." });
+  });
+
   app.get("/health", { schema: { response: { 200: skemaHealth } } }, () => ({
     status: "ok" as const,
   }));
@@ -238,6 +274,8 @@ export function buatApp(opsi: OpsiApp = {}) {
     masuk: opsi.masuk?.layanan ?? null,
     originDiizinkan: opsi.masuk?.originDiizinkan ?? [],
   });
+  // T-022a grup & keranjang grup. Ditolak 401 sampai login pembeli (T-016).
+  void app.register(ruteGrup, opsi.grup ?? { layanan: null });
 
   return app;
 }

@@ -12,3 +12,4 @@ export * from "./notifikasi/index.js";
 export * from "./pembayaran/index.js";
 export * from "./saldo/index.js";
 export * from "./legal/index.js";
+export * from "./grup/index.js";
