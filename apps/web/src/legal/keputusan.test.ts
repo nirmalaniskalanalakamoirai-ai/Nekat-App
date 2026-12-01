@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { kesiapanSetuju, tindakanSetelahGagal, type TeksTampil } from "./keputusan";
+import {
+  akunTidakAktif,
+  kesiapanSetuju,
+  PESAN_BELUM_SIAP,
+  tindakanSetelahGagal,
+  type TeksTampil,
+} from "./keputusan";
 
 const STATUS = [
   { jenis: "SYARAT_KETENTUAN" as const, versiBerlaku: "3" },
@@ -28,6 +34,18 @@ describe("kesiapanSetuju (tombol Setuju & lanjut H-08)", () => {
     expect(
       kesiapanSetuju({ centang: true, sibuk: false, status: STATUS, teks: teks("3", "2") }),
     ).toEqual({ siap: false, alasan: "VERSI_BEDA" });
+  });
+
+  it("teks gagal dimuat → alasan TEKS_GAGAL (bukan 'Memuat dokumen…')", () => {
+    const k = kesiapanSetuju({
+      centang: true,
+      sibuk: false,
+      status: STATUS,
+      teks: [teks()[0], undefined],
+      teksGagal: true,
+    });
+    expect(k).toEqual({ siap: false, alasan: "TEKS_GAGAL" });
+    expect(PESAN_BELUM_SIAP.TEKS_GAGAL).not.toMatch(/Memuat/);
   });
 
   it("sibuk → diblokir (tidak kirim ganda)", () => {
@@ -60,6 +78,16 @@ describe("tindakanSetelahGagal", () => {
     expect(tindakanSetelahGagal({ status: 409, kode: "VERSI_BERUBAH" })).toBe("MUAT_ULANG");
     expect(tindakanSetelahGagal({ status: 401, kode: "BELUM_MASUK" })).toBe("MASUK");
     expect(tindakanSetelahGagal({ status: 0, kode: "JARINGAN" })).toBe("JARINGAN");
-    expect(tindakanSetelahGagal({ status: 403, kode: "AKUN_DIBEKUKAN" })).toBe("GALAT");
+    expect(tindakanSetelahGagal({ status: 403, kode: "AKUN_DIBEKUKAN" })).toBe("AKUN_TIDAK_AKTIF");
+    expect(tindakanSetelahGagal({ status: 403, kode: "AKUN_DIHAPUS" })).toBe("AKUN_TIDAK_AKTIF");
+    expect(tindakanSetelahGagal({ status: 403, kode: "CSRF_TIDAK_VALID" })).toBe("GALAT");
+  });
+});
+
+describe("akunTidakAktif (layar H-08 untuk akun dibekukan)", () => {
+  it("hanya kode akun T-016c", () => {
+    expect(akunTidakAktif("AKUN_DIBEKUKAN")).toBe(true);
+    expect(akunTidakAktif("AKUN_DIHAPUS")).toBe(true);
+    expect(akunTidakAktif("LEGAL_BELUM_SIAP")).toBe(false);
   });
 });

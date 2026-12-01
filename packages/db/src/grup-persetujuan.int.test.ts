@@ -3,7 +3,8 @@
 import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buatDb, jalankanMigrasi, tutupDb, type Db } from "./koneksi.js";
-import { sudahSetujuSk } from "./repo/grup.js";
+// Fungsi tunggal F-23 (T-017) yang dipakai gerbang grup di repo/grup.ts.
+import { sudahSetujuSk } from "./repo/persetujuan-legal.js";
 
 const URL_ADMIN = process.env["DATABASE_URL_TEST"];
 

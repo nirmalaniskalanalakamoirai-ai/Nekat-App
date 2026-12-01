@@ -11,6 +11,7 @@
 - Selanjutnya: Evidence Collector (QA browser H-08) → Code Reviewer → buka PR. Konflik aditif dengan #42/#43 di `app.ts`/`server.ts`/`packages/db/src/index.ts`.
 - Butuh keputusan: SK-01–SK-07 (SK-02 & SK-04 sebelum dokumen dimuat di production).
 - Putaran perbaikan 1 (Code Reviewer + Security Auditor): merge T-016c (akun DIBEKUKAN ditolak 403), POST membawa `hashIsi` (409 bila beda), teks H-08 per versi (`?versi=`) + tombol diblokir saat teks ≠ versi status, CLI memakai jam DB + jeda minimal 5 menit. Dicatat tanpa dikerjakan: SK-08. Tes render komponen H-08 → Evidence Collector (belum ada jsdom).
+- Persiapan PR: merge main (#43, #44) + T-016c (#45); F-23 disatukan — gerbang grup memakai `sudahSetujuSk` tunggal dari `repo/persetujuan-legal.ts` (salinan di `grup.ts` dihapus). H-08: pesan sendiri untuk akun dibekukan; alasan tombol saat teks gagal dimuat.
 
 **Update 30 Nov malam WIB (mode kebut):**
 - Manusia: branch lama `task/T-016-otp-login` dihapus → gitleaks hijau lagi; #40 (T-049) dan #41 (T-016) di-merge.

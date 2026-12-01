@@ -99,19 +99,18 @@ input, 401 belum masuk, 403 CSRF/Origin/akun, 409 versi/hash, 415 bukan JSON. Sa
   dan dokumen tersedia → `/persetujuan?kembali=<tujuan>`, selain itu ke tujuan. Halaman lain cukup memakai
   `linkMasuk(asal)` (satu tingkat `kembali=`; `kembali` bersarang menunggu #44 karena main menolak `%2F`).
 
-## 6. Penyatuan dengan PR #43 (T-022a)
+## 6. Penyatuan dengan PR #43 (T-022a) — SELESAI
 
-PR #43 punya `sudahSetujuSk(tx, akunId, sekarang)` sendiri di `packages/db/src/repo/grup.ts` (query SQL). Versi T-017
-di `packages/db/src/repo/persetujuan-legal.ts` punya **tanda tangan dan semantik yang sama** (diekspor juga dari
-`@nekat/db`) dan memakai aturan domain di §2. Urutan merge bebas; setelah keduanya di main:
+#43 sudah di main dan digabung ke branch ini. Kini hanya ada **satu** `sudahSetujuSk(tx, akunId, sekarang)`, di
+`packages/db/src/repo/persetujuan-legal.ts` (aturan domain §2):
 
-1. Hapus `sudahSetujuSk` lokal di `grup.ts` → `import { sudahSetujuSk } from "./persetujuan-legal.js";`.
-2. Pindahkan / gabungkan `grup-persetujuan.int.test.ts` (#43) ke `persetujuan-legal.int.test.ts` (skenario sama).
-3. Pesan galat grup "belum setuju S&K" di web mengarah ke `linkMasuk(asal)` (layar masuk meneruskan ke H-08) atau
-   langsung `linkPersetujuan(asal)` bila sudah masuk.
-
-Konflik merge yang diperkirakan (semua aditif): `apps/api/src/app.ts`, `server.ts`, `packages/db/src/index.ts`
-dengan #42/#43; `HalamanMasuk.tsx` tidak disentuh #44 (#44 hanya `tujuan.ts`, yang di sini hanya diimpor).
+1. Salinan SQL di `packages/db/src/repo/grup.ts` dihapus; gerbang buat/gabung grup (`wajibAkunBolehIkut`) mengimpor
+   fungsi tunggal itu. Tanda tangan sama; semantik sama (batas wajib = versi wajib berlaku terbaru, `≥` termasuk seri
+   tanggal, dokumen belum ada → gagal tertutup, versi masa depan diabaikan).
+2. `grup-persetujuan.int.test.ts` (#43) tetap dipertahankan sebagai tes kesetaraan dan kini menguji fungsi tunggal
+   itu; tes grup HTTP (`apps/api/src/grup/grup.int.test.ts`) ikut lulus.
+3. Sisa: pesan galat grup "belum setuju S&K" di web mengarah ke `linkMasuk(asal)` (layar masuk meneruskan ke H-08)
+   atau langsung `linkPersetujuan(asal)` bila sudah masuk — dikerjakan bersama UI grup (T-028/H-05).
 
 ## 7. Tes
 
@@ -135,7 +134,7 @@ dengan #42/#43; `HalamanMasuk.tsx` tidak disentuh #44 (#44 hanya `tujuan.ts`, ya
 
 ## 8. Di luar cakupan
 
-- SK-08 (trigger append-only `dokumen_legal`, tes diferensial dengan #43, tautan `/legal/*` di footer/akun, judul
+- SK-08 (trigger append-only `dokumen_legal`, tes diferensial dengan #43 — kini tidak perlu karena fungsi sudah tunggal, tautan `/legal/*` di footer/akun, judul
   netral & angka ringkasan dari konfigurasi). Kotak promo WA opsional di H-08 (SK-05), pemberitahuan WA sebelum versi baru berlaku (SK-06), penarikan
   persetujuan (SK-07), panel admin untuk versi dokumen (sementara CLI), tes E2E Playwright & QA browser
   (Evidence Collector), penyatuan cek asal mutasi di `masuk/rute.ts` dengan `pembeli/asal-mutasi.ts`.

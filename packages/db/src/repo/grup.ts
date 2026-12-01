@@ -42,19 +42,19 @@ import {
   type StatusSyaratGrup,
   type TujuanKirim,
 } from "@nekat/domain";
-import { and, asc, count, desc, eq, gte, inArray, isNull, lte, notInArray, sql } from "drizzle-orm";
+import { and, asc, count, eq, inArray, isNull, notInArray, sql } from "drizzle-orm";
 import type { Db } from "../koneksi.js";
+// Keputusan §3 + F-23: SATU aturan persetujuan S&K/Kebijakan Privasi untuk gerbang grup dan layar
+// persetujuan (T-017, docs/spec/T-017-persetujuan-sk.md §2, §6).
+import { sudahSetujuSk } from "./persetujuan-legal.js";
 import {
   akun,
   alamat,
-  dokumenLegal,
   dropPoint,
   grup,
   itemKeranjang,
-  JENIS_DOKUMEN_LEGAL,
   keranjang,
   konfigurasi,
-  persetujuanLegal,
   pesertaGrup,
   slotKirim,
   STATUS_PESERTA_NONAKTIF,
@@ -200,46 +200,6 @@ function kolomTujuan(t: TujuanKirim) {
   return t.jenis === "ALAMAT"
     ? { caraKirim: "ANTAR_RUMAH", alamatId: t.alamatId, dropPointId: null }
     : { caraKirim: "DROP_POINT", alamatId: null, dropPointId: t.dropPointId };
-}
-
-/**
- * Keputusan §3 + F-23 (persetujuan ulang wajib sebelum gabung berikutnya): per jenis dokumen (S&K,
- * Kebijakan Privasi), akun wajib menyetujui dokumen yang `berlaku_mulai` ≥ versi `wajib_setuju_ulang`
- * terbaru yang sudah berlaku. Versi sesudahnya yang tidak mewajibkan setuju ulang tidak menuntut
- * persetujuan baru, tetapi persetujuan atas versi SEBELUM versi wajib tidak cukup. Tanpa versi wajib
- * sama sekali: cukup persetujuan atas versi mana pun yang sudah berlaku. Dokumen belum ada → gagal
- * tertutup (belum bisa gabung; menunggu seed `dokumen_legal` + layar persetujuan T-017).
- */
-export async function sudahSetujuSk(tx: Pembaca, akunId: string, sekarang: Date): Promise<boolean> {
-  for (const jenis of JENIS_DOKUMEN_LEGAL) {
-    const berlaku = and(eq(dokumenLegal.jenis, jenis), lte(dokumenLegal.berlakuMulai, sekarang));
-    const [ada] = await tx
-      .select({ id: dokumenLegal.id })
-      .from(dokumenLegal)
-      .where(berlaku)
-      .limit(1);
-    if (!ada) return false;
-    const [wajib] = await tx
-      .select({ berlakuMulai: dokumenLegal.berlakuMulai })
-      .from(dokumenLegal)
-      .where(and(berlaku, eq(dokumenLegal.wajibSetujuUlang, true)))
-      .orderBy(desc(dokumenLegal.berlakuMulai))
-      .limit(1);
-    const [p] = await tx
-      .select({ id: persetujuanLegal.id })
-      .from(persetujuanLegal)
-      .innerJoin(dokumenLegal, eq(dokumenLegal.id, persetujuanLegal.dokumenLegalId))
-      .where(
-        and(
-          eq(persetujuanLegal.akunId, akunId),
-          berlaku,
-          wajib ? gte(dokumenLegal.berlakuMulai, wajib.berlakuMulai) : undefined,
-        ),
-      )
-      .limit(1);
-    if (!p) return false;
-  }
-  return true;
 }
 
 /** Status akun di bawah FOR SHARE (menahan pembekuan sampai commit, pola T-021). */

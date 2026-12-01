@@ -11,7 +11,13 @@ import { apiMasuk, GalatMasuk, PESAN_JARINGAN } from "../masuk/api";
 import { linkMasuk } from "../masuk/tujuan";
 import { apiLegal, type DokumenLegal, type StatusPersetujuan } from "./api";
 import { GalatDokumen, MetaDokumen, useDokumenLegal } from "./HalamanLegal";
-import { kesiapanSetuju, PESAN_BELUM_SIAP, tindakanSetelahGagal } from "./keputusan";
+import {
+  akunTidakAktif,
+  kesiapanSetuju,
+  PESAN_AKUN_TIDAK_AKTIF,
+  PESAN_BELUM_SIAP,
+  tindakanSetelahGagal,
+} from "./keputusan";
 import { DokumenMarkdown } from "./Markdown";
 import { tujuanSetelahSetuju } from "./tujuan";
 import "./legal.css";
@@ -73,6 +79,7 @@ export function HalamanPersetujuan() {
   const [centang, setCentang] = useState(false);
   const [sibuk, setSibuk] = useState(false);
   const [galat, setGalat] = useState<string | null>(null);
+  const [akunBeku, setAkunBeku] = useState(false);
   const [alasanTampil, setAlasanTampil] = useState(false);
   const [lembar, setLembar] = useState<SlugLegal | null>(null);
   const idCentang = useId();
@@ -122,6 +129,24 @@ export function HalamanPersetujuan() {
       </section>
     );
   }
+  // T-016c: akun DIBEKUKAN/DIHAPUS ditolak 403 di semua rute pembeli. Itu bukan masalah dokumen:
+  // pesan sendiri + jalan keluar ke katalog (T-007 §4.1 "Akun dibekukan").
+  const kodeGalatStatus = status.error instanceof GalatMasuk ? status.error.kode : "";
+  if (akunBeku || akunTidakAktif(kodeGalatStatus)) {
+    return (
+      <section className="legal l-stack" aria-labelledby="judul-persetujuan">
+        <h1 id="judul-persetujuan">Syarat & privasi</h1>
+        <div className="card" role="alert">
+          <p className="legal-galat">{PESAN_AKUN_TIDAK_AKTIF}</p>
+        </div>
+        <p>
+          <Link to="/" className="btn btn--secondary">
+            Lihat katalog
+          </Link>
+        </p>
+      </section>
+    );
+  }
   if (status.isError || !s) {
     return (
       <section className="legal l-stack" aria-labelledby="judul-persetujuan">
@@ -133,17 +158,18 @@ export function HalamanPersetujuan() {
 
   const belumAda = s.dokumen.some((d) => d.versiBerlaku === null);
   const pembaruan = s.dokumen.some((d) => d.alasan === "VERSI_BARU");
-  const kesiapan = kesiapanSetuju({
-    centang,
-    sibuk,
-    status: s.dokumen,
-    teks: [qSk.data, qKp.data],
-  });
   // Versi di status sudah tidak berlaku saat teks diminta (409) → perlu muat ulang status.
   const versiBerganti = [qSk.error, qKp.error].some(
     (e) => e instanceof GalatMasuk && e.kode === "VERSI_BERUBAH",
   );
   const teksGagal = !versiBerganti && (qSk.isError || qKp.isError);
+  const kesiapan = kesiapanSetuju({
+    centang,
+    sibuk,
+    status: s.dokumen,
+    teks: [qSk.data, qKp.data],
+    teksGagal,
+  });
   const alasanTombol = kesiapan.siap ? null : PESAN_BELUM_SIAP[kesiapan.alasan];
 
   async function kirim(e: SyntheticEvent<HTMLFormElement>) {
@@ -162,6 +188,10 @@ export function HalamanPersetujuan() {
       const t = err instanceof GalatMasuk ? tindakanSetelahGagal(err) : "GALAT";
       if (t === "MASUK") {
         void navigate(linkMasuk(tujuan), { replace: true });
+        return;
+      }
+      if (t === "AKUN_TIDAK_AKTIF") {
+        setAkunBeku(true);
         return;
       }
       if (t === "MUAT_ULANG") {
