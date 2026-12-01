@@ -280,7 +280,13 @@ describe("bacaKonfigPembayaran (pagar mode FP-02)", () => {
   const KUNCI_TEST = "xnd_development_abcdefghijklmnopqrstuvwxyz";
   const KUNCI_LIVE = "xnd_production_abcdefghijklmnopqrstuvwxyz";
   const dev = { NODE_ENV: "development" };
-  const dasar = { ...dev, PEMBAYARAN_NAMA_MERCHANT: "PT Uji Merchant" };
+  // Nilai jelas palsu ber-entropi rendah (bukan token nyata).
+  const TOKEN = "token-palsu-uji" + "x".repeat(10);
+  const dasar = {
+    ...dev,
+    PEMBAYARAN_NAMA_MERCHANT: "PT Uji Merchant",
+    XENDIT_CALLBACK_TOKEN: TOKEN,
+  };
   const salah = (env: Record<string, string>): string[] => {
     try {
       bacaKonfigPembayaran(env);
@@ -375,6 +381,28 @@ describe("bacaKonfigPembayaran (pagar mode FP-02)", () => {
     expect(salah({ ...g, XENDIT_SECRET_KEY: "xnd_development_abcdefgh ijklmnopqr" })).toEqual([
       "XENDIT_SECRET_KEY",
     ]);
+  });
+
+  it("token callback (T-030): wajib untuk xendit, bukan kunci API, tidak ter-serialisasi", () => {
+    const g = { ...dasar, PEMBAYARAN_GATEWAY: "xendit", XENDIT_SECRET_KEY: KUNCI_TEST };
+    const k = bacaKonfigPembayaran(g);
+    expect(k.ambilTokenCallback?.()).toBe(TOKEN);
+    expect(JSON.stringify(k)).not.toContain(TOKEN);
+    const tanpa: Record<string, string> = { ...g };
+    delete tanpa["XENDIT_CALLBACK_TOKEN"];
+    expect(salah(tanpa)).toEqual(["XENDIT_CALLBACK_TOKEN"]);
+    expect(salah({ ...g, XENDIT_CALLBACK_TOKEN: KUNCI_TEST })).toEqual(["XENDIT_CALLBACK_TOKEN"]);
+    expect(salah({ ...g, XENDIT_CALLBACK_TOKEN: "xnd_public_" + "x".repeat(20) })).toEqual([
+      "XENDIT_CALLBACK_TOKEN",
+    ]);
+    expect(salah({ ...g, XENDIT_CALLBACK_TOKEN: "pendek" })).toEqual(["XENDIT_CALLBACK_TOKEN"]);
+    expect(salah({ ...g, XENDIT_CALLBACK_TOKEN: `${TOKEN}\nX-Evil: 1` })).toEqual([
+      "XENDIT_CALLBACK_TOKEN",
+    ]);
+    // Gateway nonaktif: token diabaikan (rute webhook 503).
+    expect(bacaKonfigPembayaran({ ...dev, XENDIT_CALLBACK_TOKEN: TOKEN }).ambilTokenCallback).toBe(
+      null,
+    );
   });
 
   it("nama merchant & kanal VA divalidasi", () => {
