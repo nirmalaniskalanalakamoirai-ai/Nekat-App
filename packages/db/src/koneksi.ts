@@ -9,8 +9,22 @@ export type Db = NodePgDatabase<typeof skema> & { $client: pg.Pool };
 /** Folder migrasi SQL (sejajar src/ dan dist/). */
 export const FOLDER_MIGRASI = fileURLToPath(new URL("../migrasi", import.meta.url));
 
-export function buatDb(databaseUrl: string): Db {
-  const pool = new pg.Pool({ connectionString: databaseUrl, max: 10 });
+export interface OpsiDb {
+  /** `lock_timeout` per koneksi (ms); tidak diisi = default server PostgreSQL. */
+  readonly lockTimeoutMs?: number;
+  /** `statement_timeout` per koneksi (ms); tidak diisi = default server PostgreSQL. */
+  readonly statementTimeoutMs?: number;
+}
+
+export function buatDb(databaseUrl: string, opsi: OpsiDb = {}): Db {
+  const pool = new pg.Pool({
+    connectionString: databaseUrl,
+    max: 10,
+    ...(opsi.lockTimeoutMs !== undefined ? { lock_timeout: opsi.lockTimeoutMs } : {}),
+    ...(opsi.statementTimeoutMs !== undefined
+      ? { statement_timeout: opsi.statementTimeoutMs }
+      : {}),
+  });
   return drizzle(pool, { schema: skema, casing: "snake_case" });
 }
 

@@ -1,6 +1,6 @@
 // Tipe katalog pembeli (T-025). Port `RepoKatalog` diimplementasi @nekat/db; domain hanya bentuknya.
 import type { NamaSumberInventory, Rupiah, StatusStok } from "@nekat/shared";
-import type { KodeSatuan, KonfigurasiHarga } from "../harga/tipe.js";
+import type { KodeSatuan, KonfigurasiHarga, TabelHarga } from "../harga/tipe.js";
 
 // ---- Baris mentah dari tabel katalog T-013a (hanya baca) ----
 
@@ -189,10 +189,24 @@ export interface SatuanDitahan {
   readonly kode: readonly string[];
 }
 
+/**
+ * INTERNAL server (engine grup T-022): satuan tayang + `TabelHarga` engine yang SAMA dengan sumber
+ * harga kartu/detail (PG-6). KEAMANAN: `tabel` memuat modal & margin — JANGAN pernah dikirim ke klien.
+ */
+export interface InfoSatuanKatalog {
+  readonly produkId: string;
+  readonly namaProduk: string;
+  readonly namaVarian: string | null;
+  readonly satuan: SatuanTampil;
+  readonly tabel: TabelHarga;
+}
+
 export interface SnapshotKatalog {
   readonly kategori: readonly KategoriTampil[];
   /** Urut tampil bawaan. */
   readonly produk: readonly ProdukTampil[];
   readonly produkPerId: ReadonlyMap<string, ProdukTampil>;
+  /** Per `idSatuanJual`, hanya satuan yang tayang (internal; lihat `InfoSatuanKatalog`). */
+  readonly satuanPerId: ReadonlyMap<string, InfoSatuanKatalog>;
   readonly ditahan: readonly SatuanDitahan[];
 }
