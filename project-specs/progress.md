@@ -1,10 +1,12 @@
 # Progress
 
-**Update 30 Nov larut WIB — T-016c (branch `task/T-016c-auth-saldo-tagihan`, belum PR):**
-- Selesai: rute saldo & tagihan memakai sesi login T-016 (login nonaktif → 401), mutasi wajib CSRF (403 `CSRF_TIDAK_VALID`), akun DIBEKUKAN/DIHAPUS → 403 `AKUN_DIBEKUKAN`/`AKUN_DIHAPUS`, satu sumber `AutentikasiPembeli` (`apps/api/src/pembeli/autentikasi.ts`), X-06 batas bayar per akun, web tagihan 401 → `/masuk?kembali=…` + kirim CSRF. Tes PG16 nyata.
-- Catatan merge dengan #43 (T-022a): `pembeli/autentikasi.ts` & `server.ts` sama-sama berubah (pola sama: `hookAutentikasi(auth, galat)` dan `buatAutentikasiPembeli(masuk.layanan)`); konflik aditif. Setelah merge, rute grup ikut menjawab 403 untuk CSRF/akun dibekukan.
-- Tes integrasi "Unhandled error 57P01" (sudah ada di main, `pnpm test` exit 1) → diperbaiki: semua teardown memakai `tutupDb` (@nekat/db), dan `buatDb` memasang `pool.on("error")` (catat SQLSTATE, tidak crash). Rute grup memakai instance autentikasi yang sama dengan saldo/tagihan.
-- Butuh keputusan: C16-01, C16-02, C16-03.
+**Update 1 Des WIB (mode kebut):**
+- Manusia: #43 (T-022a engine grup) dan #44 (T-016b redirect) di-merge.
+- **T-016c → PR #45**: saldo, tagihan & grup memakai login OTP (sesi + CSRF); CSRF gagal 403; akun dibekukan/dihapus 403; batas bayar per akun (X-06); klien tagihan kini mengirim CSRF; `pool.on("error")` + `tutupDb` (flake 57P01 di tes hilang). Code Reviewer + Security Auditor LULUS. 873 tes. Baru C16-01–C16-03.
+- **T-017 S&K → PR #46** (merge setelah #45): pemuat dokumen hukum, API + layar persetujuan H-08, F-23 satu sumber (gerbang grup ikut). Code Reviewer + Security Auditor 2 putaran → LULUS. 975 tes. Baru SK-01–SK-08; **SK-04: isi dokumen hukum belum selaras keputusan → konsultan hukum sebelum pilot**.
+- Butir C16-*/SK-* masuk `keputusan-terbuka.md` lewat PR #45/#46 dan sudah ada di tabel issue #5/#7.
+- Butuh manusia: merge #37, #42, #45 → #46; X-01 kunci sandbox Xendit; N-03; SK-04; GR-02.
+- Berikutnya: T-023 cut-off (hitung total BigInt dari baris, bukan cache), T-024 link grup, T-022b, T-027/T-028 UI grup.
 
 **Update 30 Nov malam WIB (mode kebut):**
 - Manusia: branch lama `task/T-016-otp-login` dihapus → gitleaks hijau lagi; #40 (T-049) dan #41 (T-016) di-merge.
