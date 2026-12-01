@@ -258,7 +258,8 @@ export const dokumenLegal = pgTable(
     versi: text("versi").notNull(),
     hashIsi: bytea("hash_isi").notNull(),
     berlakuMulai: ts("berlaku_mulai").notNull(),
-    wajibSetujuUlang: boolean("wajib_setuju_ulang").notNull().default(true), // menunggu F-23
+    // F-23 (diputuskan): versi wajib setuju ulang → persetujuan baru wajib sebelum gabung berikutnya.
+    wajibSetujuUlang: boolean("wajib_setuju_ulang").notNull().default(true),
     ...kolomDibuat,
   },
   (t) => [

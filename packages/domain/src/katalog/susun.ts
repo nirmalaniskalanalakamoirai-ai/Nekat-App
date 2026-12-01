@@ -27,6 +27,7 @@ import {
 import { kodeKategoriTerlarang, statusStokSnapshot } from "../inventori.js";
 import { kunciCari } from "./cari.js";
 import type {
+  InfoSatuanKatalog,
   BarisKategoriKatalog,
   BarisSatuanJualKatalog,
   KategoriTampil,
@@ -148,6 +149,7 @@ export function susunKatalog(m: MasukanKatalog): SnapshotKatalog {
 
   const ditahan: SatuanDitahan[] = [];
   const produk: ProdukTampil[] = [];
+  const satuanPerId = new Map<string, InfoSatuanKatalog>();
   const posisiProduk = new Map<string, PosisiKategori>();
 
   for (const p of m.data.produk) {
@@ -194,7 +196,7 @@ export function susunKatalog(m: MasukanKatalog): SnapshotKatalog {
           });
           continue;
         }
-        satuan.push({
+        const tampil: SatuanTampil = {
           id: t.idSatuanJual,
           skuId: s.id,
           kode: t.kode,
@@ -211,6 +213,14 @@ export function susunKatalog(m: MasukanKatalog): SnapshotKatalog {
               maksUmurDataMenit: m.maksUmurDataMenit,
             }),
           ),
+        };
+        satuan.push(tampil);
+        satuanPerId.set(t.idSatuanJual, {
+          produkId: p.id,
+          namaProduk: p.nama,
+          namaVarian: s.namaVarian,
+          satuan: tampil,
+          tabel: t,
         });
       }
       if (satuan.length > 0) {
@@ -259,6 +269,8 @@ export function susunKatalog(m: MasukanKatalog): SnapshotKatalog {
     kategori: susunKategori(m.data.kategori, posisi, produkUrut, posisiProduk),
     produk: produkUrut,
     produkPerId: new Map(produkUrut.map((x) => [x.id, x])),
+    // Produk tanpa satuan tayang tidak masuk `produk`, tetapi satuannya juga tidak ada di peta ini.
+    satuanPerId: new Map([...satuanPerId].filter(([, v]) => posisiProduk.has(v.produkId))),
     ditahan,
   };
 }

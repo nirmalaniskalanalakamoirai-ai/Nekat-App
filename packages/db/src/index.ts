@@ -7,7 +7,7 @@
 export const NAMA_PAKET = "@nekat/db";
 
 export * as skema from "./skema/index.js";
-export { buatDb, jalankanMigrasi, FOLDER_MIGRASI, type Db } from "./koneksi.js";
+export { buatDb, jalankanMigrasi, FOLDER_MIGRASI, type Db, type OpsiDb } from "./koneksi.js";
 export { jalankanSeed, SEED_KATEGORI, SEED_ARMADA, KATA_TERLARANG } from "./seed.js";
 export { buatRepoInventoriLokal } from "./repo/inventori-lokal.js";
 export { buatPenyimpanIdempotensiPg } from "./repo/idempotensi-inventori.js";
@@ -100,3 +100,5 @@ export {
   type RepoSaldo,
   type Tx,
 } from "./repo/ledger-saldo.js";
+// T-022a: engine grup inti (buat/gabung/keluar, keranjang grup, syarat grup).
+export { buatRepoGrup, KUNCI_KONFIG_GRUP, type OpsiRepoGrup } from "./repo/grup.js";
