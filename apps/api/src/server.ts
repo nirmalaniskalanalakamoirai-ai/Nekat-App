@@ -4,6 +4,7 @@ import {
   bacaKonfigPembayaran,
   bacaKonfigWhatsApp,
   buatPaymentGateway,
+  buatPemeriksaTokenCallback,
   buatWhatsAppGateway,
   LogGateway,
   type KonfigInventory,
@@ -18,15 +19,18 @@ import {
   buatRepoAuthAdmin,
   buatRepoGrup,
   buatRepoKatalog,
+  buatRepoKonfirmasi,
   buatRepoMasukPembeli,
   buatRepoPembayaran,
   buatRepoSaldo,
+  catatPembatalanGagalDb,
+  jadwalkanCekDb,
   rencanakanSinkronLokasi,
   teksPerubahanLokasi,
   type Db,
   type RepoSaldo,
 } from "@nekat/db";
-import { KONFIGURASI_HARGA_BAWAAN, LayananBayar } from "@nekat/domain";
+import { KONFIGURASI_HARGA_BAWAAN, LayananBayar, LayananKonfirmasi } from "@nekat/domain";
 import { z } from "zod";
 import { alamatAtauCidr, bacaKonfigAdmin, type KonfigAdmin } from "./admin/konfig.js";
 import { LayananAuthAdmin } from "./admin/layanan-auth.js";
@@ -42,6 +46,7 @@ import { hmacHp } from "./masuk/kripto.js";
 import { LayananMasukPembeli, type PeristiwaMasuk } from "./masuk/layanan.js";
 import { bolehEndpointDev, type OpsiRuteMasuk } from "./masuk/rute.js";
 import type { OpsiRuteTagihan } from "./tagihan/rute.js";
+import type { OpsiRuteWebhookXendit } from "./webhook/xendit.js";
 
 /** Bilangan bulat dari env; string kosong = default. */
 const angkaEnv = (min: number, maks: number, bawaan: number) =>
@@ -261,8 +266,10 @@ if (db && konfigMasuk) {
 
 // T-029: rute bayar tetap 401 untuk semua permintaan sampai autentikasi pembeli (T-016) disuntikkan.
 let tagihan: OpsiRuteTagihan = { layanan: null, repoBaca: null };
+let webhookXendit: OpsiRuteWebhookXendit = { layanan: null, periksaToken: null };
 const gatewayBayar = buatPaymentGateway(konfigPembayaran);
 if (db) {
+  const dbBayar = db;
   const repoPembayaran = buatRepoPembayaran(db);
   tagihan = {
     repoBaca: repoPembayaran,
@@ -275,9 +282,30 @@ if (db) {
           catat: (p) => {
             app.log.info({ pembayaranId: p.pembayaranId, jenis: p.jenis, kode: p.kode }, "pay");
           },
+          // T-030 (X-05): gateway sudah PAID → job durable cek; batal gagal → rekonsiliasi.
+          jadwalkanCek: (id) => jadwalkanCekDb(dbBayar, id, new Date()),
+          catatPembatalanGagal: (id, ref) => catatPembatalanGagalDb(dbBayar, id, ref, new Date()),
         })
       : null,
   };
+  // T-030 webhook: aktif hanya bila gateway + token callback ada (bacaKonfigPembayaran mewajibkan token
+  // untuk xendit). Selain itu 503.
+  const token = konfigPembayaran.ambilTokenCallback;
+  if (gatewayBayar && token) {
+    webhookXendit = {
+      periksaToken: buatPemeriksaTokenCallback(token()),
+      layanan: new LayananKonfirmasi({
+        repo: buatRepoKonfirmasi(db),
+        gateway: gatewayBayar,
+        // Hanya id & kode; alert = log level error untuk error tracking/alert (N-08).
+        catat: (p) => {
+          const isi = { pembayaranId: p.pembayaranId, jenis: p.jenis, kode: p.kode };
+          if (p.alert) app.log.error({ ...isi, alert: true }, "webhook-xendit");
+          else app.log.info(isi, "webhook-xendit");
+        },
+      }),
+    };
+  }
 }
 
 // T-022a: rute grup memakai sesi login OTP T-016 (cookie + CSRF untuk mutasi). Login nonaktif → 401.
@@ -309,6 +337,7 @@ const app = buatApp({
   trustProxy: env.data.TRUST_PROXY,
   saldo: { repo: repoSaldo },
   tagihan,
+  webhookXendit,
   grup,
 });
 app.log.info({ waMode: konfigWa.mode, nodeEnv: konfigWa.nodeEnv }, "gateway WhatsApp");
@@ -327,6 +356,11 @@ if (!tagihan.layanan) {
   app.log.info(
     { gateway: gatewayBayar?.nama, mode: gatewayBayar?.mode },
     "gateway pembayaran aktif",
+  );
+}
+if (!webhookXendit.layanan) {
+  app.log.warn(
+    "Webhook Xendit nonaktif (gateway/token/DATABASE_URL): POST /api/webhook/xendit 503",
   );
 }
 if (!admin) app.log.warn("Panel admin belum dikonfigurasi (DATABASE_URL/ADMIN_*): /api/admin 503");

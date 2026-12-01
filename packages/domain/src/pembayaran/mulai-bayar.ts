@@ -12,7 +12,10 @@
 // - Gagal permanen → GAGAL (UK satu-hidup lepas, pembeli memilih metode lain).
 // - Ganti metode: tunggu pembuatan upaya lama yang masih berjalan di proses ini; batalkan di gateway DULU;
 //   hanya bila terkonfirmasi, baris lama → KEDALUWARSA lalu buat baru. Batal gagal → tidak membuat pembayaran
-//   baru (FP-24). Ternyata sudah PAID → `SEDANG_DIPERIKSA`; pelunasan (I3 / LUNAS_TERLAMBAT) = T-030.
+//   baru (FP-24). Ternyata sudah PAID → `SEDANG_DIPERIKSA` + job durable `cek:{pembayaran_id}` (T-030, X-05);
+//   pelunasan (I3 / LUNAS_TERLAMBAT) dilakukan job itu / webhook, bukan di sini.
+// - Tagihan gateway yang gagal dibatalkan (best-effort) dicatat durable (`catatPembatalanGagal`) agar
+//   rekonsiliasi harian T-030 mencoba menutupnya lagi.
 // Use case ini TIDAK PERNAH menandai LUNAS: webhook/redirect/cekStatus di sini bukan jalur pelunasan.
 import { instruksiSchema, type Instruksi } from "@nekat/shared";
 import { GalatBayar, keteranganTagihan } from "./aturan.js";
@@ -50,6 +53,8 @@ export interface PeristiwaBayar {
     | "GANTI_BATAL_OK"
     | "GANTI_BATAL_GAGAL"
     | "SUDAH_DIBAYAR_DI_GATEWAY"
+    | "CEK_GAGAL_DIJADWALKAN"
+    | "BATAL_GAGAL_DICATAT"
     | "KONFIGURASI_GATEWAY";
   readonly pembayaranId: string;
   readonly kode?: string;
@@ -63,6 +68,13 @@ export interface DepLayananBayar {
   readonly namaMerchant: string;
   readonly jam?: () => Date;
   readonly catat?: (p: PeristiwaBayar) => void;
+  /**
+   * T-030 (X-05): minta job durable `cek:{pembayaran_id}` saat gateway ternyata sudah PAID. Best-effort:
+   * gagal hanya dicatat (rekonsiliasi harian tetap menangkapnya).
+   */
+  readonly jadwalkanCek?: (pembayaranId: string) => Promise<void>;
+  /** T-030 (X-05): catat tagihan gateway yang gagal dibatalkan agar rekonsiliasi menutupnya lagi. */
+  readonly catatPembatalanGagal?: (pembayaranId: string, xenditRef: string) => Promise<void>;
 }
 
 export interface InputMulaiBayar {
@@ -199,8 +211,7 @@ export class LayananBayar {
       }
       if (cek.ditemukan) {
         if (cek.statusNormal === "PAID") {
-          this.#catat("SUDAH_DIBAYAR_DI_GATEWAY", p.id);
-          return { hasil: "SEDANG_DIPERIKSA", tagihan: t, pembayaran: p };
+          return { hasil: await this.#sudahDibayar(p.id), tagihan: t, pembayaran: p };
         }
         if (cek.statusNormal === "MENUNGGU" && cek.instruksi !== null) {
           return this.#pakaiHasilCek(gw, i, t, p, cek, "PULIH_DARI_CEK");
@@ -241,7 +252,7 @@ export class LayananBayar {
             return await this.#pakaiHasilCek(gw, i, t, p, cek, "PULIH_DARI_CEK");
           }
           if (cek.ditemukan && cek.statusNormal === "PAID") {
-            return { hasil: "SEDANG_DIPERIKSA", tagihan: t, pembayaran: p };
+            return { hasil: await this.#sudahDibayar(p.id), tagihan: t, pembayaran: p };
           }
         } catch (e2) {
           return this.#galatSementara(e2, t, p);
@@ -319,7 +330,13 @@ export class LayananBayar {
       await gw.batalkan({ pembayaranId, xenditRef });
     } catch (e) {
       if (!(e instanceof GalatGateway)) throw e;
-      // Rekonsiliasi/T-030 menangani bila tetap terbayar (LUNAS_TERLAMBAT).
+      // Rekonsiliasi T-030 mencoba menutup lagi; bila tetap terbayar → LUNAS_TERLAMBAT (webhook/cek).
+      this.#catat("BATAL_GAGAL_DICATAT", pembayaranId, e.kode);
+      try {
+        await this.#d.catatPembatalanGagal?.(pembayaranId, xenditRef);
+      } catch {
+        // Best-effort: rekonsiliasi harian tetap memeriksa pembayaran hari itu.
+      }
     }
   }
 
@@ -372,7 +389,7 @@ export class LayananBayar {
         // Upaya lama tidak pernah mendapat jawaban: instruksinya tidak pernah ditampilkan ke pembeli.
         const cek = await gw.cekStatus({ pembayaranId: lama.id, xenditRef: null });
         if (!cek.ditemukan) return await this.#tutup(lama.id);
-        if (cek.statusNormal === "PAID") return this.#sudahDibayar(lama.id);
+        if (cek.statusNormal === "PAID") return await this.#sudahDibayar(lama.id);
         if (cek.statusNormal === "FAILED") return await this.#tutupGagal(lama.id);
         if (cek.statusNormal === "EXPIRED") return await this.#tutup(lama.id);
         ref = cek.xenditRef;
@@ -383,7 +400,7 @@ export class LayananBayar {
         if (!(e instanceof GalatGateway) || e.kode !== "TIDAK_AKTIF") throw e;
         // Gateway: sudah tidak aktif → pastikan alasannya lewat GET (bisa jadi sudah dibayar).
         const cek = await gw.cekStatus({ pembayaranId: lama.id, xenditRef: ref });
-        if (cek.ditemukan && cek.statusNormal === "PAID") return this.#sudahDibayar(lama.id);
+        if (cek.ditemukan && cek.statusNormal === "PAID") return await this.#sudahDibayar(lama.id);
         if (!cek.ditemukan || cek.statusNormal === "MENUNGGU") {
           this.#catat("GANTI_BATAL_GAGAL", lama.id, "STATUS_TIDAK_JELAS");
           return "GANTI_METODE_GAGAL";
@@ -415,8 +432,13 @@ export class LayananBayar {
     return "TERTUTUP";
   }
 
-  #sudahDibayar(id: string): "SEDANG_DIPERIKSA" {
+  async #sudahDibayar(id: string): Promise<"SEDANG_DIPERIKSA"> {
     this.#catat("SUDAH_DIBAYAR_DI_GATEWAY", id);
+    try {
+      await this.#d.jadwalkanCek?.(id);
+    } catch {
+      this.#catat("CEK_GAGAL_DIJADWALKAN", id);
+    }
     return "SEDANG_DIPERIKSA";
   }
 
