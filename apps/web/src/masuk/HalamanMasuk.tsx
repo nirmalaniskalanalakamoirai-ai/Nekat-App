@@ -4,11 +4,22 @@
 import { normalisasiNomorHp, samarkanNomorHp } from "@nekat/shared";
 import { useEffect, useId, useRef, useState, type SyntheticEvent } from "react";
 import { useNavigate, useSearchParams } from "react-router";
+import { apiLegal } from "../legal/api";
+import { arahSetelahMasuk } from "../legal/tujuan";
 import { apiMasuk, GalatMasuk, PESAN_JARINGAN } from "./api";
 import { formatMenitDetik, tujuanSetelahMasuk } from "./tujuan";
 import "./masuk.css";
 
 type Tahap = "nomor" | "kode";
+
+/** T-017: setelah masuk, lewat H-08 dulu bila perlu setuju S&K/Kebijakan Privasi versi terkini. */
+async function arahSesudahMasuk(tujuan: string): Promise<string> {
+  try {
+    return arahSetelahMasuk(await apiLegal.status(), tujuan);
+  } catch {
+    return tujuan; // status gagal dimuat: gerbang grup di server tetap memeriksa persetujuan
+  }
+}
 
 function pesanDari(err: unknown): string {
   return err instanceof GalatMasuk ? err.message : PESAN_JARINGAN;
@@ -61,8 +72,10 @@ export function HalamanMasuk() {
     let batal = false;
     apiMasuk
       .saya()
-      .then((s) => {
-        if (s && !batal) void navigate(tujuan, { replace: true });
+      .then(async (s) => {
+        if (!s) return;
+        const ke = await arahSesudahMasuk(tujuan);
+        if (!batal) void navigate(ke, { replace: true });
       })
       .catch(() => undefined);
     return () => {
@@ -123,7 +136,7 @@ export function HalamanMasuk() {
     setGalat(null);
     try {
       await apiMasuk.verifikasi(nomor, kode, waOptin);
-      void navigate(tujuan, { replace: true });
+      void navigate(await arahSesudahMasuk(tujuan), { replace: true });
     } catch (err) {
       setGalat(pesanDari(err));
       setKode("");

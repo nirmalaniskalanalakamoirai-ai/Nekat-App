@@ -5,7 +5,7 @@ import { randomBytes } from "node:crypto";
 import { sql } from "drizzle-orm";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { buatDb, jalankanMigrasi, type Db } from "./koneksi.js";
+import { buatDb, jalankanMigrasi, tutupDb, type Db } from "./koneksi.js";
 import { buatPenyimpanIdempotensiPg } from "./repo/idempotensi-inventori.js";
 import { jalankanSeed, SEED_ARMADA } from "./seed.js";
 
@@ -162,7 +162,7 @@ describe.skipIf(!URL_ADMIN)("skema database T-013b (PostgreSQL nyata)", () => {
   });
 
   afterAll(async () => {
-    await db.$client.end();
+    await tutupDb(db);
     const admin = new pg.Client({ connectionString: URL_ADMIN });
     await admin.connect();
     // Tes paralel membuka beberapa koneksi; tunggu backend benar-benar keluar sebelum DROP ... FORCE

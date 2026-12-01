@@ -9,6 +9,8 @@ export const NAMA_PAKET = "@nekat/db";
 export * as skema from "./skema/index.js";
 export { buatDb, jalankanMigrasi, FOLDER_MIGRASI, type Db, type OpsiDb } from "./koneksi.js";
 export { jalankanSeed, SEED_KATEGORI, SEED_ARMADA, KATA_TERLARANG } from "./seed.js";
+// T-016c: tutup pool dengan aman (teardown tes / shutdown).
+export { tutupDb } from "./koneksi.js";
 export { buatRepoInventoriLokal } from "./repo/inventori-lokal.js";
 export { buatPenyimpanIdempotensiPg } from "./repo/idempotensi-inventori.js";
 export { buatRepoKatalog } from "./repo/katalog.js";
@@ -73,6 +75,7 @@ export {
   type RepoMasukPembeli,
   type RingkasanAkunSaya,
   type SesiPembeliAktif,
+  type StatusAkunPembeli,
 } from "./repo/masuk-pembeli.js";
 // T-029: pembayaran Xendit (siapkan/simpan instruksi/gagal/ganti metode).
 export { buatRepoPembayaran } from "./repo/pembayaran.js";
@@ -116,6 +119,32 @@ export {
   type RepoSaldo,
   type Tx,
 } from "./repo/ledger-saldo.js";
+// T-017: dokumen legal (manifes docs/legal/versi.json → dokumen_legal) & persetujuan S&K/Kebijakan
+// Privasi. `sudahSetujuSk` = gerbang F-23 yang sama untuk grup (pengganti salinan di PR #43).
+export {
+  bacaDokumenLegal,
+  GalatManifesLegal,
+  hashIsiLegal,
+  NAMA_MANIFES_LEGAL,
+  normalisasiIsiLegal,
+  periksaManifesLegal,
+  type DokumenLegalBerkas,
+  type EntriManifesLegal,
+} from "./legal/manifes.js";
+export {
+  buatRepoPersetujuanLegal,
+  daftarDokumenLegal,
+  JEDA_MINIMAL_PENGGANTI_MS,
+  muatDokumenLegal,
+  statusPersetujuanAkun,
+  sudahSetujuSk,
+  type DokumenLegalTersimpan,
+  type HasilMuatLegal,
+  type HasilSetuju,
+  type OpsiMuatLegal,
+  type PermintaanSetuju,
+  type RepoPersetujuanLegal,
+} from "./repo/persetujuan-legal.js";
 // T-022a: engine grup inti (buat/gabung/keluar, keranjang grup, syarat grup).
 export { buatRepoGrup, KUNCI_KONFIG_GRUP, type OpsiRepoGrup } from "./repo/grup.js";
 // T-023: cut-off grup (job J-05): lease job_run, evaluasi & transaksi kunci harga / batal / ditahan.

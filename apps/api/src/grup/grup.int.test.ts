@@ -10,6 +10,7 @@ import {
   jalankanMigrasi,
   jalankanSeed,
   type Db,
+  tutupDb,
 } from "@nekat/db";
 import { KONFIGURASI_HARGA_BAWAAN, POLA_KODE_GRUP } from "@nekat/domain";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -43,7 +44,7 @@ describe.skipIf(!URL_ADMIN)("engine grup T-022a (PostgreSQL nyata)", () => {
     try {
       await a.$client.query(s);
     } finally {
-      await a.$client.end();
+      await tutupDb(a);
     }
   };
 
@@ -205,7 +206,7 @@ describe.skipIf(!URL_ADMIN)("engine grup T-022a (PostgreSQL nyata)", () => {
   });
 
   afterAll(async () => {
-    await db.$client.end();
+    await tutupDb(db);
     await sqlAdmin(`DROP DATABASE IF EXISTS ${namaDb} WITH (FORCE)`);
   });
 
@@ -785,7 +786,7 @@ describe.skipIf(!URL_ADMIN)("engine grup T-022a (PostgreSQL nyata)", () => {
     } finally {
       penahan.release();
       await appPendek.close();
-      await dbPendek.$client.end();
+      await tutupDb(dbPendek);
     }
   });
 });

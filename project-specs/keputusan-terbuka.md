@@ -296,7 +296,7 @@ DEFAULT SEMENTARA = rekomendasi. Detail: `docs/spec/T-010-notifikasi-job.md` §9
 | X-03 | Nama merchant pada VA (`PEMBAYARAN_NAMA_MERCHANT`) | Randy + Joseph | belum — nama badan usaha resmi (menunggu #5) |
 | X-04 | Daftar bank VA | Efan + Joseph | belum — default BNI/BRI/MANDIRI/PERMATA; final ikut kanal aktif & fee (K-51) |
 | X-05 | Ganti metode saat QR lama sudah dibayar / pembatalan Xendit gagal: perlu job cek & rekonsiliasi | Joseph | belum — T-030 menambah job durable `cek:{pembayaran_id}` dan rekonsiliasi tagihan yatim |
-| X-06 | Rate limit POST /bayar per akun | Joseph | belum — tambahkan bersama login T-016 |
+| X-06 | Rate limit POST /bayar per akun | Joseph | dikerjakan T-016c — DEFAULT 10/akun/menit (`TAGIHAN_BATAS_BAYAR_AKUN_PER_MENIT`, memori per proses); lihat C16-03 |
 
 ## Dari T-016 (login OTP, PR #41) dan T-049 (ADR, PR #40) — 29 Nov
 
@@ -343,3 +343,26 @@ Rincian di `docs/spec/T-023-cutoff-grup.md`. Semua DEFAULT dipilih yang paling a
 | CO-08 | Pemuatan snapshot katalog untuk harga cut-off menduplikasi `LayananKatalog` (risiko PG-6 menyimpang) | Joseph | belum — rekomendasi: pindahkan ke modul bersama di T-023b |
 | CO-09 | Grup DITAHAN tidak punya jalan keluar otomatis (F-13 batas tahan → BATAL + refund, J-10; aksi admin G7/G8) | Randy + Joseph | belum — DEFAULT: tetap DITAHAN + tinjauan `GRUP_DITAHAN` sampai T-039/T-023b; tidak ada uang yang bergerak |
 | CO-10 | Refund grup batal ketika Σ nilai baris aktif peserta ≠ dana invoice yang tersisa (mis. baris K-29 berpotongan) | Joseph + Randy | belum — DEFAULT: DITAHAN `DATA_TIDAK_KONSISTEN` (tidak menebak pembagian). Rekomendasi: T-033/K-29 menjaga Σ baris aktif = total − yang sudah kembali |
+
+## Dari T-016c (login ke rute saldo & tagihan) — 30 Nov
+
+| # | Keputusan | Pemilik | Status |
+|---|---|---|---|
+| C16-01 | Akun DIBEKUKAN (F-10, dana ditahan) kini ditolak 403 `AKUN_DIBEKUKAN` di SEMUA rute pembeli, termasuk GET saldo & GET status tagihan (baca saja). Pembeli dibekukan tidak bisa melihat saldonya sendiri | Randy (+ Joseph) | belum — DEFAULT kini: tolak semua (sesuai T-016c). Rekomendasi: izinkan GET baca saldo & status tagihan, tolak semua mutasi (bayar, grup, pencairan); ubahnya satu baris di hook |
+| C16-02 | Sesi akun yang dibekukan/dihapus: dicabut otomatis saat status berubah? | Joseph + Randy | belum — DEFAULT kini: sesi tetap hidup, rute pembeli menjawab 403 (`AKUN_DIBEKUKAN`/`AKUN_DIHAPUS`); `/api/saya` & `/api/keluar` tetap jalan. Rekomendasi: alur hapus akun (UU PDP) mencabut semua sesi; pembekuan TIDAK mencabut sesi agar pembeli melihat status & bisa hubungi CS |
+| C16-03 | Batas POST bayar per akun (X-06) | Joseph | belum — DEFAULT 10/akun/menit, 429 + Retry-After, memori per proses (reset saat restart; cukup untuk H3 1 VPS). Pindah ke penyimpanan bersama (PG/Redis) bila API > 1 instance |
+
+## Dari T-017 (persetujuan S&K & Kebijakan Privasi, branch `task/T-017-persetujuan-sk`) — 30 Nov
+
+Isi hukum `docs/legal/` tidak diubah agen; butir hukum di bawah adalah usulan untuk konsultan hukum. Detail: `docs/spec/T-017-persetujuan-sk.md`.
+
+| # | Keputusan | Pemilik | Status |
+|---|---|---|---|
+| SK-01 | Nomor versi & tanggal berlaku pertama S&K/Kebijakan Privasi ("Berlaku sejak: [tanggal]"); `docs/legal/versi.json` memakai tanggal sementara 30 Nov 2026 | Randy (+ hukum) | belum — rekomendasi: versi "1" berlaku saat pilot dibuka, tanggal diisi bersama [kurung siku] (#5) sebelum `pnpm db:muat-legal` di production |
+| SK-02 | Boleh memuat dokumen berstatus DRAF ke production? | Randy + Joseph (+ hukum) | belum — DEFAULT: tidak; CLI menolak entri `draf: true` tanpa `--izinkan-draf` (hanya dev/staging). Hapus tanda draf setelah tinjauan konsultan hukum |
+| SK-03 | Bukti persetujuan: simpan `ip_hmac` / `user_agent_ringkas` (kolom sudah ada) atau tidak | Joseph + Randy (+ hukum) | belum — DEFAULT: tidak disimpan (data minimum); yang dicatat: akun, versi + hash isi, waktu, kanal, `log_audit`. Bila hukum meminta, simpan `ip_hmac` berkunci (bukan IP mentah) dengan masa simpan K-35 |
+| SK-04 | Isi dokumen belum selaras keputusan: S&K §4.1 "satu produk" vs G-01 keranjang campur; §4.2 istilah "terbuka" (F-15); §4.4–4.5 tier/selisih vs K-09/K-14; §5.3 "dibatalkan otomatis" vs K-12/K-39; §7.1 pembatalan sebelum cut-off vs K-40; §7.3 [dapat/tidak dapat dicairkan] vs H5/K-34; §8 & Kebijakan Privasi §1 tembakau vs P-24; Kebijakan Privasi §5 [lokasi] vs H12, tanpa penyebutan K-43 (log SaaS luar negeri tersamar) dan pencatatan persetujuan | Randy (+ hukum) | belum — rekomendasi: konsultan hukum menyusun teks final sekaligus sebelum pilot. Selama versi 1 belum dimuat di production, berkasnya boleh langsung diperbaiki; setelah dimuat, perubahan = versi baru (`wajibSetujuUlang: true`) |
+| SK-05 | Kotak opsional "bersedia menerima info promo melalui WhatsApp" di H-08 (teks ada di akhir Kebijakan Privasi) | Randy + Growth Hacker | belum — tidak dibangun di T-017 (belum ada penyimpanan; beda dari opt-in info pesanan N-13). Rekomendasi: dibangun bersama fitur promo/referral sebagai persetujuan pemasaran terpisah, tidak dicentang bawaan |
+| SK-06 | Pemberitahuan sebelum versi baru berlaku (S&K §11, Kebijakan Privasi §9): kanal & jeda | Randy (+ hukum) | belum — rekomendasi: notifikasi aplikasi + WA (template lewat outbox T-010) N hari sebelum `berlakuMulai`; N diisi pemilik. Teknis: versi bisa dijadwalkan ke depan, persetujuan ulang diminta saat berlaku |
+| SK-07 | Penarikan persetujuan (hak UU PDP, Kebijakan Privasi §6) | Randy + Joseph (+ hukum) | belum — rekomendasi Fase 1: lewat CS / hapus akun (K-35); tabel tetap append-only, penarikan nanti dicatat sebagai peristiwa baru |
+| SK-08 | Tindak lanjut review T-017 (putaran 1), dicatat tanpa dikerjakan: (a) trigger append-only untuk `dokumen_legal` (UPDATE/DELETE ditolak) — perlu migrasi baru, urutan setelah #42 (0009) → 0010; (b) tes diferensial kesetaraan `sudahSetujuSk` T-017 vs #43 (sampai penyatuan §6 spes); (c) tautan footer/akun ke `/legal/syarat` & `/legal/privasi`; (d) judul H-08 yang netral (bukan hanya "Sebelum ikut grup") dan angka ringkasan "3 orang / 60 menit" dari konfigurasi, bukan teks tetap | Joseph (a, b) + Randy (c, d) | belum — rekomendasi: (a) sub-task migrasi 0010 setelah #42; (b) dikerjakan saat penyatuan dengan #43; (c)(d) bersama H-13 Akun / T-028 |

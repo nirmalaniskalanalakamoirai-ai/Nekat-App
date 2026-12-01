@@ -65,7 +65,10 @@ export interface LayananMasuk {
     ip: string;
     tokenLama: string | null;
   }): Promise<HasilVerifikasi>;
-  /** Sesi hidup atau null. Menyentuh waktu aktif terakhir. */
+  /**
+   * Sesi hidup atau null, beserta `statusAkun` (AKTIF/DIBEKUKAN/DIHAPUS). Menyentuh waktu aktif terakhir
+   * (kecuali akun DIHAPUS). Pemanggil wajib memeriksa `statusAkun`.
+   */
   sesi(token: string): Promise<SesiPembeliAktif | null>;
   /** Token CSRF terikat token sesi. */
   csrf(token: string): string;
@@ -331,7 +334,8 @@ export class LayananMasukPembeli implements LayananMasuk {
     const hash = sha256(token);
     const s = await this.#repo.cariSesi(hash, kini, this.#k.sesiIdleHari * 86_400_000);
     if (!s) return null;
-    await this.#repo.sentuhSesi(hash, kini);
+    // Sesi akun DIHAPUS dikembalikan (agar hook menjawab 403 AKUN_DIHAPUS) tapi tidak diperpanjang.
+    if (s.statusAkun !== "DIHAPUS") await this.#repo.sentuhSesi(hash, kini);
     return s;
   }
 

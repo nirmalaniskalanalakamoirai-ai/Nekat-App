@@ -1,0 +1,21 @@
+{
+  "$catatan": "T-017: manifes versi dokumen legal. Dimuat ke tabel dokumen_legal dengan `pnpm db:muat-legal` (manual, bukan otomatis). Isi berkas yang sudah dimuat TIDAK boleh diubah tanpa entri versi baru (hash diperiksa). Versi lama yang berkasnya diganti: salin dulu ke arsip/ lalu arahkan `berkas` entri lama ke salinan itu. Tanggal berlaku & status draf versi 1 menunggu keputusan SK-01/SK-02 (keputusan-terbuka.md).",
+  "dokumen": [
+    {
+      "jenis": "SYARAT_KETENTUAN",
+      "versi": "1",
+      "berkas": "syarat-ketentuan.md",
+      "berlakuMulai": "2026-11-30T00:00:00+07:00",
+      "wajibSetujuUlang": true,
+      "draf": true
+    },
+    {
+      "jenis": "KEBIJAKAN_PRIVASI",
+      "versi": "1",
+      "berkas": "kebijakan-privasi.md",
+      "berlakuMulai": "2026-11-30T00:00:00+07:00",
+      "wajibSetujuUlang": true,
+      "draf": true
+    }
+  ]
+}
