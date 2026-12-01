@@ -1,5 +1,14 @@
 # Progress
 
+**Update 30 Nov malam WIB (mode kebut):**
+- Manusia: branch lama `task/T-016-otp-login` dihapus → gitleaks hijau lagi; #40 (T-049) dan #41 (T-016) di-merge.
+- **T-030 webhook Xendit → PR #42**: Payments + Code Reviewer 2 putaran + Security Auditor 2 audit (probe PG16: token palsu, PAID palsu, nominal diubah, 30 webhook paralel → 1 LUNAS/1 kredit, banjir rate limit) → LULUS. 804 tes setelah merge main. Migrasi 0009. Baru WH-01–WH-05.
+- **T-022a engine grup → PR #43**: Backend + Code Reviewer 1 putaran + Security Auditor 2 audit (overflow DoS satu anggota, bypass S&K F-23, enumerasi kode lewat burst paralel, kode grup di log — semua ditutup) → LULUS. 827 tes setelah merge main. Baru GR-01–GR-05 (GR-02 risiko sybil K-23 penting untuk Randy/Efan).
+- **T-016b redirect → PR #44**: QA T-016 (Evidence Collector) 9/9 lulus + 1 bug `?kembali=/g/%2e%2e/…`; diperbaiki, Code Reviewer 1 putaran → LULUS.
+- Catatan merge: #42 dan #43 sama-sama menyentuh `apps/api/src/app.ts`/`server.ts` → setelah satu di-merge, yang lain mungkin perlu merge main (aditif).
+- Butuh manusia: merge #37, #42, #43, #44; kunci sandbox Xendit (X-01); N-03; AD-01/AD-02; GR-02.
+- Berikutnya: T-016c (hook login ke saldo/tagihan + cek DIBEKUKAN), T-017 S&K (prasyarat grup), T-023 cut-off, T-024 link grup.
+
 **Update 29 Nov malam WIB:** #36 (T-021), #38 (T-010), #39 (T-029) di-merge. PR #41 (T-016) konflik dengan main → digabung manual (rute masuk + saldo + tagihan, gateway WA + bayar), 742 tes lulus dengan PG16, di-push. Batas agen habis s.d. ±00.30 WIB. Masih butuh manusia: **hapus branch `task/T-016-otp-login`** (gitleaks merah di semua PR); merge #37, #40, #41. Berikutnya: T-016c (pasang hook login ke saldo/tagihan), T-030 webhook Xendit, T-022.
 
 **Update 29 Nov WIB (lanjutan, mode kebut):**
