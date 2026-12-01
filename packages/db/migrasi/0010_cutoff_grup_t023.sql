@@ -5,9 +5,9 @@
 --   Aplikasi (T-022a) sudah menolak lebih dulu (cekBolehUbahKeranjang, SLOT_DITUTUP); trigger ini hanya
 --   jaring pengaman. Tidak ada tabel/kolom yang diubah; hanya fungsi trigger yang diperketat.
 --
--- URUTAN MERGE: migrasi ini WAJIB diterapkan SETELAH 0009 (PR #42, T-030). Drizzle hanya menjalankan
--- migrasi yang `when`-nya lebih baru dari migrasi terakhir yang tercatat, jadi 0009 yang di-merge
--- belakangan akan dilewati di database yang sudah menjalankan 0010. Merge #42 dulu, lalu PR ini.
+-- URUTAN: setelah 0009 (PR #42, T-030, sudah di main). `when` jurnal 0010 > 0009 — Drizzle hanya
+-- menjalankan migrasi yang `when`-nya lebih baru dari migrasi terakhir yang tercatat.
+-- Tanpa snapshot meta 0010: perubahan hanya fungsi trigger (tidak tercatat di snapshot Drizzle).
 CREATE OR REPLACE FUNCTION tolak_peserta_setelah_tagihan() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE

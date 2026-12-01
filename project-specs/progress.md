@@ -1,5 +1,11 @@
 # Progress
 
+**Update 2 Des WIB (T-023):**
+- Manusia: #37 (T-026) dan #42 (T-030) di-merge.
+- **T-023 cut-off grup**: inti job J-05 selesai di branch `task/T-023-cutoff-grup` (belum PR): lease `job_run(cutoff:{slot})`, evaluasi dari baris di dalam kunci (BigInt), grup tanpa tagihan → BATAL, akun lunas < 3 → BATAL + REFUND penuh, harga final `min(D, harga cut-off)` tidak pernah naik, selisih & refund alokasi FIFO ke saldo (ledger T-021), DITAHAN bila di bawah modal / stok / harga / PPN / akun beku, outbox WA + picking, migrasi 0010 (trigger tolak keranjang grup tutup). 50 tes baru, termasuk paralel 12 transaksi/worker → efek sekali. Spes `docs/spec/T-023-cutoff-grup.md`.
+- Ditunda: penerbitan tagihan (T-033), J-01 TTL, pilihan K-11 sebelum batas terbit, penyelesaian DITAHAN/F-13 (T-039/T-023b), ongkir & daftar antar (T-040), pengirim WA.
+- Butuh keputusan: CO-01–CO-10 (terutama CO-03 bersama AD-02, CO-04 biaya admin A8, CO-05 akun beku).
+
 **Update 1 Des WIB (mode kebut):**
 - Manusia: #43 (T-022a engine grup) dan #44 (T-016b redirect) di-merge.
 - **T-016c → PR #45**: saldo, tagihan & grup memakai login OTP (sesi + CSRF); CSRF gagal 403; akun dibekukan/dihapus 403; batas bayar per akun (X-06); klien tagihan kini mengirim CSRF; `pool.on("error")` + `tutupDb` (flake 57P01 di tes hilang). Code Reviewer + Security Auditor LULUS. 873 tes. Baru C16-01–C16-03.
