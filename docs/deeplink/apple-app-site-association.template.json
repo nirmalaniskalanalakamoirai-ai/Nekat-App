@@ -1,0 +1,15 @@
+{
+  "applinks": {
+    "details": [
+      {
+        "appIDs": ["GANTI_TEAM_ID.GANTI_BUNDLE_ID"],
+        "components": [
+          {
+            "/": "/g/??????",
+            "comment": "Link unik grup T-024: 6 karakter, pola ^[A-HJ-NP-Z2-9]{6}$"
+          }
+        ]
+      }
+    ]
+  }
+}

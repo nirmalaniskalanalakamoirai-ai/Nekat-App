@@ -1,26 +1,32 @@
-import { useEffect, useState } from "react";
+import { useState, useSyncExternalStore } from "react";
+import { bacaDitutupPada, deteksiIos, KUNCI_DITUTUP, modeAjakan } from "./pasang-logika";
+import {
+  ambilPromptPasang,
+  langgananPasang,
+  lepasPromptPasang,
+  sudahTerpasangSesiIni,
+} from "./pasang";
 
-// H-06 "Tambah ke layar utama". Komponen siap pakai; dipasang di H-05/H-11 setelah
-// aksi bernilai (ikut grup / bayar), bukan saat pertama buka (T-007 §H-06).
-
-interface BeforeInstallPromptEvent extends Event {
-  prompt: () => Promise<void>;
-  userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
-}
-
-const KUNCI_DITUTUP = "nekat:ajakan-pasang-ditutup";
-const JEDA_MS = 7 * 24 * 60 * 60 * 1000;
+// H-06 "Tambah ke layar utama". Dipasang di H-05/H-11 setelah aksi bernilai (ikut grup / bayar),
+// bukan saat pertama buka (T-007 §H-06). `beforeinstallprompt` ditangkap global (pasang.ts).
 
 function sudahTerpasang(): boolean {
-  return window.matchMedia("(display-mode: standalone)").matches;
-}
-
-function baruDitutup(): boolean {
   try {
-    const t = Number(localStorage.getItem(KUNCI_DITUTUP));
-    return Number.isFinite(t) && Date.now() - t < JEDA_MS;
+    return (
+      window.matchMedia("(display-mode: standalone)").matches ||
+      (navigator as Navigator & { standalone?: boolean }).standalone === true ||
+      sudahTerpasangSesiIni()
+    );
   } catch {
     return false;
+  }
+}
+
+function bacaDitutup(): number | null {
+  try {
+    return bacaDitutupPada(localStorage.getItem(KUNCI_DITUTUP));
+  } catch {
+    return null;
   }
 }
 
@@ -28,56 +34,61 @@ function catatDitutup() {
   try {
     localStorage.setItem(KUNCI_DITUTUP, String(Date.now()));
   } catch {
-    // Penyimpanan tidak tersedia: ajakan bisa muncul lagi, tidak apa-apa.
+    // Penyimpanan tidak tersedia (mode privat): ajakan bisa muncul lagi, tidak apa-apa.
   }
 }
 
-function isIos(): boolean {
-  return /iphone|ipad|ipod/i.test(navigator.userAgent);
-}
+export function AjakanPasang({ menempel = true }: { menempel?: boolean }) {
+  const prompt = useSyncExternalStore(langgananPasang, ambilPromptPasang, () => null);
+  const [ditutup, setDitutup] = useState(false);
+  const [ditutupPada] = useState(bacaDitutup);
+  const [sekarang] = useState(() => Date.now());
+  const [ios] = useState(() => deteksiIos(navigator.userAgent, navigator.maxTouchPoints));
 
-export function AjakanPasang() {
-  const [prompt, setPrompt] = useState<BeforeInstallPromptEvent | null>(null);
-  const [tampil, setTampil] = useState(() => !sudahTerpasang() && !baruDitutup());
-
-  useEffect(() => {
-    const tangkap = (e: Event) => {
-      e.preventDefault();
-      setPrompt(e as BeforeInstallPromptEvent);
-    };
-    window.addEventListener("beforeinstallprompt", tangkap);
-    return () => {
-      window.removeEventListener("beforeinstallprompt", tangkap);
-    };
-  }, []);
-
-  if (!tampil || (!prompt && !isIos())) return null;
+  const mode = ditutup
+    ? null
+    : modeAjakan({
+        terpasang: sudahTerpasang(),
+        ditutupPada,
+        sekarang,
+        adaPrompt: prompt !== null,
+        ios,
+      });
+  if (!mode) return null;
 
   const tutup = () => {
     catatDitutup();
-    setTampil(false);
+    setDitutup(true);
   };
 
   const pasang = async () => {
     if (!prompt) return;
-    await prompt.prompt();
-    await prompt.userChoice;
-    setPrompt(null);
-    setTampil(false);
+    lepasPromptPasang();
+    try {
+      await prompt.prompt();
+      const pilihan = await prompt.userChoice;
+      if (pilihan.outcome === "dismissed") catatDitutup();
+    } catch {
+      // Prompt kedaluwarsa/dipakai: sembunyikan saja.
+    }
+    setDitutup(true);
   };
 
   return (
     <div
-      className="pasang card l-stack l-stack--sm"
+      className={`${menempel ? "pasang " : ""}card l-stack l-stack--sm`}
       role="region"
       aria-label="Pasang aplikasi NEKAT"
     >
       <p>Pasang NEKAT di layar HP biar gampang cek grup.</p>
-      {prompt ? null : (
-        <p>Ketuk ikon Bagikan di Safari, lalu pilih &ldquo;Tambah ke Layar Utama&rdquo;.</p>
+      {mode === "PETUNJUK_IOS" && (
+        <ol className="pasang__langkah">
+          <li>Ketuk ikon Bagikan (kotak dengan panah ke atas) di Safari.</li>
+          <li>Pilih &ldquo;Tambah ke Layar Utama&rdquo;.</li>
+        </ol>
       )}
       <div className="l-cluster">
-        {prompt && (
+        {mode === "PROMPT" && (
           <button type="button" className="btn btn--primary" onClick={() => void pasang()}>
             Pasang
           </button>

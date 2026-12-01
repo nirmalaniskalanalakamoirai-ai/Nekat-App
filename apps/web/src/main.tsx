@@ -2,11 +2,13 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import { createBrowserRouter, RouterProvider, type RouteObject } from "react-router";
+import { HalamanGrup } from "./grup/HalamanGrup";
 import { Beranda } from "./halaman/Beranda";
 import { PilihZona } from "./halaman/PilihZona";
 import { Segera, TidakDitemukan } from "./halaman/Segera";
 import { AppShell } from "./layout/AppShell";
 import { HalamanMasuk } from "./masuk/HalamanMasuk";
+import { mulaiTangkapPasang } from "./pwa/pasang";
 import { RUTE_PEMBELI, atributTema, type PilihanTema } from "./rute";
 import { HalamanTagihan } from "./tagihan/HalamanTagihan";
 import "./styles/tokens.css";
@@ -24,6 +26,8 @@ function terapkanTema() {
 }
 
 terapkanTema();
+// H-06: `beforeinstallprompt` bisa datang sebelum halaman grup dirender; tangkap sejak awal.
+mulaiTangkapPasang();
 
 const akar = document.getElementById("root");
 if (!akar) {
@@ -36,6 +40,8 @@ const HALAMAN_JADI: Record<string, ReactElement> = {
   "/masuk": <HalamanMasuk />,
   // T-029: instruksi bayar QRIS/VA + status (data dari API; 401 sampai login pembeli T-016).
   "/tagihan/:id": <HalamanTagihan />,
+  // T-024: link unik grup (H-05) dari WhatsApp.
+  "/g/:kode": <HalamanGrup />,
 };
 
 const anak: RouteObject[] = RUTE_PEMBELI.map((r) =>
