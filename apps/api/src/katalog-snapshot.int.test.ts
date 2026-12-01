@@ -30,7 +30,7 @@ describe.skipIf(!URL_ADMIN)("katalog dari snapshot lokal (PostgreSQL nyata)", ()
     try {
       await admin.$client.query(s);
     } finally {
-      await admin.$client.end();
+      await tutupDb(admin);
     }
   };
   const DATA = new Date("2026-11-26T05:00:00Z");

@@ -25,6 +25,16 @@ export function buatDb(databaseUrl: string, opsi: OpsiDb = {}): Db {
       ? { statement_timeout: opsi.statementTimeoutMs }
       : {}),
   });
+  // Koneksi IDLE yang diputus server (restart DB, pg_terminate_backend, jaringan) memancarkan `error` di
+  // pool. Tanpa listener Node menganggapnya galat tak tertangani dan proses jatuh. Pool sudah membuang
+  // koneksi itu; permintaan berikutnya membuka koneksi baru. Cukup catat (nama & SQLSTATE saja, tanpa
+  // pesan/params yang bisa memuat data) lalu lanjut.
+  pool.on("error", (err: Error & { code?: unknown }) => {
+    const kode = typeof err.code === "string" ? err.code : undefined;
+    console.warn(
+      JSON.stringify({ level: "warn", msg: "db: koneksi idle error", type: err.name, code: kode }),
+    );
+  });
   return drizzle(pool, { schema: skema, casing: "snake_case" });
 }
 
@@ -38,9 +48,10 @@ export async function jalankanMigrasi(db: Db): Promise<void> {
  * bila server memutus koneksi di jeda itu (restart DB, DROP DATABASE … WITH (FORCE) di teardown tes →
  * FATAL 57P01), pool memancarkan `error`. Tanpa listener Node menganggapnya galat tak tertangani.
  * Pool sedang ditutup, jadi galat itu aman diabaikan.
- * CATATAN: pool yang MASIH dipakai juga butuh listener `error` (lihat progress.md, usul setelah #43).
  */
 export async function tutupDb(db: Db): Promise<void> {
+  // Ganti listener pencatat dari `buatDb`: galat saat pool ditutup memang diharapkan, tidak perlu dicatat.
+  db.$client.removeAllListeners("error");
   db.$client.on("error", () => undefined);
   await db.$client.end();
 }

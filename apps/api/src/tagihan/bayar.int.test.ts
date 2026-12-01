@@ -87,7 +87,7 @@ describe.skipIf(!URL_ADMIN)("bayar tagihan QRIS/VA (PostgreSQL nyata + mock Xend
   beforeAll(async () => {
     const a = buatDb(URL_ADMIN ?? "");
     await a.$client.query(`CREATE DATABASE ${namaDb}`);
-    await a.$client.end();
+    await tutupDb(a);
     const u = new URL(URL_ADMIN ?? "");
     u.pathname = `/${namaDb}`;
     db = buatDb(u.toString());
@@ -136,7 +136,7 @@ describe.skipIf(!URL_ADMIN)("bayar tagihan QRIS/VA (PostgreSQL nyata + mock Xend
     await tutupDb(db);
     const a = buatDb(URL_ADMIN ?? "");
     await a.$client.query(`DROP DATABASE IF EXISTS ${namaDb} WITH (FORCE)`);
-    await a.$client.end();
+    await tutupDb(a);
   });
 
   afterEach(() => {

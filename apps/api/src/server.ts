@@ -298,9 +298,10 @@ if (db) {
 }
 
 // T-022a: rute grup memakai sesi login OTP T-016 (cookie + CSRF untuk mutasi). Login nonaktif → 401.
+// T-016c: instance autentikasi yang SAMA dengan saldo & tagihan (403 CSRF / akun dibekukan / dihapus).
 const grup: OpsiRuteGrup = {
   layanan: db && katalog ? new LayananGrup({ repo: buatRepoGrup(db), katalog }) : null,
-  ...(masuk?.layanan ? { autentikasi: buatAutentikasiPembeli(masuk.layanan) } : {}),
+  ...autentikasiPembeli,
   batas: {
     enumerasiPerAkunPerMenit: env.data.GRUP_BATAS_ENUMERASI_AKUN_PER_MENIT,
     enumerasiPerIpPerMenit: env.data.GRUP_BATAS_ENUMERASI_IP_PER_MENIT,

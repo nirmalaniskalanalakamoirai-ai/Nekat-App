@@ -131,7 +131,7 @@ describe.skipIf(!URL_UJI)("rute pembeli dengan sesi login T-016 (PostgreSQL nyat
   beforeAll(async () => {
     const a = buatDb(URL_UJI ?? "");
     await a.$client.query(`CREATE DATABASE ${namaDb}`);
-    await a.$client.end();
+    await tutupDb(a);
     const u = new URL(URL_UJI ?? "");
     u.pathname = `/${namaDb}`;
     db = buatDb(u.toString());
@@ -143,7 +143,7 @@ describe.skipIf(!URL_UJI)("rute pembeli dengan sesi login T-016 (PostgreSQL nyat
     await tutupDb(db);
     const a = buatDb(URL_UJI ?? "");
     await a.$client.query(`DROP DATABASE IF EXISTS ${namaDb} WITH (FORCE)`);
-    await a.$client.end();
+    await tutupDb(a);
   });
 
   it("login tidak dikonfigurasi: saldo & tagihan 401 walau cookie dikirim (gagal tertutup)", async () => {

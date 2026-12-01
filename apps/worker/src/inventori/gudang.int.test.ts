@@ -40,7 +40,7 @@ describe.skipIf(!URL_ADMIN)("T-019 Gudang ujung ke ujung (mock Gudang + PostgreS
     try {
       await admin.$client.query(s);
     } finally {
-      await admin.$client.end();
+      await tutupDb(admin);
     }
   };
   const satu = async (s: string) => String((await q(s))[0]?.["id"]);
