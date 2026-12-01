@@ -119,5 +119,31 @@ export {
   type RepoSaldo,
   type Tx,
 } from "./repo/ledger-saldo.js";
+// T-017: dokumen legal (manifes docs/legal/versi.json → dokumen_legal) & persetujuan S&K/Kebijakan
+// Privasi. `sudahSetujuSk` = gerbang F-23 yang sama untuk grup (pengganti salinan di PR #43).
+export {
+  bacaDokumenLegal,
+  GalatManifesLegal,
+  hashIsiLegal,
+  NAMA_MANIFES_LEGAL,
+  normalisasiIsiLegal,
+  periksaManifesLegal,
+  type DokumenLegalBerkas,
+  type EntriManifesLegal,
+} from "./legal/manifes.js";
+export {
+  buatRepoPersetujuanLegal,
+  daftarDokumenLegal,
+  JEDA_MINIMAL_PENGGANTI_MS,
+  muatDokumenLegal,
+  statusPersetujuanAkun,
+  sudahSetujuSk,
+  type DokumenLegalTersimpan,
+  type HasilMuatLegal,
+  type HasilSetuju,
+  type OpsiMuatLegal,
+  type PermintaanSetuju,
+  type RepoPersetujuanLegal,
+} from "./repo/persetujuan-legal.js";
 // T-022a: engine grup inti (buat/gabung/keluar, keranjang grup, syarat grup).
 export { buatRepoGrup, KUNCI_KONFIG_GRUP, type OpsiRepoGrup } from "./repo/grup.js";

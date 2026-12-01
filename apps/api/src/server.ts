@@ -12,6 +12,7 @@ import {
   type KonfigWhatsApp,
 } from "@nekat/adapters";
 import {
+  bacaDokumenLegal,
   bacaStatusLokasiDb,
   buatDb,
   buatPembacaSnapshotInventori,
@@ -22,6 +23,7 @@ import {
   buatRepoKonfirmasi,
   buatRepoMasukPembeli,
   buatRepoPembayaran,
+  buatRepoPersetujuanLegal,
   buatRepoSaldo,
   catatPembatalanGagalDb,
   jadwalkanCekDb,
@@ -39,6 +41,7 @@ import { buatApp } from "./app.js";
 import { LayananGrup } from "./grup/layanan.js";
 import { BATAS_GRUP_BAWAAN, type OpsiRuteGrup } from "./grup/rute.js";
 import { LayananKatalog } from "./katalog/layanan.js";
+import { LayananLegalPg, type LayananLegal } from "./legal/layanan.js";
 import { muatKonfigLokasi } from "./lokasi.js";
 import { buatAutentikasiPembeli } from "./masuk/autentikasi.js";
 import { bacaKonfigMasuk, type KonfigMasuk } from "./masuk/konfig.js";
@@ -64,6 +67,11 @@ const skemaEnv = z.object({
   ),
   // Path config zona (T-015). File tidak ada = zona belum diatur (rute zona 503).
   LOKASI_CONFIG: z.string().min(1).default("config/lokasi.json"),
+  // Folder dokumen legal + manifes versi.json (T-017). Teks dibaca sekali saat start.
+  LEGAL_DIR: z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z.string().min(1).default("docs/legal"),
+  ),
   // Katalog (T-025). Kosong = katalog belum siap (rute katalog 503).
   DATABASE_URL: z.preprocess(
     (v) => (v === "" ? undefined : v),
@@ -325,6 +333,29 @@ if (db) {
   }
 }
 
+// T-017: teks S&K/Kebijakan Privasi dari berkas; versi berlaku dari dokumen_legal (`pnpm db:muat-legal`).
+// Berkas/manifes rusak → API tetap jalan, rute legal 503 (gerbang grup tetap gagal tertutup).
+let legal: LayananLegal | null = null;
+let galatLegal: string | null = null;
+if (db) {
+  try {
+    const berkas = await bacaDokumenLegal(env.data.LEGAL_DIR);
+    legal = new LayananLegalPg({
+      repo: buatRepoPersetujuanLegal(db),
+      berkas,
+      cacheMs: 60_000,
+      lapor: (p) => {
+        app.log.error(
+          { legal: p, alert: "LEGAL_TEKS_TIDAK_COCOK" },
+          "legal: isi berkas tidak cocok dengan hash versi berlaku (buat versi baru, jangan ubah isi)",
+        );
+      },
+    });
+  } catch (err) {
+    galatLegal = (err as Error).message;
+  }
+}
+
 // T-022a: rute grup memakai sesi login OTP T-016 (cookie + CSRF untuk mutasi). Login nonaktif → 401.
 // T-016c: instance autentikasi yang SAMA dengan saldo & tagihan (403 CSRF / akun dibekukan / dihapus).
 const grup: OpsiRuteGrup = {
@@ -355,6 +386,7 @@ const app = buatApp({
   trustProxy: env.data.TRUST_PROXY,
   saldo: { repo: repoSaldo, ...autentikasiPembeli },
   tagihan,
+  legal,
   webhookXendit,
   grup,
 });
@@ -364,6 +396,9 @@ if (!masuk) {
     "Login pembeli belum dikonfigurasi (DATABASE_URL/HP_HMAC_KUNCI/OTP_KODE_KUNCI/SESI_PEMBELI_KUNCI): /api/masuk 503, rute saldo & tagihan 401",
   );
 }
+if (galatLegal)
+  app.log.error({ legal: galatLegal }, "legal: manifes/berkas tidak bisa dibaca: rute legal 503");
+else if (!legal) app.log.warn("DATABASE_URL belum diisi: rute legal & persetujuan menjawab 503");
 if (!lokasi) app.log.warn("config/lokasi.json belum ada: rute zona menjawab 503");
 if (!katalog) app.log.warn("DATABASE_URL belum diisi: rute katalog menjawab 503");
 if (!tagihan.layanan) {
