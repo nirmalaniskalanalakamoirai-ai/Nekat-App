@@ -73,7 +73,20 @@ export function AjakTetangga({ link, syarat, slot, online, varian }: AjakTetangg
         </p>
       )}
 
-      <dialog ref={dialog} className="lembar" aria-labelledby={idJudul}>
+      <dialog
+        ref={dialog}
+        className="lembar"
+        aria-labelledby={idJudul}
+        onClick={(e) => {
+          // Ketuk latar (di luar kotak lembar) menutup lembar; Esc sudah bawaan <dialog>.
+          const d = dialog.current;
+          if (!d || e.target !== d) return;
+          const r = d.getBoundingClientRect();
+          const diLuar =
+            e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+          if (diLuar) d.close();
+        }}
+      >
         <div className="l-stack">
           <h2 id={idJudul}>Ajak tetangga</h2>
           <label htmlFor={idPesan} className="grup__label">

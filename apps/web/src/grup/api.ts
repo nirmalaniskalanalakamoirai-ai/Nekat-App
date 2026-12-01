@@ -1,7 +1,7 @@
 // Klien API grup (T-022a, docs/spec/T-022a-engine-grup.md §4). Same-origin `/api`, cookie sesi.
 // Mutasi membawa token CSRF pembeli (memori, T-016); bila belum ada (halaman baru dibuka), diambil
 // lewat GET /api/saya dulu. `kode` selalu lewat encodeURIComponent (kode.ts).
-import { ambilCsrfPembeli, apiMasuk } from "../masuk/api";
+import { ambilCsrfPembeli, apiMasuk, aturCsrfPembeli } from "../masuk/api";
 import { pathApiGrup } from "./kode";
 
 export class GalatGrup extends Error {
@@ -108,7 +108,9 @@ export function bacaRetryAfter(nilai: string | null): number | null {
   return n >= 1 ? Math.min(n, 600) : null;
 }
 
-async function pastikanCsrf(): Promise<string | null> {
+/** Token CSRF: dari memori, atau (kosong / `segarkan`) diambil ulang lewat GET /api/saya. */
+async function pastikanCsrf(segarkan: boolean): Promise<string | null> {
+  if (segarkan) aturCsrfPembeli(null);
   const ada = ambilCsrfPembeli();
   if (ada) return ada;
   try {
@@ -119,11 +121,16 @@ async function pastikanCsrf(): Promise<string | null> {
   return ambilCsrfPembeli();
 }
 
-async function minta<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
+async function kirim<T>(
+  method: "GET" | "POST",
+  path: string,
+  body: unknown,
+  segarkanCsrf: boolean,
+): Promise<T> {
   const headers = new Headers({ accept: "application/json" });
   if (method !== "GET") {
     headers.set("content-type", "application/json");
-    const csrf = await pastikanCsrf();
+    const csrf = await pastikanCsrf(segarkanCsrf);
     if (csrf) headers.set("x-csrf-token", csrf);
   }
   let r: Response;
@@ -152,6 +159,23 @@ async function minta<T>(method: "GET" | "POST", path: string, body?: unknown): P
     throw new GalatGrup(502, "RESPONS_TIDAK_VALID", "Terjadi gangguan. Coba lagi.");
   }
   return isi as T;
+}
+
+/**
+ * Mutasi: 403 CSRF_TIDAK_VALID (token kedaluwarsa/berganti, T-016c) → token dikosongkan, diambil ulang
+ * dari /api/saya, lalu dicoba SEKALI lagi (pola tagihan/api.ts). CSRF dicek server sebelum aksi, jadi
+ * percobaan pertama yang ditolak tidak pernah dijalankan.
+ */
+async function minta<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
+  if (method === "GET") return kirim<T>(method, path, body, false);
+  try {
+    return await kirim<T>(method, path, body, false);
+  } catch (e) {
+    if (e instanceof GalatGrup && e.status === 403 && e.kode === "CSRF_TIDAK_VALID") {
+      return kirim<T>(method, path, body, true);
+    }
+    throw e;
+  }
 }
 
 export const apiGrup = {

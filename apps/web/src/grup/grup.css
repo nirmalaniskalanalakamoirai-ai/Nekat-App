@@ -58,6 +58,13 @@
   background: var(--color-success-soft);
   color: var(--color-success);
 }
+.grup__netral {
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-2);
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+}
 .grup__galat {
   padding: var(--space-3);
   border-radius: var(--radius-md);

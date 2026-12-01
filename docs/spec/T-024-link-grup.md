@@ -15,7 +15,7 @@ Tidak ada harga yang diisi di kode. Nominal di keranjang anggota hanya diformat 
 | Berkas | Isi |
 |---|---|
 | `kode.ts` | `POLA_KODE_GRUP` = CHECK DB `grup_kode_link_format` (`^[A-HJ-NP-Z2-9]{6}$`), `normalisasiKode`, `pathGrup`, `pathApiGrup` (selalu `encodeURIComponent`) |
-| `api.ts` | Klien GET/gabung/keluar; CSRF pembeli diambil lewat `GET /api/saya` bila belum ada di memori; `Retry-After` dibaca untuk 429/503 |
+| `api.ts` | Klien GET/gabung/keluar; CSRF pembeli diambil lewat `GET /api/saya` bila belum ada di memori; 403 `CSRF_TIDAK_VALID` → token dikosongkan, diambil ulang, dicoba **sekali** lagi (pola `tagihan/api.ts`, T-016c); `Retry-After` dibaca untuk 429/503 |
 | `tampilan.ts` | Keputusan tampilan murni: data/galat → state; teks status, progres "X akun · syarat Y akun", pesan galat gabung/keluar |
 | `link.ts` | Base URL, link undangan, teks ajakan WhatsApp, URL `wa.me`, data Web Share |
 | `HalamanGrup.tsx`, `AjakTetangga.tsx`, `grup.css` | UI |
@@ -28,27 +28,28 @@ Tidak ada harga yang diisi di kode. Nominal di keranjang anggota hanya diformat 
 | Kode huruf kecil/berspasi | Dialihkan (`replace`) ke URL kanonik huruf besar |
 | 401 (belum masuk) | "Kamu diajak Belanja Bareng" + "Masuk untuk ikut grup" → `linkMasuk('/g/KODE')` (anti open redirect T-016b) |
 | 404 | "Link grup tidak ditemukan" tanpa info lain |
-| 429 | "Terlalu banyak percobaan" + "Coba lagi dalam N detik" (dari `Retry-After`) |
+| 429 | "Terlalu banyak percobaan" + "Coba lagi dalam N detik" (dari `Retry-After`; tombol Coba lagi nonaktif selama hitungan) |
 | 503 `GRUP_SIBUK` | "Grup sedang ramai" + Coba lagi |
+| 403 `AKUN_DIBEKUKAN` / `AKUN_DIHAPUS` (T-016c) | Pesan sendiri + "Ke katalog", **tanpa** Coba lagi |
 | 503 lain / galat | Pesan server + Coba lagi |
-| Jaringan putus | "Gagal terhubung. Periksa sinyal lalu coba lagi." |
+| Jaringan putus, atau offline tanpa data (query TanStack dijeda, tidak menghasilkan galat) | "Gagal terhubung. Periksa sinyal lalu coba lagi." — bukan skeleton tanpa akhir |
 | Bukan anggota | Slot kirim, jam tutup, status, progres akun. **Tanpa** nama/isi barang anggota (K-32). Tombol "Ikut grup" hanya bila status DIBUKA/AKTIF, tagihan belum terbit (K-22), dan `bisaGabung` |
 | Anggota | Kepala (host disamarkan), status, progres, keranjang sendiri (subtotal & total dari server), daftar anggota bernama samaran (huruf awal di avatar), tombol ajak, ajakan pasang PWA, "Keluar dari grup" (konfirmasi; teks host menyebut perpindahan host K-33) |
 
 Query: tanpa retry otomatis dan tanpa refetch saat fokus (404/429 tidak memboroskan jatah enumerasi). Polling 30 detik hanya untuk anggota selama grup mengumpulkan (T-007 H-05: pengumuman `polite` maks 1×/30 detik).
 
-**Ikut grup:** belum masuk → `linkMasuk`. Zona belum dipilih → `/zona?kembali=/g/KODE` (sudah didukung `tujuanSetelahZona`). Galat gabung dipetakan: 401 → Masuk; 403 `BELUM_SETUJU_SK` → tautan `/persetujuan?kembali=…` (layar T-017 di PR #46); 403 `LUAR_ZONA`/`ZONA_BERBEDA` → pilih zona; 409 `SUDAH_ANGGOTA`/`GRUP_TUTUP` → muat ulang; 429/503 → coba lagi.
+**Ikut grup:** belum masuk → `linkMasuk`. Zona belum dipilih → `/zona?kembali=/g/KODE` (sudah didukung `tujuanSetelahZona`). Galat gabung dipetakan: 401 → Masuk; 403 `BELUM_SETUJU_SK` → `linkPersetujuan('/g/KODE')` (layar H-08 T-017); 403 `AKUN_DIBEKUKAN`/`AKUN_DIHAPUS` → pesan tanpa aksi; 403 `CSRF_TIDAK_VALID` setelah ulang sekali → muat ulang; 403 `LUAR_ZONA`/`ZONA_BERBEDA` → pilih zona; 409 `SUDAH_ANGGOTA`/`GRUP_TUTUP` → muat ulang; 429/503 → coba lagi.
 
-**Batasan (LG-01):** body gabung wajib `tujuan` dengan `dropPointId`/`alamatId` (UUID). Web belum punya sumber id itu (`GET /api/zona` hanya memberi `kode` drop point; belum ada API alamat). Karena itu `TUJUAN_DARI_WEB = null` dan tombol "Ikut grup" (sudah masuk + zona ada) menampilkan "pilihan tempat ambil barang sedang disiapkan". Begitu sumber tujuan tersedia, cukup isi satu titik itu; alur galat sudah lengkap.
+**Batasan (LG-01):** body gabung wajib `tujuan` dengan `dropPointId`/`alamatId` (UUID). Web belum punya sumber id itu (`GET /api/zona` hanya memberi `kode` drop point; belum ada API alamat). Karena itu `TUJUAN_DARI_WEB = null`: tombol tampil **nonaktif** dengan label "Segera bisa ikut dari sini" + keterangan netral (`role="status"`, bukan alert). Tombol ajak tetap aktif. Begitu sumber tujuan tersedia, cukup isi konstanta itu; alur zona & galat gabung sudah lengkap dan dites.
 
 ## 2. Ajak tetangga (T-008 §4)
 
-- Link = `{BASE_URL}{pathLink}`; `pathLink` dari server dipakai hanya bila berbentuk `/g/XXXXXX`, selain itu disusun dari kode.
+- Link = `{BASE_URL}{pathLink}`; `pathLink` dari server dipakai hanya bila berbentuk `/g/{kode yang sama}` dengan opsional `?ref=` opaque (F-22, dibuat server, diteruskan persis — TC-UI-41); selain itu disusun dari kode.
 - `BASE_URL` = env build `VITE_BASE_URL_PUBLIK` (http/https, tanpa kredensial/query/fragment), cadangan `location.origin`. Tidak ada domain di kode (TC-UI-44).
 - Pesan bawaan tanpa Rp, nama/HP anggota, "Mitra", "drop point". Link ditambahkan **sekali** di baris terakhir saat kirim (link yang diketik ulang dibuang).
 - `https://wa.me/?text=` + `encodeURIComponent`, dibuka dengan `location.href`.
 - "Salin link" (Clipboard API; gagal → kotak link dipilih + "Tekan lama untuk menyalin"), "Bagikan lainnya" hanya bila `navigator.share` ada (link di `url`, tidak di `text`).
-- Lembar = `<dialog>` modal (fokus terjebak, Esc menutup, fokus kembali ke pemicu). Tidak dirender setelah tagihan terbit / grup tutup. Offline → tombol nonaktif + keterangan.
+- Lembar = `<dialog>` modal (fokus pertama ke "Kirim lewat WhatsApp", Esc / ketuk latar menutup, fokus kembali ke pemicu). Tidak dirender setelah tagihan terbit / grup tutup. Offline → tombol nonaktif + keterangan.
 
 ## 3. Ajakan "Tambah ke layar utama" (H-06)
 
@@ -80,7 +81,7 @@ Template sengaja **tidak** di `apps/web/public/` agar tidak tersaji ke publik de
 
 ## 6. Tes
 
-`grup/kode.test.ts` (pola = CHECK DB, normalisasi, encode), `grup/link.test.ts` (base URL, link, WIB, teks ajakan, TC-UI-40/41/42/46/48/49), `grup/tampilan.test.ts` (keputusan tampilan 404/401/429/503/offline, ikut/keluar/ajak per status, pesan galat, Retry-After), `pwa/pasang-logika.test.ts` (mode ajakan, jeda 7 hari, iOS).
+`grup/kode.test.ts` (pola = CHECK DB, normalisasi, encode), `grup/link.test.ts` (base URL, link, WIB, teks ajakan, TC-UI-40/41/42/46/48/49), `grup/api.test.ts` (fetch palsu: CSRF ambil/segarkan/ulang sekali, Retry-After, body bukan JSON, jaringan), `grup/tampilan.test.ts` (keputusan tampilan 404/401/403 akun/429/503/offline tanpa data, ikut/keluar/ajak per status, pesan galat, Retry-After), `pwa/pasang-logika.test.ts` (mode ajakan, jeda 7 hari, iOS).
 
 ## 7. Keputusan terbuka (usulan)
 

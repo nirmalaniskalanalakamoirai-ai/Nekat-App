@@ -48,6 +48,9 @@ describe("linkGrup", () => {
     expect(linkGrup(ASAL, "AB2CDE")).toBe(`${ASAL}/g/AB2CDE`);
     expect(linkGrup(ASAL, "AB2CDE", "//jahat.invalid/g/AB2CDE")).toBe(`${ASAL}/g/AB2CDE`);
     expect(linkGrup(ASAL, "AB2CDE", "/g/AB2CDE?x=1")).toBe(`${ASAL}/g/AB2CDE`);
+    expect(linkGrup(ASAL, "AB2CDE", "/g/AB2CDE?ref=a&b=1")).toBe(`${ASAL}/g/AB2CDE`);
+    // pathLink untuk kode lain diabaikan.
+    expect(linkGrup(ASAL, "AB2CDE", "/g/ZZ2CDE")).toBe(`${ASAL}/g/AB2CDE`);
   });
   it("kode tidak sah → null", () => {
     expect(linkGrup(ASAL, "ab2cde")).toBeNull();
@@ -125,10 +128,15 @@ describe("pesan ajakan WhatsApp", () => {
     expect(teks.endsWith(link)).toBe(true);
   });
 
-  it("link dengan query dari server dikirim persis (TC-UI-41)", () => {
-    const l = "https://contoh.invalid/g/AB12CD?ref=x9";
-    const url = urlWhatsApp("Yuk", l);
-    expect(url).toBe(`https://wa.me/?text=${encodeURIComponent(`Yuk\n${l}`)}`);
+  it("ref opaque dari server dipertahankan persis sampai URL wa.me (TC-UI-41)", () => {
+    // Server menyusun pathLink (+ ?ref F-22); klien hanya menambah base URL dari konfigurasi.
+    const l = linkGrup("https://contoh.invalid", "AB22CD", "/g/AB22CD?ref=x9");
+    expect(l).toBe("https://contoh.invalid/g/AB22CD?ref=x9");
+    const url = urlWhatsApp("Yuk", l ?? "");
+    expect(url).toBe(
+      `https://wa.me/?text=${encodeURIComponent("Yuk\nhttps://contoh.invalid/g/AB22CD?ref=x9")}`,
+    );
+    // `?` & `=` milik link ter-encode di dalam parameter text, tidak bocor jadi parameter wa.me.
     expect(url).not.toContain("?ref=");
   });
 

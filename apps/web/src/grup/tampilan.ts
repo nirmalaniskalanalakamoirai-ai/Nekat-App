@@ -20,6 +20,8 @@ export type Tampilan =
   | { jenis: "TERLALU_SERING"; detik: number | null }
   | { jenis: "SIBUK"; detik: number | null }
   | { jenis: "OFFLINE" }
+  /** 403 T-016c: akun dibekukan / dihapus. Tanpa "Coba lagi" (mencoba ulang tidak mengubah apa pun). */
+  | { jenis: "AKUN_TIDAK_AKTIF"; pesan: string }
   | { jenis: "GALAT"; pesan: string }
   | { jenis: "BUKAN_ANGGOTA"; bisaIkut: boolean; bisaAjak: boolean }
   | { jenis: "ANGGOTA"; bisaKeluar: boolean; bisaAjak: boolean };
@@ -29,7 +31,19 @@ export interface MasukanTampilan {
   readonly kodeValid: boolean;
   readonly data: BacaGrup | undefined;
   readonly galat: GalatRingkas | null;
+  /** `navigator.onLine`. Query TanStack dijeda saat offline (tanpa galat), jadi perlu masukan ini. */
+  readonly online: boolean;
 }
+
+/** Kode 403 T-016c: akun tidak aktif (bukan masalah grup). */
+export function akunTidakAktif(kode: string): boolean {
+  return kode === "AKUN_DIBEKUKAN" || kode === "AKUN_DIHAPUS";
+}
+
+export const PESAN_AKUN_TIDAK_AKTIF: Record<string, string> = {
+  AKUN_DIBEKUKAN: "Akunmu sedang dibekukan, jadi belum bisa ikut grup. Hubungi CS NEKAT.",
+  AKUN_DIHAPUS: "Akun ini sudah dihapus dan tidak bisa ikut grup lagi.",
+};
 
 export function masihMengumpulkan(status: string, tagihanTerbit: boolean): boolean {
   return PENGUMPULAN.has(status) && !tagihanTerbit;
@@ -38,6 +52,8 @@ export function masihMengumpulkan(status: string, tagihanTerbit: boolean): boole
 export function putuskanTampilan(m: MasukanTampilan): Tampilan {
   // Format salah = sama persis dengan "tidak ada" (tidak membocorkan apa pun, B-02.2).
   if (!m.kodeValid) return { jenis: "TIDAK_DITEMUKAN" };
+  // Offline tanpa data: query dijeda (bukan galat) → jangan skeleton tanpa akhir.
+  if (!m.online && !m.data) return { jenis: "OFFLINE" };
   if (m.galat) {
     const g = m.galat;
     if (g.status === 404) return { jenis: "TIDAK_DITEMUKAN" };
@@ -46,6 +62,8 @@ export function putuskanTampilan(m: MasukanTampilan): Tampilan {
     if (g.status === 503 && g.kode === "GRUP_SIBUK")
       return { jenis: "SIBUK", detik: g.cobaLagiDetik };
     if (g.status === 0) return { jenis: "OFFLINE" };
+    if (g.status === 403 && akunTidakAktif(g.kode))
+      return { jenis: "AKUN_TIDAK_AKTIF", pesan: PESAN_AKUN_TIDAK_AKTIF[g.kode] ?? g.pesan };
     return { jenis: "GALAT", pesan: g.pesan };
   }
   const d = m.data;
@@ -141,7 +159,15 @@ export interface PesanGalatAksi {
 export function pesanGalatAksi(g: GalatRingkas): PesanGalatAksi {
   if (g.status === 401)
     return { pesan: "Silakan masuk dulu untuk ikut Belanja Bareng.", aksi: "MASUK" };
+  if (akunTidakAktif(g.kode))
+    return { pesan: PESAN_AKUN_TIDAK_AKTIF[g.kode] ?? g.pesan, aksi: null };
   switch (g.kode) {
+    case "CSRF_TIDAK_VALID":
+      // Sudah dicoba ulang sekali dengan token baru (api.ts); sisanya muat ulang halaman.
+      return {
+        pesan: "Permintaan ditolak. Muat ulang halaman lalu coba lagi.",
+        aksi: "MUAT_ULANG",
+      };
     case "BELUM_SETUJU_SK":
       return {
         pesan: "Setujui Syarat & Ketentuan dan Kebijakan Privasi dulu sebelum ikut grup.",

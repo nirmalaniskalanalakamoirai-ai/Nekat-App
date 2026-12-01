@@ -349,3 +349,16 @@ Isi hukum `docs/legal/` tidak diubah agen; butir hukum di bawah adalah usulan un
 | SK-06 | Pemberitahuan sebelum versi baru berlaku (S&K §11, Kebijakan Privasi §9): kanal & jeda | Randy (+ hukum) | belum — rekomendasi: notifikasi aplikasi + WA (template lewat outbox T-010) N hari sebelum `berlakuMulai`; N diisi pemilik. Teknis: versi bisa dijadwalkan ke depan, persetujuan ulang diminta saat berlaku |
 | SK-07 | Penarikan persetujuan (hak UU PDP, Kebijakan Privasi §6) | Randy + Joseph (+ hukum) | belum — rekomendasi Fase 1: lewat CS / hapus akun (K-35); tabel tetap append-only, penarikan nanti dicatat sebagai peristiwa baru |
 | SK-08 | Tindak lanjut review T-017 (putaran 1), dicatat tanpa dikerjakan: (a) trigger append-only untuk `dokumen_legal` (UPDATE/DELETE ditolak) — perlu migrasi baru, urutan setelah #42 (0009) → 0010; (b) tes diferensial kesetaraan `sudahSetujuSk` T-017 vs #43 (sampai penyatuan §6 spes); (c) tautan footer/akun ke `/legal/syarat` & `/legal/privasi`; (d) judul H-08 yang netral (bukan hanya "Sebelum ikut grup") dan angka ringkasan "3 orang / 60 menit" dari konfigurasi, bukan teks tetap | Joseph (a, b) + Randy (c, d) | belum — rekomendasi: (a) sub-task migrasi 0010 setelah #42; (b) dikerjakan saat penyatuan dengan #43; (c)(d) bersama H-13 Akun / T-028 |
+
+## Dari T-024 (link unik grup, branch `task/T-024-link-grup`) — 2 Des
+
+Rincian di `docs/spec/T-024-link-grup.md` §7.
+
+| # | Keputusan | Pemilik | Status |
+|---|---|---|---|
+| LG-01 | Sumber `tujuan` gabung dari web: API butuh `dropPointId`/`alamatId` (UUID) yang tidak pernah dikirim ke web (`GET /api/zona` hanya memberi `kode`) | Joseph (+ Efan untuk drop point bawaan) | belum — rekomendasi: API gabung menerima `{ jenis: "DROP_POINT", dropPointKode }` (server memetakan kode → id dalam zona sesi), bawaan drop point pusat zona; alamat di T-022b/T-033. **Memblokir "Ikut grup" dari web** (tombol kini nonaktif "Segera bisa ikut dari sini") |
+| LG-02 | Pengunjung belum masuk: flow B-02.2 boleh melihat jam tutup & jumlah akun, tetapi `GET /api/grup/:kode` wajib login | Randy + Joseph | belum — rekomendasi: Fase 1 tetap wajib masuk (anti enumerasi, K-32); bila konversi rendah, ringkasan publik minimal dengan batas laju per IP |
+| LG-03 | Cadangan base URL link: `location.origin` (task) vs T-008 §4.3 (tanpa bawaan, tombol disembunyikan) | Joseph | belum — rekomendasi: build production wajib mengisi `VITE_BASE_URL_PUBLIK` (cek CI); cadangan origin hanya dev/preview; jangka panjang server mengirim link lengkap dari `APP_BASE_URL` |
+| LG-04 | Nama grup di pesan WhatsApp & kepala H-05 (API belum punya nama grup) | Randy | belum — DEFAULT sementara tanpa nama ("Belanja Bareng di NEKAT"); tambah nama terfilter (maks 30 huruf) di T-022b bila diinginkan |
+| LG-05 | Deferred deep link Android | Joseph | belum — rekomendasi: Play Install Referrer saja (tanpa SDK atribusi pihak ketiga, tanpa fingerprinting/clipboard); iOS tetap ditunda (H11) |
+| LG-06 | Ajakan "Tambah ke layar utama" untuk anggota tampil setiap buka H-05 (selama tidak ditutup 7 hari), bukan hanya tepat setelah ikut | Randy | belum — DEFAULT seperti sekarang; tinjau dengan UX Researcher |

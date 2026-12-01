@@ -71,19 +71,44 @@ const galat = (status: number, kode = "X", cobaLagiDetik: number | null = null):
 
 describe("putuskanTampilan", () => {
   it("kode format salah = tidak ditemukan (tanpa panggil API)", () => {
-    expect(putuskanTampilan({ kodeValid: false, data: undefined, galat: null })).toEqual({
+    expect(
+      putuskanTampilan({ kodeValid: false, data: undefined, galat: null, online: true }),
+    ).toEqual({
       jenis: "TIDAK_DITEMUKAN",
     });
   });
 
+  it("offline tanpa data → OFFLINE, bukan skeleton tanpa akhir (query dijeda)", () => {
+    expect(
+      putuskanTampilan({ kodeValid: true, data: undefined, galat: null, online: false }),
+    ).toEqual({ jenis: "OFFLINE" });
+    // Data lama tetap ditampilkan saat offline.
+    expect(
+      putuskanTampilan({ kodeValid: true, data: anggota(), galat: null, online: false }).jenis,
+    ).toBe("ANGGOTA");
+    // Kode rusak tetap 404 walau offline.
+    expect(
+      putuskanTampilan({ kodeValid: false, data: undefined, galat: null, online: false }).jenis,
+    ).toBe("TIDAK_DITEMUKAN");
+  });
+
+  it("403 akun dibekukan/dihapus → tampilan sendiri (tanpa Coba lagi)", () => {
+    const t = (k: string) =>
+      putuskanTampilan({ kodeValid: true, data: undefined, galat: galat(403, k), online: true });
+    expect(t("AKUN_DIBEKUKAN").jenis).toBe("AKUN_TIDAK_AKTIF");
+    expect(t("AKUN_DIHAPUS").jenis).toBe("AKUN_TIDAK_AKTIF");
+    expect(t("AKSES_DITOLAK").jenis).toBe("GALAT");
+  });
+
   it("memuat", () => {
-    expect(putuskanTampilan({ kodeValid: true, data: undefined, galat: null }).jenis).toBe(
-      "MEMUAT",
-    );
+    expect(
+      putuskanTampilan({ kodeValid: true, data: undefined, galat: null, online: true }).jenis,
+    ).toBe("MEMUAT");
   });
 
   it("galat 404 / 401 / 429 / 503 GRUP_SIBUK / jaringan / lain", () => {
-    const t = (g: GalatRingkas) => putuskanTampilan({ kodeValid: true, data: undefined, galat: g });
+    const t = (g: GalatRingkas) =>
+      putuskanTampilan({ kodeValid: true, data: undefined, galat: g, online: true });
     expect(t(galat(404, "GRUP_TIDAK_DITEMUKAN"))).toEqual({ jenis: "TIDAK_DITEMUKAN" });
     expect(t(galat(401, "BELUM_MASUK"))).toEqual({ jenis: "BELUM_MASUK" });
     expect(t(galat(429, "TERLALU_SERING", 30))).toEqual({ jenis: "TERLALU_SERING", detik: 30 });
@@ -93,7 +118,8 @@ describe("putuskanTampilan", () => {
   });
 
   it("bukan anggota: ikut hanya bila mengumpulkan & bisaGabung", () => {
-    const t = (d: BacaGrup) => putuskanTampilan({ kodeValid: true, data: d, galat: null });
+    const t = (d: BacaGrup) =>
+      putuskanTampilan({ kodeValid: true, data: d, galat: null, online: true });
     expect(t(bukanAnggota())).toEqual({ jenis: "BUKAN_ANGGOTA", bisaIkut: true, bisaAjak: true });
     expect(t(bukanAnggota("AKTIF", false))).toEqual({
       jenis: "BUKAN_ANGGOTA",
@@ -114,7 +140,8 @@ describe("putuskanTampilan", () => {
   });
 
   it("anggota: keluar & ajak hanya selama mengumpulkan", () => {
-    const t = (d: BacaGrup) => putuskanTampilan({ kodeValid: true, data: d, galat: null });
+    const t = (d: BacaGrup) =>
+      putuskanTampilan({ kodeValid: true, data: d, galat: null, online: true });
     expect(t(anggota())).toEqual({ jenis: "ANGGOTA", bisaKeluar: true, bisaAjak: true });
     expect(t(anggota("TAGIHAN_TERBIT", true))).toEqual({
       jenis: "ANGGOTA",
@@ -124,9 +151,9 @@ describe("putuskanTampilan", () => {
   });
 
   it("data lama tetap dipakai walau ada galat refetch", () => {
-    expect(putuskanTampilan({ kodeValid: true, data: anggota(), galat: null }).jenis).toBe(
-      "ANGGOTA",
-    );
+    expect(
+      putuskanTampilan({ kodeValid: true, data: anggota(), galat: null, online: true }).jenis,
+    ).toBe("ANGGOTA");
   });
 });
 
@@ -163,7 +190,10 @@ describe("ikut grup", () => {
     expect(pesanGalatAksi(galat(409, "GRUP_TUTUP")).pesan).toBe("Grup sudah ditutup.");
     expect(pesanGalatAksi(galat(503, "GRUP_SIBUK")).aksi).toBe("COBA_LAGI");
     expect(pesanGalatAksi(galat(429, "TERLALU_SERING")).aksi).toBe("COBA_LAGI");
-    expect(pesanGalatAksi(galat(403, "AKUN_DIBEKUKAN"))).toEqual({
+    expect(pesanGalatAksi(galat(403, "AKUN_DIBEKUKAN")).aksi).toBeNull();
+    expect(pesanGalatAksi(galat(403, "AKUN_DIHAPUS")).pesan).toMatch(/dihapus/);
+    expect(pesanGalatAksi(galat(403, "CSRF_TIDAK_VALID")).aksi).toBe("MUAT_ULANG");
+    expect(pesanGalatAksi(galat(403, "AKSES_DITOLAK"))).toEqual({
       pesan: "pesan server",
       aksi: null,
     });

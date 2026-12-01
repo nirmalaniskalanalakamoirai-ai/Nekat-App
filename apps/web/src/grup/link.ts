@@ -28,13 +28,19 @@ export function baseUrlPublik(mentah: string | undefined, asal: string): string 
 }
 
 /**
+ * `pathLink` server yang diterima: `/g/KODE`, opsional `?ref=` opaque (atribusi F-22, dibuat server;
+ * klien tidak membuat/mengubah ref, T-008 §4.3). Bentuk lain diabaikan.
+ */
+const POLA_PATH_LINK = /^\/g\/[A-HJ-NP-Z2-9]{6}(\?ref=[A-Za-z0-9_-]{1,64})?$/;
+
+/**
  * Link lengkap `{BASE_URL}/g/{KODE}`. `pathLink` dari server dipakai bila bentuknya sah (`/g/XXXXXX`);
  * selain itu link disusun dari kode. Kode yang tidak sah → null (tombol bagikan disembunyikan).
  */
 export function linkGrup(base: string, kode: string, pathLink?: string | null): string | null {
   if (!POLA_KODE_GRUP.test(kode)) return null;
   const path =
-    typeof pathLink === "string" && /^\/g\/[A-HJ-NP-Z2-9]{6}$/.test(pathLink)
+    typeof pathLink === "string" && POLA_PATH_LINK.test(pathLink) && pathLink.slice(3, 9) === kode
       ? pathLink
       : pathGrup(kode);
   return `${base}${path}`;

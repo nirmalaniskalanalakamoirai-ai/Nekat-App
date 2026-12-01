@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Link, Navigate, useParams } from "react-router";
 import { baseUrlLinkGrup } from "../konfig";
+import { linkPersetujuan } from "../legal/tujuan";
 import { linkMasuk } from "../masuk/tujuan";
 import { AjakanPasang } from "../pwa/AjakanPasang";
 import { rupiah } from "../tagihan/format";
@@ -154,6 +155,7 @@ function IsiHalamanGrup({ kode }: { kode: string | null }) {
     kodeValid: kode !== null,
     data: q.data,
     galat: q.data ? null : ringkas(q.error),
+    online,
   });
 
   const asal = kode ? pathGrup(kode) : "/";
@@ -166,18 +168,12 @@ function IsiHalamanGrup({ kode }: { kode: string | null }) {
       gabung.mutate(TUJUAN_DARI_WEB);
       return;
     }
-    setPesanAksi(
-      langkah === "PILIH_ZONA"
-        ? {
-            pesan: "Pilih zonamu dulu supaya kami tahu grup ini bisa dikirim ke tempatmu.",
-            aksi: "PILIH_ZONA",
-          }
-        : {
-            pesan:
-              "Ikut grup dari web belum bisa: pilihan tempat ambil barang sedang disiapkan. Simpan link ini dan coba lagi nanti.",
-            aksi: null,
-          },
-    );
+    if (langkah === "PILIH_ZONA") {
+      setPesanAksi({
+        pesan: "Pilih zonamu dulu supaya kami tahu grup ini bisa dikirim ke tempatmu.",
+        aksi: "PILIH_ZONA",
+      });
+    }
   };
 
   switch (tampilan.jenis) {
@@ -225,19 +221,21 @@ function IsiHalamanGrup({ kode }: { kode: string | null }) {
         <KartuGalat
           judul={tampilan.jenis === "SIBUK" ? "Grup sedang ramai" : "Terlalu banyak percobaan"}
         >
-          <p>
-            {tampilan.detik
-              ? `Coba lagi dalam ${String(tampilan.detik)} detik.`
-              : "Coba lagi sebentar lagi."}
-          </p>
-          <button
-            type="button"
-            className="btn btn--primary btn--block"
-            onClick={() => void q.refetch()}
-            disabled={q.isFetching}
-          >
-            Coba lagi
-          </button>
+          <TombolCobaLagi
+            key={q.errorUpdatedAt}
+            detik={tampilan.detik}
+            sibuk={q.isFetching}
+            onKlik={() => void q.refetch()}
+          />
+        </KartuGalat>
+      );
+    case "AKUN_TIDAK_AKTIF":
+      return (
+        <KartuGalat judul="Belum bisa ikut grup">
+          <p>{tampilan.pesan}</p>
+          <Link to="/" className="btn btn--secondary btn--block">
+            Ke katalog
+          </Link>
         </KartuGalat>
       );
     case "OFFLINE":
@@ -308,7 +306,18 @@ function IsiHalamanGrup({ kode }: { kode: string | null }) {
 
       {tampilan.jenis === "BUKAN_ANGGOTA" && (
         <div className="l-stack l-stack--sm">
-          {tampilan.bisaIkut ? (
+          {tampilan.bisaIkut && TUJUAN_DARI_WEB === null ? (
+            // LG-01: belum ada sumber tujuan untuk body gabung → tombol nonaktif + keterangan netral.
+            <>
+              <button type="button" className="btn btn--primary btn--block" disabled>
+                Segera bisa ikut dari sini
+              </button>
+              <p className="grup__netral" role="status">
+                Ikut grup dari web sedang disiapkan (pilihan tempat ambil barang). Simpan link ini;
+                kamu tetap bisa mengajak tetangga sekarang.
+              </p>
+            </>
+          ) : tampilan.bisaIkut ? (
             <>
               <p className="grup__catatan">Belum bayar sekarang — tagihan terbit nanti.</p>
               <button
@@ -477,10 +486,7 @@ function PesanGalat({
         </Link>
       )}
       {p.aksi === "SETUJU_SK" && (
-        <Link
-          to={`/persetujuan?kembali=${encodeURIComponent(asal)}`}
-          className="btn btn--primary btn--block"
-        >
+        <Link to={linkPersetujuan(asal)} className="btn btn--primary btn--block">
           Baca &amp; setujui
         </Link>
       )}
@@ -566,5 +572,42 @@ function DaftarAnggota({ a }: { a: GrupAnggota["anggota"] }) {
         ))}
       </ul>
     </div>
+  );
+}
+
+/** "Coba lagi" yang nonaktif selama Retry-After (429 / 503 GRUP_SIBUK). Reset lewat `key`. */
+function TombolCobaLagi({
+  detik,
+  sibuk,
+  onKlik,
+}: {
+  detik: number | null;
+  sibuk: boolean;
+  onKlik: () => void;
+}) {
+  const [sisa, setSisa] = useState(detik ?? 0);
+  useEffect(() => {
+    if (sisa <= 0) return;
+    const t = window.setTimeout(() => {
+      setSisa((n) => n - 1);
+    }, 1000);
+    return () => {
+      window.clearTimeout(t);
+    };
+  }, [sisa]);
+  return (
+    <>
+      <p aria-live="polite">
+        {sisa > 0 ? `Coba lagi dalam ${String(sisa)} detik.` : "Silakan coba lagi."}
+      </p>
+      <button
+        type="button"
+        className="btn btn--primary btn--block"
+        onClick={onKlik}
+        disabled={sibuk || sisa > 0}
+      >
+        Coba lagi
+      </button>
+    </>
   );
 }
