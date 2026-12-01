@@ -257,3 +257,72 @@ DEFAULT SEMENTARA = rekomendasi, kecuali disebut lain. Detail: `docs/flow/ongkir
 | A-03 | Izin baca terpisah (`log.lihat`, `produk.lihat`) | Joseph | belum — DEFAULT: log terbuka untuk semua admin bersesi; tambah `log.lihat` saat ada peran CS |
 | A-04 | Daftar kata pemicu tinjauan nama produk (mirip kategori terlarang) | Randy + Efan | belum — DEFAULT: daftar longgar di kode, hanya memicu tinjauan, tidak menolak |
 | A-05 | Umur sesi admin (240 menit absolut, idle 30 menit), SameSite=Strict, penguncian 5 gagal/15 menit | Joseph | belum — DEFAULT seperti tertulis, dapat diubah lewat env |
+
+## Dari T-021 (ledger saldo, PR #36) dan T-026 (UI katalog, PR #37) — 27 Nov
+
+| # | Keputusan | Pemilik | Status |
+|---|---|---|---|
+| L-01 | SALDO_BALIK (saldo pembeli sendiri yang kembali karena tagihan batal/kedaluwarsa) ke akun DIBEKUKAN: tetap dikredit atau ditahan? | Efan + Joseph | belum — DEFAULT SEMENTARA di kode: tetap dikredit (pemakaian tetap terblokir karena debit menolak akun beku) |
+| L-02 | Kredit ke akun DIHAPUS (K-35) | Randy (+ hukum) | belum — DEFAULT: ditolak, masuk antrean tinjauan |
+| L-03 | Koreksi saldo oleh admin (four-eyes) tetap berlaku untuk akun DIBEKUKAN? | Joseph | belum — DEFAULT: ya |
+| L-04 | Peristiwa yang sama datang ulang dengan nominal berbeda | Joseph | belum — DEFAULT: ditolak (KUNCI_BENTROK) + rollback; rekomendasi: pasang alert |
+| L-05 | Batas nominal koreksi saldo per pengajuan (`saldo.koreksi_maks_rp`) | Efan + Joseph | belum — kosong = tidak dibatasi; **wajib diisi sebelum rute koreksi admin dibuka** (lewat T-037) |
+| C-01 | Produk boleh ditambah ke keranjang sebelum zona dipilih? | Randy | belum — DEFAULT: tidak, tombol + nonaktif dengan ajakan pilih zona |
+| C-02 | Field API katalog tambahan (slug, sisa stok/TERBATAS, idVersiHarga, keteranganHarga) | Joseph | belum — rekomendasi: slug & sisa di T-027/T-028; keteranganHarga & KonteksBelanja di T-022 |
+| C-03 | Keranjang sementara saat ganti zona | Randy | belum — DEFAULT: keranjang per zona, tidak dipindah (F-25); saat T-022 dimigrasi ke server sekali |
+| C-04 | Kategori/subkategori tanpa produk: tampil atau disembunyikan di tab? | Randy | belum — DEFAULT: disembunyikan |
+
+## Dari T-010 (notifikasi & job, PR #38) dan T-029 (Xendit, PR #39) — 27 Nov
+
+DEFAULT SEMENTARA = rekomendasi. Detail: `docs/spec/T-010-notifikasi-job.md` §9; deskripsi PR #39 & header `packages/adapters/src/pembayaran/xendit.ts`.
+
+| # | Keputusan | Pemilik | Status |
+|---|---|---|---|
+| N-01 | Pesan "kurang X orang" bisa digolongkan Meta sebagai marketing | Randy | belum — ajukan sebagai utility teks netral; bila marketing, hanya ke akun ber-opt-in promo |
+| N-02 | SMS cadangan OTP | Joseph (+ Randy biaya) | belum — Fase 1 tanpa SMS; port siap |
+| N-03 | Nomor HP + isi pesan ke Meta/BSP di luar negeri (H12/K-43) | Joseph (+ hukum) | belum — boleh sebagai pemroses dengan isi minimal, disebut di Kebijakan Privasi; **wajib dikonfirmasi sebelum production**; dev pakai mode log |
+| N-04 | Jam tenang & batas kirim WA | Randy | belum — tidak kritis 21.00–07.00 WIB, maks 6/hari; marketing 09.00–19.00, maks 1/7 hari; pesan kritis bebas |
+| N-05 | Waktu pengingat (bayar, siap/terbit, kurang akun) | Randy | belum — bayar −15 menit; siap/terbit −30 menit; kurang akun 10.07 WIB + batas −180 menit, maks 1/hari |
+| N-06 | K-39: host berbarang yang belum "Siap" | Randy | belum — dikeluarkan seperti anggota lain; peran host pindah (pola K-33) |
+| N-07 | Terbit otomatis K-39 gagal teknis; (b) A-04 vs K-07 bila terbit selesai beberapa detik setelah batas | Randy (+ Joseph) | belum — kedaluwarsa_pada = cut_off_pada; retry dalam satu run ≤60 dtk, lalu BATAL `TERBIT_OTOMATIS_GAGAL` |
+| N-08 | Kanal alert operasional | Joseph | belum — error tracking + WA ke ≥2 admin jaga; default semua owner |
+| N-09 | Jadwal job WIB | Efan + Joseph | belum — slot 00.37, KPI COD Senin 02.17, rekonsiliasi 03.17, cek saldo 03.47, pemeliharaan 04.17, laporan 06.07, timpaan modal 07.07 |
+| N-10 | Pengingat "ajak teman" bisa dimatikan? Kode ambil drop point lewat WA? | Randy | belum — boleh dimatikan; kode ambil hanya di aplikasi |
+| N-11 | Isi laporan harian di WA owner / n8n | Efan | belum — hanya hitungan + link panel; angka uang hanya di panel ber-TOTP |
+| N-12 | Masa simpan pesan_wa, webhook WA, daftar tunggu | Joseph (+ hukum) | belum — status kirim 1 tahun; payload webhook terredaksi 90 hari; teks pesan masuk tidak disimpan |
+| N-13 | Opt-in menerima pesan bisnis WA (selain OTP) | Randy (+ hukum) | belum — centang di layar OTP, bawaan tidak dicentang, dicatat waktu & sumber, bisa dicabut |
+| X-01 | Verifikasi asumsi Xendit Payments API v3 (expires_at & display_name QRIS/VA ID, VA nominal tetap sekali pakai, idempotency-key, pencarian reference_id) | Joseph | belum — **wajib dicek di sandbox sebelum T-033/T-043**; bila VA nominal tetap tidak ada di v3, pakai API Fixed VA lama |
+| X-02 | Format & prefiks kunci Xendit test/live sebagai pagar mode | Joseph | belum — `xnd_development_`/`xnd_production_`, karakter base64; konfirmasi dengan akun Xendit badan usaha |
+| X-03 | Nama merchant pada VA (`PEMBAYARAN_NAMA_MERCHANT`) | Randy + Joseph | belum — nama badan usaha resmi (menunggu #5) |
+| X-04 | Daftar bank VA | Efan + Joseph | belum — default BNI/BRI/MANDIRI/PERMATA; final ikut kanal aktif & fee (K-51) |
+| X-05 | Ganti metode saat QR lama sudah dibayar / pembatalan Xendit gagal: perlu job cek & rekonsiliasi | Joseph | belum — T-030 menambah job durable `cek:{pembayaran_id}` dan rekonsiliasi tagihan yatim |
+| X-06 | Rate limit POST /bayar per akun | Joseph | belum — tambahkan bersama login T-016 |
+
+## Dari T-016 (login OTP, PR #41) dan T-049 (ADR, PR #40) — 29 Nov
+
+| # | Keputusan | Pemilik | Status |
+|---|---|---|---|
+| W-01 | Angka OTP & sesi pembeli: kedaluwarsa OTP 5 menit, maks 5 percobaan, jeda kirim ulang 60 dtk, maks 8 kirim & 15 gagal per nomor per hari, 30 kirim/IP/jam, anggaran 600/jam & 5000/hari, sesi 30 hari (idle 14 hari) | Joseph (+ Randy UX) | belum — DEFAULT seperti tertulis (env); tinjau setelah pilot |
+| W-02 | Migrasi tabel `akun_notifikasi`/`pesan_wa`/penghitung anggaran OTP (kini sementara di `otp_gagal_harian`) | Joseph | belum — satu migrasi expand setelah #36/#39, backfill opt-in dari `log_audit` |
+| W-03 | Nomor dari akun yang sudah DIHAPUS boleh daftar ulang? (K-35) | Randy (+ hukum) | belum — DEFAULT: ditolak "Hubungi CS" sampai masa simpan hash ditetapkan |
+| W-04 | Verifikasi asumsi Meta Cloud API (template authentication + tombol salin, format nomor, versi Graph, kode galat) | Joseph | belum — uji di sandbox Meta dengan nomor uji sebelum production; N-03 tetap wajib |
+| W-05 | Opt-in WA tidak dicentang saat login ulang: mencabut opt-in sebelumnya? | Randy | belum — DEFAULT: tidak; pencabutan hanya lewat Pengaturan |
+| W-06 | Penyerang yang tahu nomor korban bisa menghabiskan jatah gagal harian sehingga korban tidak bisa masuk sampai 00.00 WIB | Joseph + Randy | belum — DEFAULT: blokir sampai besok. Rekomendasi: hitung gagal per (nomor, IP) + jeda bertahap; captcha saat anggaran global > 70% |
+| W-07 | Status kirim WA "tidak diketahui" (timeout ke Meta): API menjawab 200 dan OTP tetap berlaku walau pesan mungkin tidak sampai | Joseph | belum — DEFAULT: begitu (hindari kode ganda), alert bila berulang |
+| AD-01 | `keputusan.md` §10 masih menulis "H5, H11–H13 tetap terbuka", padahal sudah diputuskan (§14, §15) | Joseph | belum — ganti jadi "semua H1–H15 diputuskan, lihat §11–§15" di PR gabungan keputusan berikutnya |
+| AD-02 | CLAUDE.md "Harga final grup dikunci saat cut-off; jika tier lebih murah tercapai, selisih kembali sebagai saldo" vs K-15/K-22/P-19 (harga di-snapshot saat tagihan terbit, tidak pernah naik). Setelah tagihan terbit, boleh tier masih turun di cut-off? | Efan + Randy (harga), Joseph (CLAUDE.md) | belum — rekomendasi: teks CLAUDE.md "harga final di tagihan, tidak pernah naik; selisih (bila ada) ke saldo"; skema & ledger sudah mendukung penurunan (SELISIH_HARGA, P-23) |
+
+## Dari T-030 (webhook Xendit, PR #42) dan T-022a (engine grup, PR #43) — 30 Nov
+
+| # | Keputusan | Pemilik | Status |
+|---|---|---|---|
+| WH-01 | Ambang alert lonjakan webhook yatim (reference_id tak dikenal) | Joseph | belum — DEFAULT 20 per jam WIB + alert pada yatim pertama tiap jam; tinjau setelah pilot |
+| WH-02 | Batas laju webhook per IP | Joseph | belum — DEFAULT token salah 30/menit, token benar 3000/menit (env, per proses); pindah ke Redis/PG/proxy bila API > 1 instance |
+| WH-03 | Allowlist IP callback Xendit di reverse proxy untuk `/api/webhook/xendit` | Joseph | belum — rekomendasi: pasang sebagai lapis kedua; `TRUST_PROXY` wajib diisi di belakang proxy |
+| WH-04 | Pemisahan token callback test/live (token Xendit tanpa prefiks mode) | Joseph | belum — rekomendasi: secret store terpisah per lingkungan, rotasi tercatat |
+| WH-05 | Bayar ulang setelah NOMINAL_TIDAK_COCOK / LUNAS_TERLAMBAT selagi invoice masih DITERBITKAN | Randy + Joseph | belum — rekomendasi: T-029 menolak pembayaran baru bila ada tinjauan nominal terbuka atau LUNAS_TERLAMBAT pada invoice itu; diputuskan bersama K-47 |
+| GR-01 | Batas bisnis qty per baris / subtotal per akun per grup (F-06 tidak membatasi; kini hanya batas teknis 1.000.000 per baris) | Efan + Randy | belum — rekomendasi: angka dari konfigurasi (kosong = hanya batas teknis) + peringatan admin bila satu akun menyumbang > X% total grup |
+| GR-02 | Risiko sybil K-23: satu akun memasang qty besar (tidak dibatasi stok, P-08) agar minimum grup terpenuhi, lalu tidak membayar | Randy + Efan (+ Workflow Architect) | belum — rekomendasi: saat tagihan terbit (T-033) syarat dihitung ulang dari akun yang siap bayar; K-24 berlaku hanya bila total lunas memenuhi; UI "harga belum final sampai tagihan terbit" |
+| GR-03 | Batas laju grup: buat grup & tebak kode | Joseph | belum — DEFAULT 20 grup/akun/jam, 20 kode salah/akun/menit, 120 permintaan/akun/menit, 600/IP/menit (env) |
+| GR-04 | Host pengganti bila semua anggota sisa akunnya dibekukan | Randy | belum — DEFAULT kini: tetap anggota paling awal. Rekomendasi: grup BATAL bila tidak ada akun AKTIF |
+| GR-05 | Status peserta `KELUAR` terpisah dari BATAL | Joseph | belum — rekomendasi: tambah lewat migrasi di T-022b agar laporan membedakan keluar sukarela dan grup batal |

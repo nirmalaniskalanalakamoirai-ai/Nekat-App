@@ -74,7 +74,8 @@ export function AppShell() {
         </div>
       </header>
 
-      {!online && (
+      {/* Halaman tagihan punya pita offline sendiri dengan teks yang relevan (H-10). */}
+      {!online && !pathname.startsWith("/tagihan/") && (
         <div id={ID_PITA_OFFLINE} className="pita pita--offline" role="status">
           {TEKS.offline}
         </div>

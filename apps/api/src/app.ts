@@ -1,4 +1,4 @@
-import Fastify, { type FastifyServerOptions } from "fastify";
+import Fastify, { type FastifyRequest, type FastifyServerOptions } from "fastify";
 import {
   serializerCompiler,
   validatorCompiler,
@@ -7,9 +7,13 @@ import {
 import { z } from "zod";
 import { tentukanZona } from "@nekat/domain";
 import { ruteAdmin, type OpsiRuteAdmin } from "./admin/rute.js";
+import { ruteGrup, type OpsiRuteGrup } from "./grup/rute.js";
 import type { LayananKatalog } from "./katalog/layanan.js";
 import { ruteKatalog } from "./katalog/rute.js";
+import { ruteSaldo, type OpsiRuteSaldo } from "./saldo/rute.js";
 import { keZonaLayanan, type KonfigLokasi } from "./lokasi.js";
+import { ruteMasuk, type OpsiRuteMasuk } from "./masuk/rute.js";
+import { ruteTagihan, type OpsiRuteTagihan } from "./tagihan/rute.js";
 
 /** Header yang tidak boleh pernah muncul di log (ADR-0001 §7). PII di body ditambah per rute. */
 export const REDAKSI_LOG = [
@@ -22,7 +26,32 @@ export const REDAKSI_LOG = [
   "headers.cookie",
   "headers['x-callback-token']",
   'headers["set-cookie"]',
+  // T-016: nomor HP & kode OTP bila suatu saat body/query ikut tercatat.
+  "req.body.nomorHp",
+  "req.body.kode",
+  "body.nomorHp",
+  "body.kode",
 ];
+
+/**
+ * Kode grup = kapabilitas link undangan (T-024): disamarkan di log akses (`/api/grup/[kode]/…`).
+ * Query string juga dibuang (bisa memuat parameter undangan `ref`).
+ */
+export function samarkanUrlLog(url: string): string {
+  const tanpaQuery = url.split("?")[0] ?? "";
+  return tanpaQuery.replace(/^\/+api\/+grup\/+[^/?]+/i, "/api/grup/[kode]");
+}
+
+/** Serializer `req` log akses: seperti bawaan Fastify, dengan URL disamarkan. */
+function serialisasiReq(req: FastifyRequest) {
+  return {
+    method: req.method,
+    url: samarkanUrlLog(req.url),
+    hostname: req.hostname,
+    remoteAddress: req.ip,
+    remotePort: req.socket.remotePort ?? 0,
+  };
+}
 
 const skemaHealth = z.object({ status: z.literal("ok") });
 
@@ -42,6 +71,23 @@ export interface OpsiApp {
    * koneksi datang dari alamat ini. Kosong = XFF diabaikan (req.ip = alamat koneksi).
    */
   readonly trustProxy?: readonly string[];
+  /** Login OTP WhatsApp pembeli (T-016); null/undefined = belum dikonfigurasi (rute masuk 503). */
+  readonly masuk?: OpsiRuteMasuk | null;
+  /**
+   * Tagihan & pembayaran Xendit (T-029). Tanpa `autentikasi` (hook login pembeli T-016) rute selalu 401.
+   * Tanpa layanan/repo: 503 setelah lolos autentikasi.
+   */
+  readonly tagihan?: OpsiRuteTagihan | null;
+  /**
+   * Saldo pengguna (T-021). Tanpa `autentikasi` (hook login pembeli T-016) rute selalu menjawab 401.
+   * Tanpa repo: 503 setelah lolos autentikasi.
+   */
+  readonly saldo?: OpsiRuteSaldo | null;
+  /**
+   * Grup & keranjang grup (T-022a). Tanpa `autentikasi` (hook login pembeli T-016) rute selalu 401.
+   * Tanpa layanan: 503 setelah lolos autentikasi.
+   */
+  readonly grup?: OpsiRuteGrup | null;
 }
 
 const skemaGalat = z.object({ kode: z.string(), pesan: z.string() });
@@ -85,12 +131,56 @@ const GALAT_ZONA_BELUM_DIATUR = {
   pesan: "Zona layanan belum diatur. Hubungi admin NEKAT.",
 } as const;
 
+/**
+ * Serializer galat untuk SEMUA log (T-016): hanya nama, kode (SQLSTATE / kode galat, termasuk dari
+ * `cause`), statusCode, dan lokasi kode (frame stack pertama). `message`, `stack` utuh, dan properti lain
+ * TIDAK dicatat: DrizzleQueryError memuat teks query + `params` (bisa berisi nomor HP / data pribadi).
+ */
+export function serialisasiGalatAman(err: unknown): {
+  [k: string]: unknown;
+  type: string;
+  message: string;
+  stack: string;
+} {
+  if (typeof err !== "object" || err === null) {
+    return { type: typeof err, message: "[disensor]", stack: "" };
+  }
+  const e = err as { name?: unknown; code?: unknown; statusCode?: unknown; stack?: unknown };
+  const kode = (x: unknown) =>
+    typeof x === "string" && /^[A-Za-z0-9_]{1,40}$/.test(x) ? x : undefined;
+  const sebab = (err as { cause?: { code?: unknown; name?: unknown } }).cause;
+  const frame =
+    typeof e.stack === "string"
+      ? e.stack
+          .split("\n")
+          .find((b) => b.trimStart().startsWith("at "))
+          ?.trim()
+          .replace(/[^\s(]*[\\/]([^\\/\s]+:\d+:\d+)/, "$1")
+          .slice(0, 200)
+      : undefined;
+  return {
+    type: typeof e.name === "string" ? e.name.slice(0, 60) : "Error",
+    // Pesan & stack utuh sengaja tidak dicatat (bisa memuat params query / data pribadi).
+    message: "[disensor]",
+    stack: frame ?? "",
+    ...(kode(e.code) ? { code: kode(e.code) } : {}),
+    ...(typeof e.statusCode === "number" ? { statusCode: e.statusCode } : {}),
+    ...(sebab && kode(sebab.code) ? { causeCode: kode(sebab.code) } : {}),
+    ...(sebab && typeof sebab.name === "string" ? { causeType: sebab.name.slice(0, 60) } : {}),
+  };
+}
+
 export function buatApp(opsi: OpsiApp = {}) {
   const logger: FastifyServerOptions["logger"] =
     opsi.logger === false
       ? false
       : {
           redact: { paths: REDAKSI_LOG, censor: "[disensor]" },
+          serializers: {
+            req: serialisasiReq,
+            err: serialisasiGalatAman,
+            error: serialisasiGalatAman,
+          },
           ...(opsi.logStream ? { stream: opsi.logStream } : {}),
         };
 
@@ -102,6 +192,12 @@ export function buatApp(opsi: OpsiApp = {}) {
   app.setSerializerCompiler(serializerCompiler);
 
   // Liveness saja. `/ready` (cek DB) menyusul setelah T-013.
+  // 404 rute tidak dikenal tanpa mencatat URL mentah (bawaan Fastify mencatat "Route … not found"
+  // berisi URL, yang bisa memuat kode grup = kapabilitas link T-024). Log akses tetap lewat serializer.
+  app.setNotFoundHandler((_req, reply) => {
+    void reply.code(404).send({ kode: "TIDAK_DITEMUKAN", pesan: "Halaman tidak ditemukan." });
+  });
+
   app.get("/health", { schema: { response: { 200: skemaHealth } } }, () => ({
     status: "ok" as const,
   }));
@@ -159,6 +255,15 @@ export function buatApp(opsi: OpsiApp = {}) {
       originDiizinkan: [],
     }),
   });
+
+  // T-016 login OTP WhatsApp pembeli: /api/masuk/otp, /api/masuk/verifikasi, /api/keluar, /api/saya.
+  void app.register(ruteMasuk, opsi.masuk ?? { layanan: null, originDiizinkan: [] });
+  // T-029 bayar tagihan (QRIS/VA) + status pembayaran. Ditolak 401 sampai login pembeli (T-016).
+  void app.register(ruteTagihan, opsi.tagihan ?? { layanan: null, repoBaca: null });
+  // T-021 saldo pengguna: GET /api/saldo (saldo + riwayat). Ditolak 401 sampai login pembeli (T-016).
+  void app.register(ruteSaldo, opsi.saldo ?? { repo: null });
+  // T-022a grup & keranjang grup. Ditolak 401 sampai login pembeli (T-016).
+  void app.register(ruteGrup, opsi.grup ?? { layanan: null });
 
   return app;
 }

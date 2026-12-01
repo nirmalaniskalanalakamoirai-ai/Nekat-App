@@ -1,21 +1,54 @@
 // Entry proses API. Tidak diimpor oleh tes (tes memakai `buatApp` + `inject`).
-import { bacaKonfigInventory, type KonfigInventory } from "@nekat/adapters";
 import {
+  bacaKonfigInventory,
+  bacaKonfigPembayaran,
+  bacaKonfigWhatsApp,
+  buatPaymentGateway,
+  buatWhatsAppGateway,
+  LogGateway,
+  type KonfigInventory,
+  type KonfigPembayaran,
+  type KonfigWhatsApp,
+} from "@nekat/adapters";
+import {
+  bacaStatusLokasiDb,
   buatDb,
   buatPembacaSnapshotInventori,
   buatRepoAdminKatalog,
   buatRepoAuthAdmin,
+  buatRepoGrup,
   buatRepoKatalog,
+  buatRepoMasukPembeli,
+  buatRepoPembayaran,
+  buatRepoSaldo,
+  rencanakanSinkronLokasi,
+  teksPerubahanLokasi,
   type Db,
+  type RepoSaldo,
 } from "@nekat/db";
-import { KONFIGURASI_HARGA_BAWAAN } from "@nekat/domain";
+import { KONFIGURASI_HARGA_BAWAAN, LayananBayar } from "@nekat/domain";
 import { z } from "zod";
 import { alamatAtauCidr, bacaKonfigAdmin, type KonfigAdmin } from "./admin/konfig.js";
 import { LayananAuthAdmin } from "./admin/layanan-auth.js";
 import type { OpsiRuteAdmin } from "./admin/rute.js";
 import { buatApp } from "./app.js";
+import { LayananGrup } from "./grup/layanan.js";
+import { BATAS_GRUP_BAWAAN, type OpsiRuteGrup } from "./grup/rute.js";
 import { LayananKatalog } from "./katalog/layanan.js";
 import { muatKonfigLokasi } from "./lokasi.js";
+import { buatAutentikasiPembeli } from "./masuk/autentikasi.js";
+import { bacaKonfigMasuk, type KonfigMasuk } from "./masuk/konfig.js";
+import { hmacHp } from "./masuk/kripto.js";
+import { LayananMasukPembeli, type PeristiwaMasuk } from "./masuk/layanan.js";
+import { bolehEndpointDev, type OpsiRuteMasuk } from "./masuk/rute.js";
+import type { OpsiRuteTagihan } from "./tagihan/rute.js";
+
+/** Bilangan bulat dari env; string kosong = default. */
+const angkaEnv = (min: number, maks: number, bawaan: number) =>
+  z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z.coerce.number().int().min(min).max(maks).default(bawaan),
+  );
 
 const skemaEnv = z.object({
   HOST: z.string().min(1).default("0.0.0.0"),
@@ -34,6 +67,27 @@ const skemaEnv = z.object({
       .regex(/^postgres(ql)?:\/\//)
       .optional(),
   ),
+  // Batas tunggu kunci & pernyataan SQL (ms). 0 = tanpa batas.
+  DB_LOCK_TIMEOUT_MS: angkaEnv(0, 600_000, 2_000),
+  DB_STATEMENT_TIMEOUT_MS: angkaEnv(0, 3_600_000, 15_000),
+  // Batas laju teknis rute grup (T-022a); lihat .env.example.
+  GRUP_BATAS_ENUMERASI_AKUN_PER_MENIT: angkaEnv(
+    1,
+    10_000,
+    BATAS_GRUP_BAWAAN.enumerasiPerAkunPerMenit,
+  ),
+  GRUP_BATAS_ENUMERASI_IP_PER_MENIT: angkaEnv(1, 100_000, BATAS_GRUP_BAWAAN.enumerasiPerIpPerMenit),
+  GRUP_BATAS_PERMINTAAN_AKUN_PER_MENIT: angkaEnv(
+    1,
+    100_000,
+    BATAS_GRUP_BAWAAN.permintaanPerAkunPerMenit,
+  ),
+  GRUP_BATAS_PERMINTAAN_IP_PER_MENIT: angkaEnv(
+    1,
+    1_000_000,
+    BATAS_GRUP_BAWAAN.permintaanPerIpPerMenit,
+  ),
+  GRUP_BATAS_BUAT_AKUN_PER_JAM: angkaEnv(1, 10_000, BATAS_GRUP_BAWAAN.buatPerAkunPerJam),
   // Umur cache snapshot katalog (detik), 0 = tanpa cache.
   KATALOG_CACHE_DETIK: z.preprocess(
     (v) => (v === "" ? undefined : v),
@@ -79,11 +133,48 @@ try {
   process.exit(1);
 }
 
+// Gateway pembayaran (T-029): pagar mode test/live dari NODE_ENV + prefiks kunci (FP-02). Salah → gagal start.
+let konfigPembayaran: KonfigPembayaran;
+// Login OTP pembeli (T-016): aktif bila DATABASE_URL + HP_HMAC_KUNCI + OTP_KODE_KUNCI + SESI_PEMBELI_KUNCI.
+let konfigMasuk: KonfigMasuk | null;
+// Gateway WhatsApp (T-016, T-010 §3.2): penjaga start — NODE_ENV wajib dikenal, production wajib
+// WA_MODE=meta, log/sandbox ditolak di production, meta ditolak di luar production.
+let konfigWa: KonfigWhatsApp;
+try {
+  konfigMasuk = bacaKonfigMasuk(process.env);
+  konfigWa = bacaKonfigWhatsApp(process.env, {
+    versiKunciHp: konfigMasuk ? [...konfigMasuk.kunciHp.keys()] : [],
+  });
+  konfigPembayaran = bacaKonfigPembayaran(process.env);
+} catch (err) {
+  console.error((err as Error).message);
+  process.exit(1);
+}
+const kunciHpMasuk = konfigMasuk?.kunciHp;
+const gatewayWa = buatWhatsAppGateway(konfigWa, {
+  hmacHp: (versi, nomor) => {
+    const k = kunciHpMasuk?.get(versi);
+    return k ? hmacHp(k, nomor) : null;
+  },
+  ttlKodeMs: (konfigMasuk?.kebijakan.kedaluwarsaMenit ?? 5) * 60_000,
+  // Tanpa nomor/kode: hanya jenis, template, kunci idempotensi.
+  catatLog: (c) => {
+    app.log.info({ wa: c }, "wa(log): pesan tidak dikirim keluar");
+  },
+});
+
 let katalog: LayananKatalog | null = null;
 let admin: OpsiRuteAdmin | null = null;
 let db: Db | null = null;
+let repoSaldo: RepoSaldo | null = null;
 if (env.data.DATABASE_URL !== undefined) {
-  db = buatDb(env.data.DATABASE_URL);
+  db = buatDb(env.data.DATABASE_URL, {
+    // 0 = tanpa batas (nilai PostgreSQL 0 juga berarti nonaktif).
+    lockTimeoutMs: env.data.DB_LOCK_TIMEOUT_MS,
+    statementTimeoutMs: env.data.DB_STATEMENT_TIMEOUT_MS,
+  });
+  // T-021: rute saldo tetap 401 untuk semua permintaan sampai autentikasi pembeli (T-016) disuntikkan.
+  repoSaldo = buatRepoSaldo(db);
   katalog = new LayananKatalog({
     repo: buatRepoKatalog(db),
     // T-019: katalog membaca snapshot lokal, tidak memanggil Gudang per request (T-009 §6). Snapshot
@@ -120,6 +211,88 @@ if (db && konfigAdmin) {
   };
 }
 
+let masuk: OpsiRuteMasuk | null = null;
+if (db && konfigMasuk) {
+  // Alert bila status kirim OTP "tidak diketahui" berulang (mis. jaringan ke Meta putus):
+  // pengguna tetap mendapat 200, jadi tanpa alert masalah ini tidak terlihat.
+  const ambangTidakDiketahui = Math.max(
+    1,
+    Number(process.env["OTP_ALERT_TIDAK_DIKETAHUI_PER_5MNT"] ?? 10) || 10,
+  );
+  const jejakTidakDiketahui: number[] = [];
+  const lapor = (p: PeristiwaMasuk) => {
+    if (p.jenis === "OTP_TERKIRIM") app.log.info({ otp: p }, "otp: terkirim");
+    else if (p.jenis === "OTP_ANGGARAN_HABIS")
+      app.log.error({ otp: p, alert: "OTP_ANGGARAN" }, "otp: anggaran habis");
+    else if (p.jenis === "OTP_SIBUK") app.log.warn({ otp: p }, "otp: DB sibuk (lock_timeout)");
+    else if (p.jenis === "OTP_STATUS_TIDAK_DIKETAHUI") {
+      app.log.warn({ otp: p }, "otp: status kirim tidak diketahui (tidak dikirim ulang)");
+      const kini = Date.now();
+      jejakTidakDiketahui.push(kini);
+      while (jejakTidakDiketahui.length > 0 && kini - (jejakTidakDiketahui[0] ?? kini) > 5 * 60_000)
+        jejakTidakDiketahui.shift();
+      if (jejakTidakDiketahui.length === ambangTidakDiketahui)
+        app.log.error(
+          {
+            alert: "OTP_STATUS_TIDAK_DIKETAHUI_BERULANG",
+            jumlah5Menit: jejakTidakDiketahui.length,
+          },
+          "otp: status kirim tidak diketahui berulang",
+        );
+    } else if (p.kritis)
+      app.log.error({ otp: p, alert: "WA_GATEWAY" }, "otp: gagal kirim (kritis)");
+    else app.log.warn({ otp: p }, "otp: gagal kirim");
+  };
+  const layanan = new LayananMasukPembeli({
+    repo: buatRepoMasukPembeli(db),
+    gateway: gatewayWa,
+    konfig: konfigMasuk,
+    lapor,
+    timeoutKirimMs: konfigWa.meta?.timeoutMs ?? 5_000,
+  });
+  // Endpoint kode OTP dev: hanya mode log + NODE_ENV development/test (bukan staging/production).
+  const dev = gatewayWa instanceof LogGateway && bolehEndpointDev(konfigWa.nodeEnv, konfigWa.mode);
+  masuk = {
+    layanan,
+    originDiizinkan: konfigMasuk.originDiizinkan,
+    kodeDev: dev ? (nomor) => gatewayWa.ambilKodeTerakhir(nomor) : null,
+  };
+}
+
+// T-029: rute bayar tetap 401 untuk semua permintaan sampai autentikasi pembeli (T-016) disuntikkan.
+let tagihan: OpsiRuteTagihan = { layanan: null, repoBaca: null };
+const gatewayBayar = buatPaymentGateway(konfigPembayaran);
+if (db) {
+  const repoPembayaran = buatRepoPembayaran(db);
+  tagihan = {
+    repoBaca: repoPembayaran,
+    layanan: gatewayBayar
+      ? new LayananBayar({
+          repo: repoPembayaran,
+          gateway: gatewayBayar,
+          namaMerchant: konfigPembayaran.namaMerchant,
+          // Hanya id & kode (tanpa QR string / nomor VA / data pembeli).
+          catat: (p) => {
+            app.log.info({ pembayaranId: p.pembayaranId, jenis: p.jenis, kode: p.kode }, "pay");
+          },
+        })
+      : null,
+  };
+}
+
+// T-022a: rute grup memakai sesi login OTP T-016 (cookie + CSRF untuk mutasi). Login nonaktif → 401.
+const grup: OpsiRuteGrup = {
+  layanan: db && katalog ? new LayananGrup({ repo: buatRepoGrup(db), katalog }) : null,
+  ...(masuk?.layanan ? { autentikasi: buatAutentikasiPembeli(masuk.layanan) } : {}),
+  batas: {
+    enumerasiPerAkunPerMenit: env.data.GRUP_BATAS_ENUMERASI_AKUN_PER_MENIT,
+    enumerasiPerIpPerMenit: env.data.GRUP_BATAS_ENUMERASI_IP_PER_MENIT,
+    permintaanPerAkunPerMenit: env.data.GRUP_BATAS_PERMINTAAN_AKUN_PER_MENIT,
+    permintaanPerIpPerMenit: env.data.GRUP_BATAS_PERMINTAAN_IP_PER_MENIT,
+    buatPerAkunPerJam: env.data.GRUP_BATAS_BUAT_AKUN_PER_JAM,
+  },
+};
+
 let lokasi;
 try {
   lokasi = await muatKonfigLokasi(env.data.LOKASI_CONFIG);
@@ -128,10 +301,59 @@ try {
   process.exit(1);
 }
 
-const app = buatApp({ lokasi, katalog, admin, trustProxy: env.data.TRUST_PROXY });
+const app = buatApp({
+  lokasi,
+  katalog,
+  admin,
+  masuk,
+  trustProxy: env.data.TRUST_PROXY,
+  saldo: { repo: repoSaldo },
+  tagihan,
+  grup,
+});
+app.log.info({ waMode: konfigWa.mode, nodeEnv: konfigWa.nodeEnv }, "gateway WhatsApp");
+if (!masuk) {
+  app.log.warn(
+    "Login pembeli belum dikonfigurasi (DATABASE_URL/HP_HMAC_KUNCI/OTP_KODE_KUNCI/SESI_PEMBELI_KUNCI): /api/masuk 503",
+  );
+}
 if (!lokasi) app.log.warn("config/lokasi.json belum ada: rute zona menjawab 503");
 if (!katalog) app.log.warn("DATABASE_URL belum diisi: rute katalog menjawab 503");
+if (!tagihan.layanan) {
+  app.log.warn(
+    "Gateway pembayaran nonaktif (PEMBAYARAN_GATEWAY/DATABASE_URL): POST bayar menjawab 503",
+  );
+} else {
+  app.log.info(
+    { gateway: gatewayBayar?.nama, mode: gatewayBayar?.mode },
+    "gateway pembayaran aktif",
+  );
+}
 if (!admin) app.log.warn("Panel admin belum dikonfigurasi (DATABASE_URL/ADMIN_*): /api/admin 503");
+
+// T-015b: koordinat tetap dibaca dari config (M7); tabel gudang/zona/drop_point hanya cerminan
+// untuk FK. Saat start, peringatkan bila cerminan belum sesuai config (tidak menahan start).
+if (db && lokasi) {
+  const dbLokasi = db;
+  const konfigLokasi = lokasi;
+  void (async () => {
+    try {
+      const rencana = rencanakanSinkronLokasi(konfigLokasi, await bacaStatusLokasiDb(dbLokasi));
+      if (rencana.langkah.length > 0 || rencana.konflik.length > 0) {
+        app.log.warn(
+          {
+            selisih: rencana.langkah.map(teksPerubahanLokasi),
+            konflik: rencana.konflik,
+            konflikPemakaian: rencana.konflikPemakaian,
+          },
+          "lokasi: DB belum sesuai config/lokasi.json — jalankan `pnpm db:sinkron-lokasi`",
+        );
+      }
+    } catch (err) {
+      app.log.warn({ err }, "lokasi: cek sinkron config → DB gagal");
+    }
+  })();
+}
 try {
   await app.listen({ host: env.data.HOST, port: env.data.PORT });
 } catch (err) {
