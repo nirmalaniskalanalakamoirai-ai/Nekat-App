@@ -13,6 +13,7 @@ import {
   jalankanMigrasi,
   jalankanSeed,
   type Db,
+  tutupDb,
 } from "@nekat/db";
 import { statusStokSnapshot } from "@nekat/domain";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -39,7 +40,7 @@ describe.skipIf(!URL_ADMIN)("T-019 Gudang ujung ke ujung (mock Gudang + PostgreS
     try {
       await admin.$client.query(s);
     } finally {
-      await admin.$client.end();
+      await tutupDb(admin);
     }
   };
   const satu = async (s: string) => String((await q(s))[0]?.["id"]);
@@ -113,7 +114,7 @@ describe.skipIf(!URL_ADMIN)("T-019 Gudang ujung ke ujung (mock Gudang + PostgreS
 
   afterAll(async () => {
     await mock.tutup();
-    await db.$client.end();
+    await tutupDb(db);
     await sqlAdmin(`DROP DATABASE IF EXISTS ${namaDb} WITH (FORCE)`);
   });
 

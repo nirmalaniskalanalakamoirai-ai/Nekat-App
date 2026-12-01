@@ -9,6 +9,8 @@ export const NAMA_PAKET = "@nekat/db";
 export * as skema from "./skema/index.js";
 export { buatDb, jalankanMigrasi, FOLDER_MIGRASI, type Db, type OpsiDb } from "./koneksi.js";
 export { jalankanSeed, SEED_KATEGORI, SEED_ARMADA, KATA_TERLARANG } from "./seed.js";
+// T-016c: tutup pool dengan aman (teardown tes / shutdown).
+export { tutupDb } from "./koneksi.js";
 export { buatRepoInventoriLokal } from "./repo/inventori-lokal.js";
 export { buatPenyimpanIdempotensiPg } from "./repo/idempotensi-inventori.js";
 export { buatRepoKatalog } from "./repo/katalog.js";

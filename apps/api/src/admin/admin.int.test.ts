@@ -10,6 +10,7 @@ import {
   jalankanMigrasi,
   jalankanSeed,
   type Db,
+  tutupDb,
 } from "@nekat/db";
 import { KEBIJAKAN_KUNCI_BAWAAN } from "@nekat/domain";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -50,7 +51,7 @@ describe.skipIf(!URL_ADMIN)("panel admin (PostgreSQL nyata)", () => {
   beforeAll(async () => {
     const a = buatDb(URL_ADMIN ?? "");
     await a.$client.query(`CREATE DATABASE ${namaDb}`);
-    await a.$client.end();
+    await tutupDb(a);
     const u = new URL(URL_ADMIN ?? "");
     u.pathname = `/${namaDb}`;
     db = buatDb(u.toString());
@@ -107,10 +108,10 @@ describe.skipIf(!URL_ADMIN)("panel admin (PostgreSQL nyata)", () => {
   });
 
   afterAll(async () => {
-    await db.$client.end();
+    await tutupDb(db);
     const a = buatDb(URL_ADMIN ?? "");
     await a.$client.query(`DROP DATABASE IF EXISTS ${namaDb} WITH (FORCE)`);
-    await a.$client.end();
+    await tutupDb(a);
   });
 
   it("admin dari CLI: rahasia TOTP terenkripsi, kata sandi scrypt, admin pertama owner, log_audit tanpa PII", async () => {

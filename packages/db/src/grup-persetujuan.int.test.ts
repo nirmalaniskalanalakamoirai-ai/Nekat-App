@@ -2,7 +2,7 @@
 // PostgreSQL NYATA; jalan bila DATABASE_URL_TEST diisi. Dokumen & hash fiktif.
 import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { buatDb, jalankanMigrasi, type Db } from "./koneksi.js";
+import { buatDb, jalankanMigrasi, tutupDb, type Db } from "./koneksi.js";
 import { sudahSetujuSk } from "./repo/grup.js";
 
 const URL_ADMIN = process.env["DATABASE_URL_TEST"];
@@ -18,7 +18,7 @@ describe.skipIf(!URL_ADMIN)("persetujuan S&K untuk grup (F-23)", () => {
     try {
       await a.$client.query(s);
     } finally {
-      await a.$client.end();
+      await tutupDb(a);
     }
   };
   const SEKARANG = new Date("2030-06-01T00:00:00Z");
@@ -45,7 +45,7 @@ describe.skipIf(!URL_ADMIN)("persetujuan S&K untuk grup (F-23)", () => {
   });
 
   afterAll(async () => {
-    await db.$client.end();
+    await tutupDb(db);
     await sqlAdmin(`DROP DATABASE IF EXISTS ${namaDb} WITH (FORCE)`);
   });
 

@@ -6,7 +6,7 @@ import { bacaKonfigLokasi, type KonfigLokasi } from "@nekat/shared";
 import { sql } from "drizzle-orm";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { buatDb, jalankanMigrasi, type Db } from "./koneksi.js";
+import { buatDb, jalankanMigrasi, tutupDb, type Db } from "./koneksi.js";
 import { jalankanSeed } from "./seed.js";
 import {
   JENIS_LOG_SINKRON,
@@ -82,7 +82,7 @@ describe.skipIf(!URL_ADMIN)("sinkron lokasi T-015b (PostgreSQL nyata)", () => {
   });
 
   afterAll(async () => {
-    await db.$client.end();
+    await tutupDb(db);
     const admin = new pg.Client({ connectionString: URL_ADMIN });
     await admin.connect();
     await admin.query(`DROP DATABASE IF EXISTS ${namaDb} WITH (FORCE)`);
