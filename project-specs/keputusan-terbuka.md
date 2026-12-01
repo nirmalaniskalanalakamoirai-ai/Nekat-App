@@ -296,7 +296,7 @@ DEFAULT SEMENTARA = rekomendasi. Detail: `docs/spec/T-010-notifikasi-job.md` §9
 | X-03 | Nama merchant pada VA (`PEMBAYARAN_NAMA_MERCHANT`) | Randy + Joseph | belum — nama badan usaha resmi (menunggu #5) |
 | X-04 | Daftar bank VA | Efan + Joseph | belum — default BNI/BRI/MANDIRI/PERMATA; final ikut kanal aktif & fee (K-51) |
 | X-05 | Ganti metode saat QR lama sudah dibayar / pembatalan Xendit gagal: perlu job cek & rekonsiliasi | Joseph | belum — T-030 menambah job durable `cek:{pembayaran_id}` dan rekonsiliasi tagihan yatim |
-| X-06 | Rate limit POST /bayar per akun | Joseph | belum — tambahkan bersama login T-016 |
+| X-06 | Rate limit POST /bayar per akun | Joseph | dikerjakan T-016c — DEFAULT 10/akun/menit (`TAGIHAN_BATAS_BAYAR_AKUN_PER_MENIT`, memori per proses); lihat C16-03 |
 
 ## Dari T-016 (login OTP, PR #41) dan T-049 (ADR, PR #40) — 29 Nov
 
@@ -326,3 +326,11 @@ DEFAULT SEMENTARA = rekomendasi. Detail: `docs/spec/T-010-notifikasi-job.md` §9
 | GR-03 | Batas laju grup: buat grup & tebak kode | Joseph | belum — DEFAULT 20 grup/akun/jam, 20 kode salah/akun/menit, 120 permintaan/akun/menit, 600/IP/menit (env) |
 | GR-04 | Host pengganti bila semua anggota sisa akunnya dibekukan | Randy | belum — DEFAULT kini: tetap anggota paling awal. Rekomendasi: grup BATAL bila tidak ada akun AKTIF |
 | GR-05 | Status peserta `KELUAR` terpisah dari BATAL | Joseph | belum — rekomendasi: tambah lewat migrasi di T-022b agar laporan membedakan keluar sukarela dan grup batal |
+
+## Dari T-016c (login ke rute saldo & tagihan) — 30 Nov
+
+| # | Keputusan | Pemilik | Status |
+|---|---|---|---|
+| C16-01 | Akun DIBEKUKAN (F-10, dana ditahan) kini ditolak 403 `AKUN_DIBEKUKAN` di SEMUA rute pembeli, termasuk GET saldo & GET status tagihan (baca saja). Pembeli dibekukan tidak bisa melihat saldonya sendiri | Randy (+ Joseph) | belum — DEFAULT kini: tolak semua (sesuai T-016c). Rekomendasi: izinkan GET baca saldo & status tagihan, tolak semua mutasi (bayar, grup, pencairan); ubahnya satu baris di hook |
+| C16-02 | Sesi akun yang dibekukan/dihapus: dicabut otomatis saat status berubah? | Joseph + Randy | belum — DEFAULT kini: sesi tetap hidup, rute pembeli menjawab 403 (`AKUN_DIBEKUKAN`/`AKUN_DIHAPUS`); `/api/saya` & `/api/keluar` tetap jalan. Rekomendasi: alur hapus akun (UU PDP) mencabut semua sesi; pembekuan TIDAK mencabut sesi agar pembeli melihat status & bisa hubungi CS |
+| C16-03 | Batas POST bayar per akun (X-06) | Joseph | belum — DEFAULT 10/akun/menit, 429 + Retry-After, memori per proses (reset saat restart; cukup untuk H3 1 VPS). Pindah ke penyimpanan bersama (PG/Redis) bila API > 1 instance |

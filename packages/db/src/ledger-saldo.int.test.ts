@@ -5,7 +5,7 @@ import { GalatSaldo, type SumberKredit } from "@nekat/domain";
 import { sql } from "drizzle-orm";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { buatDb, jalankanMigrasi, type Db } from "./koneksi.js";
+import { buatDb, jalankanMigrasi, tutupDb, type Db } from "./koneksi.js";
 import {
   ajukanKoreksiSaldo,
   buatRepoSaldo,
@@ -205,7 +205,7 @@ describe.skipIf(!URL_ADMIN)("ledger saldo T-021 (PostgreSQL nyata)", () => {
   });
 
   afterAll(async () => {
-    await db.$client.end();
+    await tutupDb(db);
     const admin = new pg.Client({ connectionString: URL_ADMIN });
     await admin.connect();
     for (let i = 0; i < 100; i++) {

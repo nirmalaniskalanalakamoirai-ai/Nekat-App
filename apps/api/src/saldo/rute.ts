@@ -1,29 +1,31 @@
 // Rute saldo pengguna (T-021, SAL.riwayat — docs/flow/pembayaran.md §12.1): saldo saat ini + riwayat.
 //
-// AUTENTIKASI: login pembeli baru ada di T-016. Sampai itu, `autentikasi` bawaan menolak SEMUA permintaan
-// dengan 401 (hook onRequest, sebelum validasi & sebelum DB disentuh). T-016 cukup menyuntikkan fungsi yang
-// mengembalikan `akunId` dari sesi. `akunId` TIDAK PERNAH dibaca dari query/body/header buatan klien,
-// sehingga akun lain tidak bisa dibaca (tidak ada parameter akun sama sekali).
+// AUTENTIKASI (T-016c): `hookAutentikasi` bersama (`../pembeli/autentikasi.ts`). server.ts menyuntikkan
+// `buatAutentikasiPembeli` (sesi login OTP T-016); tanpa login terkonfigurasi bawaan menolak SEMUA
+// permintaan dengan 401 (onRequest, sebelum validasi & sebelum DB disentuh). Akun dibekukan/dihapus → 403.
+// `akunId` TIDAK PERNAH dibaca dari query/body/header buatan klien, sehingga akun lain tidak bisa dibaca
+// (tidak ada parameter akun sama sekali).
 //
 // KEAMANAN DTO: hanya label jenis, nominal, saldo sesudah, waktu, dan nomor tagihan milik akun sendiri.
 // Alasan koreksi internal, id admin, kunci idempotensi, id referensi mentah tidak pernah dikirim.
 import type { HalamanRiwayat, RepoSaldo } from "@nekat/db";
-import { bacaCursorRiwayat, GalatSaldo, uuidKanonik } from "@nekat/domain";
-import type { FastifyRequest } from "fastify";
+import { bacaCursorRiwayat, GalatSaldo } from "@nekat/domain";
 import {
   hasZodFastifySchemaValidationErrors,
   type FastifyPluginCallbackZod,
 } from "fastify-type-provider-zod";
 import { z } from "zod";
+import {
+  hookAutentikasi,
+  tolakSemuaSampaiT016,
+  type AutentikasiPembeli,
+} from "../pembeli/autentikasi.js";
+
+// Re-export untuk pemakai lama (sumber tunggal: ../pembeli/autentikasi.ts).
+export { tolakSemuaSampaiT016, type AutentikasiPembeli } from "../pembeli/autentikasi.js";
 
 export const BATAS_RIWAYAT_BAWAAN = 20;
 export const BATAS_RIWAYAT_RUTE_MAKS = 50;
-
-/** Mengembalikan akun sesi, atau null bila tidak masuk. */
-export type AutentikasiPembeli = (req: FastifyRequest) => Promise<{ akunId: string } | null>;
-
-/** Bawaan sampai T-016: tidak ada sesi pembeli → selalu 401. */
-export const tolakSemuaSampaiT016: AutentikasiPembeli = () => Promise.resolve(null);
 
 export interface OpsiRuteSaldo {
   /** null = DB belum dikonfigurasi (503 setelah lolos autentikasi). */
@@ -81,12 +83,6 @@ function keDto(h: HalamanRiwayat): z.infer<typeof skemaRiwayatSaldo> {
   };
 }
 
-declare module "fastify" {
-  interface FastifyRequest {
-    akunSesi?: { akunId: string };
-  }
-}
-
 export const ruteSaldo: FastifyPluginCallbackZod<OpsiRuteSaldo> = (r, opsi, selesai) => {
   const autentikasi = opsi.autentikasi ?? tolakSemuaSampaiT016;
 
@@ -99,17 +95,11 @@ export const ruteSaldo: FastifyPluginCallbackZod<OpsiRuteSaldo> = (r, opsi, sele
   });
 
   // onRequest: sebelum parsing/validasi, jadi tanpa sesi tidak ada detail validasi yang bocor.
-  r.addHook("onRequest", async (req, reply) => {
-    const sesi = await autentikasi(req);
-    if (!sesi) return reply.code(401).send(GALAT.BELUM_MASUK);
-    // Sesi dengan akunId rusak diperlakukan sebagai tidak masuk (401), bukan 500.
-    let akunId: string;
-    try {
-      akunId = uuidKanonik(sesi.akunId);
-    } catch {
-      return reply.code(401).send(GALAT.BELUM_MASUK);
-    }
-    req.akunSesi = { akunId };
+  // Sesi dengan akunId rusak diperlakukan sebagai tidak masuk (401), bukan 500.
+  r.addHook("onRequest", hookAutentikasi(autentikasi, GALAT.BELUM_MASUK));
+  // Data keuangan pribadi: jangan disimpan cache perantara/browser.
+  r.addHook("onSend", async (_req, reply) => {
+    void reply.header("cache-control", "no-store");
   });
 
   r.get(
@@ -121,6 +111,7 @@ export const ruteSaldo: FastifyPluginCallbackZod<OpsiRuteSaldo> = (r, opsi, sele
           200: skemaRiwayatSaldo,
           400: skemaGalat,
           401: skemaGalat,
+          403: skemaGalat,
           503: skemaGalat,
         },
       },

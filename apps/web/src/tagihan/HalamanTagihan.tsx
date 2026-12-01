@@ -4,7 +4,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { MetodeBayarApi, TagihanBayar } from "@nekat/shared";
 import { useEffect, useId, useState, useSyncExternalStore } from "react";
-import { Link, useParams } from "react-router";
+import { Link, Navigate, useLocation, useNavigate, useParams } from "react-router";
+import { tujuanBilaBelumMasuk } from "../masuk/tujuan";
 import { ambilStatus, GalatTagihan, mulaiBayar, type DataTagihan } from "./api";
 import {
   jamWib,
@@ -83,6 +84,11 @@ function keadaanDari(d: TagihanBayar, sisa: number, diperiksaLokal: boolean): Ke
 export function HalamanTagihan() {
   const { id = "" } = useParams();
   const qc = useQueryClient();
+  const { pathname, search } = useLocation();
+  const navigasi = useNavigate();
+  // T-016c: 401 (belum masuk / sesi habis) → /masuk?kembali=<halaman ini>.
+  const keMasuk = (e: unknown) =>
+    tujuanBilaBelumMasuk(e instanceof GalatTagihan ? e.status : null, pathname + search);
   const online = useSyncExternalStore(
     langgananOnline,
     () => navigator.onLine,
@@ -99,7 +105,7 @@ export function HalamanTagihan() {
   const status = useQuery({
     queryKey: kunci,
     queryFn: () => ambilStatus(id),
-    retry: (n, e) => !(e instanceof GalatTagihan && [401, 404].includes(e.status)) && n < 2,
+    retry: (n, e) => !(e instanceof GalatTagihan && [401, 403, 404].includes(e.status)) && n < 2,
     refetchInterval: (q) => {
       const d = q.state.data?.data;
       if (!d) return false;
@@ -128,6 +134,11 @@ export function HalamanTagihan() {
       );
     },
     onError: (e) => {
+      const tujuan = keMasuk(e);
+      if (tujuan) {
+        void navigasi(tujuan, { replace: true });
+        return;
+      }
       setPesan(e instanceof GalatTagihan ? e.message : T.gangguan);
       void qc.invalidateQueries({ queryKey: kunci });
     },
@@ -144,17 +155,16 @@ export function HalamanTagihan() {
   }
   if (status.isError) {
     const e = status.error;
-    const belumMasuk = e instanceof GalatTagihan && e.status === 401;
+    const tujuan = keMasuk(e);
+    if (tujuan) return <Navigate to={tujuan} replace />;
     const tidakAda = e instanceof GalatTagihan && e.status === 404;
+    // 403 (akun dibekukan/dihapus) → pesan dari server apa adanya; coba lagi tidak akan menolong.
+    const ditolak = e instanceof GalatTagihan && e.status === 403;
     return (
       <section className="tagihan l-stack" aria-labelledby="judul-halaman">
         <h1 id="judul-halaman">{T.judul}</h1>
-        <p role="alert">{belumMasuk ? T.belumMasuk : tidakAda ? T.tidakDitemukan : T.gangguan}</p>
-        {belumMasuk ? (
-          <Link className="btn btn--primary" to="/masuk">
-            {T.masuk}
-          </Link>
-        ) : (
+        <p role="alert">{ditolak ? e.message : tidakAda ? T.tidakDitemukan : T.gangguan}</p>
+        {!ditolak && (
           <button
             type="button"
             className="btn btn--secondary"
