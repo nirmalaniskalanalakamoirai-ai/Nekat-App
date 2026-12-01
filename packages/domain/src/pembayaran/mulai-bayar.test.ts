@@ -313,6 +313,70 @@ describe("LayananBayar", () => {
     expect(peristiwa).toContain("TAGIHAN_YATIM_DIBATALKAN");
   });
 
+  it("T-030 X-05: gateway sudah PAID → SEDANG_DIPERIKSA + jadwalkan cek durable (gagal jadwal tidak menggagalkan)", async () => {
+    const { repo } = repoMemori();
+    let pertama = true;
+    const { gw } = gatewayTiruan({
+      buat: () => {
+        if (pertama) {
+          pertama = false;
+          return Promise.reject(new GalatGateway("TIMEOUT", "uji"));
+        }
+        return Promise.resolve();
+      },
+      cek: () =>
+        Promise.resolve({
+          ditemukan: true,
+          statusNormal: "PAID",
+          jumlahRp: 100,
+          mataUang: "IDR",
+          externalId: "p-1",
+          metode: "QRIS",
+          kanal: null,
+          paidAt: SEKARANG,
+          xenditRef: "ref-x",
+          instruksi: null,
+        }),
+    });
+    const cek: string[] = [];
+    const l = new LayananBayar({
+      repo,
+      gateway: gw,
+      namaMerchant: "PT Uji",
+      jam: () => SEKARANG,
+      jadwalkanCek: (id) => {
+        cek.push(id);
+        return Promise.reject(new Error("db mati"));
+      },
+    });
+    await l.mulaiBayar(input);
+    expect((await l.mulaiBayar(input)).hasil).toBe("SEDANG_DIPERIKSA");
+    expect(cek).toEqual(["p-1"]);
+  });
+
+  it("T-030 X-05: batal best-effort gagal → dicatat untuk rekonsiliasi", async () => {
+    const { repo } = repoMemori();
+    const { gw } = gatewayTiruan({
+      buat: async () => {
+        await repo.tutupUntukGanti("p-1");
+      },
+    });
+    gw.batalkan = () => Promise.reject(new GalatGateway("TIMEOUT", "uji"));
+    const dicatat: string[] = [];
+    const l = new LayananBayar({
+      repo,
+      gateway: gw,
+      namaMerchant: "PT Uji",
+      jam: () => SEKARANG,
+      catatPembatalanGagal: (id, ref) => {
+        dicatat.push(`${id}/${ref}`);
+        return Promise.resolve();
+      },
+    });
+    expect((await l.mulaiBayar(input)).hasil).toBe("MENYIAPKAN");
+    expect(dicatat).toEqual(["p-1/ref-p-1"]);
+  });
+
   it("upaya lama FAILED di gateway → GAGAL (GAGAL_GATEWAY), bukan KEDALUWARSA (item 8)", async () => {
     const { repo, baris } = repoMemori();
     let pertama = true;

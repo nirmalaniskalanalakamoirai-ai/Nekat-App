@@ -1,10 +1,12 @@
 // Entry proses worker (dijalankan terpisah dari API, ADR-0001 §3.1). Tidak diimpor oleh tes.
+import { randomBytes, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
-import { randomBytes } from "node:crypto";
-import { buatInventorySource, type PeristiwaInventori } from "@nekat/adapters";
+import { buatInventorySource, buatPaymentGateway, type PeristiwaInventori } from "@nekat/adapters";
 import {
   buatDb,
   buatPembacaSnapshotInventori,
+  buatRepoJobPembayaran,
+  buatRepoKonfirmasi,
   buatPemetaanSumberPg,
   buatPenyimpanIdempotensiPg,
   buatRepoCutoff,
@@ -13,12 +15,19 @@ import {
   buatRepoOutboxPicking,
   buatRepoSinkronInventori,
 } from "@nekat/db";
-import { KONFIGURASI_HARGA_BAWAAN, type InventorySource } from "@nekat/domain";
+import {
+  KONFIGURASI_HARGA_BAWAAN,
+  LayananKonfirmasi,
+  type InventorySource,
+  type PaymentGateway,
+} from "@nekat/domain";
 import { bacaKonfigurasi } from "./config.js";
 import { buatPortHargaCutoff } from "./cutoff/harga.js";
 import { buatPortStokCutoff, jalankanCutoff } from "./cutoff/job.js";
 import { kirimOutboxPicking } from "./inventori/picking.js";
 import { PengumpulPeristiwaSinkron, sinkronInventori } from "./inventori/sinkron.js";
+import { daftarkanJobPembayaran, pengirimCek, sapuCek } from "./pembayaran/jobs.js";
+import { rekonsiliasiPembayaran } from "./pembayaran/rekonsiliasi.js";
 import { buatWorker, daftarkanJobCutoff, daftarkanJobInventori } from "./worker.js";
 
 let konfigurasi;
@@ -56,6 +65,15 @@ try {
   console.error(
     `[worker] InventorySource "${konfigurasi.inventory.sumber}" gagal dibuat: ${(e as Error).message}`,
   );
+  await db.$client.end();
+  process.exit(1);
+}
+// T-030: gateway pembayaran untuk job cek & rekonsiliasi (pagar mode sama dengan API, FP-02).
+let gatewayBayar: PaymentGateway | null;
+try {
+  gatewayBayar = buatPaymentGateway(konfigurasi.pembayaran);
+} catch (e) {
+  console.error(`[worker] gateway pembayaran gagal dibuat: ${(e as Error).message}`);
   await db.$client.end();
   process.exit(1);
 }
@@ -115,6 +133,38 @@ await daftarkanJobCutoff(boss, async () => {
   });
   if (h.slotDiproses > 0) console.info(`[worker] cut-off: ${JSON.stringify(h)}`);
 });
+
+if (gatewayBayar) {
+  const gw = gatewayBayar;
+  const repoJob = buatRepoJobPembayaran(db);
+  const kirimCek = pengirimCek(boss);
+  const pemegang = `worker-${randomUUID()}`;
+  // Hanya kode & id (tanpa payload/nominal/PII). Level error = alert operasional (N-08).
+  const alert = (kode: string, ref: string) => {
+    console.error(JSON.stringify({ alert: true, kode, ref, sumber: "pembayaran" }));
+  };
+  const konfirmasi = new LayananKonfirmasi({
+    repo: buatRepoKonfirmasi(db),
+    gateway: gw,
+    catat: (p) => {
+      const isi = JSON.stringify({ pembayaranId: p.pembayaranId, jenis: p.jenis, kode: p.kode });
+      if (p.alert) console.error(`[worker] pembayaran-cek ALERT ${isi}`);
+      else console.info(`[worker] pembayaran-cek ${isi}`);
+    },
+  });
+  await daftarkanJobPembayaran(boss, {
+    cek: (id) => konfirmasi.cek(id),
+    sapuCek: () => sapuCek({ repo: repoJob, kirim: kirimCek }),
+    rekonsiliasi: (data) =>
+      rekonsiliasiPembayaran(
+        { repo: repoJob, gateway: gw, jadwalkanCek: kirimCek, alert, pemegang },
+        data,
+      ),
+  });
+  console.info(`[worker] job pembayaran aktif (gateway ${gw.nama}, mode ${gw.mode})`);
+} else {
+  console.warn("[worker] gateway pembayaran nonaktif: job cek & rekonsiliasi tidak didaftarkan");
+}
 console.info("[worker] pg-boss berjalan");
 
 const berhenti = async (sinyal: string): Promise<void> => {

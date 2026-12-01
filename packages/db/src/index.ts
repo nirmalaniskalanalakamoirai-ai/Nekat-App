@@ -76,6 +76,22 @@ export {
 } from "./repo/masuk-pembeli.js";
 // T-029: pembayaran Xendit (siapkan/simpan instruksi/gagal/ganti metode).
 export { buatRepoPembayaran } from "./repo/pembayaran.js";
+// T-030: konfirmasi pembayaran (webhook / job cek), outbox cek & batal Xendit, job worker pembayaran.
+export {
+  buatRepoKonfirmasi,
+  catatPembatalanGagalDb,
+  jadwalkanCekDb,
+  kunciBatalXendit,
+  kunciCek,
+  kunciWaPembayaran,
+} from "./repo/konfirmasi-pembayaran.js";
+export {
+  buatRepoJobPembayaran,
+  type AngkaRekon,
+  type KandidatRekon,
+  type KlaimOutboxPembayaran,
+  type RepoJobPembayaran,
+} from "./repo/rekonsiliasi-pembayaran.js";
 // T-021: ledger saldo pengguna (dipanggil di dalam transaksi pemanggil) + pembaca riwayat.
 export {
   ajukanKoreksiSaldo,
