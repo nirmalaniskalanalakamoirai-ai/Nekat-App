@@ -2,12 +2,14 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { lazy, StrictMode, Suspense, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import { createBrowserRouter, RouterProvider, type RouteObject } from "react-router";
+import { HalamanGrup } from "./grup/HalamanGrup";
 import { Katalog } from "./halaman/Katalog";
 import { Keranjang } from "./halaman/Keranjang";
 import { PilihZona } from "./halaman/PilihZona";
 import { Segera, TidakDitemukan } from "./halaman/Segera";
 import { AppShell } from "./layout/AppShell";
 import { HalamanMasuk } from "./masuk/HalamanMasuk";
+import { mulaiTangkapPasang } from "./pwa/pasang";
 import { RUTE_PEMBELI, atributTema, type PilihanTema } from "./rute";
 import { HalamanTagihan } from "./tagihan/HalamanTagihan";
 import "./styles/tokens.css";
@@ -25,6 +27,8 @@ function terapkanTema() {
 }
 
 terapkanTema();
+// H-06: `beforeinstallprompt` bisa datang sebelum halaman grup dirender; tangkap sejak awal.
+mulaiTangkapPasang();
 
 // T-017: dokumen legal & H-08 dimuat lazy (jarang dibuka; menjaga ukuran bundel awal).
 const HalamanLegal = lazy(() =>
@@ -67,6 +71,8 @@ const HALAMAN_JADI: Record<string, ReactElement> = {
   ),
   // T-029: instruksi bayar QRIS/VA + status (data dari API; 401 sampai login pembeli T-016).
   "/tagihan/:id": <HalamanTagihan />,
+  // T-024: link unik grup (H-05) dari WhatsApp.
+  "/g/:kode": <HalamanGrup />,
 };
 
 // H-02: `/`, `/k/:kategori/:sub?`, `/cari` memakai SATU elemen Katalog di route layout tanpa path,

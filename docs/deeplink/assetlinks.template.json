@@ -1,0 +1,10 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "GANTI_NAMA_PAKET_ANDROID",
+      "sha256_cert_fingerprints": ["GANTI_SHA256_SERTIFIKAT_PLAY_APP_SIGNING"]
+    }
+  }
+]
