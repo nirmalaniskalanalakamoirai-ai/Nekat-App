@@ -40,6 +40,8 @@ export {
   evaluasiCutoff,
   kunciJobCutoff,
   kunciKonfirmasiStokCutoff,
+  MAKS_SKU_KONFIRMASI,
+  putaranKonfirmasi,
   kunciPickingCutoff,
   kunciWaCutoff,
   LEASE_CUTOFF_MS,
@@ -66,6 +68,7 @@ export {
 } from "./cutoff.js";
 export type {
   GrupDiSlot,
+  LeaseCutoff,
   HasilTerapkanCutoff,
   MasukanTerapkanCutoff,
   PortHargaCutoff,

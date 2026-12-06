@@ -2,10 +2,10 @@
 // selisih & refund alokasi → saldo. Spesifikasi: docs/spec/T-023-cutoff-grup.md; T-010 §4.3 J-05;
 // group-order.md §6.
 //
-// Alur per slot jatuh tempo: ambil lease `job_run(cutoff:{slot_id})` → per grup (urut id):
-//   evaluasi tanpa kunci → (bila perlu) InventorySource & harga cut-off DI LUAR transaksi →
-//   SATU transaksi berkunci yang membaca ulang & mengevaluasi ulang lalu menerapkan efek
-//   → perpanjang lease (heartbeat) → setelah semua grup final: tutup slot + job_run SELESAI.
+// Alur per slot jatuh tempo: ambil lease `job_run(cutoff:{slot_id})` → per grup (urut id, mulai setelah
+// kursor `job_run.cursor`): evaluasi tanpa kunci → (bila perlu) InventorySource & harga cut-off DI LUAR
+// transaksi → SATU transaksi berkunci yang membaca ulang & mengevaluasi ulang lalu menerapkan efek
+// → perpanjang lease (heartbeat) → simpan kursor → setelah semua grup final: tutup slot + job_run SELESAI.
 // Efek ganda (job ganda, dua worker, lease diambil alih) dicegah status grup sebagai checkpoint +
 // kunci unik ledger/outbox, bukan oleh lease.
 import {
@@ -13,6 +13,7 @@ import {
   kunciKonfirmasiStokCutoff,
   LEASE_CUTOFF_MS,
   MAKS_GRUP_PER_PUTARAN,
+  putaranKonfirmasi,
   type HasilTerapkanCutoff,
   type InventorySource,
   type PortHargaCutoff,
@@ -25,6 +26,17 @@ import { InventoryError } from "@nekat/shared";
 export const BATAS_SLOT_PER_PUTARAN = 50;
 /** Run pertama > 2 menit setelah cut-off → peringatan `CUTOFF_TERLAMBAT` (T-010 J-05). */
 const AMBANG_TERLAMBAT_MS = 2 * 60_000;
+/**
+ * Percobaan gagal (lintas putaran, cron tiap menit ≈ backoff 60 dtk) sebelum grup DITAHAN:
+ * konfirmasi stok sementara gagal (T-009 §4: 5×) dan galat berulang (audit T-023 butir 7).
+ */
+export const BATAS_PERCOBAAN_GAGAL = 5;
+
+/**
+ * SQLSTATE sementara (balapan/beban, bukan cacat data): tidak dihitung ke batas percobaan.
+ * 40001 serialisasi, 40P01 deadlock, 55P03 lock_timeout, 57014 statement_timeout, 57P01/08xxx koneksi.
+ */
+const SQLSTATE_SEMENTARA = /^(40001|40P01|55P03|57014|57P0[1-3]|08\w{3})$/;
 
 export type JenisHasilGrup = HasilTerapkanCutoff["jenis"] | "GALAT";
 
@@ -52,6 +64,7 @@ export interface OpsiCutoff {
   readonly leaseMs?: number;
   readonly batasSlot?: number;
   readonly batasGrup?: number;
+  readonly batasPercobaanGagal?: number;
   readonly catat?: (p: PeristiwaCutoff) => void;
 }
 
@@ -66,17 +79,47 @@ export interface HasilPutaranCutoff {
 /** Nama kelas galat saja (pesan bisa memuat data). */
 const kelasGalat = (e: unknown) => (e instanceof Error ? e.name : "GalatLain");
 
+/** SQLSTATE pertama di rantai `cause` (drizzle membungkus galat pg). */
+function sqlstate(e: unknown): string | null {
+  let x: unknown = e;
+  for (let i = 0; i < 5 && x instanceof Error; i++) {
+    const kode = (x as Error & { code?: unknown }).code;
+    if (typeof kode === "string") return kode;
+    x = x.cause;
+  }
+  return null;
+}
+
 async function prosesGrup(
   o: OpsiCutoff,
   g: { readonly id: string; readonly gudangId: string },
+  cutOffPada: Date,
   sekarang: () => Date,
+  batasGagal: number,
 ): Promise<HasilTerapkanCutoff> {
   const awal = await o.repo.evaluasi(g.id, sekarang());
   if (awal.jenis !== "BUTUH_EKSTERNAL") {
     return o.repo.terapkan({ grupId: g.id, sekarang: sekarang() });
   }
   // Data luar DI LUAR transaksi (tidak ada HTTP sambil memegang kunci).
-  const stok = await o.stok({ grupId: g.id, gudangId: g.gudangId, kebutuhan: awal.kebutuhanStok });
+  const stok = await o.stok({
+    grupId: g.id,
+    gudangId: g.gudangId,
+    kebutuhan: awal.kebutuhanStok,
+    cutOffPada,
+    sekarang: sekarang(),
+  });
+  if (stok === "SEMENTARA") {
+    // T-009 §4: diulang putaran berikutnya; setelah batas percobaan → DITAHAN.
+    const r = await o.repo.catatPercobaanGagal({
+      grupId: g.id,
+      jenis: "STOK_SEMENTARA",
+      kelas: "STOK_SEMENTARA",
+      batas: batasGagal,
+      sekarang: sekarang(),
+    });
+    return r.ditahan ? { jenis: "DITAHAN", alasan: r.ditahan } : { jenis: "BUTUH_EKSTERNAL" };
+  }
   const harga = await o.harga({
     gudangId: g.gudangId,
     satuanJualIds: awal.satuanJualIds,
@@ -94,6 +137,7 @@ export async function jalankanCutoff(o: OpsiCutoff): Promise<HasilPutaranCutoff>
   const sekarang = o.sekarang ?? (() => new Date());
   const leaseMs = o.leaseMs ?? LEASE_CUTOFF_MS;
   const batasGrup = o.batasGrup ?? MAKS_GRUP_PER_PUTARAN;
+  const batasGagal = o.batasPercobaanGagal ?? BATAS_PERCOBAAN_GAGAL;
   const catat = o.catat ?? (() => undefined);
   const hitung: Partial<Record<JenisHasilGrup, number>> = {};
   let slotDiproses = 0;
@@ -105,7 +149,8 @@ export async function jalankanCutoff(o: OpsiCutoff): Promise<HasilPutaranCutoff>
     o.batasSlot ?? BATAS_SLOT_PER_PUTARAN,
   )) {
     const kunci = kunciJobCutoff(slot.id);
-    if (!(await o.repo.ambilLease(kunci, o.pemegang, sekarang(), leaseMs))) {
+    const lease = await o.repo.ambilLease(kunci, o.pemegang, sekarang(), leaseMs);
+    if (!lease) {
       slotDilewati++;
       continue;
     }
@@ -113,16 +158,42 @@ export async function jalankanCutoff(o: OpsiCutoff): Promise<HasilPutaranCutoff>
     if (sekarang().getTime() - slot.cutOffPada.getTime() > AMBANG_TERLAMBAT_MS) {
       catat({ kode: "CUTOFF_TERLAMBAT", slotId: slot.id });
     }
-    const grup = await o.repo.daftarGrup(slot.id, batasGrup);
+    // Kursor: lanjut setelah grup terakhir putaran sebelumnya; habis → kembali ke awal.
+    let grup = await o.repo.daftarGrup(slot.id, batasGrup, lease.cursor);
+    let dariAwal = lease.cursor === null;
+    if (grup.length === 0 && !dariAwal) {
+      grup = await o.repo.daftarGrup(slot.id, batasGrup, null);
+      dariAwal = true;
+    }
     let leaseHilang = false;
     for (const g of grup) {
       let jenis: JenisHasilGrup;
       try {
-        jenis = (await prosesGrup(o, g, sekarang)).jenis;
+        jenis = (await prosesGrup(o, g, slot.cutOffPada, sekarang, batasGagal)).jenis;
       } catch (e) {
         // Satu grup gagal tidak menghentikan grup lain; transaksi grup itu sudah rollback.
         jenis = "GALAT";
         catat({ kode: "CUTOFF_GALAT", slotId: slot.id, grupId: g.id, keterangan: kelasGalat(e) });
+        // Galat berulang yang bukan balapan/beban → setelah batas → DITAHAN + tinjauan (butir 7).
+        if (!SQLSTATE_SEMENTARA.test(sqlstate(e) ?? "")) {
+          try {
+            const r = await o.repo.catatPercobaanGagal({
+              grupId: g.id,
+              jenis: "GALAT",
+              kelas: kelasGalat(e),
+              batas: batasGagal,
+              sekarang: sekarang(),
+            });
+            if (r.ditahan) jenis = "DITAHAN";
+          } catch (e2) {
+            catat({
+              kode: "CUTOFF_GALAT",
+              slotId: slot.id,
+              grupId: g.id,
+              keterangan: kelasGalat(e2),
+            });
+          }
+        }
       }
       hitung[jenis] = (hitung[jenis] ?? 0) + 1;
       catat({ kode: "CUTOFF_GRUP", slotId: slot.id, grupId: g.id, hasil: jenis });
@@ -133,7 +204,11 @@ export async function jalankanCutoff(o: OpsiCutoff): Promise<HasilPutaranCutoff>
         break;
       }
     }
-    if (leaseHilang || grup.length >= batasGrup) continue;
+    if (leaseHilang) continue;
+    const penuh = grup.length >= batasGrup;
+    await o.repo.simpanCursor(kunci, o.pemegang, penuh ? (grup.at(-1)?.id ?? null) : null);
+    // Masih ada grup di depan kursor yang belum dilihat putaran ini → jangan tutup dulu.
+    if (penuh || !dariAwal) continue;
     // Ditutup hanya bila tidak ada grup yang masih ditangani (diperiksa ulang di dalam kunci).
     if (await o.repo.tutupSlot(slot.id, kunci, o.pemegang, sekarang())) {
       slotDitutup++;
@@ -146,20 +221,30 @@ export async function jalankanCutoff(o: OpsiCutoff): Promise<HasilPutaranCutoff>
 export interface OpsiPortStok {
   readonly inventory: Pick<InventorySource, "konfirmasiStok">;
   readonly repo: Pick<RepoCutoff, "klaimStokGrupLain">;
-  /** Percobaan per SKU untuk galat yang boleh diulang (T-009 §4: retry lalu DITAHAN). */
+  /**
+   * Umur maksimum `dataPada` hasil konfirmasi (P-10, `INVENTORY_MAKS_UMUR_DATA_MENIT`). Hasil lebih tua
+   * (mis. replay kunci idempotensi lama) tidak dipakai → SEMENTARA, dicoba putaran berikutnya.
+   */
+  readonly maksUmurDataMenit: number;
+  /** Percobaan per SKU DI DALAM satu putaran untuk galat sementara (bawaan 1; lintas putaran: job). */
   readonly percobaan?: number;
   readonly tidur?: (ms: number) => Promise<void>;
 }
 
 /**
- * PortStokCutoff dengan InventorySource (F-20: stok cabang penerima). Gagal permanen / habis retry /
- * jawaban tidak cocok → null (grup DITAHAN `STOK_TIDAK_TERKONFIRMASI`). Klaim grup lain dikurangkan
- * (CO-06), tidak pernah di bawah 0.
+ * PortStokCutoff dengan InventorySource (F-20: stok cabang penerima).
+ * - Kunci `konfirmasi:{grup}:v{putaran×1000+n}`: berganti tiap menit sejak cut-off, sehingga putaran
+ *   berikutnya selalu mengonfirmasi ulang (tidak memakai ulang hasil lama, audit butir 4).
+ * - Galat permanen / jawaban tidak cocok → null (DITAHAN `STOK_TIDAK_TERKONFIRMASI`).
+ * - Galat sementara / data lebih tua dari batas umur → "SEMENTARA" (T-009 §4: diulang, lalu DITAHAN).
+ * - Klaim grup lain dikurangkan (CO-06), tidak pernah di bawah 0.
  */
 export function buatPortStokCutoff(o: OpsiPortStok): PortStokCutoff {
-  const percobaan = Math.max(1, o.percobaan ?? 3);
+  const percobaan = Math.max(1, o.percobaan ?? 1);
+  const maksUmurMs = o.maksUmurDataMenit * 60_000;
   const tidur = o.tidur ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
-  return async ({ grupId, gudangId, kebutuhan }) => {
+  return async ({ grupId, gudangId, kebutuhan, cutOffPada, sekarang }) => {
+    const putaran = putaranKonfirmasi(cutOffPada, sekarang);
     const hasil = new Map<string, number>();
     for (const k of kebutuhan) {
       let tersedia: number | null = null;
@@ -170,16 +255,18 @@ export function buatPortStokCutoff(o: OpsiPortStok): PortStokCutoff {
             skuId: k.skuId,
             lokasiId: gudangId,
             qtyDibutuhkan: k.qtySatuanDasar,
-            kunciIdempotensi: kunciKonfirmasiStokCutoff(grupId, kebutuhan, k.skuId),
+            kunciIdempotensi: kunciKonfirmasiStokCutoff(grupId, kebutuhan, k.skuId, putaran),
           });
           if (r.grupId !== grupId || r.skuId !== k.skuId) return null;
+          const umur = sekarang.getTime() - new Date(r.dataPada).getTime();
+          if (!Number.isFinite(umur) || umur > maksUmurMs) return "SEMENTARA";
           tersedia = r.qtyTersedia;
         } catch (e) {
           if (e instanceof InventoryError && !e.bolehRetry) return null;
-          if (i + 1 < percobaan) await tidur(1_000 * 2 ** i);
+          if (i + 1 < percobaan) await tidur(Math.min(60_000, 1_000 * 2 ** i));
         }
       }
-      if (tersedia === null) return null;
+      if (tersedia === null) return "SEMENTARA";
       hasil.set(k.skuId, tersedia);
     }
     const klaim = await o.repo.klaimStokGrupLain(grupId, gudangId, [...hasil.keys()]);

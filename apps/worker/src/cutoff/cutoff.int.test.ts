@@ -9,6 +9,8 @@ import {
   cariSelisihSaldo,
   jalankanMigrasi,
   jalankanSeed,
+  kredit,
+  tutupDb,
   type Db,
 } from "@nekat/db";
 import type { HargaCutoffSatuan, PortHargaCutoff, RepoCutoff } from "@nekat/domain";
@@ -19,16 +21,6 @@ import { buatPortStokCutoff, jalankanCutoff, type OpsiCutoff } from "./job.js";
 const URL_ADMIN = process.env["DATABASE_URL_TEST"];
 const hex = (n = 4) => randomBytes(n).toString("hex");
 const tidur = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-/**
- * Tutup pool tanpa galat 57P01 tak tertangani saat DROP DATABASE … WITH (FORCE) (pola `tutupDb`
- * T-016c / PR #45; ganti dengan `tutupDb` dari koneksi.ts setelah PR itu di-merge).
- */
-async function tutupDbUji(db: Db): Promise<void> {
-  db.$client.removeAllListeners("error");
-  db.$client.on("error", () => undefined);
-  await db.$client.end();
-}
 
 /** Perintah admin (CREATE/DROP DATABASE) lewat koneksi sementara ke database admin. */
 async function sqlAdmin(s: string, params: unknown[] = []) {
@@ -49,6 +41,7 @@ describe.skipIf(!URL_ADMIN)("T-023 cut-off grup J-05 (PostgreSQL nyata)", () => 
   const v = (k: string) => id[k] ?? "";
   let nomorHp = 81500000000;
   let nomorKode = 0;
+  let nomorSlot = 0;
   /** Jam uji bergeser per tes agar lease tes sebelumnya sudah habis. */
   let jam = 0;
   const CUTOFF = new Date("2030-01-01T00:00:00Z");
@@ -79,7 +72,7 @@ describe.skipIf(!URL_ADMIN)("T-023 cut-off grup J-05 (PostgreSQL nyata)", () => 
     return s;
   };
   const buatSlot = async () => {
-    const hari = 2 + nomorKode; // tanggal unik per slot (UK zona, tanggal, mulai)
+    const hari = 2 + nomorSlot++; // tanggal unik per slot (UK zona, tanggal, mulai)
     return satu(
       `INSERT INTO slot_kirim (zona_id, tanggal, mulai, selesai, cut_off_pada)
        VALUES ($1, DATE '2030-01-01' + $2::int, '09:00', '12:00', $3) RETURNING id`,
@@ -97,10 +90,12 @@ describe.skipIf(!URL_ADMIN)("T-023 cut-off grup J-05 (PostgreSQL nyata)", () => 
   }
 
   interface SpekAnggota {
-    /** LUNAS (bawaan), DIKELUARKAN, MENUNGGU_BAYAR, AKTIF (belum ditagih). */
-    status?: "LUNAS" | "DIKELUARKAN" | "MENUNGGU_BAYAR" | "AKTIF";
+    /** LUNAS (bawaan), DIKELUARKAN, MENUNGGU_BAYAR, AKTIF (belum ditagih), DANA_DITAHAN (lunas, beku). */
+    status?: "LUNAS" | "DIKELUARKAN" | "MENUNGGU_BAYAR" | "AKTIF" | "DANA_DITAHAN";
     qty?: number;
     harga?: number;
+    /** Harga dibayar sebagai teks bigint (uji di atas batas bilangan bulat aman JS). */
+    hargaBesar?: string;
     modal?: number;
     admin?: number;
     ongkir?: number;
@@ -183,13 +178,17 @@ describe.skipIf(!URL_ADMIN)("T-023 cut-off grup J-05 (PostgreSQL nyata)", () => 
       const harga = s.harga ?? 1_000;
       const admin = s.admin ?? 0;
       const ongkir = s.ongkir ?? 0;
-      const total = harga * qty + admin + ongkir;
+      const hargaT = s.hargaBesar ?? String(harga);
+      const subtotalT = (BigInt(hargaT) * BigInt(qty)).toString();
+      const totalT = (BigInt(subtotalT) + BigInt(admin) + BigInt(ongkir)).toString();
+      const modalT = s.modal !== undefined ? String(s.modal) : (BigInt(hargaT) - 1n).toString();
+      const total = Number(totalT);
       const terbit = new Date(CUTOFF.getTime() - 3_600_000);
       const invoiceId = await satu(
         `INSERT INTO invoice (nomor, grup_id, pembayar_akun_id, diterbitkan_pada, ttl_menit, kedaluwarsa_pada,
            subtotal_barang_rp, biaya_admin_rp, ongkir_rp, total_rp, saldo_dipakai_rp, sisa_bayar_rp)
          VALUES ($1, $2, $3, $4, 60, $4::timestamptz + interval '60 minutes', $5, $6, $7, $8, 0, $8) RETURNING id`,
-        [`INV-${hex()}`, grupId, a.akunId, terbit, harga * qty, admin, ongkir, total],
+        [`INV-${hex()}`, grupId, a.akunId, terbit, subtotalT, admin, ongkir, totalT],
       );
       await q(`INSERT INTO invoice_peserta (invoice_id, peserta_id, grup_id) VALUES ($1, $2, $3)`, [
         invoiceId,
@@ -200,7 +199,7 @@ describe.skipIf(!URL_ADMIN)("T-023 cut-off grup J-05 (PostgreSQL nyata)", () => 
         `INSERT INTO baris_invoice (invoice_id, peserta_id, jenis, satuan_jual_id, nama_snapshot, qty,
            level_harga, harga_dibayar_rp, modal_snapshot_rp, versi_harga, bebas_ppn, nilai_rp)
          VALUES ($1, $2, 'BARANG', $3, 'Barang uji', $4, 'MITRA_GROSIR', $5, $6, 'v-uji', true, $7) RETURNING id`,
-        [invoiceId, a.pesertaId, barang.sj, qty, harga, s.modal ?? harga - 1, harga * qty],
+        [invoiceId, a.pesertaId, barang.sj, qty, hargaT, modalT, subtotalT],
       );
       for (const [jenis, nilai] of [
         ["BIAYA_ADMIN", admin],
@@ -222,12 +221,19 @@ describe.skipIf(!URL_ADMIN)("T-023 cut-off grup J-05 (PostgreSQL nyata)", () => 
       a.barisId = barisId;
       a.totalRp = total;
       const status = s.status ?? "LUNAS";
-      if (status === "LUNAS") {
+      if (status === "LUNAS" || status === "DANA_DITAHAN") {
         await q(`UPDATE invoice SET status = 'LUNAS', lunas_pada = $2 WHERE id = $1`, [
           invoiceId,
           new Date(CUTOFF.getTime() - 3_000_000 + (s.lunasMenit ?? i) * 60_000),
         ]);
         await q(`UPDATE peserta_grup SET status = 'LUNAS' WHERE id = $1`, [a.pesertaId]);
+        if (status === "DANA_DITAHAN") {
+          await q(
+            `UPDATE peserta_grup SET status = 'DANA_DITAHAN', dana_ditahan = true, kredit_tertahan_rp = $2
+              WHERE id = $1`,
+            [a.pesertaId, total],
+          );
+        }
       } else if (status === "DIKELUARKAN") {
         await q(`UPDATE invoice SET status = 'KEDALUWARSA' WHERE id = $1`, [invoiceId]);
         await q(
@@ -266,6 +272,7 @@ describe.skipIf(!URL_ADMIN)("T-023 cut-off grup J-05 (PostgreSQL nyata)", () => 
         },
       },
       repo,
+      maksUmurDataMenit: 15,
       tidur: () => Promise.resolve(),
     }),
     harga: portHarga,
@@ -319,7 +326,7 @@ describe.skipIf(!URL_ADMIN)("T-023 cut-off grup J-05 (PostgreSQL nyata)", () => 
   });
 
   afterAll(async () => {
-    await tutupDbUji(db);
+    await tutupDb(db);
     for (let i = 0; i < 100; i++) {
       const r = await sqlAdmin(
         `SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = $1`,
@@ -370,17 +377,27 @@ describe.skipIf(!URL_ADMIN)("T-023 cut-off grup J-05 (PostgreSQL nyata)", () => 
       q(`DELETE FROM item_keranjang WHERE keranjang_id = $1`, [a0?.keranjangId]),
     ).rejects.toThrow(/grup_tutup/);
     const lain = await buatAkun();
-    const k = await satu(
-      `INSERT INTO keranjang (akun_id, grup_id, status) VALUES ($1, $2, 'DIPAKAI_GRUP') RETURNING id`,
-      [lain, grupId],
-    );
     await expect(
-      q(`INSERT INTO peserta_grup (grup_id, akun_id, keranjang_id) VALUES ($1, $2, $3)`, [
-        grupId,
+      q(`INSERT INTO keranjang (akun_id, grup_id, status) VALUES ($1, $2, 'DIPAKAI_GRUP')`, [
         lain,
-        k,
+        grupId,
       ]),
     ).rejects.toThrow(/grup_tutup/);
+    // Keranjang pribadi tidak bisa dipindah ke grup tutup (UPDATE grup_id, temuan audit 4).
+    const pribadi = await satu(
+      `INSERT INTO keranjang (akun_id, status) VALUES ($1, 'AKTIF') RETURNING id`,
+      [lain],
+    );
+    await expect(
+      q(`UPDATE keranjang SET grup_id = $2, status = 'DIPAKAI_GRUP' WHERE id = $1`, [
+        pribadi,
+        grupId,
+      ]),
+    ).rejects.toThrow(/grup_tutup/);
+    // Status akhir grup tidak bisa dibuka lagi.
+    await expect(q(`UPDATE grup SET status = 'AKTIF' WHERE id = $1`, [grupId])).rejects.toThrow(
+      /grup_status_akhir/,
+    );
   });
 
   it("akun lunas < 3 → BATAL + REFUND seluruh dana (barang + biaya admin + ongkir) ke pembayar", async () => {
@@ -543,9 +560,10 @@ describe.skipIf(!URL_ADMIN)("T-023 cut-off grup J-05 (PostgreSQL nyata)", () => 
       `SELECT data FROM log_audit WHERE jenis = 'CUTOFF_HARGA_TERKUNCI' AND ref_id = $1`,
       [grupId],
     );
-    expect((log?.["data"] as { biayaAdminA8: unknown[] }).biayaAdminA8).toEqual([
-      { pesertaId: akhir.pesertaId, rp: 300 },
-    ]);
+    expect((log?.["data"] as { biayaAdminA8: unknown }).biayaAdminA8).toEqual({
+      peserta: 1,
+      totalRp: 300,
+    });
     const tpl = new Map(
       (await outboxGrup(grupId, "WA")).map((w) => {
         const p = w["payload"] as { template: string; akunId: string };
@@ -610,6 +628,7 @@ describe.skipIf(!URL_ADMIN)("T-023 cut-off grup J-05 (PostgreSQL nyata)", () => 
               Promise.reject(new InventoryError("KONFLIK_IDEMPOTENSI", "konflik")),
           },
           repo,
+          maksUmurDataMenit: 15,
           tidur: () => Promise.resolve(),
         }),
       }),
@@ -649,7 +668,9 @@ describe.skipIf(!URL_ADMIN)("T-023 cut-off grup J-05 (PostgreSQL nyata)", () => 
     const slot = await buatSlot();
     const { grupId } = await buatGrup(slot, [{}, {}, {}]);
     const sekarang = waktuUji();
-    expect(await repo.ambilLease(`cutoff:${slot}`, "worker-lain", sekarang, 60_000)).toBe(true);
+    expect(await repo.ambilLease(`cutoff:${slot}`, "worker-lain", sekarang, 60_000)).toEqual({
+      cursor: null,
+    });
     const h = await jalankanCutoff(opsi(sekarang));
     expect(h.slotDilewati).toBeGreaterThanOrEqual(1);
     expect(await statusGrup(grupId)).toBe("TAGIHAN_TERBIT");
@@ -718,9 +739,16 @@ describe.skipIf(!URL_ADMIN)("T-023 cut-off grup J-05 (PostgreSQL nyata)", () => 
     const awal = await repo.evaluasi(grupId, sekarang);
     expect(awal.jenis).toBe("BUTUH_EKSTERNAL");
     if (awal.jenis !== "BUTUH_EKSTERNAL") return;
-    const stok = await o.stok({ grupId, gudangId: v("gudang"), kebutuhan: awal.kebutuhanStok });
+    const stokMentah = await o.stok({
+      grupId,
+      gudangId: v("gudang"),
+      kebutuhan: awal.kebutuhanStok,
+      cutOffPada: CUTOFF,
+      sekarang,
+    });
     stokUji = 1_000_000;
     expect(panggilanStok).toBe(1);
+    const stok = stokMentah instanceof Map ? stokMentah : null;
     expect(stok?.get(sku)).toBe(11 - 5);
     const r = await repo.terapkan({
       grupId,
@@ -748,5 +776,249 @@ describe.skipIf(!URL_ADMIN)("T-023 cut-off grup J-05 (PostgreSQL nyata)", () => 
     const { grupId } = await buatGrup(slot, [{}, {}, {}], false);
     expect((await repo.terapkan({ grupId, sekarang: waktuUji() })).jenis).toBe("DILEWATI");
     expect(await statusGrup(grupId)).toBe("AKTIF");
+  });
+
+  // ---- Putaran perbaikan 1 (audit keamanan) ----
+
+  it("probe G6: reset status/snapshot ditolak DB; pindah slot + kunci ALOKASI baru → tidak ada refund kedua", async () => {
+    const slot = await buatSlot();
+    const { grupId, anggota } = await buatGrup(slot, [
+      { qty: 3, lunasMenit: 1 },
+      { qty: 3, lunasMenit: 2 },
+      { qty: 3, lunasMenit: 3 },
+    ]);
+    stokUji = 5;
+    await jalankanCutoff(opsi(waktuUji()));
+    stokUji = 1_000_000;
+    expect(await statusGrup(grupId)).toBe("HARGA_TERKUNCI");
+    const akhir = anggota[2];
+    if (!akhir?.barisId) throw new Error("fixture");
+    const saldoAwal = await saldo(akhir.akunId);
+    const ledgerAwal = await ledgerGrup(grupId);
+    expect(saldoAwal).toBe(3_000);
+    // Reset dicoba di semua titik → ditolak trigger 0010.
+    await expect(
+      q(`UPDATE grup SET status = 'TAGIHAN_TERBIT' WHERE id = $1`, [grupId]),
+    ).rejects.toThrow(/grup_status_mundur/);
+    await expect(
+      q(`UPDATE baris_invoice SET qty_teralokasi = NULL, harga_final_rp = NULL WHERE id = $1`, [
+        anggota[0]?.barisId,
+      ]),
+    ).rejects.toThrow(/baris_cutoff_sekali_tulis/);
+    await expect(
+      q(`UPDATE baris_invoice SET qty_teralokasi = 1 WHERE id = $1`, [akhir.barisId]),
+    ).rejects.toThrow(/baris_cutoff_sekali_tulis/);
+    await expect(
+      q(`UPDATE baris_invoice SET harga_dibayar_rp = harga_dibayar_rp + 1 WHERE id = $1`, [
+        akhir.barisId,
+      ]),
+    ).rejects.toThrow(/baris_snapshot_lunas/);
+    await expect(
+      q(`UPDATE peserta_grup SET status = 'LUNAS' WHERE grup_id = $1 AND status = 'TERKUNCI'`, [
+        grupId,
+      ]),
+    ).rejects.toThrow(/peserta_status_mundur/);
+    // Pindah slot (mis. F-21) lalu cut-off slot baru: grup sudah terkunci → dilewati.
+    const slotBaru = await buatSlot();
+    await q(`UPDATE grup SET slot_kirim_id = $2 WHERE id = $1`, [grupId, slotBaru]);
+    await jalankanCutoff(opsi(waktuUji()));
+    // Kunci ALOKASI baru (cutoff:{slotBaru}) untuk baris yang sama → pagar Σ per baris menolak.
+    await expect(
+      db.transaction((tx) =>
+        kredit(tx, {
+          akunId: akhir.akunId,
+          jumlahRp: 3_000,
+          sumber: {
+            jenis: "REFUND",
+            alasan: "ALOKASI",
+            barisInvoiceId: akhir.barisId ?? "",
+            jobCutoffId: `cutoff:${slotBaru}`,
+          },
+        }),
+      ),
+    ).rejects.toThrow(/melebihi/i);
+    expect(await saldo(akhir.akunId)).toBe(saldoAwal);
+    expect(await ledgerGrup(grupId)).toBe(ledgerAwal);
+  });
+
+  it("total_rp invoice di atas batas aman → DITAHAN DATA_TIDAK_KONSISTEN + tinjauan (bukan GALAT berulang)", async () => {
+    const slot = await buatSlot();
+    const { grupId } = await buatGrup(slot, [{}, {}, { hargaBesar: "9007199254740993" }]);
+    const h = await jalankanCutoff(opsi(waktuUji()));
+    expect(h.grup.GALAT ?? 0).toBe(0);
+    const [g] = await q(`SELECT status, alasan_status FROM grup WHERE id = $1`, [grupId]);
+    expect(g).toMatchObject({ status: "DITAHAN", alasan_status: "DATA_TIDAK_KONSISTEN" });
+    expect(await ledgerGrup(grupId)).toBe(0);
+    expect(
+      await angka(
+        `SELECT count(*)::int AS v FROM antrean_tinjauan WHERE jenis = 'GRUP_DITAHAN' AND entitas_id = $1`,
+        [grupId],
+      ),
+    ).toBe(1);
+    expect(
+      await angka(
+        `SELECT count(*)::int AS v FROM log_audit WHERE jenis = 'CUTOFF_DITAHAN_GALAT' AND ref_id = $1`,
+        [grupId],
+      ),
+    ).toBe(1);
+  });
+
+  it("kursor: batasGrup=2, dua grup macet di depan → grup siap diproses putaran berikutnya", async () => {
+    const slot = await buatSlot();
+    const macet1 = await buatGrup(slot, [{}, {}, {}, { status: "MENUNGGU_BAYAR" }]);
+    const macet2 = await buatGrup(slot, [{}, {}, {}, { status: "MENUNGGU_BAYAR" }]);
+    const siap = await buatGrup(slot, [{}, {}, {}]);
+    expect(macet1.grupId < siap.grupId && macet2.grupId < siap.grupId).toBe(true);
+    await jalankanCutoff(opsi(waktuUji(), { batasGrup: 2 }));
+    expect(await statusGrup(siap.grupId)).toBe("TAGIHAN_TERBIT");
+    await jalankanCutoff(opsi(waktuUji(), { batasGrup: 2 }));
+    expect(await statusGrup(siap.grupId)).toBe("HARGA_TERKUNCI");
+    expect(await statusGrup(macet1.grupId)).toBe("TAGIHAN_TERBIT");
+    expect((await q(`SELECT status FROM slot_kirim WHERE id = $1`, [slot]))[0]?.["status"]).toBe(
+      "DIBUKA",
+    );
+  });
+
+  it("stok basi A/B: A dikonfirmasi → rollback → B mengunci 6 lalu keluar klaim → A ulang dapat 4, bukan 10", async () => {
+    // Inventory palsu yang meniru penyimpan idempotensi adapter: kunci sama → hasil pertama.
+    let stokLive = 10;
+    const tersimpan = new Map<string, { qty: number; dataPada: string }>();
+    const kunciDipakai: string[] = [];
+    let waktuPanggil = new Date();
+    const port = buatPortStokCutoff({
+      inventory: {
+        konfirmasiStok: (r) => {
+          kunciDipakai.push(r.kunciIdempotensi);
+          const ada = tersimpan.get(r.kunciIdempotensi) ?? {
+            qty: stokLive,
+            dataPada: waktuPanggil.toISOString(),
+          };
+          tersimpan.set(r.kunciIdempotensi, ada);
+          return Promise.resolve({
+            grupId: r.grupId,
+            skuId: r.skuId,
+            qtyTersedia: ada.qty,
+            dataPada: ada.dataPada,
+          });
+        },
+      },
+      repo,
+      maksUmurDataMenit: 15,
+    });
+    const slotA = await buatSlot();
+    const A = await buatGrup(slotA, [{ qty: 3 }, { qty: 3 }, { qty: 3 }]);
+    const slotB = await buatSlot();
+    // B memakai SKU yang sama dengan A (reservasi AKTIF 6).
+    const B = await buatGrup(slotB, [{ qty: 2 }, { qty: 2 }, { qty: 2 }], true, A);
+    const tA1 = waktuUji();
+    waktuPanggil = tA1;
+    const evA = await repo.evaluasi(A.grupId, tA1);
+    if (evA.jenis !== "BUTUH_EKSTERNAL") throw new Error(evA.jenis);
+    const konfA = { grupId: A.grupId, gudangId: v("gudang"), kebutuhan: evA.kebutuhanStok };
+    const nilai = (x: unknown) => (x instanceof Map ? (x as Map<string, number>).get(A.sku) : x);
+    // A: 10 − klaim B (AKTIF 6) = 4 → lalu "rollback" (tidak diterapkan).
+    expect(nilai(await port({ ...konfA, cutOffPada: CUTOFF, sekarang: tA1 }))).toBe(4);
+    // B mengunci 6, lalu dipicking: DIPROSES → keluar dari klaim; stok riil kini 4.
+    const rB = await repo.terapkan({
+      grupId: B.grupId,
+      eksternal: {
+        stok: new Map([[A.sku, 6]]),
+        harga: new Map([[A.sj, hargaUji]]),
+        ppnFaktor: null,
+      },
+      sekarang: tA1,
+    });
+    expect(rB.jenis).toBe("HARGA_TERKUNCI");
+    await q(`UPDATE grup SET status = 'DIPROSES' WHERE id = $1`, [B.grupId]);
+    stokLive = 4;
+    // Kunci lama (menit yang sama) memakai hasil tersimpan 10 − klaim 0 = 10: inilah bahayanya …
+    expect(nilai(await port({ ...konfA, cutOffPada: CUTOFF, sekarang: tA1 }))).toBe(10);
+    // … sehingga putaran berikutnya WAJIB memakai kunci baru → stok riil 4.
+    const tA2 = new Date(tA1.getTime() + 60_000);
+    waktuPanggil = tA2;
+    const a2 = await port({ ...konfA, cutOffPada: CUTOFF, sekarang: tA2 });
+    expect(nilai(a2)).toBe(4);
+    expect(new Set(kunciDipakai).size).toBe(2);
+    // Di menit yang sama hasil tersimpan (≤ 60 dtk) boleh dipakai ulang (dua worker → satu konfirmasi).
+    expect(
+      await port({ ...konfA, cutOffPada: CUTOFF, sekarang: new Date(tA2.getTime() + 59_000) }),
+    ).toBeInstanceOf(Map);
+    const rA = await repo.terapkan({
+      grupId: A.grupId,
+      eksternal: {
+        stok: a2 instanceof Map ? a2 : null,
+        harga: new Map([[A.sj, hargaUji]]),
+        ppnFaktor: null,
+      },
+      sekarang: tA2,
+    });
+    expect(rA.jenis).toBe("HARGA_TERKUNCI");
+    expect(
+      await angka(
+        `SELECT COALESCE(SUM(b.qty_teralokasi), 0)::int AS v FROM baris_invoice b
+           JOIN invoice i ON i.id = b.invoice_id WHERE i.grup_id = $1`,
+        [A.grupId],
+      ),
+    ).toBe(4);
+  });
+
+  it("G4 dengan peserta DANA_DITAHAN (B-13.2/TC-GO-48) → BATAL + refund yang lain, bukan DITAHAN", async () => {
+    const slot = await buatSlot();
+    const { grupId, anggota } = await buatGrup(slot, [{}, {}, { status: "DANA_DITAHAN" }]);
+    await jalankanCutoff(opsi(waktuUji()));
+    const [g] = await q(`SELECT status, alasan_status FROM grup WHERE id = $1`, [grupId]);
+    expect(g).toMatchObject({ status: "BATAL", alasan_status: "KURANG_AKUN_LUNAS" });
+    expect(await saldo(anggota[0]?.akunId ?? "")).toBe(1_000);
+    expect(await saldo(anggota[1]?.akunId ?? "")).toBe(1_000);
+    // Dana peserta DANA_DITAHAN tetap ditahan (tidak dikredit otomatis).
+    expect(await saldo(anggota[2]?.akunId ?? "")).toBe(0);
+    expect(
+      (await q(`SELECT status FROM peserta_grup WHERE id = $1`, [anggota[2]?.pesertaId]))[0]?.[
+        "status"
+      ],
+    ).toBe("DANA_DITAHAN");
+  });
+
+  it("InventorySource sementara gagal → dicoba tiap putaran; ke-5 → DITAHAN STOK_TIDAK_TERKONFIRMASI", async () => {
+    const slot = await buatSlot();
+    const { grupId } = await buatGrup(slot, [{}, {}, {}]);
+    const gagal = buatPortStokCutoff({
+      inventory: {
+        konfirmasiStok: () =>
+          Promise.reject(new InventoryError("SUMBER_TIDAK_TERJANGKAU", "tidak terjangkau")),
+      },
+      repo,
+      maksUmurDataMenit: 15,
+    });
+    for (let i = 0; i < 4; i++) {
+      await jalankanCutoff(opsi(waktuUji(), { stok: gagal }));
+      expect(await statusGrup(grupId)).toBe("TAGIHAN_TERBIT");
+    }
+    await jalankanCutoff(opsi(waktuUji(), { stok: gagal }));
+    const [g] = await q(`SELECT status, alasan_status FROM grup WHERE id = $1`, [grupId]);
+    expect(g).toMatchObject({ status: "DITAHAN", alasan_status: "STOK_TIDAK_TERKONFIRMASI" });
+    expect(await ledgerGrup(grupId)).toBe(0);
+  });
+
+  it("galat berulang (transisi baris tak cocok) → setelah 5 putaran DITAHAN DATA_TIDAK_KONSISTEN + tinjauan", async () => {
+    const slot = await buatSlot();
+    const { grupId, anggota } = await buatGrup(slot, [{}, {}, {}]);
+    // Kolom cut-off satu baris sudah terisi (data rusak) → UPDATE bersyarat 0 baris → galat.
+    await q(`UPDATE baris_invoice SET qty_teralokasi = 1 WHERE id = $1`, [anggota[0]?.barisId]);
+    for (let i = 0; i < 4; i++) {
+      const h = await jalankanCutoff(opsi(waktuUji()));
+      expect(h.grup.GALAT).toBeGreaterThanOrEqual(1);
+      expect(await statusGrup(grupId)).toBe("TAGIHAN_TERBIT");
+    }
+    await jalankanCutoff(opsi(waktuUji()));
+    const [g] = await q(`SELECT status, alasan_status FROM grup WHERE id = $1`, [grupId]);
+    expect(g).toMatchObject({ status: "DITAHAN", alasan_status: "DATA_TIDAK_KONSISTEN" });
+    expect(await ledgerGrup(grupId)).toBe(0);
+    expect(
+      await angka(
+        `SELECT count(*)::int AS v FROM antrean_tinjauan WHERE jenis = 'GRUP_DITAHAN' AND entitas_id = $1`,
+        [grupId],
+      ),
+    ).toBe(1);
   });
 });

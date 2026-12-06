@@ -111,7 +111,11 @@ await daftarkanJobInventori(boss, {
 // J-05 cut-off (T-023). Pemegang lease unik per proses (tanpa data rahasia).
 const repoCutoff = buatRepoCutoff(db);
 const pemegangCutoff = `${hostname()}:${String(process.pid)}:${randomBytes(4).toString("hex")}`;
-const portStokCutoff = buatPortStokCutoff({ inventory, repo: repoCutoff });
+const portStokCutoff = buatPortStokCutoff({
+  inventory,
+  repo: repoCutoff,
+  maksUmurDataMenit: konfigurasi.inventory.maksUmurDataMenit,
+});
 const portHargaCutoff = buatPortHargaCutoff({
   repo: buatRepoKatalog(db),
   snapshot: buatPembacaSnapshotInventori(db),

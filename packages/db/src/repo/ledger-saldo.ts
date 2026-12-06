@@ -564,6 +564,25 @@ async function ikatSumber(tx: Tx, s: SumberKredit): Promise<SumberTerikat> {
 }
 
 /**
+ * T-023 (audit putaran 1): pagar Σ REFUND per baris (STOK_HABIS + ALOKASI dari cut-off mana pun) ≤ nilai
+ * bersih baris yang dibayar (`harga_dibayar × qty − potongan`). Kunci ALOKASI memuat `cutoff:{slot}`
+ * (pembayaran.md §8.2, T-010 J-05); tanpa pagar ini memindah grup ke slot lain bisa menghasilkan kunci
+ * baru dan refund kedua untuk baris yang sama. Dihitung BigInt di SQL (di bawah kunci invoice).
+ */
+async function wajibDalamNilaiBaris(tx: Tx, barisId: string, jumlah: number): Promise<void> {
+  const r = await tx.execute<{ lolos: boolean | null }>(sql`
+    SELECT (COALESCE((SELECT SUM(l.jumlah_rp) FROM ledger_saldo l
+                       WHERE l.jenis = 'REFUND' AND l.referensi_jenis = 'BARIS_INVOICE'
+                         AND l.referensi_id = b.id), 0)
+            + ${jumlah}::bigint)
+           <= (COALESCE(b.harga_dibayar_rp, 0)::numeric * b.qty - b.potongan_baris_rp) AS lolos
+      FROM baris_invoice b WHERE b.id = ${barisId}`);
+  if (r.rows[0]?.lolos !== true) {
+    throw new GalatSaldo("MELEBIHI_DIBAYAR", "Total pengembalian melebihi nilai baris");
+  }
+}
+
+/**
  * SAL.kredit (§8, §12.1): REFUND / REFUND_ONGKIR / SELISIH_HARGA / BAYAR_TERLAMBAT ke akun pembayar.
  * Nominal dihitung pemanggil (engine-harga §5); kunci & referensi diturunkan dari `sumber`; akun & invoice
  * diverifikasi terhadap sumber (L-1). Pagar dana: lihat kepala berkas (M-1).
@@ -630,6 +649,9 @@ export async function kredit(tx: Tx, m: MasukanKredit): Promise<HasilKredit> {
         "MELEBIHI_DIBAYAR",
         "Total pengembalian melebihi yang dibayar untuk invoice",
       );
+    }
+    if (id.referensiJenis === "BARIS_INVOICE") {
+      await wajibDalamNilaiBaris(tx, id.referensiId, jumlah);
     }
   }
 

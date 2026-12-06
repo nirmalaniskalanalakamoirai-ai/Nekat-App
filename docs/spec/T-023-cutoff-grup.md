@@ -39,10 +39,13 @@ Antrean `slot-cutoff`, cron `* * * * *`, policy `singleton`.
 
 1. `slotJatuhTempo`: slot `DIBUKA`/`DITUTUP` dengan `cut_off_pada ≤ sekarang` dan `job_run(cutoff:{slot_id})` belum `SELESAI`.
 2. `ambilLease(cutoff:{slot_id})` (lease 5 menit). Lease dipegang worker lain dan belum habis → slot dilewati. Run > 2 menit setelah cut-off → log `CUTOFF_TERLAMBAT`.
-3. Untuk setiap grup berstatus `DIBUKA`/`AKTIF`/`TAGIHAN_TERBIT` (urut id, maks 500 per putaran):
-   1. `evaluasi` (snapshot baca tanpa kunci). Bila hasilnya `BUTUH_EKSTERNAL`, ambil **di luar transaksi**: konfirmasi stok (InventorySource, retry 3× untuk galat sementara) dikurangi klaim grup lain (CO-06), lalu harga cut-off dari engine harga.
+3. Untuk setiap grup berstatus `DIBUKA`/`AKTIF`/`TAGIHAN_TERBIT` (urut id, mulai setelah kursor `job_run.cursor`, maks 500 per putaran; migrasi 0011). Kursor disimpan bila batas tercapai dan kembali ke awal setelah ekor tercapai, sehingga grup yang macet di depan tidak membuat grup siap kelaparan:
+   1. `evaluasi` (snapshot baca tanpa kunci). Bila hasilnya `BUTUH_EKSTERNAL`, ambil **di luar transaksi**: konfirmasi stok (InventorySource) dikurangi klaim grup lain (CO-06), lalu harga cut-off dari engine harga (cache 30 dtk per gudang). Galat sementara atau hasil yang lebih tua dari `INVENTORY_MAKS_UMUR_DATA_MENIT` (P-10) → `SEMENTARA`: tanpa transaksi, dicatat, dicoba putaran berikutnya (cron tiap menit ≈ backoff 60 dtk). Percobaan ke-5 → DITAHAN `STOK_TIDAK_TERKONFIRMASI` (T-009 §4). Galat permanen (mis. KONFLIK_IDEMPOTENSI) → DITAHAN langsung.
    2. `terapkan`: **satu transaksi** — kunci (§4), baca ulang semua baris, evaluasi ulang dengan data luar, lalu terapkan. Bila data luar tidak lagi mencakup kebutuhan → `BUTUH_EKSTERNAL`, tanpa efek; diulang putaran berikutnya.
-   3. Perpanjang lease. Lease hilang → berhenti; worker lain melanjutkan.
+   3. Galat transaksi:
+      - Galat nominal (angka di luar batas aman, mis. `total_rp` invoice > 2^53 yang ditolak `keRupiah`) → transaksi terpisah: DITAHAN `DATA_TIDAK_KONSISTEN` + tinjauan + `log_audit CUTOFF_DITAHAN_GALAT`.
+      - Galat lain (kecuali SQLSTATE balapan/beban 40001/40P01/55P03/57014/57P0x/08xxx) dicatat sebagai `log_audit CUTOFF_PERCOBAAN_GAGAL`. Setelah 5 percobaan → DITAHAN `DATA_TIDAK_KONSISTEN` + tinjauan.
+   4. Perpanjang lease. Lease hilang → berhenti; worker lain melanjutkan.
 4. Semua grup sudah final → `tutupSlot`: slot `DITUTUP` + `job_run SELESAI` dalam satu transaksi, setelah diperiksa ulang di bawah kunci.
 
 Galat satu grup tidak menghentikan grup lain. Transaksi grup itu rollback dan dicoba lagi di putaran berikutnya. Log hanya memuat kode, ID, dan nama kelas galat.
@@ -96,20 +99,32 @@ Tutup slot: semua `grup` slot FOR UPDATE (urut id) → `slot_kirim` FOR UPDATE �
 
 - Status grup adalah checkpoint: setiap transisi berupa update bersyarat `WHERE status IN (asal)` di bawah kunci grup. Kolom cut-off `baris_invoice` hanya ditulis bila masih kosong.
 - Kunci unik: ledger (`selisih:`, `refund:…:GRUP_BATAL:…`, `refund:…:ALOKASI:cutoff:{slot}`, `refund_ongkir:`), outbox (`wa:…`, `picking:{grup}:v1`), tinjauan (unik terbuka). `jobCutoffId` = `cutoff:{slot_id}` (identitas stabil, bukan id percobaan).
-- Konfirmasi stok: `konfirmasi:{grup}:v{n}`, dengan n = urutan SKU terurut di kebutuhan grup (CO-07).
+- Konfirmasi stok: `konfirmasi:{grup}:v{putaran×1000 + n}`. n = urutan SKU terurut di kebutuhan grup; putaran = menit sejak cut-off. Dua worker di menit yang sama memakai satu konfirmasi. Putaran berikutnya selalu mengonfirmasi ulang, sehingga hasil lama tidak dipakai lagi setelah stok atau klaim grup lain berubah (skenario A/B audit). `dataPada` yang lebih tua dari batas umur ditolak (CO-07).
+- Kunci refund ALOKASI tetap `refund:{baris}:ALOKASI:cutoff:{slot}`, sesuai T-021 dan T-010. Pagar baru di ledger T-021: Σ REFUND per baris (STOK_HABIS + ALOKASI dari cut-off mana pun) ≤ `harga_dibayar × qty − potongan`. Memindah grup ke slot lain tidak bisa menghasilkan refund kedua (probe G6, dites).
 - Lease hanya mencegah putaran ganda yang boros. Dua worker dengan lease kedaluwarsa tetap menghasilkan efek sekali (dites).
 
 ## 6. Tolak perubahan keranjang setelah cut-off
 
 Lapisan aplikasi (T-022a, sudah ada): `cekBolehUbahKeranjang` menolak ubah barang, gabung, dan keluar bila `sekarang ≥ cut_off` atau slot bukan DIBUKA, walaupun job terlambat (M-01). Lapisan DB (baru, migrasi 0010): trigger `item_keranjang` dan `peserta_grup` juga menolak (`grup_tutup`, SQLSTATE 23514) bila status grup bukan `DIBUKA`/`AKTIF`, misalnya grup BATAL karena cut-off. Fungsi trigger diganti dengan `CREATE OR REPLACE`, tanpa perubahan tabel. Jurnal 0010 berada setelah 0009 (#42, sudah di main).
 
+### 6.1 Pagar status & snapshot (migrasi 0010, putaran 1 audit)
+
+| Trigger | Menolak |
+|---|---|
+| `grup_status_maju` | Perubahan dari BATAL/GAGAL/SELESAI; perubahan dari status pasca cut-off (CUT_OFF, DITAHAN, HARGA_TERKUNCI, LANJUT_SATUAN, DIPROSES) kembali ke DIBUKA/AKTIF/TAGIHAN_TERBIT |
+| `peserta_grup_tidak_mundur_setelah_kunci` | TERKUNCI (dan sesudahnya) → LUNAS |
+| `baris_invoice_snapshot_tetap` | Perubahan `harga_final_rp`, `modal_cutoff_rp`, `nilai_bersih_final_rp`, `qty_teralokasi` setelah terisi; perubahan `harga_dibayar_rp`/`modal_snapshot_rp`/`qty`/`potongan`/`subsidi`/`nilai`/`invoice_id`/`peserta_id` setelah invoice LUNAS |
+| `keranjang_tolak_grup_tutup` | INSERT keranjang atau `UPDATE grup_id` ke grup yang bukan DIBUKA/AKTIF atau tagihannya sudah terbit |
+
+Migrasi 0011 (expand): `job_run.cursor`.
+
 ## 7. Tes
 
 | Tes | Berkas | Isi |
 |---|---|---|
-| Unit domain (28) | `packages/domain/src/grup/cutoff.test.ts` | semua cabang §3, P-23, subsidi, PPN ≥ₚ, FIFO + isi > 1, A8, HOST, overflow BigInt, pagar dana, properti uang 400 kasus acak, kunci |
-| Unit worker (10) | `apps/worker/src/cutoff/job.test.ts`, `harga.test.ts` | lease dilewati/hilang, data luar di luar transaksi, isolasi galat (log tanpa pesan), batas grup, retry/permanen/klaim stok, port harga gagal tertutup |
-| Integrasi PG16 (12) | `apps/worker/src/cutoff/cutoff.int.test.ts` | BATAL tanpa tagihan + trigger 0010; BATAL kurang lunas (refund penuh, `cariSelisihSaldo` kosong); pembayar beku → DANA_DITAHAN; harga turun (selisih tepat, picking valid skema, rerun tanpa efek); stok kurang FIFO + A8; DI_BAWAH_MODAL; Inventory gagal; menunggu J-01; lease; **paralel: 8 transaksi + 4 worker serentak → efek tepat sekali**; klaim stok grup lain; pagar terlalu awal |
+| Unit domain (29) | `packages/domain/src/grup/cutoff.test.ts` | semua cabang §3, P-23, subsidi, PPN ≥ₚ, FIFO + isi > 1, A8, HOST, overflow BigInt, pagar dana, properti uang 400 kasus acak, kunci |
+| Unit worker (14) | `apps/worker/src/cutoff/job.test.ts`, `harga.test.ts` | lease dilewati/hilang, data luar di luar transaksi, stok SEMENTARA → DITAHAN ke-5, galat berulang → DITAHAN (SQLSTATE balapan tidak dihitung), kursor (batasGrup=2), kunci per putaran, replay basi ditolak, port harga gagal tertutup |
+| Integrasi PG16 (19) | `apps/worker/src/cutoff/cutoff.int.test.ts` | BATAL tanpa tagihan + trigger 0010; BATAL kurang lunas (refund penuh, `cariSelisihSaldo` kosong); pembayar beku → DANA_DITAHAN; harga turun (selisih tepat, picking valid skema, rerun tanpa efek); stok kurang FIFO + A8; DI_BAWAH_MODAL; Inventory gagal; menunggu J-01; lease; **paralel: 8 transaksi + 4 worker serentak → efek tepat sekali**; klaim stok grup lain; pagar terlalu awal; **putaran 1:** probe G6 (reset ditolak trigger, pindah slot + kunci ALOKASI baru → MELEBIHI_DIBAYAR, saldo tetap); `total_rp` > 2^53 → DITAHAN + tinjauan; kursor; stok basi A/B; G4 + DANA_DITAHAN; stok sementara 5×; galat berulang 5× |
 
 ## 8. Catatan untuk task lain
 
@@ -120,4 +135,11 @@ Lapisan aplikasi (T-022a, sudah ada): `cekBolehUbahKeranjang` menolak ubah baran
 ## 9. Utang teknis
 
 - Pemuatan snapshot katalog di port harga worker menduplikasi `LayananKatalog#susun` (apps/api). Satukan ke modul bersama (CO-08).
-- Teardown tes integrasi memakai helper lokal `tutupDbUji` (pola `tutupDb` dari PR #45). Ganti setelah #45 di-merge.
+- Validasi ulang modal di bawah kunci (temuan INFO 5) belum dilakukan: modal cut-off diambil dari snapshot di luar transaksi (≤ umur data P-10). Kolom cut-off sekali tulis + pagar ledger membatasi dampaknya.
+
+## 10. Catatan untuk Reality Checker & task lain (putaran 1)
+
+- **Refund ongkir A8 mode HOST:** refund memakai baris ONGKIR/SUBSIDI_ONGKIR **milik peserta itu**. T-033 wajib menaruh ongkir per peserta pada invoice gabungan (K-25: host bayar → satu ongkir). Kalau ongkir hanya ada di baris host, peserta non-host A8 tidak mendapat refund ongkir.
+- **Status `CUT_OFF`** ada di skema dan dihormati trigger, tetapi belum ditulis kode mana pun (CO-02).
+- **Hapus akun (UU PDP, K-35):** trigger 0010 hanya memeriksa INSERT/UPDATE dan DELETE item keranjang grup. Jalur DELETE/anonimisasi akun (`anonimkan_akun`) tidak menghapus keranjang/peserta, jadi tidak terhalang. Bila T-0xx kelak menghapus item keranjang grup tutup, jalur itu perlu pengecualian eksplisit.
+- **Syarat rilis:** J-01 (TTL tagihan) dan alert `CUTOFF_TERTAHAN` wajib ada sebelum produksi. Tanpa keduanya, grup dengan tagihan tak terbayar menunggu selamanya tanpa alarm.

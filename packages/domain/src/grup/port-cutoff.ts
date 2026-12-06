@@ -13,6 +13,11 @@ export interface SlotJatuhTempo {
   readonly cutOffPada: Date;
 }
 
+export interface LeaseCutoff {
+  /** Kursor putaran sebelumnya (`job_run.cursor`). */
+  readonly cursor: string | null;
+}
+
 export interface GrupDiSlot {
   readonly id: string;
   readonly gudangId: string;
@@ -52,13 +57,37 @@ export interface RepoCutoff {
    * Ambil / ambil alih lease `job_run(kunci)`: berhasil bila belum ada, lease habis, atau milik
    * `pemegang` sendiri, dan statusnya bukan SELESAI. Perpanjang = panggil lagi (heartbeat).
    */
-  ambilLease(kunci: string, pemegang: string, sekarang: Date, leaseMs: number): Promise<boolean>;
-  /** Grup di slot yang statusnya masih ditangani cut-off (urut id). */
-  daftarGrup(slotId: string, batas: number): Promise<GrupDiSlot[]>;
+  ambilLease(
+    kunci: string,
+    pemegang: string,
+    sekarang: Date,
+    leaseMs: number,
+  ): Promise<LeaseCutoff | null>;
+  /** Simpan kursor putaran (id grup terakhir; null = mulai dari awal). Hanya oleh pemegang lease. */
+  simpanCursor(kunci: string, pemegang: string, cursor: string | null): Promise<void>;
+  /**
+   * Grup di slot yang statusnya masih ditangani cut-off, urut id, dengan id > `setelahId` (kursor) agar
+   * grup macet di depan tidak membuat grup lain kelaparan (audit T-023 butir 3).
+   */
+  daftarGrup(slotId: string, batas: number, setelahId?: string | null): Promise<GrupDiSlot[]>;
   /** Evaluasi tanpa kunci (snapshot baca) untuk menentukan data luar yang perlu diambil. */
   evaluasi(grupId: string, sekarang: Date): Promise<KeputusanCutoff>;
-  /** SATU transaksi berkunci: baca ulang, evaluasi ulang dengan data luar, terapkan. */
+  /**
+   * SATU transaksi berkunci: baca ulang, evaluasi ulang dengan data luar, terapkan. Galat nominal
+   * (angka di luar batas aman, mis. `total_rp` invoice) → DITAHAN `DATA_TIDAK_KONSISTEN` + tinjauan.
+   */
   terapkan(m: MasukanTerapkanCutoff): Promise<HasilTerapkanCutoff>;
+  /**
+   * Catat percobaan gagal grup (galat berulang / stok sementara tidak tersedia). Setelah `batas` percobaan
+   * berjenis sama, grup TAGIHAN_TERBIT → DITAHAN (`alasan`) + tinjauan. Mengembalikan hasilnya.
+   */
+  catatPercobaanGagal(m: {
+    readonly grupId: string;
+    readonly jenis: "GALAT" | "STOK_SEMENTARA";
+    readonly kelas: string;
+    readonly batas: number;
+    readonly sekarang: Date;
+  }): Promise<{ readonly percobaan: number; readonly ditahan: AlasanDitahanCutoff | null }>;
   /**
    * Tutup slot (DITUTUP) + `job_run` SELESAI dalam satu transaksi, hanya bila lease masih dipegang dan
    * tidak ada grup slot itu yang masih ditangani cut-off. false = belum boleh ditutup.
@@ -75,12 +104,17 @@ export interface RepoCutoff {
   ): Promise<Map<string, number>>;
 }
 
-/** Konfirmasi stok riil cabang (InventorySource) untuk kebutuhan grup; null = gagal setelah retry. */
+/**
+ * Konfirmasi stok riil cabang (InventorySource) untuk kebutuhan grup. `null` = gagal permanen (DITAHAN);
+ * `"SEMENTARA"` = sumber tidak terjangkau / data basi → dicoba putaran berikutnya (T-009 §4).
+ */
 export type PortStokCutoff = (m: {
   readonly grupId: string;
   readonly gudangId: string;
   readonly kebutuhan: readonly KebutuhanStok[];
-}) => Promise<ReadonlyMap<string, number> | null>;
+  readonly cutOffPada: Date;
+  readonly sekarang: Date;
+}) => Promise<ReadonlyMap<string, number> | null | "SEMENTARA">;
 
 /** Harga cut-off (engine harga, modal terkini) per satuan jual; `harga` null = gagal. */
 export type PortHargaCutoff = (m: {

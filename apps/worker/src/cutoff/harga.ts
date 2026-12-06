@@ -16,6 +16,7 @@ import {
   type PembacaSnapshotInventori,
   type PortHargaCutoff,
   type RepoKatalog,
+  type SnapshotKatalog,
   type StokKatalog,
 } from "@nekat/domain";
 import { isRupiah, type NamaSumberInventory } from "@nekat/shared";
@@ -27,37 +28,59 @@ export interface OpsiPortHarga {
   readonly konfigurasiHarga: KonfigurasiHarga;
   /** P-10 (INVENTORY_MAKS_UMUR_DATA_MENIT). */
   readonly maksUmurDataMenit: number;
+  /**
+   * Umur cache snapshot per gudang (ms; bawaan 30 dtk ≈ satu putaran cron). Banyak grup satu gudang dalam
+   * satu putaran memakai satu penyusunan katalog. 0 = tanpa cache. Galat tidak di-cache.
+   */
+  readonly cacheMs?: number;
 }
 
 export function buatPortHargaCutoff(o: OpsiPortHarga): PortHargaCutoff {
+  const cacheMs = o.cacheMs ?? 30_000;
+  const cache = new Map<string, { sampai: number; janji: Promise<SnapshotKatalog> }>();
+  const susun = async (gudangId: string, sekarang: Date): Promise<SnapshotKatalog> => {
+    const data = await o.repo.muatData();
+    const skuIds = data.sku.map((s) => s.id);
+    const stok = new Map<string, StokKatalog>();
+    const modal = new Map<string, ModalKatalog>();
+    for (const batch of pecahBatch(skuIds)) {
+      for (const s of await o.snapshot.stok(batch, gudangId)) {
+        if (s.gudangId !== gudangId) continue;
+        stok.set(s.skuId, { tersedia: Math.max(0, s.tersedia), dataPada: s.dataPada });
+      }
+      for (const x of await o.snapshot.modal(batch)) {
+        const nilai = x.modalRp !== null && isRupiah(x.modalRp) && x.modalRp > 0 ? x.modalRp : null;
+        modal.set(kunciModal(x.skuId, x.jenis), { modal: nilai, dataPada: x.dataPada });
+      }
+    }
+    return susunKatalog({
+      data,
+      stok,
+      modal,
+      reservasi: new Map(),
+      sumber: o.sumber,
+      maksUmurDataMenit: o.maksUmurDataMenit,
+      konfigurasiHarga: o.konfigurasiHarga,
+      sekarang,
+    });
+  };
+  const ambil = (gudangId: string, sekarang: Date): Promise<SnapshotKatalog> => {
+    const kini = sekarang.getTime();
+    const ada = cache.get(gudangId);
+    if (ada && ada.sampai > kini) return ada.janji;
+    const janji = susun(gudangId, sekarang);
+    if (cacheMs > 0) {
+      cache.set(gudangId, { sampai: kini + cacheMs, janji });
+      janji.catch(() => {
+        if (cache.get(gudangId)?.janji === janji) cache.delete(gudangId);
+      });
+    }
+    return janji;
+  };
   return async ({ gudangId, satuanJualIds, sekarang }) => {
     const ppnFaktor = o.konfigurasiHarga.ppnFaktor;
     try {
-      const data = await o.repo.muatData();
-      const skuIds = data.sku.map((s) => s.id);
-      const stok = new Map<string, StokKatalog>();
-      const modal = new Map<string, ModalKatalog>();
-      for (const batch of pecahBatch(skuIds)) {
-        for (const s of await o.snapshot.stok(batch, gudangId)) {
-          if (s.gudangId !== gudangId) continue;
-          stok.set(s.skuId, { tersedia: Math.max(0, s.tersedia), dataPada: s.dataPada });
-        }
-        for (const x of await o.snapshot.modal(batch)) {
-          const nilai =
-            x.modalRp !== null && isRupiah(x.modalRp) && x.modalRp > 0 ? x.modalRp : null;
-          modal.set(kunciModal(x.skuId, x.jenis), { modal: nilai, dataPada: x.dataPada });
-        }
-      }
-      const snapshot = susunKatalog({
-        data,
-        stok,
-        modal,
-        reservasi: new Map(),
-        sumber: o.sumber,
-        maksUmurDataMenit: o.maksUmurDataMenit,
-        konfigurasiHarga: o.konfigurasiHarga,
-        sekarang,
-      });
+      const snapshot = await ambil(gudangId, sekarang);
       const harga = new Map<string, HargaCutoffSatuan>();
       for (const id of satuanJualIds) {
         const t = snapshot.satuanPerId.get(id)?.tabel;

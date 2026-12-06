@@ -16,6 +16,7 @@
 // NaN sehingga domain menolak (DITAHAN DATA_TIDAK_KONSISTEN) — tidak pernah dipotong diam-diam.
 import {
   evaluasiCutoff,
+  GalatSaldo,
   kunciJobCutoff,
   kunciPickingCutoff,
   kunciWaCutoff,
@@ -26,13 +27,15 @@ import {
   type HasilKunciHarga,
   type HasilTerapkanCutoff,
   type InvoiceCutoff,
+  type AlasanDitahanCutoff,
+  type MasukanTerapkanCutoff,
   type KeputusanCutoff,
   type PesanCutoff,
   type PesertaCutoff,
   type RepoCutoff,
   type TemplateWaCutoff,
 } from "@nekat/domain";
-import { permintaanPickingSchema } from "@nekat/shared";
+import { permintaanPickingSchema, RupiahTidakValidError } from "@nekat/shared";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import type { Db } from "../koneksi.js";
 import { antreanTinjauan, grup, logAudit, outbox, pesertaGrup } from "../skema/index.js";
@@ -557,12 +560,163 @@ async function terapkanKunciHarga(
     ditahanPagarRp: h.baris.reduce((s, b) => s + b.ditahanPagarRp, 0),
     hargaCutoffTidakValid: h.baris.filter((b) => b.hargaCutoffTidakValid).map((b) => b.id),
     // CO-04: biaya admin peserta A8 tidak otomatis kembali; dicatat untuk keuangan/admin.
-    biayaAdminA8: adminTertahan.map((p) => ({ pesertaId: p.id, rp: p.biayaAdminTertahanRp })),
+    biayaAdminA8: {
+      peserta: adminTertahan.length,
+      totalRp: adminTertahan.reduce((s, p) => s + p.biayaAdminTertahanRp, 0),
+    },
   });
   return { jenis: "HARGA_TERKUNCI", selisihRp, refundRp, picking };
 }
 
+// ---- Galat permanen & percobaan gagal (audit T-023 butir 2, 6, 7) ----
+
+/** Galat nominal deterministik: angka di luar batas aman / bukan rupiah sah. */
+function galatNominal(e: unknown): boolean {
+  let x: unknown = e;
+  for (let i = 0; i < 5 && x instanceof Error; i++) {
+    if (x instanceof RupiahTidakValidError) return true;
+    if (x instanceof GalatSaldo && x.kode === "NOMINAL_TIDAK_VALID") return true;
+    x = x.cause;
+  }
+  return false;
+}
+
+/** Akun penerima WA-09: peserta LUNAS grup + pembayar invoicenya (tanpa membaca nominal). */
+async function pesanDitahan(tx: Tx, grupId: string): Promise<PesanCutoff[]> {
+  const r = await tx.execute<{ akun_id: string }>(sql`
+    SELECT DISTINCT x.akun_id FROM (
+      SELECT p.akun_id FROM peserta_grup p WHERE p.grup_id = ${grupId} AND p.status = 'LUNAS'
+      UNION
+      SELECT i.pembayar_akun_id FROM peserta_grup p
+        JOIN invoice_peserta ip ON ip.peserta_id = p.id AND ip.aktif
+        JOIN invoice i ON i.id = ip.invoice_id
+       WHERE p.grup_id = ${grupId} AND p.status = 'LUNAS') x
+     ORDER BY x.akun_id`);
+  return r.rows.map((b) => ({ akunId: b.akun_id, template: "grup_ditahan", nominalRp: 0 }));
+}
+
+/**
+ * DITAHAN di transaksi terpisah (setelah transaksi cut-off rollback). Hanya dari TAGIHAN_TERBIT; status lain
+ * tidak menyentuh uang sehingga cukup DILEWATI.
+ */
+function tandaiDitahan(
+  db: Db,
+  grupId: string,
+  alasan: AlasanDitahanCutoff,
+  sekarang: Date,
+  data: Record<string, unknown>,
+): Promise<HasilTerapkanCutoff> {
+  return db.transaction(async (tx) => {
+    const g = await barisGrup(tx, grupId, true);
+    if (g?.status !== "TAGIHAN_TERBIT") return { jenis: "DILEWATI" };
+    await audit(tx, "CUTOFF_DITAHAN_GALAT", grupId, { alasan, ...data });
+    return terapkanDitahan(
+      tx,
+      g,
+      { jenis: "DITAHAN", alasan, pesan: await pesanDitahan(tx, grupId) },
+      sekarang,
+    );
+  });
+}
+
+function catatPercobaanGagal(
+  db: Db,
+  m: Parameters<RepoCutoff["catatPercobaanGagal"]>[0],
+): ReturnType<RepoCutoff["catatPercobaanGagal"]> {
+  return db.transaction(async (tx) => {
+    // Kunci grup: hitungan percobaan berserial per grup (dua worker tidak saling menimpa).
+    const g = await barisGrup(tx, m.grupId, true);
+    if (!g) return { percobaan: 0, ditahan: null };
+    await audit(tx, "CUTOFF_PERCOBAAN_GAGAL", m.grupId, { jenis: m.jenis, kelas: m.kelas });
+    const r = await tx.execute<{ n: number }>(sql`
+      SELECT count(*)::int AS n FROM log_audit
+       WHERE jenis = 'CUTOFF_PERCOBAAN_GAGAL' AND ref_jenis = 'grup' AND ref_id = ${m.grupId}
+         AND data->>'jenis' = ${m.jenis}`);
+    const percobaan = r.rows[0]?.n ?? 0;
+    if (percobaan < m.batas || g.status !== "TAGIHAN_TERBIT") return { percobaan, ditahan: null };
+    const alasan: AlasanDitahanCutoff =
+      m.jenis === "STOK_SEMENTARA" ? "STOK_TIDAK_TERKONFIRMASI" : "DATA_TIDAK_KONSISTEN";
+    await terapkanDitahan(
+      tx,
+      g,
+      { jenis: "DITAHAN", alasan, pesan: await pesanDitahan(tx, m.grupId) },
+      m.sekarang,
+    );
+    return { percobaan, ditahan: alasan };
+  });
+}
+
 // ---- Repo ----
+
+function terapkanTx(db: Db, m: MasukanTerapkanCutoff): Promise<HasilTerapkanCutoff> {
+  return db.transaction(async (tx): Promise<HasilTerapkanCutoff> => {
+    // 1. grup FOR UPDATE (checkpoint status).
+    const g = await barisGrup(tx, m.grupId, true);
+    if (!g || !STATUS_GRUP_CUTOFF.includes(g.status)) return { jenis: "DILEWATI" };
+    // 2. slot_kirim FOR SHARE: cut-off wajib sudah lewat (pagar bila dipanggil terlalu awal).
+    const sr = await tx.execute<{
+      id: string;
+      tanggal: string;
+      mulai: string;
+      selesai: string;
+      cut_off_pada: Date | string;
+    }>(sql`
+        SELECT id, tanggal::text AS tanggal, to_char(mulai, 'HH24:MI') AS mulai,
+               to_char(selesai, 'HH24:MI') AS selesai, cut_off_pada
+          FROM slot_kirim WHERE id = ${g.slot_kirim_id} FOR SHARE`);
+    const slot = sr.rows[0];
+    const cutOff = waktu(slot?.cut_off_pada);
+    if (!slot || cutOff === null || cutOff.getTime() > m.sekarang.getTime()) {
+      return { jenis: "DILEWATI" };
+    }
+    // 3. reservasi stok grup (posisi "stok SKU").
+    await tx.execute(sql`
+        SELECT r.id FROM reservasi_stok r
+          JOIN baris_invoice b ON b.id = r.baris_invoice_id
+          JOIN invoice i ON i.id = b.invoice_id
+         WHERE i.grup_id = ${g.id} ORDER BY r.id FOR UPDATE OF r`);
+    // 4. peserta FOR UPDATE.
+    await tx.execute(
+      sql`SELECT id FROM peserta_grup WHERE grup_id = ${g.id} ORDER BY id FOR UPDATE`,
+    );
+    // 5. invoice → akun FOR SHARE → akun_saldo (sekaligus, urut id; T-021 kunciLedgerBatch).
+    const inv = await tx.execute<{ id: string; pembayar_akun_id: string }>(
+      sql`SELECT id, pembayar_akun_id FROM invoice WHERE grup_id = ${g.id}`,
+    );
+    if (inv.rows.length > 0) {
+      const akunPeserta = await tx.execute<{ akun_id: string }>(
+        sql`SELECT akun_id FROM peserta_grup WHERE grup_id = ${g.id}`,
+      );
+      await kunciLedgerBatch(tx, {
+        invoiceIds: inv.rows.map((i) => i.id),
+        akunIds: [
+          ...akunPeserta.rows.map((a) => a.akun_id),
+          ...inv.rows.map((i) => i.pembayar_akun_id),
+        ],
+      });
+    }
+
+    // Evaluasi ulang dari baris DI DALAM kunci (bukan cache, spes T-022a §1).
+    const d = await bacaData(tx, g);
+    const k = evaluasiCutoff(d, m.eksternal);
+    switch (k.jenis) {
+      case "DILEWATI":
+        return { jenis: "DILEWATI" };
+      case "MENUNGGU_TAGIHAN":
+        return { jenis: "MENUNGGU_TAGIHAN" };
+      case "BUTUH_EKSTERNAL":
+        return { jenis: "BUTUH_EKSTERNAL" };
+      case "BATAL_TANPA_TAGIHAN":
+        return terapkanBatalTanpaTagihan(tx, g, k, m.sekarang);
+      case "BATAL_KURANG_AKUN_LUNAS":
+        return terapkanBatalKurangLunas(tx, g, d, k, m.sekarang);
+      case "DITAHAN":
+        return terapkanDitahan(tx, g, k, m.sekarang);
+      case "KUNCI_HARGA":
+        return terapkanKunciHarga(tx, g, d, k.hasil, slot, m.sekarang);
+    }
+  });
+}
 
 export function buatRepoCutoff(db: Db): RepoCutoff {
   return {
@@ -587,14 +741,22 @@ export function buatRepoCutoff(db: Db): RepoCutoff {
          WHERE job_run.status <> 'SELESAI'
            AND (job_run.pemegang = EXCLUDED.pemegang OR job_run.lease_sampai IS NULL
                 OR job_run.lease_sampai < ${sekarang})
-        RETURNING kunci`);
-      return r.rows.length === 1;
+        RETURNING kunci, cursor`);
+      const b = r.rows[0] as { cursor: string | null } | undefined;
+      return b ? { cursor: b.cursor } : null;
     },
 
-    async daftarGrup(slotId, batas) {
+    async simpanCursor(kunci, pemegang, cursor) {
+      await db.execute(sql`
+        UPDATE job_run SET cursor = ${cursor}
+         WHERE kunci = ${kunci} AND pemegang = ${pemegang} AND status = 'BERJALAN'`);
+    },
+
+    async daftarGrup(slotId, batas, setelahId = null) {
       const r = await db.execute<{ id: string; gudang_id: string }>(sql`
         SELECT id, gudang_id FROM grup
          WHERE slot_kirim_id = ${slotId} AND status IN (${daftar(STATUS_GRUP_CUTOFF)})
+           ${setelahId === null ? sql`` : sql`AND id > ${setelahId}`}
          ORDER BY id LIMIT ${batas}`);
       return r.rows.map((x) => ({ id: x.id, gudangId: x.gudang_id }));
     },
@@ -609,74 +771,21 @@ export function buatRepoCutoff(db: Db): RepoCutoff {
         { isolationLevel: "repeatable read", accessMode: "read only" },
       ),
 
-    terapkan: (m) =>
-      db.transaction(async (tx): Promise<HasilTerapkanCutoff> => {
-        // 1. grup FOR UPDATE (checkpoint status).
-        const g = await barisGrup(tx, m.grupId, true);
-        if (!g || !STATUS_GRUP_CUTOFF.includes(g.status)) return { jenis: "DILEWATI" };
-        // 2. slot_kirim FOR SHARE: cut-off wajib sudah lewat (pagar bila dipanggil terlalu awal).
-        const sr = await tx.execute<{
-          id: string;
-          tanggal: string;
-          mulai: string;
-          selesai: string;
-          cut_off_pada: Date | string;
-        }>(sql`
-          SELECT id, tanggal::text AS tanggal, to_char(mulai, 'HH24:MI') AS mulai,
-                 to_char(selesai, 'HH24:MI') AS selesai, cut_off_pada
-            FROM slot_kirim WHERE id = ${g.slot_kirim_id} FOR SHARE`);
-        const slot = sr.rows[0];
-        const cutOff = waktu(slot?.cut_off_pada);
-        if (!slot || cutOff === null || cutOff.getTime() > m.sekarang.getTime()) {
-          return { jenis: "DILEWATI" };
-        }
-        // 3. reservasi stok grup (posisi "stok SKU").
-        await tx.execute(sql`
-          SELECT r.id FROM reservasi_stok r
-            JOIN baris_invoice b ON b.id = r.baris_invoice_id
-            JOIN invoice i ON i.id = b.invoice_id
-           WHERE i.grup_id = ${g.id} ORDER BY r.id FOR UPDATE OF r`);
-        // 4. peserta FOR UPDATE.
-        await tx.execute(
-          sql`SELECT id FROM peserta_grup WHERE grup_id = ${g.id} ORDER BY id FOR UPDATE`,
-        );
-        // 5. invoice → akun FOR SHARE → akun_saldo (sekaligus, urut id; T-021 kunciLedgerBatch).
-        const inv = await tx.execute<{ id: string; pembayar_akun_id: string }>(
-          sql`SELECT id, pembayar_akun_id FROM invoice WHERE grup_id = ${g.id}`,
-        );
-        if (inv.rows.length > 0) {
-          const akunPeserta = await tx.execute<{ akun_id: string }>(
-            sql`SELECT akun_id FROM peserta_grup WHERE grup_id = ${g.id}`,
-          );
-          await kunciLedgerBatch(tx, {
-            invoiceIds: inv.rows.map((i) => i.id),
-            akunIds: [
-              ...akunPeserta.rows.map((a) => a.akun_id),
-              ...inv.rows.map((i) => i.pembayar_akun_id),
-            ],
-          });
-        }
+    terapkan: async (m) => {
+      try {
+        return await terapkanTx(db, m);
+      } catch (e) {
+        // Butir 2 audit: angka di luar batas aman (mis. total_rp invoice) bersifat permanen → DITAHAN,
+        // bukan GALAT yang diulang tanpa akhir.
+        if (!galatNominal(e)) throw e;
+        return tandaiDitahan(db, m.grupId, "DATA_TIDAK_KONSISTEN", m.sekarang, {
+          sumber: "GALAT_NOMINAL",
+          kelas: e instanceof Error ? e.name : "GalatLain",
+        });
+      }
+    },
 
-        // Evaluasi ulang dari baris DI DALAM kunci (bukan cache, spes T-022a §1).
-        const d = await bacaData(tx, g);
-        const k = evaluasiCutoff(d, m.eksternal);
-        switch (k.jenis) {
-          case "DILEWATI":
-            return { jenis: "DILEWATI" };
-          case "MENUNGGU_TAGIHAN":
-            return { jenis: "MENUNGGU_TAGIHAN" };
-          case "BUTUH_EKSTERNAL":
-            return { jenis: "BUTUH_EKSTERNAL" };
-          case "BATAL_TANPA_TAGIHAN":
-            return terapkanBatalTanpaTagihan(tx, g, k, m.sekarang);
-          case "BATAL_KURANG_AKUN_LUNAS":
-            return terapkanBatalKurangLunas(tx, g, d, k, m.sekarang);
-          case "DITAHAN":
-            return terapkanDitahan(tx, g, k, m.sekarang);
-          case "KUNCI_HARGA":
-            return terapkanKunciHarga(tx, g, d, k.hasil, slot, m.sekarang);
-        }
-      }),
+    catatPercobaanGagal: (m) => catatPercobaanGagal(db, m),
 
     tutupSlot: (slotId, kunci, pemegang, sekarang) =>
       db.transaction(async (tx) => {

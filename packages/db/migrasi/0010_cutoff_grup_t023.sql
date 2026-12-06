@@ -152,7 +152,11 @@ DECLARE
 BEGIN
   IF NEW.grup_id IS NOT NULL AND (TG_OP = 'INSERT' OR NEW.grup_id IS DISTINCT FROM OLD.grup_id) THEN
     SELECT g.status, g.tagihan_diterbitkan_pada INTO st, terbit FROM grup g WHERE g.id = NEW.grup_id FOR SHARE;
-    IF st NOT IN ('DIBUKA', 'AKTIF') OR terbit IS NOT NULL THEN
+    IF terbit IS NOT NULL THEN
+      RAISE EXCEPTION 'grup_tagihan_terbit: tidak bisa menambah anggota setelah tagihan terbit'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF st NOT IN ('DIBUKA', 'AKTIF') THEN
       RAISE EXCEPTION 'grup_tutup: keranjang tidak bisa masuk grup berstatus %', st
         USING ERRCODE = 'check_violation';
     END IF;

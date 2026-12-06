@@ -1,5 +1,5 @@
 // Tes unit orkestrator J-05 (T-023) dengan repo & port palsu (tanpa DB). Angka fiktif.
-import type { KeputusanCutoff, MasukanTerapkanCutoff, RepoCutoff } from "@nekat/domain";
+import type { GrupDiSlot, KeputusanCutoff, MasukanTerapkanCutoff, RepoCutoff } from "@nekat/domain";
 import { InventoryError, type StokTerkonfirmasi } from "@nekat/shared";
 import { describe, expect, it } from "vitest";
 import { buatPortStokCutoff, jalankanCutoff, type PeristiwaCutoff } from "./job.js";
@@ -7,9 +7,11 @@ import { buatPortStokCutoff, jalankanCutoff, type PeristiwaCutoff } from "./job.
 const SLOT = "0000000d-0000-4000-8000-000000000001";
 const G1 = "0000000a-0000-4000-8000-000000000001";
 const G2 = "0000000a-0000-4000-8000-000000000002";
+const G3 = "0000000a-0000-4000-8000-000000000003";
 const GUDANG = "0000000f-0000-4000-8000-000000000001";
 const SKU = "0000000c-0000-4000-8000-000000000001";
 const SJ = "0000000b-0000-4000-8000-000000000001";
+const CUTOFF = new Date("2030-01-01T00:00:00Z");
 const T = new Date("2030-01-01T00:01:00Z");
 
 function repoPalsu(o: {
@@ -17,19 +19,30 @@ function repoPalsu(o: {
   evaluasi?: Record<string, KeputusanCutoff>;
   gagal?: string[];
   tutup?: boolean;
+  grup?: string[];
+  cursor?: string | null;
+  ditahanSetelah?: number;
 }) {
   const lease = [...(o.lease ?? [])];
   const terapkan: MasukanTerapkanCutoff[] = [];
   const ditutup: string[] = [];
+  const percobaan: string[] = [];
+  const cursor: (string | null)[] = [];
+  let cursorTersimpan = o.cursor ?? null;
+  const semua: GrupDiSlot[] = (o.grup ?? [G1, G2]).map((id) => ({ id, gudangId: GUDANG }));
   const repo: RepoCutoff = {
-    slotJatuhTempo: () =>
-      Promise.resolve([{ id: SLOT, cutOffPada: new Date("2030-01-01T00:00:00Z") }]),
-    ambilLease: () => Promise.resolve(lease.length > 0 ? (lease.shift() ?? true) : true),
-    daftarGrup: () =>
-      Promise.resolve([
-        { id: G1, gudangId: GUDANG },
-        { id: G2, gudangId: GUDANG },
-      ]),
+    slotJatuhTempo: () => Promise.resolve([{ id: SLOT, cutOffPada: CUTOFF }]),
+    ambilLease: () =>
+      Promise.resolve(
+        (lease.length > 0 ? (lease.shift() ?? true) : true) ? { cursor: cursorTersimpan } : null,
+      ),
+    simpanCursor: (_k, _p, c) => {
+      cursor.push(c);
+      cursorTersimpan = c;
+      return Promise.resolve();
+    },
+    daftarGrup: (_s, batas, setelah) =>
+      Promise.resolve(semua.filter((g) => setelah == null || g.id > setelah).slice(0, batas)),
     evaluasi: (g) =>
       Promise.resolve(
         o.evaluasi?.[g] ?? { jenis: "BATAL_TANPA_TAGIHAN", pesertaDibatalkan: [], pesan: [] },
@@ -43,13 +56,24 @@ function repoPalsu(o: {
           : { jenis: "BATAL_TANPA_TAGIHAN" },
       );
     },
+    catatPercobaanGagal: (m) => {
+      percobaan.push(`${m.grupId}:${m.jenis}:${m.kelas}`);
+      const n = percobaan.filter((p) => p.startsWith(`${m.grupId}:${m.jenis}`)).length;
+      const ditahan =
+        n >= (o.ditahanSetelah ?? m.batas)
+          ? m.jenis === "STOK_SEMENTARA"
+            ? "STOK_TIDAK_TERKONFIRMASI"
+            : "DATA_TIDAK_KONSISTEN"
+          : null;
+      return Promise.resolve({ percobaan: n, ditahan });
+    },
     tutupSlot: (s) => {
       ditutup.push(s);
       return Promise.resolve(o.tutup ?? true);
     },
     klaimStokGrupLain: () => Promise.resolve(new Map()),
   };
-  return { repo, terapkan, ditutup };
+  return { repo, terapkan, ditutup, percobaan, cursor };
 }
 
 const butuh: KeputusanCutoff = {
@@ -64,130 +88,173 @@ const hargaTetap = () =>
     harga: new Map([[SJ, { modalRp: 1, hargaPerLevel: {} }]]),
     ppnFaktor: null,
   });
+const dasar = { stok: stokTetap, harga: hargaTetap, pemegang: "w1", sekarang: () => T };
 
 describe("jalankanCutoff", () => {
   it("lease dipegang worker lain → slot dilewati tanpa menyentuh grup", async () => {
     const r = repoPalsu({ lease: [false] });
-    const h = await jalankanCutoff({
-      repo: r.repo,
-      stok: stokTetap,
-      harga: hargaTetap,
-      pemegang: "w1",
-      sekarang: () => T,
-    });
+    const h = await jalankanCutoff({ ...dasar, repo: r.repo });
     expect(h).toMatchObject({ slotDiproses: 0, slotDilewati: 1, slotDitutup: 0 });
     expect(r.terapkan).toHaveLength(0);
   });
 
   it("BUTUH_EKSTERNAL → stok & harga diambil di luar transaksi lalu diteruskan ke terapkan", async () => {
     const r = repoPalsu({ evaluasi: { [G1]: butuh } });
-    const h = await jalankanCutoff({
-      repo: r.repo,
-      stok: stokTetap,
-      harga: hargaTetap,
-      pemegang: "w1",
-      sekarang: () => T,
-    });
+    const h = await jalankanCutoff({ ...dasar, repo: r.repo });
     expect(h.grup).toEqual({ HARGA_TERKUNCI: 1, BATAL_TANPA_TAGIHAN: 1 });
     expect(r.terapkan[0]?.eksternal?.stok?.get(SKU)).toBe(10);
     expect(r.terapkan[1]?.eksternal).toBeUndefined();
     expect(h.slotDitutup).toBe(1);
   });
 
-  it("galat satu grup tidak menghentikan grup lain; log hanya nama kelas (tanpa pesan)", async () => {
+  it("stok SEMENTARA → tidak ada transaksi; dicatat; setelah batas → DITAHAN (T-009 §4)", async () => {
+    const r = repoPalsu({ evaluasi: { [G1]: butuh }, grup: [G1] });
+    const o = { ...dasar, repo: r.repo, stok: () => Promise.resolve("SEMENTARA" as const) };
+    for (let i = 0; i < 4; i++) {
+      expect((await jalankanCutoff(o)).grup).toEqual({ BUTUH_EKSTERNAL: 1 });
+    }
+    expect((await jalankanCutoff(o)).grup).toEqual({ DITAHAN: 1 });
+    expect(r.terapkan).toHaveLength(0);
+    expect(r.percobaan.every((p) => p.endsWith("STOK_SEMENTARA:STOK_SEMENTARA"))).toBe(true);
+  });
+
+  it("galat berulang dihitung (log hanya nama kelas); setelah batas → DITAHAN; grup lain jalan", async () => {
     const r = repoPalsu({ gagal: [G1] });
     const log: PeristiwaCutoff[] = [];
-    const h = await jalankanCutoff({
-      repo: r.repo,
-      stok: stokTetap,
-      harga: hargaTetap,
-      pemegang: "w1",
-      sekarang: () => T,
-      catat: (p) => log.push(p),
-    });
+    const o = { ...dasar, repo: r.repo, catat: (p: PeristiwaCutoff) => log.push(p) };
+    const h = await jalankanCutoff(o);
     expect(h.grup).toEqual({ GALAT: 1, BATAL_TANPA_TAGIHAN: 1 });
-    const galat = log.find((p) => p.kode === "CUTOFF_GALAT");
-    expect(galat).toMatchObject({ grupId: G1, keterangan: "TypeError" });
+    expect(log.find((p) => p.kode === "CUTOFF_GALAT")).toMatchObject({
+      grupId: G1,
+      keterangan: "TypeError",
+    });
     expect(JSON.stringify(log)).not.toContain("rahasia");
+    expect(r.percobaan).toEqual([`${G1}:GALAT:TypeError`]);
+    for (let i = 0; i < 3; i++) await jalankanCutoff(o);
+    expect((await jalankanCutoff(o)).grup.DITAHAN).toBe(1);
+  });
+
+  it("galat balapan/beban (SQLSTATE 40P01, 55P03) tidak dihitung ke batas percobaan", async () => {
+    const r = repoPalsu({ grup: [G1] });
+    r.repo.terapkan = () =>
+      Promise.reject(
+        Object.assign(new Error("x", { cause: { code: "40P01" } }), { code: "55P03" }),
+      );
+    await jalankanCutoff({ ...dasar, repo: r.repo });
+    expect(r.percobaan).toHaveLength(0);
+  });
+
+  it("kursor: batasGrup=2, dua grup macet di depan → grup siap tetap diproses putaran berikutnya", async () => {
+    const tunggu: KeputusanCutoff = { jenis: "MENUNGGU_TAGIHAN" };
+    const r = repoPalsu({ grup: [G1, G2, G3], evaluasi: { [G1]: tunggu, [G2]: tunggu } });
+    r.repo.terapkan = (m) => {
+      r.terapkan.push(m);
+      return Promise.resolve(
+        m.grupId === G3 ? { jenis: "BATAL_TANPA_TAGIHAN" } : { jenis: "MENUNGGU_TAGIHAN" },
+      );
+    };
+    const o = { ...dasar, repo: r.repo, batasGrup: 2 };
+    await jalankanCutoff(o);
+    expect(r.terapkan.map((t) => t.grupId)).toEqual([G1, G2]);
+    expect(r.cursor).toEqual([G2]);
+    expect(r.ditutup).toHaveLength(0);
+    await jalankanCutoff(o);
+    expect(r.terapkan.map((t) => t.grupId)).toEqual([G1, G2, G3]);
+    // Ekor tercapai → kursor kembali ke awal, slot belum ditutup sampai satu putaran penuh dari awal.
+    expect(r.cursor).toEqual([G2, null]);
+    expect(r.ditutup).toHaveLength(0);
   });
 
   it("lease hilang di tengah (heartbeat gagal) → berhenti, slot tidak ditutup", async () => {
     const r = repoPalsu({ lease: [true, false] });
-    const h = await jalankanCutoff({
-      repo: r.repo,
-      stok: stokTetap,
-      harga: hargaTetap,
-      pemegang: "w1",
-      sekarang: () => T,
-    });
+    const h = await jalankanCutoff({ ...dasar, repo: r.repo });
     expect(r.terapkan).toHaveLength(1);
     expect(r.ditutup).toHaveLength(0);
     expect(h.slotDitutup).toBe(0);
   });
 
-  it("grup sebanyak batas → slot tidak ditutup di putaran ini; terlambat > 2 menit dicatat", async () => {
+  it("run > 2 menit setelah cut-off → CUTOFF_TERLAMBAT", async () => {
     const r = repoPalsu({});
     const log: PeristiwaCutoff[] = [];
     await jalankanCutoff({
+      ...dasar,
       repo: r.repo,
-      stok: stokTetap,
-      harga: hargaTetap,
-      pemegang: "w1",
-      batasGrup: 2,
       sekarang: () => new Date("2030-01-01T00:05:00Z"),
       catat: (p) => log.push(p),
     });
-    expect(r.ditutup).toHaveLength(0);
     expect(log.some((p) => p.kode === "CUTOFF_TERLAMBAT")).toBe(true);
   });
 });
 
 describe("buatPortStokCutoff", () => {
-  const ok = (qty: number, sku = SKU): Promise<StokTerkonfirmasi> =>
-    Promise.resolve({ grupId: G1, skuId: sku, qtyTersedia: qty, dataPada: T.toISOString() });
+  const ok = (qty: number, sku = SKU, dataPada = T): Promise<StokTerkonfirmasi> =>
+    Promise.resolve({ grupId: G1, skuId: sku, qtyTersedia: qty, dataPada: dataPada.toISOString() });
   const keb = [{ skuId: SKU, qtySatuanDasar: 3 }];
+  const m = (sekarang = T) => ({
+    grupId: G1,
+    gudangId: GUDANG,
+    kebutuhan: keb,
+    cutOffPada: CUTOFF,
+    sekarang,
+  });
+  const tanpaKlaim = { klaimStokGrupLain: () => Promise.resolve(new Map<string, number>()) };
+  const peta = (x: unknown) => (x instanceof Map ? (x as Map<string, number>) : null);
 
-  it("kunci idempotensi konfirmasi:{grup}:v{n}; klaim grup lain dikurangkan, tidak pernah < 0", async () => {
+  it("kunci berganti tiap menit sejak cut-off; klaim grup lain dikurangkan, tidak pernah < 0", async () => {
     const kunci: string[] = [];
     const port = buatPortStokCutoff({
       inventory: {
         konfirmasiStok: (r) => {
           kunci.push(r.kunciIdempotensi);
-          return ok(7);
+          return ok(7, SKU, new Date(CUTOFF.getTime() + kunci.length * 3_600_000));
         },
       },
       repo: { klaimStokGrupLain: () => Promise.resolve(new Map([[SKU, 5]])) },
+      maksUmurDataMenit: 15,
     });
-    expect((await port({ grupId: G1, gudangId: GUDANG, kebutuhan: keb }))?.get(SKU)).toBe(2);
-    expect(kunci).toEqual([`konfirmasi:${G1}:v1`]);
+    expect(peta(await port(m(new Date(CUTOFF.getTime() + 3_600_000))))?.get(SKU)).toBe(2);
+    expect(peta(await port(m(new Date(CUTOFF.getTime() + 7_200_000))))?.get(SKU)).toBe(2);
+    expect(kunci).toEqual([`konfirmasi:${G1}:v60001`, `konfirmasi:${G1}:v120001`]);
     const port2 = buatPortStokCutoff({
       inventory: { konfirmasiStok: () => ok(3) },
       repo: { klaimStokGrupLain: () => Promise.resolve(new Map([[SKU, 9]])) },
+      maksUmurDataMenit: 15,
     });
-    expect((await port2({ grupId: G1, gudangId: GUDANG, kebutuhan: keb }))?.get(SKU)).toBe(0);
+    expect(peta(await port2(m()))?.get(SKU)).toBe(0);
   });
 
-  it("galat sementara diulang; habis percobaan / galat permanen / jawaban SKU lain → null", async () => {
+  it("hasil konfirmasi lebih tua dari batas umur (replay basi) → SEMENTARA", async () => {
+    const port = buatPortStokCutoff({
+      inventory: { konfirmasiStok: () => ok(10, SKU, CUTOFF) },
+      repo: tanpaKlaim,
+      maksUmurDataMenit: 15,
+    });
+    expect(await port(m(new Date(CUTOFF.getTime() + 16 * 60_000)))).toBe("SEMENTARA");
+  });
+
+  it("galat sementara → SEMENTARA (diulang putaran berikut); permanen / SKU lain → null", async () => {
     let n = 0;
-    const sementara = buatPortStokCutoff({
+    const dalamPutaran = buatPortStokCutoff({
       inventory: {
         konfirmasiStok: () => {
           n++;
           return n < 3 ? Promise.reject(new InventoryError("SUMBER_TIDAK_TERJANGKAU", "t")) : ok(4);
         },
       },
-      repo: { klaimStokGrupLain: () => Promise.resolve(new Map()) },
+      repo: tanpaKlaim,
+      maksUmurDataMenit: 15,
+      percobaan: 5,
       tidur: () => Promise.resolve(),
     });
-    expect((await sementara({ grupId: G1, gudangId: GUDANG, kebutuhan: keb }))?.get(SKU)).toBe(4);
-    const habis = buatPortStokCutoff({
+    expect(peta(await dalamPutaran(m()))?.get(SKU)).toBe(4);
+    const sementara = buatPortStokCutoff({
       inventory: {
         konfirmasiStok: () => Promise.reject(new InventoryError("SUMBER_TIDAK_TERJANGKAU", "t")),
       },
-      repo: { klaimStokGrupLain: () => Promise.resolve(new Map()) },
-      tidur: () => Promise.resolve(),
+      repo: tanpaKlaim,
+      maksUmurDataMenit: 15,
     });
-    expect(await habis({ grupId: G1, gudangId: GUDANG, kebutuhan: keb })).toBeNull();
+    expect(await sementara(m())).toBe("SEMENTARA");
     let panggil = 0;
     const permanen = buatPortStokCutoff({
       inventory: {
@@ -196,15 +263,17 @@ describe("buatPortStokCutoff", () => {
           return Promise.reject(new InventoryError("KONFLIK_IDEMPOTENSI", "k"));
         },
       },
-      repo: { klaimStokGrupLain: () => Promise.resolve(new Map()) },
-      tidur: () => Promise.resolve(),
+      repo: tanpaKlaim,
+      maksUmurDataMenit: 15,
+      percobaan: 5,
     });
-    expect(await permanen({ grupId: G1, gudangId: GUDANG, kebutuhan: keb })).toBeNull();
+    expect(await permanen(m())).toBeNull();
     expect(panggil).toBe(1);
     const salah = buatPortStokCutoff({
       inventory: { konfirmasiStok: () => ok(4, "0000000c-0000-4000-8000-000000000009") },
-      repo: { klaimStokGrupLain: () => Promise.resolve(new Map()) },
+      repo: tanpaKlaim,
+      maksUmurDataMenit: 15,
     });
-    expect(await salah({ grupId: G1, gudangId: GUDANG, kebutuhan: keb })).toBeNull();
+    expect(await salah(m())).toBeNull();
   });
 });

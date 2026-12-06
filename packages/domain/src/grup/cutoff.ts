@@ -346,20 +346,39 @@ export function kunciPickingCutoff(grupId: string): string {
   return `picking:${uuid(grupId)}:v1`;
 }
 
+/** Batas jumlah SKU berbeda per grup yang bisa dikodekan di versi kunci konfirmasi. */
+export const MAKS_SKU_KONFIRMASI = 999;
+/** Putaran (menit sejak cut-off) maksimum yang muat di versi kunci (regex T-009 `v[1-9]\d{0,8}`). */
+const MAKS_PUTARAN_KONFIRMASI = 999_999;
+
 /**
- * `konfirmasi:{grup_id}:v{n}` per SKU (kontrak T-009 hanya satu segmen grup): n = urutan SKU (terurut)
- * di kebutuhan grup, mulai 1. Kebutuhan grup tidak berubah setelah semua tagihan final, sehingga
- * pengulangan memakai kunci & isi yang sama; perubahan isi → KONFLIK_IDEMPOTENSI → DITAHAN (CO-07).
+ * Putaran konfirmasi stok = menit sejak cut-off. Satu putaran J-05 (cron tiap menit) memakai kunci yang
+ * sama (dua worker serentak → satu konfirmasi), putaran berikutnya memakai kunci BARU sehingga stok
+ * dikonfirmasi ulang — hasil lama yang tersimpan di penyimpan idempotensi tidak pernah dipakai ulang
+ * setelah stok/klaim grup lain berubah (audit T-023 butir 4, skenario A/B).
+ */
+export function putaranKonfirmasi(cutOffPada: Date, sekarang: Date): number {
+  const m = Math.floor((sekarang.getTime() - cutOffPada.getTime()) / 60_000);
+  return Math.min(Math.max(m, 0), MAKS_PUTARAN_KONFIRMASI);
+}
+
+/**
+ * `konfirmasi:{grup_id}:v{n}` per SKU (kontrak T-009 hanya satu segmen grup, CO-07):
+ * n = putaran × 1000 + urutan SKU terurut (mulai 1).
  */
 export function kunciKonfirmasiStokCutoff(
   grupId: string,
   kebutuhan: readonly KebutuhanStok[],
   skuId: string,
+  putaran = 0,
 ): string {
   const urut = [...new Set(kebutuhan.map((k) => k.skuId))].sort();
   const i = urut.indexOf(skuId);
-  if (i < 0) throw new Error("SKU tidak ada di kebutuhan grup");
-  return `konfirmasi:${uuid(grupId)}:v${String(i + 1)}`;
+  if (i < 0 || i >= MAKS_SKU_KONFIRMASI) throw new Error("SKU tidak ada / melebihi batas kunci");
+  if (!Number.isSafeInteger(putaran) || putaran < 0 || putaran > MAKS_PUTARAN_KONFIRMASI) {
+    throw new Error("Putaran konfirmasi tidak valid");
+  }
+  return `konfirmasi:${uuid(grupId)}:v${String(putaran * 1000 + i + 1)}`;
 }
 
 // ---- Evaluasi ----
@@ -499,7 +518,16 @@ function batalKurangAkunLunas(
     }
   }
   // Invoice LUNAS yang tidak punya peserta LUNAS = dana tanpa pemilik di grup ini → tidak menebak.
+  // Kecuali invoice yang SEMUA pesertanya DANA_DITAHAN (B-13.2, TC-GO-48): dananya sudah ditahan untuk
+  // keputusan admin (F-10, `kredit_tertahan_rp`), bukan dana tanpa pemilik.
+  const pesertaPerInvoice = new Map<string, PesertaCutoff[]>();
+  for (const p of d.peserta) {
+    if (p.invoiceId === null) continue;
+    pesertaPerInvoice.set(p.invoiceId, [...(pesertaPerInvoice.get(p.invoiceId) ?? []), p]);
+  }
   for (const i of d.invoice) {
+    const ps = pesertaPerInvoice.get(i.id) ?? [];
+    if (ps.length > 0 && ps.every((p) => p.status === "DANA_DITAHAN")) continue;
     if (i.status === "LUNAS" && !perInvoice.has(i.id) && i.totalRp - i.sudahKembaliRp !== 0) {
       return ditahan(d, "DATA_TIDAK_KONSISTEN", lunas);
     }

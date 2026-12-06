@@ -8,6 +8,7 @@ import {
   kunciKonfirmasiStokCutoff,
   kunciPickingCutoff,
   kunciWaCutoff,
+  putaranKonfirmasi,
   type BarisCutoff,
   type DataGrupCutoff,
   type EksternalCutoff,
@@ -255,6 +256,20 @@ describe("evaluasiCutoff — grup gagal (akun lunas < minAkun)", () => {
       jenis: "DITAHAN",
       alasan: "DATA_TIDAK_KONSISTEN",
     });
+  });
+
+  it("invoice yang semua pesertanya DANA_DITAHAN dikecualikan dari cek dana (TC-GO-48) → BATAL, bukan DITAHAN", () => {
+    const xs = [anggota({}), anggota({}), anggota({})];
+    const x2 = xs[2];
+    if (!x2) throw new Error("fixture");
+    x2.peserta = { ...x2.peserta, status: "DANA_DITAHAN" };
+    const k = evaluasiCutoff(grup(xs));
+    expect(k.jenis).toBe("BATAL_KURANG_AKUN_LUNAS");
+    if (k.jenis === "BATAL_KURANG_AKUN_LUNAS") {
+      expect(k.refund.map((r) => r.pesertaId).sort()).toEqual(
+        [xs[0]?.peserta.id, xs[1]?.peserta.id].sort(),
+      );
+    }
   });
 
   it("akun dibekukan tidak dihitung (B-13.2): 3 lunas, 1 beku → BATAL dengan refund ke ketiganya", () => {
@@ -608,6 +623,12 @@ describe("alokasiFifo & kunci", () => {
     ];
     expect(kunciKonfirmasiStokCutoff(GRUP, keb, SKU)).toBe(`konfirmasi:${GRUP}:v1`);
     expect(kunciKonfirmasiStokCutoff(GRUP, keb, SKU2)).toBe(`konfirmasi:${GRUP}:v2`);
+    // Versi berganti tiap menit sejak cut-off (putaran): replay lama tidak dipakai ulang.
+    const t0 = new Date("2030-01-01T00:00:00Z");
+    expect(putaranKonfirmasi(t0, new Date("2030-01-01T01:00:59Z"))).toBe(60);
+    expect(putaranKonfirmasi(t0, new Date("2029-12-31T00:00:00Z"))).toBe(0);
+    expect(kunciKonfirmasiStokCutoff(GRUP, keb, SKU2, 60)).toBe(`konfirmasi:${GRUP}:v60002`);
+    expect(() => kunciKonfirmasiStokCutoff(GRUP, keb, SKU2, 1_000_000)).toThrow();
     expect(() => kunciJobCutoff("bukan-uuid")).toThrow();
   });
 });
