@@ -15,7 +15,9 @@ export type TujuanKirim =
 /**
  * Tujuan dari klien (T-024b, LG-01). Selain bentuk id, web boleh mengirim KODE drop point (dari
  * GET /api/zona). Kode dipetakan repo ke id HANYA di dalam zona grup/slot yang dituju; kode tak dikenal,
- * nonaktif, atau milik zona lain → TUJUAN_TIDAK_VALID (sama dengan id tidak sah; bukan oracle zona).
+ * nonaktif, atau milik zona lain → TUJUAN_TIDAK_VALID (sama dengan id tidak sah). Repo menjalankan
+ * semua cek yang tidak bergantung tujuan (slot, akun, S&K, keanggotaan) LEBIH DULU, supaya urutan galat
+ * tidak membedakan kode zona grup dari kode zona lain. Sisa selisih yang diterima: lihat LG-07.
  * Tidak ada drop point bawaan: kode wajib dipilih pengguna.
  */
 export type TujuanMasukan =

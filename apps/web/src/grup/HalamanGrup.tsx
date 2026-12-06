@@ -36,6 +36,7 @@ import {
   type PesanGalatAksi,
 } from "./tampilan";
 import {
+  keteranganTombolIkut,
   kodeTerpilih,
   namaTerpilih,
   siapkanPilihan,
@@ -176,6 +177,13 @@ function IsiHalamanGrup({ kode }: { kode: string | null }) {
       ? siapkanPilihan(zona.zonaKode, daftarZona.data.zona)
       : null;
   const tujuan = pilihan ? tujuanDariPilihan(pilihan, dipilih) : null;
+  // Tombol "Ikut grup" nonaktif sampai ada tempat ambil yang sah; alasannya tampil di bawah tombol.
+  const keteranganIkut = keteranganTombolIkut({
+    pilihan,
+    memuat: daftarZona.isPending && perluTempat,
+    gagal: daftarZona.isError && !daftarZona.data,
+    tujuan,
+  });
 
   const asal = kode ? pathGrup(kode) : "/";
   const linkUndangan = kode ? linkGrup(baseUrlLinkGrup(), kode, q.data?.grup.pathLink) : null;
@@ -323,7 +331,10 @@ function IsiHalamanGrup({ kode }: { kode: string | null }) {
           {info}
         </p>
       )}
-      {pesanAksi && <PesanGalat p={pesanAksi} asal={asal} onCobaLagi={() => void q.refetch()} />}
+      {/* Bukan anggota: galat gabung tampil tepat di bawah tombol "Ikut grup" (lihat bawah). */}
+      {pesanAksi && tampilan.jenis !== "BUKAN_ANGGOTA" && (
+        <PesanGalat p={pesanAksi} asal={asal} onCobaLagi={() => void q.refetch()} />
+      )}
 
       {tampilan.jenis === "BUKAN_ANGGOTA" && (
         <div className="l-stack l-stack--sm">
@@ -346,10 +357,19 @@ function IsiHalamanGrup({ kode }: { kode: string | null }) {
                 type="button"
                 className="btn btn--primary btn--block"
                 onClick={ikut}
-                disabled={gabung.isPending || !online}
+                disabled={gabung.isPending || !online || keteranganIkut !== null}
+                aria-describedby={keteranganIkut ? "keterangan-ikut" : undefined}
               >
                 {gabung.isPending ? "Memproses…" : "Ikut grup"}
               </button>
+              {keteranganIkut && (
+                <p id="keterangan-ikut" className="grup__catatan grup__keterangan-ikut">
+                  {keteranganIkut}
+                </p>
+              )}
+              {pesanAksi && (
+                <PesanGalat p={pesanAksi} asal={asal} onCobaLagi={() => void q.refetch()} />
+              )}
             </>
           ) : (
             <>

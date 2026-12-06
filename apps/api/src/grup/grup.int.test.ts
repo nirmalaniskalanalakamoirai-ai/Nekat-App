@@ -361,6 +361,71 @@ describe.skipIf(!URL_ADMIN)("engine grup T-022a (PostgreSQL nyata)", () => {
     ).toBe(3);
   });
 
+  it("T-024b anti oracle: galat lain identik untuk kode zona grup, zona lain, dan tak dikenal", async () => {
+    const dpKode = (kode: string) => ({ jenis: "DROP_POINT", dropPointKode: kode });
+    const KODE = ["dp-grup-1", "dp-grup-2", "dp-tidak-ada"];
+    /** Semua kode → status & body yang sama; kembalikan kode galatnya. */
+    const identik = async (f: (t: unknown) => Promise<Res>) => {
+      const hasil = await Promise.all(KODE.map((k) => f(dpKode(k))));
+      const [pertama] = hasil;
+      for (const r of hasil) {
+        expect(r.status).toBe(pertama?.status);
+        expect(r.json).toEqual(pertama?.json);
+      }
+      return pertama?.json["kode"];
+    };
+
+    const host = await buatAkun();
+    const kode = kodeDari(await buatGrup(host, "slot", dpKode("dp-grup-1")));
+
+    // Gabung: S&K belum disetujui / akun dibekukan.
+    const belum = await buatAkun({ setuju: false });
+    expect(await identik((t) => gabung(belum, kode, t))).toBe("BELUM_SETUJU_SK");
+    const beku = await buatAkun();
+    await q(`UPDATE akun SET status = 'DIBEKUKAN', dibekukan_alasan = 'uji' WHERE id = '${beku}'`);
+    expect(await identik((t) => gabung(beku, kode, t))).toBe("AKUN_DIBEKUKAN");
+    // Gabung: sudah anggota / sudah punya grup lain di slot yang sama.
+    expect(await identik((t) => gabung(host, kode, t))).toBe("SUDAH_ANGGOTA");
+    const lain = await buatAkun();
+    expect((await buatGrup(lain, "slot", dpKode("dp-grup-1"))).status).toBe(201);
+    expect(await identik((t) => gabung(lain, kode, t))).toBe("SUDAH_PUNYA_GRUP_DI_SLOT");
+
+    // Buat: slot ditutup / terlalu dekat cut-off / S&K / dibekukan / sudah punya grup di slot.
+    const a = await buatAkun();
+    expect(await identik((t) => buatGrup(a, "slotTutup", t))).toBe("SLOT_DITUTUP");
+    expect(await identik((t) => buatGrup(a, "slotDekat", t))).toBe("SLOT_TERLALU_DEKAT_CUTOFF");
+    expect(await identik((t) => buatGrup(belum, "slot", t))).toBe("BELUM_SETUJU_SK");
+    expect(await identik((t) => buatGrup(beku, "slot", t))).toBe("AKUN_DIBEKUKAN");
+    expect(await identik((t) => buatGrup(host, "slot", t))).toBe("SUDAH_PUNYA_GRUP_DI_SLOT");
+
+    // Gabung: slot grup ditutup setelah grup dibuat.
+    const slotX =
+      await satu(`INSERT INTO slot_kirim (zona_id, tanggal, mulai, selesai, cut_off_pada, status)
+      VALUES ('${v("zona1")}', '2099-01-05', '09:00', '23:00', '2099-01-01T00:00:00Z', 'DIBUKA') RETURNING id`);
+    id["slotX"] = slotX;
+    const kodeX = kodeDari(await buatGrup(host, "slotX", dpKode("dp-grup-1")));
+    await q(`UPDATE slot_kirim SET status = 'DITUTUP' WHERE id = '${slotX}'`);
+    expect(await identik((t) => gabung(a, kodeX, t))).toBe("SLOT_DITUTUP");
+
+    // Zona grup dinonaktifkan: semua kode → LUAR_ZONA (kode tidak dicari).
+    const z3 = await satu(`INSERT INTO zona (kode_konfig, nama_kelurahan, gudang_id)
+      VALUES ('z-grup-3', 'Kelurahan Uji 3', '${v("g")}') RETURNING id`);
+    const dp3 = await satu(`INSERT INTO drop_point (kode_konfig, zona_id, gudang_id, nama)
+      VALUES ('dp-grup-3', '${z3}', '${v("g")}', 'Drop Point Uji 3') RETURNING id`);
+    await q(`UPDATE zona SET drop_point_pusat_id = '${dp3}', aktif = true WHERE id = '${z3}'`);
+    id["slotZ3"] =
+      await satu(`INSERT INTO slot_kirim (zona_id, tanggal, mulai, selesai, cut_off_pada, status)
+      VALUES ('${z3}', '2099-01-02', '09:00', '23:00', '2099-01-01T00:00:00Z', 'DIBUKA') RETURNING id`);
+    const kode3 = kodeDari(await buatGrup(host, "slotZ3", dpKode("dp-grup-3")));
+    await q(`UPDATE zona SET aktif = false WHERE id = '${z3}'`);
+    const b = await buatAkun();
+    const hasil3 = await Promise.all(
+      ["dp-grup-3", "dp-grup-1", "dp-tidak-ada"].map((k) => gabung(b, kode3, dpKode(k))),
+    );
+    for (const r of hasil3) expect(r.json).toEqual(hasil3[0]?.json);
+    expect(hasil3[0]?.json["kode"]).toBe("LUAR_ZONA");
+  });
+
   it("S&K belum disetujui / akun dibekukan / body memuat akunId → ditolak", async () => {
     const host = await buatAkun();
     const kode = kodeDari(await buatGrup(host));

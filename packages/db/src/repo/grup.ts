@@ -177,8 +177,11 @@ async function punyaGrupDiSlot(tx: Tx, akunId: string, slotId: string): Promise<
  *
  * T-024b (LG-01): bentuk kode drop point dipetakan ke id HANYA di dalam `zonaRujukan` (zona grup saat
  * gabung / zona slot saat buat). Kode tak dikenal, nonaktif, atau milik zona lain → TUJUAN_TIDAK_VALID,
- * galat yang sama dengan id tidak sah, supaya tidak bisa dipakai menebak zona drop point. Bentuk id
- * lama tetap seperti T-022a (drop point zona lain → ZONA_BERBEDA).
+ * galat yang sama dengan id tidak sah. Zona rujukan nonaktif → LUAR_ZONA SEBELUM kode dicari, jadi
+ * hasilnya sama untuk semua kode. Pemanggil WAJIB menjalankan semua cek yang tidak bergantung tujuan
+ * (slot, status akun, S&K, keanggotaan) lebih dulu (`praCekTanpaTujuan`), supaya galat lain tidak
+ * membedakan kode zona grup dari kode zona lain (oracle lewat urutan galat). Bentuk id lama tetap
+ * seperti T-022a (drop point zona lain → ZONA_BERBEDA; id tidak publik).
  */
 async function zonaTujuan(
   tx: Tx,
@@ -205,6 +208,9 @@ async function zonaTujuan(
     zonaId = d.zonaId;
     tujuan = t;
   } else {
+    const [zr] = await tx.select({ aktif: zona.aktif }).from(zona).where(eq(zona.id, zonaRujukan));
+    // Zona rujukan nonaktif: hasil sama untuk kode apa pun (tidak mencari kode).
+    if (!zr?.aktif) throw galatGrup("LUAR_ZONA");
     const [d] = await tx
       .select({ id: dropPoint.id, zonaId: dropPoint.zonaId })
       .from(dropPoint)
@@ -222,6 +228,34 @@ async function zonaTujuan(
   if (zonaId === null) return { zonaId: null, tujuan };
   const [z] = await tx.select({ aktif: zona.aktif }).from(zona).where(eq(zona.id, zonaId));
   return { zonaId: z?.aktif ? zonaId : null, tujuan };
+}
+
+/**
+ * Cek yang tidak bergantung tujuan, TANPA kunci, dijalankan sebelum `zonaTujuan` (T-024b, anti oracle
+ * urutan galat): status akun + S&K, keanggotaan grup (gabung), dan grup lain di slot yang sama.
+ * Cek berkunci yang sama tetap dijalankan ulang di tempat semula (urutan kunci T-022a); pra-cek ini
+ * hanya mendahulukan galatnya. Selisih balapan (status berubah di antara keduanya) hanya mengubah
+ * galat mana yang keluar, bukan hasil akhirnya.
+ */
+async function praCekTanpaTujuan(
+  tx: Tx,
+  m: { akunId: string; slotId: string; grupId?: string; sekarang: Date },
+): Promise<void> {
+  const [a] = await tx.select({ status: akun.status }).from(akun).where(eq(akun.id, m.akunId));
+  const status = a?.status ?? "DIHAPUS";
+  cekAkunBolehIkut({
+    status,
+    sudahSetujuSk: status === "AKTIF" && (await sudahSetujuSk(tx, m.akunId, m.sekarang)),
+  });
+  if (m.grupId !== undefined) {
+    const [p] = await tx
+      .select({ id: pesertaGrup.id })
+      .from(pesertaGrup)
+      .where(and(eq(pesertaGrup.grupId, m.grupId), eq(pesertaGrup.akunId, m.akunId), pesertaHidup))
+      .limit(1);
+    if (p) throw galatGrup("SUDAH_ANGGOTA");
+  }
+  if (await punyaGrupDiSlot(tx, m.akunId, m.slotId)) throw galatGrup("SUDAH_PUNYA_GRUP_DI_SLOT");
 }
 
 function kolomTujuan(t: TujuanKirim) {
@@ -421,9 +455,11 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
         // Belum ada baris grup: kunci pertama = slot_kirim (FOR SHARE), lalu akun × slot.
         const s = await bacaSlot(tx, m.slotKirimId, "share");
         if (!s) throw galatGrup("SLOT_TIDAK_DITEMUKAN");
+        // Semua cek yang tidak bergantung tujuan lebih dulu (T-024b, anti oracle urutan galat).
+        cekSlotBolehGabung(s, m.sekarang, m.konfig);
+        await praCekTanpaTujuan(tx, { akunId: m.akunId, slotId: s.id, sekarang: m.sekarang });
         const tj = await zonaTujuan(tx, m.akunId, m.tujuan, s.zonaId);
         cekZona(tj.zonaId, s.zonaId);
-        cekSlotBolehGabung(s, m.sekarang, m.konfig);
         await kunciAkunSlot(tx, m.akunId, s.id);
         if (await punyaGrupDiSlot(tx, m.akunId, s.id)) throw galatGrup("SUDAH_PUNYA_GRUP_DI_SLOT");
         await wajibAkunBolehIkut(tx, m.akunId, m.sekarang);
@@ -468,6 +504,12 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
         const s = await bacaSlot(tx, g.slotKirimId, "share");
         if (!s) throw galatGrup("SLOT_TIDAK_DITEMUKAN");
         cekSlotBolehGabung(s, m.sekarang, m.konfig);
+        await praCekTanpaTujuan(tx, {
+          akunId: m.akunId,
+          slotId: s.id,
+          grupId: g.id,
+          sekarang: m.sekarang,
+        });
         const tj = await zonaTujuan(tx, m.akunId, m.tujuan, g.zonaId);
         cekZona(tj.zonaId, g.zonaId);
         await kunciAkunSlot(tx, m.akunId, s.id);

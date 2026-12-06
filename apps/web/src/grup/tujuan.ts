@@ -60,6 +60,28 @@ export function namaTerpilih(pilihan: PilihanTempat, dipilih: string | null): st
   return pilihan.dropPoint.find((d) => d.kode === kode)?.nama ?? null;
 }
 
+/**
+ * Alasan tombol "Ikut grup" nonaktif (tampil tepat di bawah tombol); null = tombol boleh ditekan.
+ * Keadaan memuat/gagal dibedakan dari "belum memilih" supaya pengguna tidak diminta memilih dari
+ * daftar yang belum tampil.
+ */
+export function keteranganTombolIkut(m: {
+  readonly pilihan: PilihanTempat | null;
+  readonly memuat: boolean;
+  readonly gagal: boolean;
+  readonly tujuan: TujuanKirim | null;
+}): string | null {
+  if (m.tujuan) return null;
+  const p = m.pilihan;
+  if (p?.jenis === "BELUM_ADA_ZONA") return "Pilih zonamu dulu untuk ikut grup.";
+  if (p?.jenis === "ZONA_TIDAK_DIKENAL") return "Pilih ulang zonamu dulu untuk ikut grup.";
+  if (!p) {
+    if (m.gagal) return "Daftar tempat ambil belum termuat. Tekan “Coba lagi”.";
+    return m.memuat ? "Daftar tempat ambil sedang dimuat…" : "Daftar tempat ambil belum termuat.";
+  }
+  return "Pilih tempat ambil barang dulu.";
+}
+
 /** Kalimat setelah berhasil ikut (tanpa harga; tagihan terbit nanti). */
 export function teksSetelahIkut(namaTempat: string | null): string {
   const tempat = namaTempat ? ` Barang kamu diambil di ${namaTempat}.` : "";
