@@ -78,6 +78,13 @@
       "when": 1796126400000,
       "tag": "0010_cutoff_grup_t023",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1796148371509,
+      "tag": "0011_cutoff_cursor_t023",
+      "breakpoints": true
     }
   ]
 }
