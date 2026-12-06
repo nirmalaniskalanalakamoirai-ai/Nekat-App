@@ -1,5 +1,9 @@
 # Progress
 
+**Update 6 Des WIB:**
+- **T-024b (LG-01) "Ikut grup" dari web** → branch `task/T-024b-ikut-grup-drop-point` (belum PR). API gabung/buat grup menerima `dropPointKode` (dipetakan di zona grup/slot; zona lain/tak dikenal = `TUJUAN_TIDAK_VALID`); H-05 menampilkan pilihan tempat ambil, tombol "Ikut grup" aktif. Tanpa migrasi, tanpa harga. Menunggu persetujuan Joseph (LG-01). Baru: LG-07.
+- Berikutnya: Evidence Collector + Code Reviewer untuk T-024b, lalu PR.
+
 **Update 1 Des WIB (mode kebut):**
 - Manusia: #43 (T-022a engine grup) dan #44 (T-016b redirect) di-merge.
 - **T-016c → PR #45**: saldo, tagihan & grup memakai login OTP (sesi + CSRF); CSRF gagal 403; akun dibekukan/dihapus 403; batas bayar per akun (X-06); klien tagihan kini mengirim CSRF; `pool.on("error")` + `tutupDb` (flake 57P01 di tes hilang). Code Reviewer + Security Auditor LULUS. 873 tes. Baru C16-01–C16-03.

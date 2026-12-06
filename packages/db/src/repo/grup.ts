@@ -41,6 +41,7 @@ import {
   type SlotTersimpan,
   type StatusSyaratGrup,
   type TujuanKirim,
+  type TujuanMasukan,
 } from "@nekat/domain";
 import { and, asc, count, eq, inArray, isNull, notInArray, sql } from "drizzle-orm";
 import type { Db } from "../koneksi.js";
@@ -172,10 +173,21 @@ async function punyaGrupDiSlot(tx: Tx, akunId: string, slotId: string): Promise<
 
 /**
  * Zona dari tujuan milik akun sesi (§8.1): alamat harus milik akun & tidak dihapus; drop point harus
- * aktif. Tujuan tidak sah → TUJUAN_TIDAK_VALID; di luar zona aktif → null (LUAR_ZONA).
+ * aktif. Tujuan tidak sah → TUJUAN_TIDAK_VALID; di luar zona aktif → zonaId null (LUAR_ZONA).
+ *
+ * T-024b (LG-01): bentuk kode drop point dipetakan ke id HANYA di dalam `zonaRujukan` (zona grup saat
+ * gabung / zona slot saat buat). Kode tak dikenal, nonaktif, atau milik zona lain → TUJUAN_TIDAK_VALID,
+ * galat yang sama dengan id tidak sah, supaya tidak bisa dipakai menebak zona drop point. Bentuk id
+ * lama tetap seperti T-022a (drop point zona lain → ZONA_BERBEDA).
  */
-async function zonaTujuan(tx: Tx, akunId: string, t: TujuanKirim): Promise<string | null> {
+async function zonaTujuan(
+  tx: Tx,
+  akunId: string,
+  t: TujuanMasukan,
+  zonaRujukan: string,
+): Promise<{ zonaId: string | null; tujuan: TujuanKirim }> {
   let zonaId: string | null;
+  let tujuan: TujuanKirim;
   if (t.jenis === "ALAMAT") {
     const [a] = await tx
       .select({ zonaId: alamat.zonaId })
@@ -183,17 +195,33 @@ async function zonaTujuan(tx: Tx, akunId: string, t: TujuanKirim): Promise<strin
       .where(and(eq(alamat.id, t.alamatId), eq(alamat.akunId, akunId), isNull(alamat.dihapusPada)));
     if (!a) throw galatGrup("TUJUAN_TIDAK_VALID");
     zonaId = a.zonaId;
-  } else {
+    tujuan = t;
+  } else if (t.jenis === "DROP_POINT") {
     const [d] = await tx
       .select({ zonaId: dropPoint.zonaId })
       .from(dropPoint)
       .where(and(eq(dropPoint.id, t.dropPointId), eq(dropPoint.aktif, true)));
     if (!d) throw galatGrup("TUJUAN_TIDAK_VALID");
     zonaId = d.zonaId;
+    tujuan = t;
+  } else {
+    const [d] = await tx
+      .select({ id: dropPoint.id, zonaId: dropPoint.zonaId })
+      .from(dropPoint)
+      .where(
+        and(
+          eq(dropPoint.kodeKonfig, t.dropPointKode),
+          eq(dropPoint.zonaId, zonaRujukan),
+          eq(dropPoint.aktif, true),
+        ),
+      );
+    if (!d) throw galatGrup("TUJUAN_TIDAK_VALID");
+    zonaId = d.zonaId;
+    tujuan = { jenis: "DROP_POINT", dropPointId: d.id };
   }
-  if (zonaId === null) return null;
+  if (zonaId === null) return { zonaId: null, tujuan };
   const [z] = await tx.select({ aktif: zona.aktif }).from(zona).where(eq(zona.id, zonaId));
-  return z?.aktif ? zonaId : null;
+  return { zonaId: z?.aktif ? zonaId : null, tujuan };
 }
 
 function kolomTujuan(t: TujuanKirim) {
@@ -393,7 +421,8 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
         // Belum ada baris grup: kunci pertama = slot_kirim (FOR SHARE), lalu akun × slot.
         const s = await bacaSlot(tx, m.slotKirimId, "share");
         if (!s) throw galatGrup("SLOT_TIDAK_DITEMUKAN");
-        cekZona(await zonaTujuan(tx, m.akunId, m.tujuan), s.zonaId);
+        const tj = await zonaTujuan(tx, m.akunId, m.tujuan, s.zonaId);
+        cekZona(tj.zonaId, s.zonaId);
         cekSlotBolehGabung(s, m.sekarang, m.konfig);
         await kunciAkunSlot(tx, m.akunId, s.id);
         if (await punyaGrupDiSlot(tx, m.akunId, s.id)) throw galatGrup("SUDAH_PUNYA_GRUP_DI_SLOT");
@@ -426,7 +455,7 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
           grupId: baris.id,
           akunId: m.akunId,
           peran: "HOST",
-          tujuan: m.tujuan,
+          tujuan: tj.tujuan,
           sekarang: m.sekarang,
         });
         return wajibAnggota(await bacaKeadaan(tx, baris, m.akunId));
@@ -439,7 +468,8 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
         const s = await bacaSlot(tx, g.slotKirimId, "share");
         if (!s) throw galatGrup("SLOT_TIDAK_DITEMUKAN");
         cekSlotBolehGabung(s, m.sekarang, m.konfig);
-        cekZona(await zonaTujuan(tx, m.akunId, m.tujuan), g.zonaId);
+        const tj = await zonaTujuan(tx, m.akunId, m.tujuan, g.zonaId);
+        cekZona(tj.zonaId, g.zonaId);
         await kunciAkunSlot(tx, m.akunId, s.id);
         if (await kunciPesertaSaya(tx, g.id, m.akunId)) throw galatGrup("SUDAH_ANGGOTA");
         if (await punyaGrupDiSlot(tx, m.akunId, s.id)) throw galatGrup("SUDAH_PUNYA_GRUP_DI_SLOT");
@@ -447,7 +477,7 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
           grupId: g.id,
           akunId: m.akunId,
           peran: "ANGGOTA",
-          tujuan: m.tujuan,
+          tujuan: tj.tujuan,
           sekarang: m.sekarang,
         });
         await wajibAkunBolehIkut(tx, m.akunId, m.sekarang);

@@ -300,6 +300,67 @@ describe.skipIf(!URL_ADMIN)("engine grup T-022a (PostgreSQL nyata)", () => {
     expect((await gabung(lain, kode, { jenis: "ALAMAT", alamatId: alamatDalam })).status).toBe(200);
   });
 
+  it("T-024b (LG-01): tujuan kode drop point dipetakan di zona grup/slot; zona lain = tak dikenal", async () => {
+    const dpKode = (kode: string) => ({ jenis: "DROP_POINT", dropPointKode: kode });
+    const dpSesi = async (akun: string, kode: string) =>
+      nilai(`SELECT p.drop_point_id AS v FROM peserta_grup p JOIN grup g ON g.id = p.grup_id
+        WHERE g.kode_link = '${kode}' AND p.akun_id = '${akun}'`);
+
+    // Buat grup dengan kode sah (huruf besar dinormalkan) → id drop point zona slot tersimpan.
+    const host = await buatAkun();
+    const rb = await buatGrup(host, "slot", dpKode("DP-GRUP-1"));
+    expect(rb.status).toBe(201);
+    const kode = kodeDari(rb);
+    expect(await dpSesi(host, kode)).toBe(v("dp1"));
+
+    // Gabung dengan kode sah.
+    const a = await buatAkun();
+    const g = await gabung(a, kode, dpKode("dp-grup-1"));
+    expect(g.status).toBe(200);
+    expect(grupDari(g)["peranSaya"]).toBe("ANGGOTA");
+    expect(await dpSesi(a, kode)).toBe(v("dp1"));
+
+    // Kode zona lain & kode tak dikenal → galat SAMA dengan id tidak sah (bukan ZONA_BERBEDA).
+    const b = await buatAkun();
+    const galatIdTakAda = await gabung(b, kode, {
+      jenis: "DROP_POINT",
+      dropPointId: "00000000-0000-7000-8000-00000000dead",
+    });
+    expect(galatIdTakAda.status).toBe(422);
+    const zonaLain = await gabung(b, kode, dpKode("dp-grup-2"));
+    const takDikenal = await gabung(b, kode, dpKode("dp-tidak-ada"));
+    const kodeZona = await gabung(b, kode, dpKode("z-grup-1"));
+    for (const r of [zonaLain, takDikenal, kodeZona]) {
+      expect(r.status).toBe(galatIdTakAda.status);
+      expect(r.json).toEqual(galatIdTakAda.json);
+      expect(r.json["kode"]).toBe("TUJUAN_TIDAK_VALID");
+    }
+    // Buat grup: kode zona lain untuk slot zona 1 → sama; kode zona 2 untuk slot zona 2 → boleh.
+    const zonaLainBuat = await buatGrup(b, "slot", dpKode("dp-grup-2"));
+    expect(zonaLainBuat.status).toBe(422);
+    expect(zonaLainBuat.json).toEqual(galatIdTakAda.json);
+    expect((await buatGrup(b, "slotZona2", dpKode("dp-grup-2"))).status).toBe(201);
+
+    // Drop point nonaktif → tak dikenal.
+    const dpMati = await satu(`INSERT INTO drop_point (kode_konfig, zona_id, gudang_id, nama, aktif)
+      VALUES ('dp-grup-mati', '${v("zona1")}', '${v("g")}', 'Drop Point Mati', false) RETURNING id`);
+    expect(dpMati).not.toBe("");
+    expect((await gabung(b, kode, dpKode("dp-grup-mati"))).json).toEqual(galatIdTakAda.json);
+
+    // Bentuk id lama tetap jalan (termasuk ZONA_BERBEDA untuk id zona lain, T-022a).
+    expect((await gabung(b, kode, dp("dp1"))).status).toBe(200);
+    expect(await dpSesi(b, kode)).toBe(v("dp1"));
+    const c = await buatAkun();
+    expect((await gabung(c, kode, dp("dp2"))).json["kode"]).toBe("ZONA_BERBEDA");
+    expect(
+      Number(
+        await nilai(
+          `SELECT count(*) AS v FROM peserta_grup p JOIN grup g ON g.id = p.grup_id WHERE g.kode_link = '${kode}'`,
+        ),
+      ),
+    ).toBe(3);
+  });
+
   it("S&K belum disetujui / akun dibekukan / body memuat akunId → ditolak", async () => {
     const host = await buatAkun();
     const kode = kodeDari(await buatGrup(host));

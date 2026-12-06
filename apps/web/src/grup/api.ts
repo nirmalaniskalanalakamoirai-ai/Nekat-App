@@ -91,9 +91,14 @@ export interface GrupBukanAnggota {
 
 export type BacaGrup = GrupAnggota | GrupBukanAnggota;
 
-/** `tujuan` gabung (T-022a §4). Sumber id untuk web belum ada: lihat LG-01 di docs/spec/T-024-link-grup.md. */
+/**
+ * `tujuan` gabung (T-022a §4). Web memakai bentuk kode drop point (T-024b, LG-01): kode dari
+ * GET /api/zona, dipetakan server ke id di zona grup. Bentuk id tetap diterima server.
+ */
 export type TujuanKirim =
-  { jenis: "DROP_POINT"; dropPointId: string } | { jenis: "ALAMAT"; alamatId: string };
+  | { jenis: "DROP_POINT"; dropPointKode: string }
+  | { jenis: "DROP_POINT"; dropPointId: string }
+  | { jenis: "ALAMAT"; alamatId: string };
 
 export interface HasilKeluar {
   keluar: true;

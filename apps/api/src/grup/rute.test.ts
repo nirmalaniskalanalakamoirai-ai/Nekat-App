@@ -1,5 +1,6 @@
 // Tes rute grup tanpa DB (T-022a): autentikasi bawaan 401, 503 tanpa layanan, validasi body ketat.
 import { Writable } from "node:stream";
+import { galatGrup } from "@nekat/domain";
 import { describe, expect, it } from "vitest";
 import { buatApp, samarkanUrlLog } from "../app.js";
 import type { LayananGrup } from "./layanan.js";
@@ -230,5 +231,76 @@ describe("batas enumerasi & galat database (layanan palsu)", () => {
     await a.close();
     expect(r.statusCode).toBe(500);
     expect(log.baris.some((b) => (JSON.parse(b) as { level: number }).level === 50)).toBe(true);
+  });
+});
+
+describe("T-024b (LG-01): tujuan kode drop point", () => {
+  /** Layanan palsu: mencatat tujuan yang diteruskan rute, lalu menolak (konteks tidak dibutuhkan). */
+  const appCatat = () => {
+    const dicatat: unknown[] = [];
+    const tolak = (t: unknown) => {
+      dicatat.push(t);
+      return Promise.reject(galatGrup("TUJUAN_TIDAK_VALID"));
+    };
+    const layanan = {
+      gabung: (_a: string, _k: string, t: unknown) => tolak(t),
+      buat: (_a: string, _s: string, t: unknown) => tolak(t),
+    } as unknown as LayananGrup;
+    const app = buatApp({
+      logger: false,
+      grup: { layanan, autentikasi: () => Promise.resolve({ akunId: AKUN }) },
+    });
+    return { app, dicatat };
+  };
+
+  it("bentuk kode diteruskan sebagai DROP_POINT_KODE (huruf kecil); bentuk id lama tetap", async () => {
+    const { app, dicatat } = appCatat();
+    const g = await app.inject({
+      method: "POST",
+      url: "/api/grup/ABCDEF/gabung",
+      payload: { tujuan: { jenis: "DROP_POINT", dropPointKode: "DP-Melati-1" } },
+    });
+    expect(g.statusCode).toBe(422);
+    expect(g.json()).toMatchObject({ kode: "TUJUAN_TIDAK_VALID" });
+    const b = await app.inject({
+      method: "POST",
+      url: "/api/grup",
+      payload: { slotKirimId: SJ, tujuan: { jenis: "DROP_POINT", dropPointKode: "dp-melati-1" } },
+    });
+    expect(b.statusCode).toBe(422);
+    const lama = await app.inject({
+      method: "POST",
+      url: "/api/grup/ABCDEF/gabung",
+      payload: { tujuan: { jenis: "DROP_POINT", dropPointId: SJ.toUpperCase() } },
+    });
+    expect(lama.statusCode).toBe(422);
+    expect(dicatat).toEqual([
+      { jenis: "DROP_POINT_KODE", dropPointKode: "dp-melati-1" },
+      { jenis: "DROP_POINT_KODE", dropPointKode: "dp-melati-1" },
+      { jenis: "DROP_POINT", dropPointId: SJ },
+    ]);
+  });
+
+  it("bentuk kode tidak sah → 400 (sebelum layanan)", async () => {
+    const { app, dicatat } = appCatat();
+    for (const tujuan of [
+      { jenis: "DROP_POINT", dropPointKode: "" },
+      { jenis: "DROP_POINT", dropPointKode: "dp melati" },
+      { jenis: "DROP_POINT", dropPointKode: "dp--1" },
+      { jenis: "DROP_POINT", dropPointKode: "x".repeat(65) },
+      { jenis: "DROP_POINT", dropPointKode: 12 },
+      { jenis: "DROP_POINT", dropPointKode: "dp-1", dropPointId: SJ },
+      { jenis: "DROP_POINT", dropPointKode: "dp-1", zonaKode: "z-1" },
+      { jenis: "ALAMAT", dropPointKode: "dp-1" },
+    ]) {
+      const r = await app.inject({
+        method: "POST",
+        url: "/api/grup/ABCDEF/gabung",
+        payload: { tujuan },
+      });
+      expect(r.statusCode, JSON.stringify(tujuan)).toBe(400);
+      expect(r.json()).toEqual({ kode: "INPUT_TIDAK_VALID", pesan: "Permintaan tidak valid." });
+    }
+    expect(dicatat).toEqual([]);
   });
 });

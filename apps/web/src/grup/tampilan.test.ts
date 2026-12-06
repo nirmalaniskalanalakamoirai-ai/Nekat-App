@@ -178,14 +178,21 @@ describe("teks status & progres", () => {
 describe("ikut grup", () => {
   it("langkah", () => {
     expect(langkahIkut(false, null)).toBe("PILIH_ZONA");
-    expect(langkahIkut(true, null)).toBe("TUJUAN_BELUM_TERSEDIA");
+    expect(langkahIkut(true, null)).toBe("PILIH_TEMPAT");
     expect(langkahIkut(true, { jenis: "DROP_POINT", dropPointId: "x" })).toBe("GABUNG");
+    expect(langkahIkut(true, { jenis: "DROP_POINT", dropPointKode: "dp-1" })).toBe("GABUNG");
+    expect(langkahIkut(false, { jenis: "DROP_POINT", dropPointKode: "dp-1" })).toBe("PILIH_ZONA");
   });
 
   it("galat gabung → pesan + aksi", () => {
     expect(pesanGalatAksi(galat(401, "BELUM_MASUK")).aksi).toBe("MASUK");
     expect(pesanGalatAksi(galat(403, "BELUM_SETUJU_SK")).aksi).toBe("SETUJU_SK");
     expect(pesanGalatAksi(galat(403, "ZONA_BERBEDA")).aksi).toBe("PILIH_ZONA");
+    expect(pesanGalatAksi(galat(422, "TUJUAN_TIDAK_VALID"))).toEqual({
+      pesan:
+        "Tempat ambil yang kamu pilih tidak melayani grup ini. Periksa zonamu, lalu pilih lagi.",
+      aksi: "PILIH_ZONA",
+    });
     expect(pesanGalatAksi(galat(409, "SUDAH_ANGGOTA")).aksi).toBe("MUAT_ULANG");
     expect(pesanGalatAksi(galat(409, "GRUP_TUTUP")).pesan).toBe("Grup sudah ditutup.");
     expect(pesanGalatAksi(galat(503, "GRUP_SIBUK")).aksi).toBe("COBA_LAGI");

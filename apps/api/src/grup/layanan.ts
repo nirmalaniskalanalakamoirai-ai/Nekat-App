@@ -17,7 +17,7 @@ import {
   type RepoGrup,
   type SatuanPerId,
   type StatusSyaratGrup,
-  type TujuanKirim,
+  type TujuanMasukan,
 } from "@nekat/domain";
 import type { LayananKatalog } from "../katalog/layanan.js";
 
@@ -90,7 +90,7 @@ export class LayananGrup {
     return { keadaan: k, satuan, syarat: this.#syarat(k, satuan, konfig) };
   }
 
-  async buat(akunId: string, slotKirimId: string, tujuan: TujuanKirim): Promise<KonteksGrup> {
+  async buat(akunId: string, slotKirimId: string, tujuan: TujuanMasukan): Promise<KonteksGrup> {
     const konfig = await this.#o.repo.konfigurasi();
     const k = await this.#o.repo.buatGrup({
       akunId,
@@ -103,7 +103,7 @@ export class LayananGrup {
   }
 
   /** `null` = kode tidak ada (404). */
-  async gabung(akunId: string, kode: string, tujuan: TujuanKirim): Promise<KonteksGrup | null> {
+  async gabung(akunId: string, kode: string, tujuan: TujuanMasukan): Promise<KonteksGrup | null> {
     const s = await this.#siapkan(kode);
     if (!s) return null;
     const k = await this.#o.repo.gabung({

@@ -15,7 +15,7 @@ import {
   KODE_SATUAN,
   normalisasiKodeGrup,
   type KodeGalatGrup,
-  type TujuanKirim,
+  type TujuanMasukan,
 } from "@nekat/domain";
 import { STATUS_STOK_TAMPIL } from "@nekat/shared";
 import type { FastifyReply } from "fastify";
@@ -105,9 +105,20 @@ const STATUS_GALAT: Record<KodeGalatGrup, 403 | 404 | 409 | 422 | 503> = {
 
 // ---- Skema masukan (ketat: field tak dikenal → 400) ----
 
-const skemaTujuan = z.discriminatedUnion("jenis", [
+/**
+ * Kode drop point = format `kode` config/lokasi.json (@nekat/shared), huruf besar dinormalkan.
+ * Format salah → 400 seperti UUID salah format; format sah tetapi tidak ada di zona grup → 422.
+ */
+const skemaKodeDropPoint = z
+  .string()
+  .max(64)
+  .regex(/^[a-zA-Z0-9]+(-[a-zA-Z0-9]+)*$/);
+// T-024b (LG-01): bentuk id (T-022a) tetap diterima; bentuk kode untuk web (kode dari GET /api/zona).
+// `z.union` dari objek ketat: {dropPointId, dropPointKode} sekaligus → 400.
+const skemaTujuan = z.union([
   z.strictObject({ jenis: z.literal("ALAMAT"), alamatId: z.uuid() }),
   z.strictObject({ jenis: z.literal("DROP_POINT"), dropPointId: z.uuid() }),
+  z.strictObject({ jenis: z.literal("DROP_POINT"), dropPointKode: skemaKodeDropPoint }),
 ]);
 const skemaBodyBuat = z.strictObject({ slotKirimId: z.uuid(), tujuan: skemaTujuan });
 const skemaBodyGabung = z.strictObject({ tujuan: skemaTujuan });
@@ -301,10 +312,13 @@ export function keKonteks(k: KonteksGrup): z.infer<typeof skemaKonteks> {
 }
 
 type Tujuan = z.infer<typeof skemaTujuan>;
-const keTujuan = (t: Tujuan): TujuanKirim =>
-  t.jenis === "ALAMAT"
-    ? { jenis: "ALAMAT", alamatId: t.alamatId.toLowerCase() }
-    : { jenis: "DROP_POINT", dropPointId: t.dropPointId.toLowerCase() };
+export const keTujuan = (t: Tujuan): TujuanMasukan => {
+  if (t.jenis === "ALAMAT") return { jenis: "ALAMAT", alamatId: t.alamatId.toLowerCase() };
+  if ("dropPointKode" in t) {
+    return { jenis: "DROP_POINT_KODE", dropPointKode: t.dropPointKode.toLowerCase() };
+  }
+  return { jenis: "DROP_POINT", dropPointId: t.dropPointId.toLowerCase() };
+};
 
 /** SQLSTATE dari galat pg (bisa terbungkus `cause` oleh drizzle). */
 function kodePg(err: unknown): string | null {

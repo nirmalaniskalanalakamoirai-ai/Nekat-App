@@ -44,4 +44,5 @@ export type {
   RepoGrup,
   SlotTersimpan,
   TujuanKirim,
+  TujuanMasukan,
 } from "./port.js";

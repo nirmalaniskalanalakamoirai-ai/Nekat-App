@@ -9,7 +9,8 @@ import { linkPersetujuan } from "../legal/tujuan";
 import { linkMasuk } from "../masuk/tujuan";
 import { AjakanPasang } from "../pwa/AjakanPasang";
 import { rupiah } from "../tagihan/format";
-import { bacaZona, langgananZona } from "../zona/simpanan";
+import { ambilDaftarZona } from "../zona/api";
+import { useZonaTerpilih } from "../zona/simpanan";
 import { AjakTetangga } from "./AjakTetangga";
 import {
   apiGrup,
@@ -34,16 +35,18 @@ import {
   type GalatRingkas,
   type PesanGalatAksi,
 } from "./tampilan";
+import {
+  kodeTerpilih,
+  namaTerpilih,
+  siapkanPilihan,
+  teksSetelahIkut,
+  tujuanDariPilihan,
+  type PilihanTempat,
+} from "./tujuan";
 import "./grup.css";
 
 /** Polling ringan untuk anggota selama grup mengumpulkan (pengumuman maks 1×/30 detik, T-007 H-05). */
 const INTERVAL_POLLING_MS = 30_000;
-
-/**
- * Sumber `tujuan` gabung (drop point / alamat). API belum menyediakan id drop point/alamat untuk web
- * (GET /api/zona hanya memberi `kode`), jadi web belum bisa mengirim body gabung yang sah: LG-01.
- */
-const TUJUAN_DARI_WEB: TujuanKirim | null = null;
 
 function langgananOnline(cb: () => void) {
   window.addEventListener("online", cb);
@@ -81,10 +84,6 @@ function useMenit(): number {
   return sekarang;
 }
 
-function adaZonaTersimpan(): boolean {
-  return bacaZona() !== null;
-}
-
 export function HalamanGrup() {
   const { kode: mentah } = useParams();
   const kode = normalisasiKode(mentah);
@@ -100,7 +99,10 @@ function IsiHalamanGrup({ kode }: { kode: string | null }) {
     () => navigator.onLine,
     () => true,
   );
-  const adaZona = useSyncExternalStore(langgananZona, adaZonaTersimpan, () => false);
+  const zona = useZonaTerpilih();
+  const adaZona = zona !== null;
+  /** Kode drop point yang dipilih pengguna (LG-01); null = belum memilih. */
+  const [dipilih, setDipilih] = useState<string | null>(null);
   const [pesanAksi, setPesanAksi] = useState<PesanGalatAksi | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const [konfirmasiKeluar, setKonfirmasiKeluar] = useState(false);
@@ -123,11 +125,12 @@ function IsiHalamanGrup({ kode }: { kode: string | null }) {
   });
 
   const gabung = useMutation({
-    mutationFn: (tujuan: TujuanKirim) => apiGrup.gabung(kode ?? "", tujuan),
-    onSuccess: (k) => {
+    mutationFn: (v: { tujuan: TujuanKirim; namaTempat: string | null }) =>
+      apiGrup.gabung(kode ?? "", v.tujuan),
+    onSuccess: (k, v) => {
       qc.setQueryData<BacaGrup>(kunci, { ...k, jenis: "ANGGOTA" });
       setPesanAksi(null);
-      setInfo("Kamu sudah ikut grup. Belum bayar sekarang — tagihan terbit nanti.");
+      setInfo(teksSetelahIkut(v.namaTempat));
     },
     onError: (e) => {
       const g = ringkas(e);
@@ -158,22 +161,40 @@ function IsiHalamanGrup({ kode }: { kode: string | null }) {
     online,
   });
 
+  // Daftar drop point zona (GET /api/zona, publik) hanya saat tombol "Ikut grup" relevan.
+  const perluTempat = tampilan.jenis === "BUKAN_ANGGOTA" && tampilan.bisaIkut && adaZona;
+  const daftarZona = useQuery({
+    queryKey: ["zona"],
+    queryFn: ambilDaftarZona,
+    enabled: perluTempat,
+    staleTime: 5 * 60_000,
+    retry: 1,
+  });
+  const pilihan: PilihanTempat | null = !adaZona
+    ? { jenis: "BELUM_ADA_ZONA" }
+    : daftarZona.data
+      ? siapkanPilihan(zona.zonaKode, daftarZona.data.zona)
+      : null;
+  const tujuan = pilihan ? tujuanDariPilihan(pilihan, dipilih) : null;
+
   const asal = kode ? pathGrup(kode) : "/";
   const linkUndangan = kode ? linkGrup(baseUrlLinkGrup(), kode, q.data?.grup.pathLink) : null;
 
   const ikut = () => {
     setInfo(null);
-    const langkah = langkahIkut(adaZona, TUJUAN_DARI_WEB);
-    if (langkah === "GABUNG" && TUJUAN_DARI_WEB) {
-      gabung.mutate(TUJUAN_DARI_WEB);
+    const langkah = langkahIkut(adaZona, tujuan);
+    if (langkah === "GABUNG" && tujuan && pilihan) {
+      gabung.mutate({ tujuan, namaTempat: namaTerpilih(pilihan, dipilih) });
       return;
     }
-    if (langkah === "PILIH_ZONA") {
+    if (langkah === "PILIH_ZONA" || pilihan?.jenis === "ZONA_TIDAK_DIKENAL") {
       setPesanAksi({
         pesan: "Pilih zonamu dulu supaya kami tahu grup ini bisa dikirim ke tempatmu.",
         aksi: "PILIH_ZONA",
       });
+      return;
     }
+    setPesanAksi({ pesan: "Pilih tempat ambil barang dulu.", aksi: null });
   };
 
   switch (tampilan.jenis) {
@@ -306,19 +327,20 @@ function IsiHalamanGrup({ kode }: { kode: string | null }) {
 
       {tampilan.jenis === "BUKAN_ANGGOTA" && (
         <div className="l-stack l-stack--sm">
-          {tampilan.bisaIkut && TUJUAN_DARI_WEB === null ? (
-            // LG-01: belum ada sumber tujuan untuk body gabung → tombol nonaktif + keterangan netral.
+          {tampilan.bisaIkut ? (
             <>
-              <button type="button" className="btn btn--primary btn--block" disabled>
-                Segera bisa ikut dari sini
-              </button>
-              <p className="grup__netral" role="status">
-                Ikut grup dari web sedang disiapkan (pilihan tempat ambil barang). Simpan link ini;
-                kamu tetap bisa mengajak tetangga sekarang.
-              </p>
-            </>
-          ) : tampilan.bisaIkut ? (
-            <>
+              <PilihTempat
+                pilihan={pilihan}
+                memuat={daftarZona.isPending && perluTempat}
+                gagal={daftarZona.isError && !daftarZona.data}
+                terpilih={pilihan ? kodeTerpilih(pilihan, dipilih) : null}
+                asal={asal}
+                onPilih={(k) => {
+                  setDipilih(k);
+                  setPesanAksi(null);
+                }}
+                onCobaLagi={() => void daftarZona.refetch()}
+              />
               <p className="grup__catatan">Belum bayar sekarang — tagihan terbit nanti.</p>
               <button
                 type="button"
@@ -415,6 +437,96 @@ function IsiHalamanGrup({ kode }: { kode: string | null }) {
         </>
       )}
     </section>
+  );
+}
+
+/**
+ * Pilih tempat ambil barang (T-024b, LG-01). Daftar drop point zona di HP dari GET /api/zona; pengguna
+ * memilih sendiri (tanpa bawaan; zona dengan satu drop point langsung terpilih tetapi tetap tampil).
+ * Antar ke rumah belum didukung (API alamat belum ada). Tanpa harga/ongkir di sini (K-38, P-28).
+ */
+function PilihTempat({
+  pilihan,
+  memuat,
+  gagal,
+  terpilih,
+  asal,
+  onPilih,
+  onCobaLagi,
+}: {
+  pilihan: PilihanTempat | null;
+  memuat: boolean;
+  gagal: boolean;
+  terpilih: string | null;
+  asal: string;
+  onPilih: (kode: string) => void;
+  onCobaLagi: () => void;
+}) {
+  const linkZona = `/zona?kembali=${encodeURIComponent(asal)}`;
+  if (pilihan?.jenis === "BELUM_ADA_ZONA" || pilihan?.jenis === "ZONA_TIDAK_DIKENAL") {
+    return (
+      <div className="grup__netral l-stack l-stack--sm" role="status">
+        <p>
+          {pilihan.jenis === "BELUM_ADA_ZONA"
+            ? "Pilih zonamu dulu untuk melihat tempat ambil barang."
+            : "Zonamu perlu dipilih ulang untuk melihat tempat ambil barang."}
+        </p>
+        <Link to={linkZona} className="btn btn--secondary btn--block">
+          Pilih zona
+        </Link>
+      </div>
+    );
+  }
+  if (!pilihan) {
+    if (gagal) {
+      return (
+        <div className="grup__netral l-stack l-stack--sm" role="status">
+          <p>Daftar tempat ambil belum bisa dimuat.</p>
+          <button type="button" className="btn btn--secondary btn--block" onClick={onCobaLagi}>
+            Coba lagi
+          </button>
+        </div>
+      );
+    }
+    return memuat ? (
+      <div className="skeleton grup__skeleton grup__skeleton--pendek" aria-hidden="true" />
+    ) : null;
+  }
+  return (
+    <fieldset className="grup__tempat l-stack l-stack--sm">
+      <legend>Ambil barang di mana?</legend>
+      <p className="grup__catatan">
+        Zona {pilihan.namaKelurahan} ·{" "}
+        <Link to={linkZona} className="grup__tautan">
+          Ganti zona
+        </Link>
+      </p>
+      {pilihan.dropPoint.map((d) => (
+        <label key={d.kode} className="grup__opsi">
+          <input
+            type="radio"
+            name="tempat-ambil"
+            value={d.kode}
+            checked={terpilih === d.kode}
+            onChange={() => {
+              onPilih(d.kode);
+            }}
+          />
+          <span className="grup__opsi-isi">
+            <span className="grup__opsi-nama">{d.nama}</span>
+            {d.alamatPublik && <span className="grup__catatan">{d.alamatPublik}</span>}
+            {d.jamAmbil && <span className="grup__catatan">Jam ambil {d.jamAmbil}</span>}
+          </span>
+        </label>
+      ))}
+      <label className="grup__opsi grup__opsi--nonaktif">
+        <input type="radio" name="tempat-ambil" value="ANTAR" disabled />
+        <span className="grup__opsi-isi">
+          <span className="grup__opsi-nama">Antar ke rumah</span>
+          <span className="grup__catatan">Antar ke rumah segera tersedia</span>
+        </span>
+      </label>
+    </fieldset>
   );
 }
 

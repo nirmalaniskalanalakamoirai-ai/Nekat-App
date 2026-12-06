@@ -7,10 +7,19 @@
 import type { BarisKeranjangGrup, SatuanPerId } from "./keranjang.js";
 import type { KonfigurasiGrup } from "./tipe.js";
 
-/** Tujuan kirim akun sesi; zona diturunkan server dari sini (group-order §8.1). */
+/** Tujuan kirim akun sesi; zona diturunkan server dari sini (group-order §8.1). Bentuk yang disimpan. */
 export type TujuanKirim =
   | { readonly jenis: "ALAMAT"; readonly alamatId: string }
   | { readonly jenis: "DROP_POINT"; readonly dropPointId: string };
+
+/**
+ * Tujuan dari klien (T-024b, LG-01). Selain bentuk id, web boleh mengirim KODE drop point (dari
+ * GET /api/zona). Kode dipetakan repo ke id HANYA di dalam zona grup/slot yang dituju; kode tak dikenal,
+ * nonaktif, atau milik zona lain → TUJUAN_TIDAK_VALID (sama dengan id tidak sah; bukan oracle zona).
+ * Tidak ada drop point bawaan: kode wajib dipilih pengguna.
+ */
+export type TujuanMasukan =
+  TujuanKirim | { readonly jenis: "DROP_POINT_KODE"; readonly dropPointKode: string };
 
 export interface GrupTersimpan {
   readonly id: string;
@@ -81,14 +90,14 @@ export interface RepoGrup {
   buatGrup(m: {
     readonly akunId: string;
     readonly slotKirimId: string;
-    readonly tujuan: TujuanKirim;
+    readonly tujuan: TujuanMasukan;
     readonly sekarang: Date;
     readonly konfig: KonfigurasiGrup;
   }): Promise<KeadaanAnggota>;
   gabung(m: {
     readonly akunId: string;
     readonly kode: string;
-    readonly tujuan: TujuanKirim;
+    readonly tujuan: TujuanMasukan;
     readonly sekarang: Date;
     readonly konfig: KonfigurasiGrup;
     readonly satuan: SatuanPerId;

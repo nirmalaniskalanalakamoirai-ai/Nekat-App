@@ -109,6 +109,64 @@
   margin-top: var(--space-4);
 }
 
+/* Pilih tempat ambil barang (T-024b, LG-01). Pola opsi radio sama dengan tagihan (T-029). */
+.grup__tempat {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.grup__tempat legend {
+  font-weight: var(--weight-semibold);
+  margin-bottom: var(--space-2);
+  padding: 0;
+}
+.grup__tautan {
+  color: var(--color-primary);
+  font-weight: var(--weight-semibold);
+}
+.grup__opsi {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  min-height: var(--tap-comfort);
+  padding: var(--space-3);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  cursor: pointer;
+}
+.grup__opsi:has(input:checked) {
+  border-color: var(--color-primary);
+  background: var(--color-primary-soft);
+}
+.grup__opsi:has(input:focus-visible) {
+  outline: var(--focus-width) solid var(--color-focus);
+  outline-offset: var(--focus-offset);
+}
+.grup__opsi input {
+  flex: none;
+  width: 1.25rem;
+  height: 1.25rem;
+  margin: 0.125rem 0 0;
+  accent-color: var(--color-primary);
+}
+.grup__opsi-isi {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.grup__opsi-nama {
+  font-weight: var(--weight-semibold);
+}
+.grup__opsi--nonaktif {
+  cursor: not-allowed;
+  border-style: dashed;
+  border-color: var(--color-border);
+  background: var(--color-surface-2);
+  color: var(--color-text-muted);
+}
+
 /* Lembar bagikan: <dialog> modal menempel di bawah (bottom sheet). */
 .lembar {
   margin: auto auto 0;

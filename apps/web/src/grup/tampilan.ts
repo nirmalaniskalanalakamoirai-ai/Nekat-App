@@ -135,11 +135,11 @@ export function ringkasanSyarat(d: BacaGrup): RingkasanSyarat {
 }
 
 /** Langkah saat menekan "Ikut grup" (sudah masuk; belum masuk ditangani tampilan BELUM_MASUK). */
-export type LangkahIkut = "PILIH_ZONA" | "TUJUAN_BELUM_TERSEDIA" | "GABUNG";
+export type LangkahIkut = "PILIH_ZONA" | "PILIH_TEMPAT" | "GABUNG";
 
 export function langkahIkut(adaZona: boolean, tujuan: TujuanKirim | null): LangkahIkut {
   if (!adaZona) return "PILIH_ZONA";
-  if (!tujuan) return "TUJUAN_BELUM_TERSEDIA";
+  if (!tujuan) return "PILIH_TEMPAT";
   return "GABUNG";
 }
 
@@ -177,6 +177,13 @@ export function pesanGalatAksi(g: GalatRingkas): PesanGalatAksi {
     case "ZONA_BERBEDA":
       return {
         pesan: "Grup ini untuk zona lain. Kamu bisa buat grup di zonamu.",
+        aksi: "PILIH_ZONA",
+      };
+    case "TUJUAN_TIDAK_VALID":
+      // LG-01: kode drop point zona lain = tidak dikenal (server tidak membedakan, anti oracle).
+      return {
+        pesan:
+          "Tempat ambil yang kamu pilih tidak melayani grup ini. Periksa zonamu, lalu pilih lagi.",
         aksi: "PILIH_ZONA",
       };
     case "SUDAH_ANGGOTA":
