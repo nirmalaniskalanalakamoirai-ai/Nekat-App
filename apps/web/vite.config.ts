@@ -37,7 +37,8 @@ export default defineConfig({
       workbox: {
         globPatterns: ["**/*.{js,css,html,png,svg,ico,webmanifest}"],
         navigateFallback: "/index.html",
-        navigateFallbackDenylist: [/^\/api\//, /^\/admin\//],
+        // /.well-known/: berkas asosiasi app native (T-024) tidak boleh dijawab index.html oleh SW.
+        navigateFallbackDenylist: [/^\/api\//, /^\/admin\//, /^\/\.well-known\//],
         runtimeCaching: [],
         cleanupOutdatedCaches: true,
       },

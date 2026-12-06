@@ -1,0 +1,141 @@
+/* H-05 Halaman grup (T-024). Semua warna lewat token T-007; mobile first. */
+.grup {
+  padding-block: var(--space-4) var(--space-8);
+}
+.grup h1 {
+  font-size: var(--text-2xl);
+  line-height: var(--leading-tight);
+  margin: 0;
+}
+.grup h2 {
+  font-size: var(--text-lg);
+  margin: 0;
+}
+.grup p {
+  margin: 0;
+}
+.grup__skeleton {
+  height: 8rem;
+  border-radius: var(--radius-lg);
+}
+.grup__skeleton--pendek {
+  height: 4rem;
+}
+.grup__kepala {
+  margin: 0;
+  display: grid;
+  gap: var(--space-1);
+}
+.grup__kepala > div {
+  display: flex;
+  gap: var(--space-2);
+}
+.grup__kepala dt {
+  color: var(--color-text-subtle);
+  min-width: 6.5rem;
+}
+.grup__kepala dd {
+  margin: 0;
+  font-weight: var(--weight-semibold);
+}
+.grup__status {
+  font-size: var(--text-lg);
+  font-weight: var(--weight-bold);
+}
+.grup__progres,
+.grup__catatan,
+.grup__label {
+  color: var(--color-text-subtle);
+  font-size: var(--text-sm);
+}
+.grup__label {
+  display: grid;
+  gap: var(--space-1);
+}
+.grup__info {
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--color-success-soft);
+  color: var(--color-success);
+}
+.grup__netral {
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-2);
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+}
+.grup__galat {
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--color-danger-soft);
+  color: var(--color-danger);
+}
+.grup__barang,
+.grup__anggota {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--space-2);
+}
+.grup__barang li,
+.grup__total {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+.grup__total {
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--color-border);
+  font-weight: var(--weight-semibold);
+}
+.grup__anggota li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.grup__avatar {
+  display: inline-grid;
+  place-items: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: var(--radius-full);
+  background: var(--color-primary-soft);
+  color: var(--color-primary);
+  font-weight: var(--weight-bold);
+}
+.grup__keluar {
+  margin-top: var(--space-4);
+}
+
+/* Lembar bagikan: <dialog> modal menempel di bawah (bottom sheet). */
+.lembar {
+  margin: auto auto 0;
+  width: 100%;
+  max-width: var(--container-shop);
+  max-height: 90dvh;
+  padding: var(--space-4) var(--gutter) calc(var(--space-4) + var(--safe-bottom));
+  border: 0;
+  border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+  background: var(--color-surface);
+  color: var(--color-text);
+  box-shadow: var(--shadow-3);
+  overflow-y: auto;
+}
+.lembar::backdrop {
+  background: rgb(0 0 0 / 45%);
+}
+.lembar h2 {
+  margin: 0;
+  font-size: var(--text-xl);
+}
+.lembar__pesan {
+  min-height: 9rem;
+  resize: vertical;
+  font: inherit;
+}
+.pasang__langkah {
+  margin: 0;
+  padding-left: var(--space-5);
+}
