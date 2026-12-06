@@ -343,7 +343,7 @@ Rincian di `docs/spec/T-023-cutoff-grup.md`. Semua DEFAULT dipilih yang paling a
 | CO-08 | Pemuatan snapshot katalog untuk harga cut-off menduplikasi `LayananKatalog` (risiko PG-6 menyimpang) | Joseph | belum — rekomendasi: pindahkan ke modul bersama di T-023b |
 | CO-09 | Grup DITAHAN tidak punya jalan keluar otomatis (F-13 batas tahan → BATAL + refund, J-10; aksi admin G7/G8) | Randy + Joseph | belum — DEFAULT: tetap DITAHAN + tinjauan `GRUP_DITAHAN` sampai T-039/T-023b; tidak ada uang yang bergerak |
 | CO-10 | Refund grup batal ketika Σ nilai baris aktif peserta ≠ dana invoice yang tersisa (mis. baris K-29 berpotongan) | Joseph + Randy | belum — DEFAULT: DITAHAN `DATA_TIDAK_KONSISTEN` (tidak menebak pembagian). Rekomendasi: T-033/K-29 menjaga Σ baris aktif = total − yang sudah kembali |
-| CO-11 | Galat berulang & stok sementara saat cut-off: berapa percobaan sebelum grup DITAHAN | Joseph | belum — DEFAULT: 5 percobaan lintas putaran (≈ 5 menit, sama dengan T-009 §4); galat balapan/beban DB tidak dihitung; galat nominal langsung DITAHAN |
+| CO-11 | Galat berulang & stok sementara saat cut-off: berapa percobaan sebelum grup DITAHAN | Joseph | belum — DEFAULT: 5 percobaan BERTURUT-TURUT lintas putaran (≈ 5 menit, sama dengan T-009 §4), direset saat ada kemajuan; galat balapan/beban DB & jaringan tidak dihitung; galat nominal langsung DITAHAN |
 
 ## Dari T-016c (login ke rute saldo & tagihan) — 30 Nov
 

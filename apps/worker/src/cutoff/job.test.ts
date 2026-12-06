@@ -27,6 +27,7 @@ function repoPalsu(o: {
   const terapkan: MasukanTerapkanCutoff[] = [];
   const ditutup: string[] = [];
   const percobaan: string[] = [];
+  const reset: string[] = [];
   const cursor: (string | null)[] = [];
   let cursorTersimpan = o.cursor ?? null;
   const semua: GrupDiSlot[] = (o.grup ?? [G1, G2]).map((id) => ({ id, gudangId: GUDANG }));
@@ -67,13 +68,20 @@ function repoPalsu(o: {
           : null;
       return Promise.resolve({ percobaan: n, ditahan });
     },
+    resetPercobaanGagal: (grupId) => {
+      reset.push(grupId);
+      for (let i = percobaan.length - 1; i >= 0; i--) {
+        if (percobaan[i]?.startsWith(grupId)) percobaan.splice(i, 1);
+      }
+      return Promise.resolve();
+    },
     tutupSlot: (s) => {
       ditutup.push(s);
       return Promise.resolve(o.tutup ?? true);
     },
     klaimStokGrupLain: () => Promise.resolve(new Map()),
   };
-  return { repo, terapkan, ditutup, percobaan, cursor };
+  return { repo, terapkan, ditutup, percobaan, cursor, reset };
 }
 
 const butuh: KeputusanCutoff = {
@@ -142,6 +150,43 @@ describe("jalankanCutoff", () => {
       );
     await jalankanCutoff({ ...dasar, repo: r.repo });
     expect(r.percobaan).toHaveLength(0);
+  });
+
+  it("galat jaringan tanpa SQLSTATE (ECONNRESET, Connection terminated) tidak dihitung", async () => {
+    const r = repoPalsu({ grup: [G1] });
+    r.repo.terapkan = () =>
+      Promise.reject(Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }));
+    await jalankanCutoff({ ...dasar, repo: r.repo });
+    r.repo.terapkan = () =>
+      Promise.reject(new Error("x", { cause: new Error("Connection terminated unexpectedly") }));
+    await jalankanCutoff({ ...dasar, repo: r.repo });
+    expect(r.percobaan).toHaveLength(0);
+  });
+
+  it("hitungan berturut-turut: kemajuan (MENUNGGU_TAGIHAN) mereset; galat selang-seling tidak pernah DITAHAN", async () => {
+    let gagal = true;
+    const r = repoPalsu({ grup: [G1] });
+    r.repo.terapkan = () => {
+      gagal = !gagal;
+      return gagal
+        ? Promise.reject(new TypeError("rusak"))
+        : Promise.resolve({ jenis: "MENUNGGU_TAGIHAN" as const });
+    };
+    const hasil: string[] = [];
+    for (let i = 0; i < 12; i++) {
+      const h = await jalankanCutoff({ ...dasar, repo: r.repo });
+      hasil.push(...Object.keys(h.grup));
+    }
+    expect(hasil).not.toContain("DITAHAN");
+    expect(r.reset.length).toBeGreaterThanOrEqual(5);
+  });
+
+  it("BUTUH_EKSTERNAL berulang setelah data luar diambil ikut dihitung → DITAHAN di batas", async () => {
+    const r = repoPalsu({ evaluasi: { [G1]: butuh }, grup: [G1] });
+    r.repo.terapkan = () => Promise.resolve({ jenis: "BUTUH_EKSTERNAL" as const });
+    for (let i = 0; i < 4; i++) await jalankanCutoff({ ...dasar, repo: r.repo });
+    expect((await jalankanCutoff({ ...dasar, repo: r.repo })).grup).toEqual({ DITAHAN: 1 });
+    expect(r.percobaan.every((p) => p.endsWith("GALAT:BUTUH_EKSTERNAL"))).toBe(true);
   });
 
   it("kursor: batasGrup=2, dua grup macet di depan → grup siap tetap diproses putaran berikutnya", async () => {
@@ -230,6 +275,15 @@ describe("buatPortStokCutoff", () => {
       maksUmurDataMenit: 15,
     });
     expect(await port(m(new Date(CUTOFF.getTime() + 16 * 60_000)))).toBe("SEMENTARA");
+  });
+
+  it("dataPada di masa depan melebihi toleransi jam → SEMENTARA", async () => {
+    const port = buatPortStokCutoff({
+      inventory: { konfirmasiStok: () => ok(10, SKU, new Date(T.getTime() + 5 * 60_000)) },
+      repo: tanpaKlaim,
+      maksUmurDataMenit: 15,
+    });
+    expect(await port(m())).toBe("SEMENTARA");
   });
 
   it("galat sementara → SEMENTARA (diulang putaran berikut); permanen / SKU lain → null", async () => {

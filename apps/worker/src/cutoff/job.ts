@@ -37,6 +37,13 @@ export const BATAS_PERCOBAAN_GAGAL = 5;
  * 40001 serialisasi, 40P01 deadlock, 55P03 lock_timeout, 57014 statement_timeout, 57P01/08xxx koneksi.
  */
 const SQLSTATE_SEMENTARA = /^(40001|40P01|55P03|57014|57P0[1-3]|08\w{3})$/;
+/** Galat jaringan tanpa SQLSTATE (driver pg / Node): juga sementara (putaran 2 N4). */
+const KODE_JARINGAN =
+  /^(ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|EHOSTUNREACH|ENETUNREACH|EAI_AGAIN)$/;
+const PESAN_JARINGAN =
+  /connection terminated|connection ended|timeout exceeded when trying to connect/i;
+/** Toleransi jam: `dataPada` di masa depan lebih dari ini dianggap tidak sah (SEMENTARA). */
+const TOLERANSI_JAM_MS = 60_000;
 
 export type JenisHasilGrup = HasilTerapkanCutoff["jenis"] | "GALAT";
 
@@ -79,15 +86,21 @@ export interface HasilPutaranCutoff {
 /** Nama kelas galat saja (pesan bisa memuat data). */
 const kelasGalat = (e: unknown) => (e instanceof Error ? e.name : "GalatLain");
 
-/** SQLSTATE pertama di rantai `cause` (drizzle membungkus galat pg). */
-function sqlstate(e: unknown): string | null {
+/**
+ * Galat sementara (balapan/beban DB atau jaringan) di rantai `cause` (drizzle membungkus galat pg):
+ * tidak dihitung ke batas percobaan karena bukan cacat data grup.
+ */
+function galatSementara(e: unknown): boolean {
   let x: unknown = e;
   for (let i = 0; i < 5 && x instanceof Error; i++) {
     const kode = (x as Error & { code?: unknown }).code;
-    if (typeof kode === "string") return kode;
+    if (typeof kode === "string" && (SQLSTATE_SEMENTARA.test(kode) || KODE_JARINGAN.test(kode))) {
+      return true;
+    }
+    if (PESAN_JARINGAN.test(x.message)) return true;
     x = x.cause;
   }
-  return null;
+  return false;
 }
 
 async function prosesGrup(
@@ -125,11 +138,21 @@ async function prosesGrup(
     satuanJualIds: awal.satuanJualIds,
     sekarang: sekarang(),
   });
-  return o.repo.terapkan({
+  const h = await o.repo.terapkan({
     grupId: g.id,
     eksternal: { stok, harga: harga.harga, ppnFaktor: harga.ppnFaktor },
     sekarang: sekarang(),
   });
+  if (h.jenis !== "BUTUH_EKSTERNAL") return h;
+  // Data luar terus tidak mencakup kebutuhan (data berubah tiap putaran) → ikut batas percobaan.
+  const r = await o.repo.catatPercobaanGagal({
+    grupId: g.id,
+    jenis: "GALAT",
+    kelas: "BUTUH_EKSTERNAL",
+    batas: batasGagal,
+    sekarang: sekarang(),
+  });
+  return r.ditahan ? { jenis: "DITAHAN", alasan: r.ditahan } : h;
 }
 
 /** Satu putaran J-05 (cron tiap menit). */
@@ -175,7 +198,7 @@ export async function jalankanCutoff(o: OpsiCutoff): Promise<HasilPutaranCutoff>
         jenis = "GALAT";
         catat({ kode: "CUTOFF_GALAT", slotId: slot.id, grupId: g.id, keterangan: kelasGalat(e) });
         // Galat berulang yang bukan balapan/beban → setelah batas → DITAHAN + tinjauan (butir 7).
-        if (!SQLSTATE_SEMENTARA.test(sqlstate(e) ?? "")) {
+        if (!galatSementara(e)) {
           try {
             const r = await o.repo.catatPercobaanGagal({
               grupId: g.id,
@@ -193,6 +216,14 @@ export async function jalankanCutoff(o: OpsiCutoff): Promise<HasilPutaranCutoff>
               keterangan: kelasGalat(e2),
             });
           }
+        }
+      }
+      // Kemajuan (menunggu J-01 tanpa galat) → hitungan percobaan gagal berturut-turut direset.
+      if (jenis === "MENUNGGU_TAGIHAN") {
+        try {
+          await o.repo.resetPercobaanGagal(g.id);
+        } catch (e) {
+          catat({ kode: "CUTOFF_GALAT", slotId: slot.id, grupId: g.id, keterangan: kelasGalat(e) });
         }
       }
       hitung[jenis] = (hitung[jenis] ?? 0) + 1;
@@ -259,7 +290,10 @@ export function buatPortStokCutoff(o: OpsiPortStok): PortStokCutoff {
           });
           if (r.grupId !== grupId || r.skuId !== k.skuId) return null;
           const umur = sekarang.getTime() - new Date(r.dataPada).getTime();
-          if (!Number.isFinite(umur) || umur > maksUmurMs) return "SEMENTARA";
+          // Terlalu tua (replay basi) atau di masa depan (jam sumber salah) → tidak dipakai.
+          if (!Number.isFinite(umur) || umur > maksUmurMs || umur < -TOLERANSI_JAM_MS) {
+            return "SEMENTARA";
+          }
           tersedia = r.qtyTersedia;
         } catch (e) {
           if (e instanceof InventoryError && !e.bolehRetry) return null;

@@ -582,6 +582,56 @@ async function wajibDalamNilaiBaris(tx: Tx, barisId: string, jumlah: number): Pr
   }
 }
 
+/** Putaran 2 audit N2: REFUND ALOKASI maksimal satu entri per baris, apa pun slot cut-off-nya. */
+async function wajibAlokasiPertama(tx: Tx, barisId: string, kunci: string): Promise<void> {
+  const r = await tx.execute<{ ada: boolean }>(sql`
+    SELECT EXISTS (SELECT 1 FROM ledger_saldo l
+                    WHERE l.jenis = 'REFUND' AND l.referensi_jenis = 'BARIS_INVOICE'
+                      AND l.referensi_id = ${barisId} AND l.kunci_idempotensi LIKE 'refund:%:ALOKASI:%'
+                      AND l.kunci_idempotensi <> ${kunci}) AS ada`);
+  if (r.rows[0]?.ada === true) {
+    throw new GalatSaldo("MELEBIHI_DIBAYAR", "Refund alokasi baris sudah ada (cut-off lain)");
+  }
+}
+
+/**
+ * Putaran 2 audit N2: per peserta per invoice, Σ REFUND baris barangnya + Σ SELISIH_HARGA peserta + jumlah
+ * ≤ Σ (harga_dibayar × qty − potongan) baris BARANG peserta yang belum dibatalkan. SELISIH dicatat per
+ * peserta (kunci `selisih:{grup}:{peserta}`), sehingga tidak bisa dipetakan per baris; pagar per peserta ini
+ * menutup kombinasi refund penuh baris + selisih. Peserta tanpa baris BARANG (data uji lama T-021) hanya
+ * dijaga pagar per invoice.
+ */
+async function wajibDalamNilaiBarangPeserta(
+  tx: Tx,
+  invoiceId: string,
+  ref: { readonly barisId: string } | { readonly pesertaId: string },
+  jumlah: number,
+): Promise<void> {
+  const peserta =
+    "barisId" in ref
+      ? sql`(SELECT b.peserta_id FROM baris_invoice b WHERE b.id = ${ref.barisId})`
+      : sql`${ref.pesertaId}::uuid`;
+  const r = await tx.execute<{ ada_barang: boolean; lolos: boolean | null }>(sql`
+    WITH p AS (SELECT ${peserta} AS id),
+    barang AS (
+      SELECT b.id, COALESCE(b.harga_dibayar_rp, 0)::numeric * b.qty - b.potongan_baris_rp AS nilai
+        FROM baris_invoice b, p
+       WHERE b.invoice_id = ${invoiceId} AND b.peserta_id = p.id AND b.jenis = 'BARANG'
+         AND NOT b.dibatalkan)
+    SELECT EXISTS (SELECT 1 FROM barang) AS ada_barang,
+           (COALESCE((SELECT SUM(l.jumlah_rp) FROM ledger_saldo l
+                       WHERE l.jenis = 'REFUND' AND l.referensi_jenis = 'BARIS_INVOICE'
+                         AND l.referensi_id IN (SELECT id FROM barang)), 0)
+            + COALESCE((SELECT SUM(l.jumlah_rp) FROM ledger_saldo l, p
+                         WHERE l.jenis = 'SELISIH_HARGA' AND l.referensi_jenis = 'PESERTA_GRUP'
+                           AND l.referensi_id = p.id AND l.invoice_id = ${invoiceId}), 0)
+            + ${jumlah}::bigint) <= COALESCE((SELECT SUM(nilai) FROM barang), 0) AS lolos`);
+  const b = r.rows[0];
+  if (b?.ada_barang === true && b.lolos !== true) {
+    throw new GalatSaldo("MELEBIHI_DIBAYAR", "Total pengembalian melebihi nilai barang peserta");
+  }
+}
+
 /**
  * SAL.kredit (§8, §12.1): REFUND / REFUND_ONGKIR / SELISIH_HARGA / BAYAR_TERLAMBAT ke akun pembayar.
  * Nominal dihitung pemanggil (engine-harga §5); kunci & referensi diturunkan dari `sumber`; akun & invoice
@@ -651,7 +701,13 @@ export async function kredit(tx: Tx, m: MasukanKredit): Promise<HasilKredit> {
       );
     }
     if (id.referensiJenis === "BARIS_INVOICE") {
+      if (m.sumber.jenis === "REFUND" && m.sumber.alasan === "ALOKASI") {
+        await wajibAlokasiPertama(tx, id.referensiId, id.kunciIdempotensi);
+      }
       await wajibDalamNilaiBaris(tx, id.referensiId, jumlah);
+      await wajibDalamNilaiBarangPeserta(tx, inv.id, { barisId: id.referensiId }, jumlah);
+    } else if (m.sumber.jenis === "SELISIH_HARGA") {
+      await wajibDalamNilaiBarangPeserta(tx, inv.id, { pesertaId: id.referensiId }, jumlah);
     }
   }
 

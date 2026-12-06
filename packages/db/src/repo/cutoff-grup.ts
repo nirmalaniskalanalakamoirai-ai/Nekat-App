@@ -627,12 +627,24 @@ function catatPercobaanGagal(
     // Kunci grup: hitungan percobaan berserial per grup (dua worker tidak saling menimpa).
     const g = await barisGrup(tx, m.grupId, true);
     if (!g) return { percobaan: 0, ditahan: null };
+    // Hitungan BERTURUT-TURUT: hanya percobaan sesudah reset terakhir (sukses/kemajuan, putaran 2 N4).
+    const hitung = async () => {
+      const r = await tx.execute<{ n: number }>(sql`
+        SELECT count(*)::int AS n FROM log_audit
+         WHERE jenis = 'CUTOFF_PERCOBAAN_GAGAL' AND ref_jenis = 'grup' AND ref_id = ${m.grupId}
+           AND data->>'jenis' = ${m.jenis}
+           AND id > COALESCE((SELECT max(id) FROM log_audit
+                               WHERE jenis = 'CUTOFF_PERCOBAAN_RESET' AND ref_jenis = 'grup'
+                                 AND ref_id = ${m.grupId}), 0)`);
+      return r.rows[0]?.n ?? 0;
+    };
+    const sebelum = await hitung();
+    // Grup yang tidak bisa DITAHAN (DIBUKA/AKTIF): catatan dibatasi `batas` baris (log tidak tumbuh tanpa batas).
+    if (g.status !== "TAGIHAN_TERBIT" && sebelum >= m.batas) {
+      return { percobaan: sebelum, ditahan: null };
+    }
     await audit(tx, "CUTOFF_PERCOBAAN_GAGAL", m.grupId, { jenis: m.jenis, kelas: m.kelas });
-    const r = await tx.execute<{ n: number }>(sql`
-      SELECT count(*)::int AS n FROM log_audit
-       WHERE jenis = 'CUTOFF_PERCOBAAN_GAGAL' AND ref_jenis = 'grup' AND ref_id = ${m.grupId}
-         AND data->>'jenis' = ${m.jenis}`);
-    const percobaan = r.rows[0]?.n ?? 0;
+    const percobaan = sebelum + 1;
     if (percobaan < m.batas || g.status !== "TAGIHAN_TERBIT") return { percobaan, ditahan: null };
     const alasan: AlasanDitahanCutoff =
       m.jenis === "STOK_SEMENTARA" ? "STOK_TIDAK_TERKONFIRMASI" : "DATA_TIDAK_KONSISTEN";
@@ -645,6 +657,19 @@ function catatPercobaanGagal(
     return { percobaan, ditahan: alasan };
   });
 }
+
+/** Reset hitungan berturut-turut; hanya menulis bila catatan terakhir grup adalah percobaan gagal. */
+async function resetPercobaanGagal(db: Db, grupId: string): Promise<void> {
+  await db.execute(sql`
+    INSERT INTO log_audit (jenis, aktor, ref_jenis, ref_id, data)
+    SELECT 'CUTOFF_PERCOBAAN_RESET', 'SISTEM', 'grup', ${grupId}, NULL
+     WHERE (SELECT jenis FROM log_audit
+             WHERE ref_jenis = 'grup' AND ref_id = ${grupId}
+               AND jenis IN ('CUTOFF_PERCOBAAN_GAGAL', 'CUTOFF_PERCOBAAN_RESET')
+             ORDER BY id DESC LIMIT 1) = 'CUTOFF_PERCOBAAN_GAGAL'`);
+}
+
+const POLA_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 // ---- Repo ----
 
@@ -752,7 +777,10 @@ export function buatRepoCutoff(db: Db): RepoCutoff {
          WHERE kunci = ${kunci} AND pemegang = ${pemegang} AND status = 'BERJALAN'`);
     },
 
-    async daftarGrup(slotId, batas, setelahId = null) {
+    async daftarGrup(slotId, batas, setelahIdMentah = null) {
+      // Kursor rusak (bukan UUID) → mulai dari awal, bukan galat.
+      const setelahId =
+        setelahIdMentah !== null && POLA_UUID.test(setelahIdMentah) ? setelahIdMentah : null;
       const r = await db.execute<{ id: string; gudang_id: string }>(sql`
         SELECT id, gudang_id FROM grup
          WHERE slot_kirim_id = ${slotId} AND status IN (${daftar(STATUS_GRUP_CUTOFF)})
@@ -786,6 +814,8 @@ export function buatRepoCutoff(db: Db): RepoCutoff {
     },
 
     catatPercobaanGagal: (m) => catatPercobaanGagal(db, m),
+
+    resetPercobaanGagal: (grupId) => resetPercobaanGagal(db, grupId),
 
     tutupSlot: (slotId, kunci, pemegang, sekarang) =>
       db.transaction(async (tx) => {

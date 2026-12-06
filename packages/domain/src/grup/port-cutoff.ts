@@ -79,7 +79,7 @@ export interface RepoCutoff {
   terapkan(m: MasukanTerapkanCutoff): Promise<HasilTerapkanCutoff>;
   /**
    * Catat percobaan gagal grup (galat berulang / stok sementara tidak tersedia). Setelah `batas` percobaan
-   * berjenis sama, grup TAGIHAN_TERBIT → DITAHAN (`alasan`) + tinjauan. Mengembalikan hasilnya.
+   * BERTURUT-TURUT berjenis sama, grup TAGIHAN_TERBIT → DITAHAN (`alasan`) + tinjauan. Mengembalikan hasilnya.
    */
   catatPercobaanGagal(m: {
     readonly grupId: string;
@@ -88,6 +88,8 @@ export interface RepoCutoff {
     readonly batas: number;
     readonly sekarang: Date;
   }): Promise<{ readonly percobaan: number; readonly ditahan: AlasanDitahanCutoff | null }>;
+  /** Reset hitungan percobaan gagal berturut-turut (dipanggil saat ada kemajuan). */
+  resetPercobaanGagal(grupId: string): Promise<void>;
   /**
    * Tutup slot (DITUTUP) + `job_run` SELESAI dalam satu transaksi, hanya bila lease masih dipegang dan
    * tidak ada grup slot itu yang masih ditangani cut-off. false = belum boleh ditutup.

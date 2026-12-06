@@ -44,7 +44,7 @@ Antrean `slot-cutoff`, cron `* * * * *`, policy `singleton`.
    2. `terapkan`: **satu transaksi** — kunci (§4), baca ulang semua baris, evaluasi ulang dengan data luar, lalu terapkan. Bila data luar tidak lagi mencakup kebutuhan → `BUTUH_EKSTERNAL`, tanpa efek; diulang putaran berikutnya.
    3. Galat transaksi:
       - Galat nominal (angka di luar batas aman, mis. `total_rp` invoice > 2^53 yang ditolak `keRupiah`) → transaksi terpisah: DITAHAN `DATA_TIDAK_KONSISTEN` + tinjauan + `log_audit CUTOFF_DITAHAN_GALAT`.
-      - Galat lain (kecuali SQLSTATE balapan/beban 40001/40P01/55P03/57014/57P0x/08xxx) dicatat sebagai `log_audit CUTOFF_PERCOBAAN_GAGAL`. Setelah 5 percobaan → DITAHAN `DATA_TIDAK_KONSISTEN` + tinjauan.
+      - Galat lain (kecuali SQLSTATE balapan/beban 40001/40P01/55P03/57014/57P0x/08xxx dan galat jaringan tanpa SQLSTATE: ECONNRESET/ETIMEDOUT/…, "Connection terminated") dicatat sebagai `log_audit CUTOFF_PERCOBAAN_GAGAL`. Hitungan **berturut-turut**: direset (`CUTOFF_PERCOBAAN_RESET`, hanya bila ada percobaan gagal tertunda) setiap kali grup menunjukkan kemajuan (`MENUNGGU_TAGIHAN`). Percobaan ke-5 → DITAHAN `DATA_TIDAK_KONSISTEN` + tinjauan. `BUTUH_EKSTERNAL` yang berulang setelah data luar diambil ikut dihitung. Untuk grup DIBUKA/AKTIF (tidak bisa DITAHAN) catatan dibatasi 5 baris berturut-turut, jadi log tidak tumbuh tanpa batas.
    4. Perpanjang lease. Lease hilang → berhenti; worker lain melanjutkan.
 4. Semua grup sudah final → `tutupSlot`: slot `DITUTUP` + `job_run SELESAI` dalam satu transaksi, setelah diperiksa ulang di bawah kunci.
 
@@ -100,7 +100,12 @@ Tutup slot: semua `grup` slot FOR UPDATE (urut id) → `slot_kirim` FOR UPDATE �
 - Status grup adalah checkpoint: setiap transisi berupa update bersyarat `WHERE status IN (asal)` di bawah kunci grup. Kolom cut-off `baris_invoice` hanya ditulis bila masih kosong.
 - Kunci unik: ledger (`selisih:`, `refund:…:GRUP_BATAL:…`, `refund:…:ALOKASI:cutoff:{slot}`, `refund_ongkir:`), outbox (`wa:…`, `picking:{grup}:v1`), tinjauan (unik terbuka). `jobCutoffId` = `cutoff:{slot_id}` (identitas stabil, bukan id percobaan).
 - Konfirmasi stok: `konfirmasi:{grup}:v{putaran×1000 + n}`. n = urutan SKU terurut di kebutuhan grup; putaran = menit sejak cut-off. Dua worker di menit yang sama memakai satu konfirmasi. Putaran berikutnya selalu mengonfirmasi ulang, sehingga hasil lama tidak dipakai lagi setelah stok atau klaim grup lain berubah (skenario A/B audit). `dataPada` yang lebih tua dari batas umur ditolak (CO-07).
-- Kunci refund ALOKASI tetap `refund:{baris}:ALOKASI:cutoff:{slot}`, sesuai T-021 dan T-010. Pagar baru di ledger T-021: Σ REFUND per baris (STOK_HABIS + ALOKASI dari cut-off mana pun) ≤ `harga_dibayar × qty − potongan`. Memindah grup ke slot lain tidak bisa menghasilkan refund kedua (probe G6, dites).
+- Kunci refund ALOKASI tetap `refund:{baris}:ALOKASI:cutoff:{slot}`, sesuai T-021 dan T-010. Pagar di ledger T-021 (putaran 1–2):
+  - ALOKASI **maksimal satu entri per baris**, apa pun slotnya (cek kode + indeks unik parsial `ledger_refund_alokasi_satu_per_baris_uk`).
+  - Σ REFUND per baris (STOK_HABIS + ALOKASI) ≤ `D·q − P`.
+  - Per peserta per invoice: Σ REFUND baris barangnya + Σ SELISIH_HARGA peserta + kredit baru ≤ Σ `(D·q − P)` baris BARANG aktif peserta. SELISIH dicatat per peserta, jadi pagarnya per peserta, bukan per baris. Peserta tanpa baris BARANG (fixture lama T-021) hanya dijaga pagar per invoice.
+  - Probe G6 (pindah slot → refund kedua) dan kombinasi ALOKASI slot lain + STOK_HABIS dites ditolak.
+- **Untuk T-034/K-29:** refund STOK_HABIS **setelah cut-off** harus memakai nilai yang menjadi kewajiban, yaitu `T'` (`nilai_bersih_final_rp`), bukan `D·a − P_a` dan bukan nilai bruto `D·q`. Sisanya sudah kembali lewat ALOKASI/SELISIH. Sebelum cut-off nominalnya `D·q − P`. Pagar per peserta menolak nominal yang lebih besar (dites).
 - Lease hanya mencegah putaran ganda yang boros. Dua worker dengan lease kedaluwarsa tetap menghasilkan efek sekali (dites).
 
 ## 6. Tolak perubahan keranjang setelah cut-off
@@ -111,12 +116,13 @@ Lapisan aplikasi (T-022a, sudah ada): `cekBolehUbahKeranjang` menolak ubah baran
 
 | Trigger | Menolak |
 |---|---|
-| `grup_status_maju` | Perubahan dari BATAL/GAGAL/SELESAI; perubahan dari status pasca cut-off (CUT_OFF, DITAHAN, HARGA_TERKUNCI, LANJUT_SATUAN, DIPROSES) kembali ke DIBUKA/AKTIF/TAGIHAN_TERBIT |
-| `peserta_grup_tidak_mundur_setelah_kunci` | TERKUNCI (dan sesudahnya) → LUNAS |
-| `baris_invoice_snapshot_tetap` | Perubahan `harga_final_rp`, `modal_cutoff_rp`, `nilai_bersih_final_rp`, `qty_teralokasi` setelah terisi; perubahan `harga_dibayar_rp`/`modal_snapshot_rp`/`qty`/`potongan`/`subsidi`/`nilai`/`invoice_id`/`peserta_id` setelah invoice LUNAS |
+| `grup_status_maju` | Perubahan dari BATAL/GAGAL/SELESAI; status pasca cut-off (CUT_OFF, DITAHAN, HARGA_TERKUNCI, LANJUT_SATUAN, DIPROSES) kembali ke DIBUKA/AKTIF/TAGIHAN_TERBIT; HARGA_TERKUNCI/DIPROSES → CUT_OFF/DITAHAN/LANJUT_SATUAN |
+| `peserta_grup_tidak_mundur_setelah_kunci` | TERKUNCI (dan sesudahnya) → LUNAS; DANA_DITAHAN → LUNAS (hanya ke DIREFUND lewat admin, F-10) |
+| `baris_invoice_snapshot_tetap` (INSERT/UPDATE/DELETE) | Kolom cut-off (`harga_final_rp`, `modal_cutoff_rp`, `nilai_bersih_final_rp`, `qty_teralokasi`) berubah setelah terisi. Pada invoice final (LUNAS, KEDALUWARSA, DIBATALKAN, DIGANTI): INSERT/DELETE baris; perubahan `harga_dibayar`, `modal_snapshot`, `qty`, `potongan`, `subsidi`, `nilai`, `invoice_id`, `peserta_id`, `level_harga`, `satuan_jual_id`, `bebas_ppn`, `jenis`, `versi_harga`, `ppn/dpp_baris`. Pada invoice LUNAS: perubahan `dibatalkan`/`dibatalkan_alasan` — jalur K-29 (batal per baris setelah lunas) **belum ada** dan wajib melonggarkan trigger ini secara eksplisit saat dibangun (T-033/T-034) |
+| `reservasi_stok_invoice_final` (INSERT/UPDATE/DELETE) | INSERT/DELETE reservasi atau perubahan baris/SKU/gudang/qty pada invoice final; status mundur (dari DILEPAS, atau ke AKTIF). Cut-off & pelepasan (AKTIF → TERPAKAI/DILEPAS, TERPAKAI → DILEPAS) tetap boleh |
 | `keranjang_tolak_grup_tutup` | INSERT keranjang atau `UPDATE grup_id` ke grup yang bukan DIBUKA/AKTIF atau tagihannya sudah terbit |
 
-Migrasi 0011 (expand): `job_run.cursor`.
+Indeks unik parsial `ledger_refund_alokasi_satu_per_baris_uk` (0010, tidak dimodelkan di skema Drizzle). Migrasi 0011 (expand): `job_run.cursor`. Kursor yang bukan UUID diabaikan (mulai dari awal). `dataPada` konfirmasi stok yang lebih dari 60 dtk di masa depan → SEMENTARA.
 
 ## 7. Tes
 

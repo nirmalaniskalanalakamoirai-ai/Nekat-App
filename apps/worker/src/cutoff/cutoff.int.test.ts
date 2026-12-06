@@ -818,6 +818,45 @@ describe.skipIf(!URL_ADMIN)("T-023 cut-off grup J-05 (PostgreSQL nyata)", () => 
         grupId,
       ]),
     ).rejects.toThrow(/peserta_status_mundur/);
+    // N3: harga terkunci tidak kembali ke DITAHAN / CUT_OFF.
+    await expect(
+      q(
+        `UPDATE grup SET status = 'DITAHAN', ditahan_pada = now(), alasan_status = 'X' WHERE id = $1`,
+        [grupId],
+      ),
+    ).rejects.toThrow(/grup_status_mundur/);
+    await expect(q(`UPDATE grup SET status = 'CUT_OFF' WHERE id = $1`, [grupId])).rejects.toThrow(
+      /grup_status_mundur/,
+    );
+    // N1: snapshot baris & reservasi pada invoice LUNAS tetap (probe auditor).
+    await expect(
+      q(`UPDATE baris_invoice SET level_harga = 'FRANCHISE' WHERE id = $1`, [akhir.barisId]),
+    ).rejects.toThrow(/baris_snapshot_lunas/);
+    await expect(
+      q(
+        `UPDATE baris_invoice SET dibatalkan = true, dibatalkan_alasan = 'STOK_HABIS' WHERE id = $1`,
+        [akhir.barisId],
+      ),
+    ).rejects.toThrow(/baris_snapshot_lunas/);
+    await expect(
+      q(
+        `INSERT INTO baris_invoice (invoice_id, peserta_id, jenis, nama_snapshot, nilai_rp)
+         VALUES ($1, $2, 'BIAYA_ADMIN', 'palsu', 1)`,
+        [akhir.invoiceId, akhir.pesertaId],
+      ),
+    ).rejects.toThrow(/baris_snapshot_final/);
+    await expect(q(`DELETE FROM baris_invoice WHERE id = $1`, [akhir.barisId])).rejects.toThrow(
+      /reservasi_invoice_final|baris_snapshot_final/,
+    );
+    await expect(
+      q(`DELETE FROM reservasi_stok WHERE baris_invoice_id = $1`, [akhir.barisId]),
+    ).rejects.toThrow(/reservasi_invoice_final/);
+    await expect(
+      q(
+        `UPDATE reservasi_stok SET status = 'AKTIF', selesai_pada = NULL WHERE baris_invoice_id = $1`,
+        [akhir.barisId],
+      ),
+    ).rejects.toThrow(/reservasi_status_mundur/);
     // Pindah slot (mis. F-21) lalu cut-off slot baru: grup sudah terkunci → dilewati.
     const slotBaru = await buatSlot();
     await q(`UPDATE grup SET slot_kirim_id = $2 WHERE id = $1`, [grupId, slotBaru]);
@@ -837,6 +876,49 @@ describe.skipIf(!URL_ADMIN)("T-023 cut-off grup J-05 (PostgreSQL nyata)", () => 
         }),
       ),
     ).rejects.toThrow(/melebihi/i);
+    // Baris yang baru sebagian direfund (masih ada ruang di invoice & baris): ALOKASI kedua dari slot lain
+    // tetap ditolak karena maksimal satu entri ALOKASI per baris (N2).
+    const tengah = anggota[1];
+    if (!tengah?.barisId) throw new Error("fixture");
+    await expect(
+      db.transaction((tx) =>
+        kredit(tx, {
+          akunId: tengah.akunId,
+          jumlahRp: 1,
+          sumber: {
+            jenis: "REFUND",
+            alasan: "ALOKASI",
+            barisInvoiceId: tengah.barisId ?? "",
+            jobCutoffId: `cutoff:${slotBaru}`,
+          },
+        }),
+      ),
+    ).rejects.toThrow(/alokasi baris sudah ada/i);
+    // STOK_HABIS atas baris yang sudah direfund penuh lewat ALOKASI → melebihi nilai baris.
+    await expect(
+      db.transaction((tx) =>
+        kredit(tx, {
+          akunId: akhir.akunId,
+          jumlahRp: 1,
+          sumber: { jenis: "REFUND", alasan: "STOK_HABIS", barisInvoiceId: akhir.barisId ?? "" },
+        }),
+      ),
+    ).rejects.toThrow(/melebihi/i);
+    // Indeks unik DB (lapis terakhir): ALOKASI kedua untuk baris yang sama ditolak walau kode dilewati.
+    await expect(
+      q(
+        `INSERT INTO ledger_saldo (akun_id, jumlah_rp, jenis, referensi_jenis, referensi_id, invoice_id,
+           kunci_idempotensi, saldo_sesudah_rp)
+         VALUES ($1, 1, 'REFUND', 'BARIS_INVOICE', $2, $3, $4, $5)`,
+        [
+          akhir.akunId,
+          akhir.barisId,
+          akhir.invoiceId,
+          `refund:${akhir.barisId}:ALOKASI:cutoff:${slotBaru}`,
+          saldoAwal + 1,
+        ],
+      ),
+    ).rejects.toThrow(/ledger_refund_alokasi_satu_per_baris_uk/);
     expect(await saldo(akhir.akunId)).toBe(saldoAwal);
     expect(await ledgerGrup(grupId)).toBe(ledgerAwal);
   });
@@ -962,6 +1044,40 @@ describe.skipIf(!URL_ADMIN)("T-023 cut-off grup J-05 (PostgreSQL nyata)", () => 
     ).toBe(4);
   });
 
+  it("N2: STOK_HABIS setelah cut-off dibatasi T' (selisih ikut dihitung), bukan D·a − P_a", async () => {
+    const slot = await buatSlot();
+    // Biaya admin membuat total invoice > nilai barang: pagar per invoice saja tidak cukup.
+    const { grupId, anggota } = await buatGrup(slot, [
+      { qty: 2, admin: 500 },
+      { qty: 2 },
+      { qty: 2 },
+    ]);
+    hargaUji = { modalRp: 500, hargaPerLevel: { MITRA_GROSIR: 900 } };
+    await jalankanCutoff(opsi(waktuUji()));
+    hargaUji = { modalRp: 500, hargaPerLevel: { MITRA_GROSIR: 1_000 } };
+    expect(await statusGrup(grupId)).toBe("HARGA_TERKUNCI");
+    const a = anggota[0];
+    if (!a?.barisId) throw new Error("fixture");
+    expect(await saldo(a.akunId)).toBe(200);
+    const stokHabis = (jumlahRp: number) =>
+      db.transaction((tx) =>
+        kredit(tx, {
+          akunId: a.akunId,
+          jumlahRp,
+          sumber: { jenis: "REFUND", alasan: "STOK_HABIS", barisInvoiceId: a.barisId ?? "" },
+        }),
+      );
+    // D·a − P_a = 2 000 → bersama selisih 200 melebihi nilai barang peserta (2 000).
+    await expect(stokHabis(2_000)).rejects.toThrow(/melebihi nilai barang peserta/);
+    // T' = 1 800 (yang benar-benar menjadi kewajiban) diterima; total kembali = nilai dibayar.
+    const r = await stokHabis(1_800);
+    expect(r.ok).toBe(true);
+    expect(await saldo(a.akunId)).toBe(2_000);
+    // Kunci STOK_HABIS sama dengan nominal lain → ditolak (KUNCI_BENTROK); tidak ada kredit tambahan.
+    await expect(stokHabis(1)).rejects.toThrow();
+    expect(await saldo(a.akunId)).toBe(2_000);
+  });
+
   it("G4 dengan peserta DANA_DITAHAN (B-13.2/TC-GO-48) → BATAL + refund yang lain, bukan DITAHAN", async () => {
     const slot = await buatSlot();
     const { grupId, anggota } = await buatGrup(slot, [{}, {}, { status: "DANA_DITAHAN" }]);
@@ -977,6 +1093,10 @@ describe.skipIf(!URL_ADMIN)("T-023 cut-off grup J-05 (PostgreSQL nyata)", () => 
         "status"
       ],
     ).toBe("DANA_DITAHAN");
+    // N3: DANA_DITAHAN tidak bisa kembali ke LUNAS (hanya ke DIREFUND lewat admin, F-10).
+    await expect(
+      q(`UPDATE peserta_grup SET status = 'LUNAS' WHERE id = $1`, [anggota[2]?.pesertaId]),
+    ).rejects.toThrow(/peserta_status_mundur/);
   });
 
   it("InventorySource sementara gagal → dicoba tiap putaran; ke-5 → DITAHAN STOK_TIDAK_TERKONFIRMASI", async () => {
