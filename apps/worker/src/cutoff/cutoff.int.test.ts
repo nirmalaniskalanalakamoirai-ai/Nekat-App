@@ -1190,11 +1190,19 @@ describe.skipIf(!URL_ADMIN)("T-023 cut-off grup J-05 (PostgreSQL nyata)", () => 
         .finally(() => {
           selesai = true;
         });
+      // Tangkap hasil sejak awal: penolakan bisa terjadi tepat setelah COMMIT, sebelum `await`
+      // berikutnya memasang handler → "Unhandled Rejection" yang menggagalkan CI.
+      const hasilSisip = sisip.then(
+        () => null,
+        (e: unknown) => e,
+      );
       await tidur(200);
       // Masih menunggu kunci FOR SHARE (transaksi A memegang FOR NO KEY UPDATE atas invoice).
       expect(selesai).toBe(false);
       await a.query("COMMIT");
-      await expect(sisip).rejects.toThrow(/baris_snapshot_final/);
+      const galat = await hasilSisip;
+      expect(galat).toBeInstanceOf(Error);
+      expect((galat as Error).message).toMatch(/baris_snapshot_final/);
     } finally {
       a.release();
       b.release();
