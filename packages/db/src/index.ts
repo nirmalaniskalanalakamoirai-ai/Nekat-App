@@ -148,4 +148,10 @@ export {
 // T-022a: engine grup inti (buat/gabung/keluar, keranjang grup, syarat grup).
 export { buatRepoGrup, KUNCI_KONFIG_GRUP, type OpsiRepoGrup } from "./repo/grup.js";
 // T-023: cut-off grup (job J-05): lease job_run, evaluasi & transaksi kunci harga / batal / ditahan.
-export { buatRepoCutoff } from "./repo/cutoff-grup.js";
+export {
+  ambilLeaseJob,
+  batalkanGrupKurangLunasDalamTx,
+  buatRepoCutoff,
+} from "./repo/cutoff-grup.js";
+// T-033a: job TTL tagihan J-01 + alert CUTOFF_TERTAHAN.
+export { buatPencatatAlert, buatRepoTtl, type OpsiRepoTtl } from "./repo/ttl-tagihan.js";

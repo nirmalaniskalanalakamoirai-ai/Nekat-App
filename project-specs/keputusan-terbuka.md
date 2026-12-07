@@ -380,3 +380,17 @@ Rincian di `docs/spec/T-024-link-grup.md` §7.
 | LG-04 | Nama grup di pesan WhatsApp & kepala H-05 (API belum punya nama grup) | Randy | belum — DEFAULT sementara tanpa nama ("Belanja Bareng di NEKAT"); tambah nama terfilter (maks 30 huruf) di T-022b bila diinginkan |
 | LG-05 | Deferred deep link Android | Joseph | belum — rekomendasi: Play Install Referrer saja (tanpa SDK atribusi pihak ketiga, tanpa fingerprinting/clipboard); iOS tetap ditunda (H11) |
 | LG-06 | Ajakan "Tambah ke layar utama" untuk anggota tampil setiap buka H-05 (selama tidak ditutup 7 hari), bukan hanya tepat setelah ikut | Randy | belum — DEFAULT seperti sekarang; tinjau dengan UX Researcher |
+
+## Dari T-033a (job TTL tagihan J-01, branch `task/T-033a-ttl-tagihan`) — 7 Des
+
+Rincian di `docs/spec/T-033a-ttl-tagihan.md`. Tidak ada angka bisnis yang diisi agen.
+
+| # | Keputusan | Pemilik | Status |
+|---|---|---|---|
+| TT-01 | Nilai `pembayaran.tenggang_detik` (masa tenggang teknis setelah `kedaluwarsa_pada` sebelum J-01 mengedaluwarsakan, K-47) | Joseph (+ Randy untuk K-47) | belum — kosong = J-01 **gagal tertutup** (tidak ada tagihan dikedaluwarsakan) + alert `TTL_KONFIGURASI` per jam. Rekomendasi: nilai kecil (puluhan detik), diisi sebelum pilot |
+| TT-02 | `invoice.ttl_menit` kosong juga membuat J-01 berhenti (gagal tertutup), walaupun J-01 memakai snapshot `invoice.kedaluwarsa_pada` | Joseph | belum — DEFAULT seperti sekarang (konsisten dengan penerbit tagihan yang juga butuh nilai ini). Alternatif: J-01 hanya mensyaratkan tenggang |
+| TT-03 | Grup dengan akun lunas < syarat dibatalkan **segera setelah tagihan terakhir kedaluwarsa** (sebelum cut-off), bukan menunggu J-05 | Randy | belum — DEFAULT mengikuti `pembayaran.md` §7 langkah 5 & K-12 (memakai fungsi T-023 yang sama). Syarat terpenuhi/DITAHAN tetap diputuskan J-05 saat cut-off |
+| TT-04 | Tagihan dengan pembayaran NOMINAL_TIDAK_COCOK tidak pernah dikedaluwarsakan otomatis (tetap DITERBITKAN sampai admin, K-58), sehingga grup tertahan + `CUTOFF_TERTAHAN` | Randy + Joseph | belum — rekomendasi: aksi admin T-039 "tutup tagihan" (I5 + `SALDO_BALIK`) dengan four-eyes; sampai itu alert per jam |
+| TT-05 | Penyimpanan alert sementara di `log_audit ALERT_{kode}` + advisory lock (tanpa migrasi); kanal alert = log terstruktur level error | Joseph | belum — rekomendasi: T-041 membuat `alert_operasional` (UK kode, ref, jam_WIB) + WA-31, lalu `buatPencatatAlert` dipindah ke sana |
+| TT-06 | Grup batal oleh J-01 tercatat `log_audit CUTOFF_GRUP_BATAL` (dari fungsi T-023) + `TTL_GRUP_BATAL`; `grup.alasan_status = KURANG_AKUN_LUNAS` sama dengan jalur cut-off | Joseph | belum — DEFAULT seperti sekarang; laporan (T-041) membedakan lewat `TTL_GRUP_BATAL` |
+| TT-07 | J-01 hanya berjalan bila gateway pembayaran aktif (GET wajib sebelum kedaluwarsa); dengan `PEMBAYARAN_GATEWAY=nonaktif` (dev) tagihan tidak pernah kedaluwarsa | Joseph | belum — DEFAULT seperti sekarang (gagal tertutup); alert `CUTOFF_TERTAHAN` tetap jalan |

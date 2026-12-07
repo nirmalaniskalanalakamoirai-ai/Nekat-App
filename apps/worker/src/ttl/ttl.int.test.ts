@@ -1,0 +1,924 @@
+// Tes integrasi J-01 TTL tagihan (T-033a) terhadap PostgreSQL NYATA (ADR-0001: tanpa mock DB):
+// repo TTL + ledger T-021 + konfirmasi T-030 + fungsi batal grup T-023 + trigger migrasi 0010.
+// Gateway diganti gateway uji di memori (status per pembayaran, galat GET/tutup bisa dipicu).
+// Jalan bila DATABASE_URL_TEST diisi. SEMUA ANGKA FIKTIF (bukan harga/margin/TTL/tenggang NEKAT).
+import { randomBytes } from "node:crypto";
+import {
+  buatDb,
+  buatPencatatAlert,
+  buatRepoCutoff,
+  buatRepoKonfirmasi,
+  buatRepoTtl,
+  cariSelisihSaldo,
+  debitCheckout,
+  jalankanMigrasi,
+  jalankanSeed,
+  kredit,
+  tutupDb,
+  type Db,
+  type Tx,
+} from "@nekat/db";
+import {
+  alertCutoffTertahan,
+  GalatGateway,
+  LayananKonfirmasi,
+  LayananTtl,
+  type HasilCekStatus,
+  type KodeGalatGateway,
+  type PaymentGateway,
+  type RepoTtl,
+  type StatusNormal,
+} from "@nekat/domain";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+const URL_ADMIN = process.env["DATABASE_URL_TEST"];
+const hex = (n = 4) => randomBytes(n).toString("hex");
+const tidur = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const MENIT = 60_000;
+
+async function sqlAdmin(s: string) {
+  const admin = buatDb(URL_ADMIN ?? "");
+  admin.$client.on("error", () => undefined);
+  try {
+    return (await admin.$client.query<Record<string, unknown>>(s)).rows;
+  } finally {
+    await admin.$client.end();
+  }
+}
+
+interface StatusUji {
+  status: StatusNormal;
+  paidAt: Date | null;
+  jumlahRp: number;
+  ref: string;
+}
+
+/** Gateway uji: GET dari peta status; tutup mengubah status ke EXPIRED. */
+class GatewayUji implements PaymentGateway {
+  readonly nama = "palsu" as const;
+  readonly mode = "test" as const;
+  readonly kanalVa: readonly string[] = [];
+  readonly status = new Map<string, StatusUji>();
+  readonly ditutup: string[] = [];
+  gagalGet: KodeGalatGateway | null = null;
+  gagalTutup: KodeGalatGateway | null = null;
+  jumlahGet = 0;
+
+  buatPembayaran(): never {
+    throw new Error("tidak dipakai");
+  }
+  batalkan(): Promise<void> {
+    return Promise.resolve();
+  }
+  cekStatus(r: { pembayaranId: string }): Promise<HasilCekStatus> {
+    this.jumlahGet++;
+    if (this.gagalGet) return Promise.reject(new GalatGateway(this.gagalGet, "uji"));
+    const s = this.status.get(r.pembayaranId);
+    if (!s) return Promise.resolve({ ditemukan: false });
+    return Promise.resolve({
+      ditemukan: true,
+      statusNormal: s.status,
+      jumlahRp: s.jumlahRp,
+      mataUang: "IDR",
+      externalId: r.pembayaranId,
+      metode: "QRIS",
+      kanal: null,
+      paidAt: s.paidAt,
+      xenditRef: s.ref,
+      instruksi: null,
+    });
+  }
+  kedaluwarsakan(r: { pembayaranId: string }): Promise<void> {
+    if (this.gagalTutup) return Promise.reject(new GalatGateway(this.gagalTutup, "uji"));
+    const s = this.status.get(r.pembayaranId);
+    if (s?.status === "PAID") return Promise.reject(new GalatGateway("TIDAK_AKTIF", "uji"));
+    if (s) s.status = "EXPIRED";
+    this.ditutup.push(r.pembayaranId);
+    return Promise.resolve();
+  }
+}
+
+describe.skipIf(!URL_ADMIN)("T-033a J-01 TTL tagihan (PostgreSQL nyata)", () => {
+  let db: Db;
+  let repo: RepoTtl;
+  let gw: GatewayUji;
+  let konfirmasi: LayananKonfirmasi;
+  const namaDb = `nekat_uji_ttl_${hex()}`;
+  const id: Record<string, string> = {};
+  const v = (k: string) => id[k] ?? "";
+  let nomorHp = 81600000000;
+  let nomorKode = 0;
+  let nomorSlot = 0;
+  const T0 = new Date("2031-01-01T00:00:00Z");
+  const TERBIT = new Date(T0.getTime() - 120 * MENIT);
+  const KEDALUWARSA = new Date(TERBIT.getTime() + 60 * MENIT);
+  const alertTerkirim: string[] = [];
+
+  const q = async (s: string, p: unknown[] = []) =>
+    (await db.$client.query<Record<string, unknown>>(s, p)).rows;
+  const satu = async (s: string, p: unknown[] = []) => String((await q(s, p))[0]?.["id"]);
+  const angka = async (s: string, p: unknown[] = []) => Number((await q(s, p))[0]?.["v"] ?? 0);
+  const kolom = async (s: string, p: unknown[] = []) => (await q(s, p))[0] ?? {};
+
+  const buatAkun = () =>
+    satu(
+      `INSERT INTO akun (nomor_hp_e164, hp_hmac, hp_hmac_kunci_versi, hp_terverifikasi_pada)
+       VALUES ($1, $2, 1, now()) RETURNING id`,
+      [`+62${String(nomorHp++)}`, randomBytes(16)],
+    );
+  const kodeLink = () => {
+    const abjad = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let n = 5000 + nomorKode++;
+    let s = "";
+    for (let i = 0; i < 6; i++) {
+      s += abjad[n % abjad.length] ?? "A";
+      n = Math.floor(n / abjad.length);
+    }
+    return s;
+  };
+  const buatSlot = (cutOff: Date) =>
+    satu(
+      `INSERT INTO slot_kirim (zona_id, tanggal, mulai, selesai, cut_off_pada)
+       VALUES ($1, DATE '2031-01-01' + $2::int, '09:00', '12:00', $3) RETURNING id`,
+      [v("zona"), 2 + nomorSlot++, cutOff],
+    );
+
+  const trx = <T>(f: (tx: Tx) => Promise<T>) => db.transaction(f);
+
+  /** Saldo akun lewat SELISIH_HARGA atas invoice LUNAS grup lain (sumber sah T-021). */
+  async function isiSaldo(akunId: string, jumlahRp: number) {
+    const slot = await buatSlot(new Date(T0.getTime() + 24 * 60 * MENIT));
+    const g = await satu(
+      `INSERT INTO grup (kode_link, host_akun_id, zona_id, slot_kirim_id, gudang_id)
+       VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+      [kodeLink(), akunId, v("zona"), slot, v("gudang")],
+    );
+    const k = await satu(
+      `INSERT INTO keranjang (akun_id, grup_id, status) VALUES ($1, $2, 'DIPAKAI_GRUP') RETURNING id`,
+      [akunId, g],
+    );
+    const p = await satu(
+      `INSERT INTO peserta_grup (grup_id, akun_id, keranjang_id, peran) VALUES ($1, $2, $3, 'HOST') RETURNING id`,
+      [g, akunId, k],
+    );
+    await q(
+      `UPDATE grup SET status = 'TAGIHAN_TERBIT', tagihan_diterbitkan_pada = $2 WHERE id = $1`,
+      [g, TERBIT],
+    );
+    const inv = await satu(
+      `INSERT INTO invoice (nomor, grup_id, pembayar_akun_id, diterbitkan_pada, ttl_menit, kedaluwarsa_pada,
+         subtotal_barang_rp, total_rp, saldo_dipakai_rp, sisa_bayar_rp)
+       VALUES ($1, $2, $3, $4, 60, $5, $6, $6, 0, $6) RETURNING id`,
+      [`INV-${hex()}`, g, akunId, TERBIT, KEDALUWARSA, jumlahRp],
+    );
+    await q(`INSERT INTO invoice_peserta (invoice_id, peserta_id, grup_id) VALUES ($1, $2, $3)`, [
+      inv,
+      p,
+      g,
+    ]);
+    await q(
+      `INSERT INTO baris_invoice (invoice_id, peserta_id, jenis, satuan_jual_id, nama_snapshot, qty,
+         level_harga, harga_dibayar_rp, modal_snapshot_rp, versi_harga, bebas_ppn, nilai_rp)
+       VALUES ($1, $2, 'BARANG', $3, 'Barang uji', 1, 'MITRA_GROSIR', $4, $5, 'v-uji', true, $4)`,
+      [inv, p, v("sj"), jumlahRp, jumlahRp - 1],
+    );
+    await q(`UPDATE invoice SET status = 'LUNAS', lunas_pada = $2 WHERE id = $1`, [inv, TERBIT]);
+    await trx(async (tx) => {
+      const r = await kredit(tx, {
+        akunId,
+        jumlahRp,
+        sumber: { jenis: "SELISIH_HARGA", invoiceId: inv, grupId: g, pesertaId: p },
+      });
+      if (!r.ok) throw new Error(r.kode);
+    });
+  }
+
+  interface SpekAnggota {
+    /** LUNAS (bawaan) atau MENUNGGU (tagihan DITERBITKAN, peserta MENUNGGU_BAYAR). */
+    status?: "LUNAS" | "MENUNGGU";
+    harga?: number;
+    admin?: number;
+    ongkir?: number;
+    /** Saldo yang dipakai saat terbit (MENUNGGU). */
+    saldo?: number;
+    /** Buat baris pembayaran MENUNGGU + status gateway `MENUNGGU` (MENUNGGU saja). */
+    bayar?: boolean;
+  }
+
+  interface Anggota {
+    akunId: string;
+    pesertaId: string;
+    invoiceId: string;
+    barisId: string;
+    totalRp: number;
+    saldoRp: number;
+    pembayaranId: string | null;
+  }
+
+  async function buatGrup(
+    spek: readonly SpekAnggota[],
+    cutOff = new Date(T0.getTime() + 120 * MENIT),
+  ): Promise<{ grupId: string; slotId: string; anggota: Anggota[] }> {
+    const slotId = await buatSlot(cutOff);
+    const akun: string[] = [];
+    while (akun.length < spek.length) akun.push(await buatAkun());
+    const grupId = await satu(
+      `INSERT INTO grup (kode_link, host_akun_id, zona_id, slot_kirim_id, gudang_id)
+       VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+      [kodeLink(), akun[0], v("zona"), slotId, v("gudang")],
+    );
+    const peserta: { pesertaId: string; keranjangId: string }[] = [];
+    for (const [i, a] of akun.entries()) {
+      const keranjangId = await satu(
+        `INSERT INTO keranjang (akun_id, grup_id, status) VALUES ($1, $2, 'DIPAKAI_GRUP') RETURNING id`,
+        [a, grupId],
+      );
+      const pesertaId = await satu(
+        `INSERT INTO peserta_grup (grup_id, akun_id, keranjang_id, peran, cara_kirim, drop_point_id)
+         VALUES ($1, $2, $3, $4, 'DROP_POINT', $5) RETURNING id`,
+        [grupId, a, keranjangId, i === 0 ? "HOST" : "ANGGOTA", v("dp")],
+      );
+      await q(`INSERT INTO item_keranjang (keranjang_id, satuan_jual_id, qty) VALUES ($1, $2, 1)`, [
+        keranjangId,
+        v("sj"),
+      ]);
+      peserta.push({ pesertaId, keranjangId });
+    }
+    await q(
+      `UPDATE grup SET status = 'TAGIHAN_TERBIT', tagihan_diterbitkan_pada = $2 WHERE id = $1`,
+      [grupId, TERBIT],
+    );
+    const anggota: Anggota[] = [];
+    for (const [i, s] of spek.entries()) {
+      const akunId = akun[i] ?? "";
+      const pesertaId = peserta[i]?.pesertaId ?? "";
+      const harga = s.harga ?? 1_000;
+      const admin = s.admin ?? 0;
+      const ongkir = s.ongkir ?? 0;
+      const total = harga + admin + ongkir;
+      if (s.saldo) await isiSaldo(akunId, s.saldo);
+      const invoiceId = await satu(
+        `INSERT INTO invoice (nomor, grup_id, pembayar_akun_id, diterbitkan_pada, ttl_menit, kedaluwarsa_pada,
+           subtotal_barang_rp, biaya_admin_rp, ongkir_rp, total_rp, saldo_dipakai_rp, sisa_bayar_rp)
+         VALUES ($1, $2, $3, $4, 60, $5, $6, $7, $8, $9, 0, $9) RETURNING id`,
+        [`INV-${hex()}`, grupId, akunId, TERBIT, KEDALUWARSA, harga, admin, ongkir, total],
+      );
+      await q(`INSERT INTO invoice_peserta (invoice_id, peserta_id, grup_id) VALUES ($1, $2, $3)`, [
+        invoiceId,
+        pesertaId,
+        grupId,
+      ]);
+      const barisId = await satu(
+        `INSERT INTO baris_invoice (invoice_id, peserta_id, jenis, satuan_jual_id, nama_snapshot, qty,
+           level_harga, harga_dibayar_rp, modal_snapshot_rp, versi_harga, bebas_ppn, nilai_rp)
+         VALUES ($1, $2, 'BARANG', $3, 'Barang uji', 1, 'MITRA_GROSIR', $4, $5, 'v-uji', true, $4) RETURNING id`,
+        [invoiceId, pesertaId, v("sj"), harga, harga - 1],
+      );
+      for (const [jenis, nilai] of [
+        ["BIAYA_ADMIN", admin],
+        ["ONGKIR", ongkir],
+      ] as const) {
+        if (nilai > 0) {
+          await q(
+            `INSERT INTO baris_invoice (invoice_id, peserta_id, jenis, nama_snapshot, nilai_rp)
+             VALUES ($1, $2, $3, $3, $4)`,
+            [invoiceId, pesertaId, jenis, nilai],
+          );
+        }
+      }
+      await q(
+        `INSERT INTO reservasi_stok (baris_invoice_id, sku_id, gudang_id, qty_satuan_dasar) VALUES ($1, $2, $3, 1)`,
+        [barisId, v("sku"), v("gudang")],
+      );
+      let pembayaranId: string | null = null;
+      if ((s.status ?? "LUNAS") === "LUNAS") {
+        await q(`UPDATE invoice SET status = 'LUNAS', lunas_pada = $2 WHERE id = $1`, [
+          invoiceId,
+          new Date(TERBIT.getTime() + (i + 1) * MENIT),
+        ]);
+        await q(`UPDATE peserta_grup SET status = 'LUNAS' WHERE id = $1`, [pesertaId]);
+      } else {
+        await q(`UPDATE peserta_grup SET status = 'MENUNGGU_BAYAR' WHERE id = $1`, [pesertaId]);
+        const maksRp = s.saldo;
+        if (maksRp) {
+          await trx(async (tx) => {
+            const r = await debitCheckout(tx, { akunId, invoiceId, maksRp });
+            if (!r.ok) throw new Error(r.kode);
+          });
+        }
+        if (s.bayar) {
+          pembayaranId = await satu(
+            `INSERT INTO pembayaran (invoice_id, metode, kanal, jumlah_rp, status, kedaluwarsa_pada, kunci_idempotensi, xendit_ref)
+             SELECT id, 'QRIS', NULL, sisa_bayar_rp, 'MENUNGGU', kedaluwarsa_pada, 'bayar:' || id || ':1', $2
+               FROM invoice WHERE id = $1 RETURNING id`,
+            [invoiceId, `pr-${crypto.randomUUID()}`],
+          );
+          const ref = String(
+            (await kolom(`SELECT xendit_ref FROM pembayaran WHERE id = $1`, [pembayaranId]))[
+              "xendit_ref"
+            ],
+          );
+          gw.status.set(pembayaranId, {
+            status: "MENUNGGU",
+            paidAt: null,
+            jumlahRp: total - (s.saldo ?? 0),
+            ref,
+          });
+        }
+      }
+      anggota.push({
+        akunId,
+        pesertaId,
+        invoiceId,
+        barisId,
+        totalRp: total,
+        saldoRp: s.saldo ?? 0,
+        pembayaranId,
+      });
+    }
+    return { grupId, slotId, anggota };
+  }
+
+  const layanan = (sekarang: Date, pemegang = `uji-${hex()}`) =>
+    new LayananTtl({
+      repo,
+      gateway: gw,
+      konfirmasi,
+      alert: async (a) => {
+        const baru = await buatPencatatAlert(db)(a);
+        if (baru) alertTerkirim.push(`${a.kode}:${a.ref}`);
+        return baru;
+      },
+      pemegang,
+      jam: () => sekarang,
+    });
+
+  const status = async (tabel: string, rid: string) =>
+    String((await kolom(`SELECT status FROM ${tabel} WHERE id = $1`, [rid]))["status"]);
+  const saldo = (a: string) =>
+    angka(`SELECT COALESCE((SELECT saldo_rp FROM akun_saldo WHERE akun_id = $1), 0)::bigint AS v`, [
+      a,
+    ]);
+  const ledgerInvoice = (inv: string, jenis: string) =>
+    angka(
+      `SELECT COALESCE(SUM(jumlah_rp), 0)::bigint AS v FROM ledger_saldo WHERE invoice_id = $1 AND jenis = $2`,
+      [inv, jenis],
+    );
+  const jumlahEntri = (inv: string, jenis: string) =>
+    angka(`SELECT count(*)::int AS v FROM ledger_saldo WHERE invoice_id = $1 AND jenis = $2`, [
+      inv,
+      jenis,
+    ]);
+  const statusReservasi = async (baris: string) =>
+    String(
+      (await kolom(`SELECT status FROM reservasi_stok WHERE baris_invoice_id = $1`, [baris]))[
+        "status"
+      ],
+    );
+  const setKonfig = async (kunci: string, nilai: unknown) => {
+    await q(
+      `INSERT INTO konfigurasi (kunci, nilai) VALUES ($1, $2::jsonb)
+       ON CONFLICT (kunci) DO UPDATE SET nilai = EXCLUDED.nilai`,
+      [kunci, JSON.stringify(nilai)],
+    );
+  };
+
+  beforeAll(async () => {
+    await sqlAdmin(`CREATE DATABASE ${namaDb}`);
+    const u = new URL(URL_ADMIN ?? "");
+    u.pathname = `/${namaDb}`;
+    db = buatDb(u.toString());
+    await jalankanMigrasi(db);
+    await jalankanSeed(db);
+    repo = buatRepoTtl(db);
+    gw = new GatewayUji();
+    konfirmasi = new LayananKonfirmasi({
+      repo: buatRepoKonfirmasi(db),
+      gateway: gw,
+      jam: () => T0,
+    });
+    id["gudang"] = await satu(
+      `INSERT INTO gudang (kode_konfig, nama, jenis) VALUES ('g-ttl', 'Gudang', 'PUSAT') RETURNING id`,
+    );
+    id["zona"] = await satu(
+      `INSERT INTO zona (kode_konfig, nama_kelurahan, gudang_id) VALUES ('z-ttl', 'Kelurahan Uji', $1) RETURNING id`,
+      [v("gudang")],
+    );
+    id["dp"] = await satu(
+      `INSERT INTO drop_point (kode_konfig, zona_id, gudang_id, nama) VALUES ('dp-ttl', $1, $2, 'DP Uji') RETURNING id`,
+      [v("zona"), v("gudang")],
+    );
+    id["produk"] = await satu(
+      `INSERT INTO produk (kategori_id, nama) SELECT id, 'Gula Pasir' FROM kategori WHERE kode = 'gula' RETURNING id`,
+    );
+    id["sku"] = await satu(
+      `INSERT INTO sku (produk_id, kode_sku, satuan_dasar) VALUES ($1, $2, 'pcs') RETURNING id`,
+      [v("produk"), `GP-${hex()}`],
+    );
+    id["sj"] = await satu(
+      `INSERT INTO satuan_jual (sku_id, jenis, isi_satuan_dasar, berat_gram) VALUES ($1, 'PCS_1', 1, 1000) RETURNING id`,
+      [v("sku")],
+    );
+    await q(
+      `INSERT INTO stok_lokasi (sku_id, gudang_id, tersedia, data_pada, disinkron_pada) VALUES ($1, $2, 1000000, now(), now())`,
+      [v("sku"), v("gudang")],
+    );
+    // Nilai uji (bukan keputusan): TTL 60 menit, tenggang 30 detik.
+    await setKonfig("invoice.ttl_menit", 60);
+    await setKonfig("pembayaran.tenggang_detik", 30);
+  });
+
+  afterAll(async () => {
+    await tutupDb(db);
+    for (let i = 0; i < 100; i++) {
+      const r = await sqlAdmin(
+        `SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = '${namaDb}'`,
+      );
+      if (Number(r[0]?.["n"] ?? 0) === 0) break;
+      await tidur(20);
+    }
+    await sqlAdmin(`DROP DATABASE IF EXISTS ${namaDb} WITH (FORCE)`);
+  });
+
+  it("trigger T-023 (migrasi 0010) aktif di DB uji", async () => {
+    const nama = (
+      await q(`SELECT tgname FROM pg_trigger WHERE NOT tgisinternal AND tgenabled = 'O'`)
+    ).map((r) => String(r["tgname"]));
+    for (const t of [
+      "grup_status_maju",
+      "peserta_grup_tidak_mundur_setelah_kunci",
+      "baris_invoice_snapshot_tetap",
+      "reservasi_stok_invoice_final",
+      "invoice_lunas_tetap",
+      "invoice_peserta_tetap",
+    ]) {
+      expect(nama).toContain(t);
+    }
+  });
+
+  it("kedaluwarsa dasar: tutup QR, invoice & pembayaran KEDALUWARSA, SALDO_BALIK, reservasi DILEPAS, DIKELUARKAN; rerun tanpa efek", async () => {
+    const { grupId, anggota } = await buatGrup([
+      {},
+      {},
+      {},
+      { status: "MENUNGGU", saldo: 300, bayar: true },
+    ]);
+    const x = anggota[3];
+    if (!x?.pembayaranId) throw new Error("fixture");
+    const saldoSebelumTerbit = 300;
+    expect(await saldo(x.akunId)).toBe(0);
+
+    const h = await layanan(T0).proses(x.invoiceId);
+    expect(h).toMatchObject({
+      hasil: "KEDALUWARSA",
+      saldoBalikRp: 300,
+      pesertaDikeluarkan: 1,
+      grup: { jenis: "MENUNGGU_CUTOFF" },
+    });
+    expect(gw.ditutup).toContain(x.pembayaranId);
+    expect(await status("invoice", x.invoiceId)).toBe("KEDALUWARSA");
+    expect(await status("pembayaran", x.pembayaranId)).toBe("KEDALUWARSA");
+    expect(await status("peserta_grup", x.pesertaId)).toBe("DIKELUARKAN");
+    expect(await statusReservasi(x.barisId)).toBe("DILEPAS");
+    // Total uang kembali = saldo terpakai, tepat satu entri.
+    expect(await ledgerInvoice(x.invoiceId, "SALDO_BALIK")).toBe(300);
+    expect(await jumlahEntri(x.invoiceId, "SALDO_BALIK")).toBe(1);
+    expect(await saldo(x.akunId)).toBe(saldoSebelumTerbit);
+    const wa = await q(
+      `SELECT kunci_idempotensi, payload FROM outbox WHERE grup_id = $1 AND jenis = 'WA'`,
+      [grupId],
+    );
+    expect(wa).toHaveLength(1);
+    expect(wa[0]?.["kunci_idempotensi"]).toBe(
+      `wa:tagihan_kedaluwarsa:invoice:${x.invoiceId}:${x.akunId}`,
+    );
+    expect((wa[0]?.["payload"] as Record<string, unknown>)["template"]).toBe(
+      "tagihan_kedaluwarsa_poin",
+    );
+    expect(
+      (await kolom(`SELECT status FROM job_run WHERE kunci = $1`, [`ttl:${x.invoiceId}`]))[
+        "status"
+      ],
+    ).toBe("SELESAI");
+    // Grup tetap menunggu cut-off (3 akun lunas ≥ syarat).
+    expect(await status("grup", grupId)).toBe("TAGIHAN_TERBIT");
+    // Rerun (job_run SELESAI) & transaksi langsung: tanpa efek baru.
+    expect((await layanan(T0).proses(x.invoiceId)).hasil).toBe("LEASE_TIDAK_DIDAPAT");
+    expect(
+      await repo.kedaluwarsakan({
+        invoiceId: x.invoiceId,
+        sekarang: T0,
+        tenggangDetik: 30,
+        diperiksa: [],
+        gagalDitutup: [],
+      }),
+    ).toEqual({ jenis: "DILEWATI", status: "KEDALUWARSA" });
+    expect(await jumlahEntri(x.invoiceId, "SALDO_BALIK")).toBe(1);
+    // Trigger 0010 tetap menjaga invoice final setelah jalur J-01.
+    await expect(
+      q(`UPDATE reservasi_stok SET status = 'AKTIF' WHERE baris_invoice_id = $1`, [x.barisId]),
+    ).rejects.toThrow(/reservasi_status_mundur/);
+    await expect(
+      q(
+        `INSERT INTO baris_invoice (invoice_id, peserta_id, jenis, nama_snapshot, nilai_rp) VALUES ($1, $2, 'ONGKIR', 'x', 1)`,
+        [x.invoiceId, x.pesertaId],
+      ),
+    ).rejects.toThrow(/baris_snapshot_final/);
+    expect((await cariSelisihSaldo(db)).length).toBe(0);
+  });
+
+  it("akun lunas < 3 setelah TTL → grup BATAL lewat fungsi T-023: REFUND lunas, SALDO_BALIK yang kedaluwarsa, tanpa ganda", async () => {
+    const { grupId, anggota } = await buatGrup([
+      { admin: 200, ongkir: 300 },
+      {},
+      { status: "MENUNGGU", saldo: 400, bayar: true },
+    ]);
+    const [a, b, c] = anggota;
+    if (!a || !b || !c) throw new Error("fixture");
+    const h = await layanan(T0).proses(c.invoiceId);
+    expect(h).toMatchObject({ hasil: "KEDALUWARSA", grup: { jenis: "BATAL", danaDitahan: 0 } });
+    expect(h.hasil === "KEDALUWARSA" && h.grup.jenis === "BATAL" ? h.grup.refundRp : -1).toBe(
+      a.totalRp + b.totalRp,
+    );
+    const g = await kolom(`SELECT status, alasan_status FROM grup WHERE id = $1`, [grupId]);
+    expect(g).toMatchObject({ status: "BATAL", alasan_status: "KURANG_AKUN_LUNAS" });
+    expect(await status("peserta_grup", a.pesertaId)).toBe("DIREFUND");
+    expect(await status("peserta_grup", b.pesertaId)).toBe("DIREFUND");
+    expect(await status("peserta_grup", c.pesertaId)).toBe("DIKELUARKAN");
+    expect(await saldo(a.akunId)).toBe(a.totalRp);
+    expect(await saldo(b.akunId)).toBe(b.totalRp);
+    expect(await saldo(c.akunId)).toBe(400);
+    expect(await ledgerInvoice(c.invoiceId, "SALDO_BALIK")).toBe(400);
+    expect(await ledgerInvoice(c.invoiceId, "REFUND")).toBe(0);
+    for (const x of [a, b]) {
+      expect(await jumlahEntri(x.invoiceId, "REFUND")).toBe(1);
+      expect(await statusReservasi(x.barisId)).toBe("DILEPAS");
+    }
+    // Total uang kembali di grup = dana lunas + saldo terpakai (tanpa ganda).
+    expect(
+      await angka(
+        `SELECT COALESCE(SUM(l.jumlah_rp), 0)::bigint AS v FROM ledger_saldo l
+          JOIN invoice i ON i.id = l.invoice_id
+         WHERE i.grup_id = $1 AND l.jenis IN ('REFUND', 'SALDO_BALIK')`,
+        [grupId],
+      ),
+    ).toBe(a.totalRp + b.totalRp + 400);
+    // WA grup batal ke pembayar berdana + akun yang dikeluarkan (kunci grup_batal) + WA-03s.
+    const wa = (
+      await q(`SELECT kunci_idempotensi FROM outbox WHERE grup_id = $1 AND jenis = 'WA'`, [grupId])
+    ).map((r) => String(r["kunci_idempotensi"]));
+    expect(wa.filter((k) => k.startsWith("wa:grup_batal:"))).toHaveLength(3);
+    expect(wa.filter((k) => k.startsWith("wa:tagihan_kedaluwarsa:"))).toHaveLength(1);
+    // J-05 sesudahnya: grup BATAL dilewati, tanpa uang tambahan.
+    const hc = await buatRepoCutoff(db).terapkan({
+      grupId,
+      sekarang: new Date(T0.getTime() + 180 * MENIT),
+    });
+    expect(hc).toEqual({ jenis: "DILEWATI" });
+    expect(await saldo(a.akunId)).toBe(a.totalRp);
+    expect((await cariSelisihSaldo(db)).length).toBe(0);
+  });
+
+  it("konfigurasi kosong → gagal tertutup (tanpa efek) + alert TTL_KONFIGURASI sekali per jam", async () => {
+    const { anggota } = await buatGrup([{}, {}, {}, { status: "MENUNGGU", bayar: true }]);
+    const x = anggota[3];
+    if (!x) throw new Error("fixture");
+    await setKonfig("invoice.ttl_menit", null);
+    try {
+      const sebelum = gw.jumlahGet;
+      expect((await layanan(T0).proses(x.invoiceId)).hasil).toBe("KONFIGURASI_KOSONG");
+      expect(await layanan(T0).sapu(() => Promise.resolve())).toBe(0);
+      expect(gw.jumlahGet).toBe(sebelum);
+      expect(await status("invoice", x.invoiceId)).toBe("DITERBITKAN");
+      expect(
+        await angka(
+          `SELECT count(*)::int AS v FROM log_audit WHERE jenis = 'ALERT_TTL_KONFIGURASI'`,
+        ),
+      ).toBe(1);
+      await setKonfig("invoice.ttl_menit", 60);
+      await setKonfig("pembayaran.tenggang_detik", "30");
+      expect((await layanan(T0).proses(x.invoiceId)).hasil).toBe("KONFIGURASI_KOSONG");
+    } finally {
+      await setKonfig("invoice.ttl_menit", 60);
+      await setKonfig("pembayaran.tenggang_detik", 30);
+    }
+    // Belum lewat kedaluwarsa + tenggang → belum disentuh.
+    const awal = new Date(KEDALUWARSA.getTime() + 10_000);
+    expect((await layanan(awal).proses(x.invoiceId)).hasil).toBe("BELUM_WAKTUNYA");
+    expect(await status("invoice", x.invoiceId)).toBe("DITERBITKAN");
+    // Sapu memilih tagihan ini setelah batas.
+    const dikirim: string[] = [];
+    await layanan(T0).sapu((i) => {
+      dikirim.push(i);
+      return Promise.resolve();
+    });
+    expect(dikirim).toContain(x.invoiceId);
+  });
+
+  it("GET gagal → tidak dikedaluwarsakan, lease dilepas, alert TTL_XENDIT sekali per jam", async () => {
+    const { anggota } = await buatGrup([{}, {}, {}, { status: "MENUNGGU", bayar: true }]);
+    const x = anggota[3];
+    if (!x) throw new Error("fixture");
+    gw.gagalGet = "TIMEOUT";
+    try {
+      await expect(layanan(T0, "w1").proses(x.invoiceId)).rejects.toThrow(GalatGateway);
+      await expect(layanan(T0, "w2").proses(x.invoiceId)).rejects.toThrow(GalatGateway);
+    } finally {
+      gw.gagalGet = null;
+    }
+    expect(await status("invoice", x.invoiceId)).toBe("DITERBITKAN");
+    expect(await status("peserta_grup", x.pesertaId)).toBe("MENUNGGU_BAYAR");
+    expect(
+      await angka(
+        `SELECT count(*)::int AS v FROM log_audit WHERE jenis = 'ALERT_TTL_XENDIT' AND ref_id = $1`,
+        [x.invoiceId],
+      ),
+    ).toBe(1);
+    expect(alertTerkirim).toContain(`TTL_XENDIT:${x.invoiceId}`);
+    // Lease dilepas → worker lain bisa langsung lanjut.
+    expect((await layanan(T0, "w3").proses(x.invoiceId)).hasil).toBe("KEDALUWARSA");
+  });
+
+  it("GET PAID dalam TTL → jalur T-030: LUNAS, tidak dikedaluwarsakan", async () => {
+    const { anggota } = await buatGrup([
+      {},
+      {},
+      {},
+      { status: "MENUNGGU", saldo: 100, bayar: true },
+    ]);
+    const x = anggota[3];
+    if (!x?.pembayaranId) throw new Error("fixture");
+    const s = gw.status.get(x.pembayaranId);
+    if (!s) throw new Error("fixture");
+    s.status = "PAID";
+    s.paidAt = new Date(KEDALUWARSA.getTime() - MENIT);
+    const h = await layanan(T0).proses(x.invoiceId);
+    expect(h).toEqual({ hasil: "LUNAS_LEWAT_GET", status: "LUNAS" });
+    expect(await status("invoice", x.invoiceId)).toBe("LUNAS");
+    expect(await status("pembayaran", x.pembayaranId)).toBe("LUNAS");
+    expect(await status("peserta_grup", x.pesertaId)).toBe("LUNAS");
+    expect(await jumlahEntri(x.invoiceId, "SALDO_BALIK")).toBe(0);
+    expect(gw.ditutup).not.toContain(x.pembayaranId);
+  });
+
+  it("GET PAID setelah TTL → LUNAS_TERLAMBAT + BAYAR_TERLAMBAT, lalu kedaluwarsa + SALDO_BALIK (total = tagihan)", async () => {
+    const { anggota } = await buatGrup([
+      {},
+      {},
+      {},
+      { status: "MENUNGGU", saldo: 250, bayar: true },
+    ]);
+    const x = anggota[3];
+    if (!x?.pembayaranId) throw new Error("fixture");
+    const s = gw.status.get(x.pembayaranId);
+    if (!s) throw new Error("fixture");
+    s.status = "PAID";
+    s.paidAt = new Date(KEDALUWARSA.getTime() + MENIT);
+    const h = await layanan(T0).proses(x.invoiceId);
+    expect(h).toMatchObject({ hasil: "KEDALUWARSA", saldoBalikRp: 250 });
+    expect(await status("pembayaran", x.pembayaranId)).toBe("LUNAS_TERLAMBAT");
+    expect(await ledgerInvoice(x.invoiceId, "BAYAR_TERLAMBAT")).toBe(x.totalRp - 250);
+    expect(await ledgerInvoice(x.invoiceId, "SALDO_BALIK")).toBe(250);
+    expect(await saldo(x.akunId)).toBe(x.totalRp);
+    expect((await cariSelisihSaldo(db)).length).toBe(0);
+  });
+
+  it("tutup di gateway gagal → tetap KEDALUWARSA + outbox BATAL_PEMBAYARAN_XENDIT", async () => {
+    const { anggota } = await buatGrup([{}, {}, {}, { status: "MENUNGGU", bayar: true }]);
+    const x = anggota[3];
+    if (!x?.pembayaranId) throw new Error("fixture");
+    gw.gagalTutup = "GATEWAY_5XX";
+    try {
+      expect((await layanan(T0).proses(x.invoiceId)).hasil).toBe("KEDALUWARSA");
+    } finally {
+      gw.gagalTutup = null;
+    }
+    const o = await q(
+      `SELECT payload FROM outbox WHERE jenis = 'BATAL_PEMBAYARAN_XENDIT' AND kunci_idempotensi LIKE $1`,
+      [`batal-xendit:${x.pembayaranId}:%`],
+    );
+    expect(o).toHaveLength(1);
+    expect(await status("pembayaran", x.pembayaranId)).toBe("KEDALUWARSA");
+  });
+
+  it("pembayaran NOMINAL_TIDAK_COCOK → tagihan tetap DITERBITKAN, tidak disapu; MENUNGGU tak diperiksa → PERLU_ULANG", async () => {
+    const { anggota } = await buatGrup([
+      {},
+      {},
+      {},
+      { status: "MENUNGGU", bayar: true },
+      { status: "MENUNGGU", bayar: true },
+    ]);
+    const x = anggota[3];
+    const y = anggota[4];
+    if (!x?.pembayaranId || !y?.pembayaranId) throw new Error("fixture");
+    await q(
+      `UPDATE pembayaran SET status = 'NOMINAL_TIDAK_COCOK', paid_at_gateway = $2 WHERE id = $1`,
+      [x.pembayaranId, KEDALUWARSA],
+    );
+    expect((await layanan(T0).proses(x.invoiceId)).hasil).toBe("TINJAUAN_NOMINAL");
+    expect(await status("invoice", x.invoiceId)).toBe("DITERBITKAN");
+    const sapuan = await repo.sapuJatuhTempo(T0, 30, 10_000);
+    expect(sapuan.map((s) => s.invoiceId)).not.toContain(x.invoiceId);
+    expect(
+      await repo.kedaluwarsakan({
+        invoiceId: y.invoiceId,
+        sekarang: T0,
+        tenggangDetik: 30,
+        diperiksa: [],
+        gagalDitutup: [],
+      }),
+    ).toEqual({ jenis: "PERLU_ULANG" });
+    expect(await status("invoice", y.invoiceId)).toBe("DITERBITKAN");
+  });
+
+  it("paralel: 2 worker + 8 transaksi serentak untuk 2 tagihan satu grup → efek tepat sekali", async () => {
+    const { grupId, anggota } = await buatGrup([
+      {},
+      {},
+      { status: "MENUNGGU", saldo: 120, bayar: true },
+      { status: "MENUNGGU", saldo: 80, bayar: true },
+    ]);
+    const [a, b, c, d] = anggota;
+    if (!a || !b || !c?.pembayaranId || !d?.pembayaranId) throw new Error("fixture");
+    const repoLain = buatRepoTtl(db);
+    const tugas: Promise<unknown>[] = [];
+    for (const x of [c, d]) {
+      tugas.push(layanan(T0, `w-a`).proses(x.invoiceId), layanan(T0, `w-b`).proses(x.invoiceId));
+      for (let i = 0; i < 4; i++) {
+        tugas.push(
+          (i % 2 === 0 ? repo : repoLain).kedaluwarsakan({
+            invoiceId: x.invoiceId,
+            sekarang: T0,
+            tenggangDetik: 30,
+            diperiksa: [x.pembayaranId ?? ""],
+            gagalDitutup: [],
+          }),
+        );
+      }
+    }
+    const hasil = await Promise.allSettled(tugas);
+    expect(hasil.filter((r) => r.status === "rejected")).toEqual([]);
+    expect(await status("grup", grupId)).toBe("BATAL");
+    for (const x of [c, d]) {
+      expect(await status("invoice", x.invoiceId)).toBe("KEDALUWARSA");
+      expect(await jumlahEntri(x.invoiceId, "SALDO_BALIK")).toBe(1);
+      expect(await saldo(x.akunId)).toBe(x.saldoRp);
+    }
+    for (const x of [a, b]) {
+      expect(await jumlahEntri(x.invoiceId, "REFUND")).toBe(1);
+      expect(await saldo(x.akunId)).toBe(x.totalRp);
+    }
+    expect(
+      await angka(
+        `SELECT count(*)::int AS v FROM log_audit WHERE jenis = 'TTL_GRUP_BATAL' AND ref_id = $1`,
+        [grupId],
+      ),
+    ).toBe(1);
+    expect((await cariSelisihSaldo(db)).length).toBe(0);
+  });
+
+  it("lease job_run: dipegang worker mati → ditolak sampai lease habis, lalu diambil alih", async () => {
+    const { anggota } = await buatGrup([{}, {}, {}, { status: "MENUNGGU", bayar: true }]);
+    const x = anggota[3];
+    if (!x) throw new Error("fixture");
+    expect(await repo.ambilLease(`ttl:${x.invoiceId}`, "worker-mati", T0, 120_000)).not.toBeNull();
+    expect((await layanan(T0, "worker-hidup").proses(x.invoiceId)).hasil).toBe(
+      "LEASE_TIDAK_DIDAPAT",
+    );
+    expect(await status("invoice", x.invoiceId)).toBe("DITERBITKAN");
+    const nanti = new Date(T0.getTime() + 121_000);
+    expect((await layanan(nanti, "worker-hidup").proses(x.invoiceId)).hasil).toBe("KEDALUWARSA");
+  });
+
+  it("race webhook PAID (dalam TTL) vs J-01: salah satu menang, uang tidak pernah ganda", async () => {
+    const repoK = buatRepoKonfirmasi(db);
+    const hasilAkhir = new Set<string>();
+    for (let i = 0; i < 8; i++) {
+      const { anggota } = await buatGrup([
+        {},
+        {},
+        {},
+        { status: "MENUNGGU", saldo: 250, bayar: true },
+      ]);
+      const x = anggota[3];
+      if (!x?.pembayaranId) throw new Error("fixture");
+      const jumlah = x.totalRp - 250;
+      const paidAt = new Date(KEDALUWARSA.getTime() - 1_000);
+      const pid = x.pembayaranId;
+      const ttl = () =>
+        repo.kedaluwarsakan({
+          invoiceId: x.invoiceId,
+          sekarang: T0,
+          tenggangDetik: 30,
+          diperiksa: [pid],
+          gagalDitutup: [],
+        });
+      const webhook = () =>
+        repoK.terapkan({
+          pembayaranId: pid,
+          konfirmasi: {
+            status: "PAID",
+            cocok: true,
+            paidAt,
+            jumlahGatewayRp: jumlah,
+            mataUang: "IDR",
+          },
+          sekarang: T0,
+          event: null,
+          diterimaPada: null,
+        });
+      // Putaran 0/1: urutan pasti (kedua cabang pasti teruji); sisanya serentak (urutan acak).
+      let r: PromiseSettledResult<unknown>[];
+      if (i === 0)
+        r = [await Promise.allSettled([webhook()]), await Promise.allSettled([ttl()])].flat();
+      else if (i === 1) {
+        r = [await Promise.allSettled([ttl()]), await Promise.allSettled([webhook()])].flat();
+      } else r = await Promise.allSettled(i % 2 === 0 ? [ttl(), webhook()] : [webhook(), ttl()]);
+      expect(r.filter((h) => h.status === "rejected")).toEqual([]);
+      const inv = await status("invoice", x.invoiceId);
+      const bayar = await status("pembayaran", x.pembayaranId);
+      hasilAkhir.add(`${inv}/${bayar}`);
+      if (inv === "LUNAS") {
+        // Webhook menang: I3; J-01 melihat invoice LUNAS → DILEWATI. Saldo tetap melekat pada tagihan.
+        expect(bayar).toBe("LUNAS");
+        expect(await status("peserta_grup", x.pesertaId)).toBe("LUNAS");
+        expect(await saldo(x.akunId)).toBe(0);
+      } else {
+        // J-01 menang: KEDALUWARSA; PAID sesudahnya → LUNAS_TERLAMBAT + BAYAR_TERLAMBAT (K-47 DEFAULT).
+        expect(inv).toBe("KEDALUWARSA");
+        expect(bayar).toBe("LUNAS_TERLAMBAT");
+        expect(await status("peserta_grup", x.pesertaId)).toBe("DIKELUARKAN");
+        expect(await ledgerInvoice(x.invoiceId, "SALDO_BALIK")).toBe(250);
+        expect(await ledgerInvoice(x.invoiceId, "BAYAR_TERLAMBAT")).toBe(jumlah);
+        expect(await saldo(x.akunId)).toBe(x.totalRp);
+      }
+    }
+    expect([...hasilAkhir].sort()).toEqual(["KEDALUWARSA/LUNAS_TERLAMBAT", "LUNAS/LUNAS"]);
+    expect((await cariSelisihSaldo(db)).length).toBe(0);
+  });
+
+  it("urutan pasti J-01 lalu PAID: grup BATAL (lunas < 3), pembayar terlambat menerima seluruh dananya sekali", async () => {
+    const { grupId, anggota } = await buatGrup([
+      {},
+      {},
+      { status: "MENUNGGU", saldo: 300, bayar: true },
+    ]);
+    const x = anggota[2];
+    if (!x?.pembayaranId) throw new Error("fixture");
+    const h = await layanan(T0).proses(x.invoiceId);
+    expect(h).toMatchObject({ hasil: "KEDALUWARSA", grup: { jenis: "BATAL" } });
+    const s = gw.status.get(x.pembayaranId);
+    if (!s) throw new Error("fixture");
+    s.status = "PAID";
+    s.paidAt = new Date(KEDALUWARSA.getTime() - 1_000);
+    expect(await konfirmasi.cek(x.pembayaranId)).toEqual({ hasil: "TERLAMBAT", aksi: "TERLAMBAT" });
+    expect(await konfirmasi.cek(x.pembayaranId)).toEqual({ hasil: "DUPLIKAT", aksi: "ABAIKAN" });
+    expect(await status("grup", grupId)).toBe("BATAL");
+    expect(await saldo(x.akunId)).toBe(x.totalRp);
+    expect(await jumlahEntri(x.invoiceId, "BAYAR_TERLAMBAT")).toBe(1);
+    expect(await jumlahEntri(x.invoiceId, "REFUND")).toBe(0);
+    expect((await cariSelisihSaldo(db)).length).toBe(0);
+  });
+
+  it("alert CUTOFF_TERTAHAN: grup MENUNGGU_TAGIHAN/DITAHAN lewat batas → sekali per grup per jendela", async () => {
+    const lewat = new Date(T0.getTime() - 30 * MENIT);
+    const a = await buatGrup([{}, {}, {}, { status: "MENUNGGU" }], lewat);
+    const b = await buatGrup([{}, {}, {}], lewat);
+    await q(
+      `UPDATE grup SET status = 'DITAHAN', alasan_status = 'DI_BAWAH_MODAL', ditahan_pada = $2 WHERE id = $1`,
+      [b.grupId, T0],
+    );
+    const c = await buatGrup(
+      [{}, {}, {}, { status: "MENUNGGU" }],
+      new Date(T0.getTime() + 60 * MENIT),
+    );
+    const opsi = { batasMenit: 5, jendelaMenit: 60 };
+    const kirim: string[] = [];
+    const jalan = (sekarang: Date) =>
+      alertCutoffTertahan({
+        repo,
+        alert: buatPencatatAlert(db),
+        opsi,
+        jam: () => sekarang,
+        kirim: (g) => kirim.push(`${g.grupId}:${g.alasan}`),
+      });
+    // Dua worker serentak di menit yang sama.
+    await Promise.all([jalan(T0), jalan(T0)]);
+    await jalan(new Date(T0.getTime() + 30 * MENIT));
+    expect(kirim).toContain(`${a.grupId}:MENUNGGU_TAGIHAN`);
+    expect(kirim).toContain(`${b.grupId}:DITAHAN`);
+    expect(kirim.filter((k) => k.startsWith(a.grupId))).toHaveLength(1);
+    expect(kirim.filter((k) => k.startsWith(b.grupId))).toHaveLength(1);
+    expect(kirim.some((k) => k.startsWith(c.grupId))).toBe(false);
+    // Jendela berikutnya → sekali lagi.
+    await jalan(new Date(T0.getTime() + 61 * MENIT));
+    expect(kirim.filter((k) => k.startsWith(a.grupId))).toHaveLength(2);
+    expect(
+      await angka(
+        `SELECT count(*)::int AS v FROM log_audit WHERE jenis = 'ALERT_CUTOFF_TERTAHAN' AND ref_id = $1`,
+        [a.grupId],
+      ),
+    ).toBe(2);
+  });
+});

@@ -1,0 +1,142 @@
+# T-033a — Job TTL tagihan (J-01) & alert CUTOFF_TERTAHAN
+
+| Atribut | Nilai |
+|---|---|
+| Task | T-033a (sub-task, prasyarat rilis T-023), branch `task/T-033a-ttl-tagihan` |
+| Basis | `task/T-023-cutoff-grup` (PR #49, belum di-merge). **Merge setelah #49.** |
+| Penyusun | Payments & Billing Engineer (squad Build & QA, pemilik: Joseph) |
+| Status | Draf, menunggu review |
+| Sumber wajib | `project-specs/keputusan.md` K-12, K-47 (terbuka, DEFAULT), F-13, K-29; `docs/flow/pembayaran.md` §3.5, §4.1 I4, §6.2–§6.3, §7, §8.2; `docs/spec/T-010-notifikasi-job.md` §2.1 (WA-03/03s), §4.2 J-01, §4.3 (alert); `docs/spec/T-023-cutoff-grup.md` §1, §8, §10; `docs/spec/T-030-webhook-xendit.md` §3; ledger T-021 (`saldo-balik:{invoice_id}`) |
+| Keputusan baru | TT-01–TT-07 di `project-specs/keputusan-terbuka.md` |
+| Migrasi | **Tidak ada.** Semua kebutuhan dipenuhi skema yang ada (0000–0011). Nomor 0014 tidak dipakai |
+
+Tidak ada angka bisnis di kode maupun dokumen ini. `invoice.ttl_menit` dan `pembayaran.tenggang_detik` dibaca dari tabel `konfigurasi`. Bila salah satu kosong atau rusak, J-01 gagal tertutup.
+
+## 1. Lingkup
+
+| Bagian | Berkas |
+|---|---|
+| Domain: konfigurasi (gagal tertutup), keputusan awal, orkestrasi `LayananTtl`, alert `CUTOFF_TERTAHAN`, kunci | `packages/domain/src/pembayaran/ttl.ts` |
+| Repo: transaksi kedaluwarsa (urutan kunci global), sapuan, lease `job_run`, grup tertahan, pencatat alert | `packages/db/src/repo/ttl-tagihan.ts` |
+| Dipakai ulang dari T-023 (diekspor, tidak diubah perilakunya) | `ambilLeaseJob`, `batalkanGrupKurangLunasDalamTx` di `packages/db/src/repo/cutoff-grup.ts` |
+| Dipakai ulang dari T-030 | `LayananKonfirmasi.cek` (GET final → jalur webhook §6.2), `kunciBatalXendit` |
+| Dipakai ulang dari T-021 | `kembalikanSaldoInvoice` (SALDO_BALIK), `kunciLedgerBatch` |
+| Worker: antrean `tagihan-ttl`, `tagihan-ttl-sapu`, `cutoff-tertahan-alert`; env alert | `apps/worker/src/ttl/jobs.ts`, `config.ts`, `main.ts`, `.env.example` |
+
+**Ditunda**
+
+| Hal | Bergantung | Perilaku sekarang |
+|---|---|---|
+| Lepas reservasi kuota diskon | T-032 (branch lain) | Port `OpsiRepoTtl.lepasKuotaDiskon(tx, invoiceId)` dipanggil di transaksi yang sama. Bawaan: tidak dipasang (TODO T-032) |
+| Penjadwalan `startAfter = kedaluwarsa_pada + tenggang` saat tagihan terbit | T-033 (penerbit tagihan) | Sapuan tiap menit menjadi jalur utama. Keterlambatan maksimal ±1 menit + tenggang |
+| Filter COD `metode_bayar <> 'COD'` | K-57 (kolom belum ada) | Fase 1 hanya tagihan grup, dan grup tanpa COD (K-31). TODO di `sapuJatuhTempo` |
+| Tabel `alert_operasional` + WA-31 ke admin | T-041 | Alert = log terstruktur `{"alert":true,kode,ref,sumber}` level error + baris `log_audit ALERT_{kode}` sebagai dedup (TT-05) |
+| Guard bayar ulang setelah LUNAS_TERLAMBAT / peserta DIKELUARKAN | K-47, WH-05 (T-029) | Tidak diubah (lihat T-030 §3) |
+| Alert `JOB_TERLAMBAT` (`job_terlambat_detik > 300`) | T-045 metrik | Belum. `CUTOFF_TERTAHAN` menangkap dampaknya di tingkat grup |
+
+## 2. Alur J-01 per tagihan (`LayananTtl.proses`)
+
+Urutan mengikuti `pembayaran.md` §7.
+
+0. Baca konfigurasi. Bila `invoice.ttl_menit` atau `pembayaran.tenggang_detik` kosong atau rusak, hasilnya `KONFIGURASI_KOSONG`: tanpa GET, tanpa transaksi, dan alert `TTL_KONFIGURASI` sekali per jam WIB. Nilai jsonb berupa teks (mis. `"30"`) ditolak. Repo sengaja membaca `nilai::text` lalu mem-parse-nya sendiri, karena kolom jsonb Drizzle mem-parse ulang string.
+1. `ambilLease(ttl:{invoice_id})`, lease 120 dtk. Hasil `null` (dipegang worker lain atau sudah SELESAI) → `LEASE_TIDAK_DIDAPAT`.
+2. Ringkasan tanpa kunci (`putuskanPraTtl`) memberi salah satu hasil berikut:
+   - bukan DITERBITKAN → `DILEWATI`;
+   - `sekarang < kedaluwarsa_pada + tenggang` → `BELUM_WAKTUNYA`;
+   - ada pembayaran NOMINAL_TIDAK_COCOK → `TINJAUAN_NOMINAL` (tagihan tetap DITERBITKAN sampai admin memutuskan, K-58);
+   - selain itu → periksa semua pembayaran MENUNGGU.
+3. Untuk setiap pembayaran MENUNGGU, GET ke gateway di luar transaksi:
+   - GET gagal → galat dilempar dan pg-boss mengulang (5×, backoff 30 dtk). Tagihan **tidak** dikedaluwarsakan. Bila sudah ≥ 5 menit lewat batas, kirim alert `TTL_XENDIT` (sekali per tagihan per jam). Sapuan berikutnya mengirim ulang job.
+   - Gateway tidak mengenal pembayaran → aman dikedaluwarsakan (tidak ada yang bisa dibayar).
+   - Status final (PAID/EXPIRED/FAILED) → `LayananKonfirmasi.cek` (jalur J-13 = jalur webhook §6.2), lalu baca ulang (maks. 3 putaran). Bila PAID dalam TTL, tagihan menjadi LUNAS dan hasilnya `LUNAS_LEWAT_GET`. Bila PAID setelah TTL, pembayaran menjadi LUNAS_TERLAMBAT + BAYAR_TERLAMBAT, dan tagihannya tetap dikedaluwarsakan.
+   - Masih menunggu → `kedaluwarsakan` (tutup QR/VA; `xendit_ref` DB atau ref hasil GET). `TIDAK_AKTIF` (status berubah) → baca ulang. Galat lain → lanjut, lalu outbox `BATAL_PEMBAYARAN_XENDIT` (`batal-xendit:{pembayaran}:{ref}`) ditulis di transaksi langkah 4 dan dicoba lagi oleh rekonsiliasi J-12.
+4. `repo.kedaluwarsakan` dijalankan sebagai **satu transaksi** (§3).
+5. Lease diakhiri. Status `SELESAI` bila tagihan sudah final (`DILEWATI`, `KEDALUWARSA`, `LUNAS_LEWAT_GET`). Hasil lain → `LEPAS` (`lease_sampai = sekarang − 1 ms`), sehingga worker mana pun bisa langsung melanjutkan. Hal yang sama berlaku saat galat.
+
+Sapuan `tagihan-ttl-sapu` (tiap menit, `singleton`) memilih tagihan DITERBITKAN dengan `kedaluwarsa_pada ≤ sekarang − tenggang` yang tidak punya pembayaran NOMINAL_TIDAK_COCOK (indeks `invoice_kedaluwarsa_idx`, maks. 500). Tagihan terpilih dikirim ke `tagihan-ttl` (`stately`, `singletonKey = ttl:{invoice_id}`).
+
+J-01 hanya didaftarkan bila gateway pembayaran aktif, karena GET wajib dilakukan sebelum mengedaluwarsakan. `cutoff-tertahan-alert` selalu didaftarkan.
+
+## 3. Transaksi kedaluwarsa (`ttl-tagihan.ts`)
+
+**Urutan kunci** (pembayaran.md §3.5, searah J-05 dan webhook T-030):
+
+`grup` FOR UPDATE → `reservasi_stok` grup (urut id) → `peserta_grup` grup FOR UPDATE (urut id) → **semua** `invoice` grup FOR UPDATE (urut id) → `pembayaran` invoice FOR UPDATE (urut id) → `kunciLedgerBatch` (akun FOR SHARE → akun_saldo FOR UPDATE, urut id).
+
+`slot_kirim` hanya dibaca tanpa kunci untuk masa basi WA.
+
+**Keputusan dari baris di dalam kunci**
+
+| Kondisi | Hasil |
+|---|---|
+| Invoice bukan DITERBITKAN | `DILEWATI` |
+| Belum lewat `kedaluwarsa + tenggang` | `BELUM_WAKTUNYA` |
+| Ada NOMINAL_TIDAK_COCOK | `TINJAUAN_NOMINAL` |
+| Ada pembayaran LUNAS (invarian rusak) | galat → rollback |
+| Ada MENUNGGU yang **tidak** ada di `diperiksa` (dibuat setelah GET) | `PERLU_ULANG`: tidak pernah dikedaluwarsakan tanpa jawaban gateway |
+
+**Efek** (I4):
+
+1. Pembayaran MENUNGGU → KEDALUWARSA dan invoice → KEDALUWARSA, keduanya lewat update bersyarat.
+2. SALDO_BALIK `saldo-balik:{invoice_id}` (T-021): nominal & akun diambil dari entri `debit:`. Akun dihapus → tinjauan `DANA_DITAHAN` (entitas invoice).
+3. Reservasi AKTIF baris invoice → DILEPAS.
+4. Port kuota diskon (T-032).
+5. Peserta (`invoice_peserta` aktif) MENUNGGU_BAYAR → DIKELUARKAN + `dikeluarkan_pada` (K-12; mode HOST: semua peserta tagihan gabungan).
+6. Outbox `BATAL_PEMBAYARAN_XENDIT` untuk tagihan gateway yang gagal ditutup.
+7. WA-03/03s, kunci `wa:tagihan_kedaluwarsa:invoice:{invoice}:{akun}`. Pembayar menerima 03s bila poin kembali > 0, selain itu 03. Akun lain yang dikeluarkan menerima 03. Hanya akun AKTIF. Basi = cut-off + 24 jam.
+8. `log_audit TTL_TAGIHAN_KEDALUWARSA`.
+
+**Evaluasi grup (K-12)** berjalan di **savepoint**, hanya bila grup `TAGIHAN_TERBIT` dan tidak ada invoice lain yang masih DITERBITKAN:
+
+- `batalkanGrupKurangLunasDalamTx` membaca data grup yang sama dengan J-05, lalu menjalankan `evaluasiCutoff` T-023.
+- Hanya hasil `BATAL_KURANG_AKUN_LUNAS` yang diterapkan, lewat `terapkanBatalKurangLunas` T-023: REFUND `refund:{peserta}:GRUP_BATAL:{grup}`, DANA_DITAHAN untuk pembayar beku, reservasi dilepas, WA-08/08b. Aturan uang tidak diduplikasi.
+- Hasil lain (syarat terpenuhi, DITAHAN, butuh data luar) → `MENUNGGU_CUTOFF`, diputuskan J-05 saat cut-off.
+- Galat di savepoint (mis. nominal di luar batas aman) → savepoint di-rollback, `log_audit TTL_EVALUASI_GRUP_GAGAL`, kedaluwarsa tetap commit, dan J-05 menangani grup itu (DITAHAN `DATA_TIDAK_KONSISTEN` bila perlu).
+- `log_audit` grup ditulis T-023 sebagai `CUTOFF_GRUP_BATAL`; J-01 menambah `TTL_GRUP_BATAL` (TT-06).
+
+**Uang tidak pernah ganda**
+
+- Tagihan kedaluwarsa hanya menerima SALDO_BALIK (= saldo terpakai, satu kunci).
+- Dana tagihan LUNAS kembali lewat REFUND per peserta (satu kunci per peserta per grup).
+- Ledger T-021 menolak REFUND pada invoice yang sudah menerima SALDO_BALIK, dan sebaliknya.
+- PAID yang datang setelah kedaluwarsa hanya menambah BAYAR_TERLAMBAT sebesar `jumlah_rp` pembayaran itu, sehingga total = `saldo_dipakai + sisa_bayar` = `total_rp`.
+
+## 4. Race dengan webhook PAID
+
+Webhook T-030 (`terapkan`) juga mengunci grup lebih dulu, sehingga keduanya berserial per grup:
+
+| Yang lebih dulu | Akhir |
+|---|---|
+| Webhook PAID (`paid_at ≤ kedaluwarsa`) | I3: invoice & pembayaran LUNAS, peserta LUNAS. J-01 melihat invoice LUNAS → `DILEWATI`. Saldo tetap melekat pada tagihan |
+| J-01 | Invoice & pembayaran KEDALUWARSA, peserta DIKELUARKAN, SALDO_BALIK. Webhook kemudian: pembayaran KEDALUWARSA → **LUNAS_TERLAMBAT** + BAYAR_TERLAMBAT `jumlah_rp` (§6.3, K-47 DEFAULT, tidak menghidupkan peserta). Bila grup sudah BATAL, pembayar ini tetap menerima seluruh dananya tepat sekali |
+
+GET yang mengatakan "menunggu" lalu pembayaran terjadi sebelum transaksi: tutup QR → `TIDAK_AKTIF` → baca ulang → jalur PAID. Bila pembayaran terjadi setelah tutup, berlaku baris kedua tabel di atas.
+
+## 5. Alert CUTOFF_TERTAHAN
+
+- Antrean `cutoff-tertahan-alert`, tiap menit, `singleton`.
+- Grup berstatus DIBUKA/AKTIF/TAGIHAN_TERBIT/CUT_OFF/DITAHAN yang slotnya `cut_off_pada + tenggang + CUTOFF_TERTAHAN_MENIT ≤ sekarang` mendapat alert sekali per grup per jendela `CUTOFF_TERTAHAN_JENDELA_MENIT`. Jendela `w{n}` dihitung sejak saat ambang.
+- Data alert: `status` dan `alasan` (`MENUNGGU_TAGIHAN` = ada tagihan DITERBITKAN/peserta MENUNGGU_BAYAR, `DITAHAN`, `BELUM_FINAL`).
+- Tenggang kosong dianggap 0, sehingga alert lebih awal (arah aman).
+- Env (nilai teknis, 1–1440): `CUTOFF_TERTAHAN_MENIT` (DEFAULT 5, T-010 J-05), `CUTOFF_TERTAHAN_JENDELA_MENIT` (DEFAULT 60). Nilai rusak membuat worker gagal start, dan pesannya hanya menyebut nama variabel.
+- Dedup (`buatPencatatAlert`): `pg_advisory_xact_lock(hashtextextended('ALERT_{kode}:{refJenis}:{ref}'))`, lalu cek/insert `log_audit` `ALERT_{kode}` dengan `data.jendela`. Dua worker serentak tetap menghasilkan satu alert (dites).
+- Sesudah itu worker mencetak `{"alert":true,"kode":…,"ref":…,"sumber":"ttl"}` (level error, mekanisme alert N-08 yang sudah ada).
+- `TTL_XENDIT` dan `TTL_KONFIGURASI` memakai pencatat yang sama dengan jendela per jam WIB.
+
+## 6. Tes
+
+| Tes | Berkas | Isi |
+|---|---|---|
+| Unit domain (16) | `packages/domain/src/pembayaran/ttl.test.ts` | Konfigurasi gagal tertutup (kosong, teks, 0, pecahan, di luar batas); `putuskanPraTtl`; kunci & jendela; orkestrasi: tutup → transaksi, konfigurasi kosong, lease, GET gagal (lease LEPAS, alert hanya bila lama), GET PAID → konfirmasi → LUNAS_LEWAT_GET, gateway tidak kenal, tutup gagal / TIDAK_AKTIF, ref dari GET, PERLU_ULANG berbatas, nominal/belum waktunya/DILEWATI; alert tertahan per jendela & tenggang kosong |
+| Unit worker (3) | `apps/worker/src/ttl/jobs.test.ts` | Opsi antrean (stately, 5×, 30 dtk, 120 dtk), jadwal tiap menit, singletonKey `ttl:{id}`, data rusak, env CUTOFF_TERTAHAN (bawaan/sah/rusak) |
+| Integrasi PG16 (14) | `apps/worker/src/ttl/ttl.int.test.ts` | Trigger 0010 aktif; kedaluwarsa dasar + rerun tanpa efek + trigger tetap menolak reservasi mundur / baris baru pada invoice final; **grup BATAL lunas < 3 lewat fungsi T-023** (refund = dana lunas, SALDO_BALIK = saldo terpakai, Σ tepat, J-05 sesudahnya DILEWATI); konfigurasi kosong / teks; belum waktunya; GET gagal (alert sekali, lease dilepas); PAID dalam TTL; PAID setelah TTL (total = tagihan); tutup gagal → outbox; NOMINAL_TIDAK_COCOK & PERLU_ULANG; **paralel 2 worker + 8 transaksi untuk 2 tagihan satu grup → efek sekali**; lease worker mati → diambil alih setelah habis; **race webhook PAID vs J-01** (10 putaran: 2 urutan pasti + 8 serentak, kedua hasil wajib muncul, uang tidak ganda); J-01 lalu PAID pada grup BATAL; alert CUTOFF_TERTAHAN (dua worker serentak, jendela berikutnya, grup belum lewat ambang tidak di-alert). Semua diakhiri `cariSelisihSaldo` = kosong |
+
+Trigger T-023 yang dilalui jalur J-01 dengan kode sungguhan: `reservasi_stok_invoice_final` (AKTIF → DILEPAS pada invoice KEDALUWARSA), `grup_status_maju` (TAGIHAN_TERBIT → BATAL), `peserta_grup_tidak_mundur_setelah_kunci`, `invoice_peserta_tetap`, `baris_invoice_snapshot_tetap`. Tidak ada yang menolak.
+
+## 7. Catatan untuk task lain
+
+- **T-033 (penerbit tagihan):** kirim `tagihan-ttl` dengan `startAfter = kedaluwarsa_pada + tenggang` dan `singletonKey = ttl:{invoice_id}` saat terbit. Isi `invoice_peserta` untuk semua peserta tagihan gabungan agar ikut DIKELUARKAN.
+- **T-032:** pasang `lepasKuotaDiskon` di `buatRepoTtl(db, { lepasKuotaDiskon })`. Port dipanggil setelah semua kunci, di transaksi yang sama.
+- **T-041:** pindahkan `buatPencatatAlert` ke `alert_operasional` (UK kode, ref, jam_WIB) + WA-31.
+- **T-045:** `job_run` baris `ttl:{invoice_id}` (satu per tagihan) perlu dipangkas berkala di J-18.
+- **Isi konfigurasi sebelum pilot:** `invoice.ttl_menit` (F-26) dan `pembayaran.tenggang_detik` (Joseph, K-47). Tanpa keduanya tidak ada tagihan yang kedaluwarsa, sehingga grup tertahan dan `CUTOFF_TERTAHAN` berbunyi.
