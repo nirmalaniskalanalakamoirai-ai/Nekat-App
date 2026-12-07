@@ -1,11 +1,13 @@
 # Progress
 
-**Update 7 Des WIB (T-031):**
-- **T-031 kalkulator ongkir & armada → branch `task/T-031-kalkulator-ongkir`** (belum PR, menunggu Evidence Collector + Code Reviewer): domain `hitungOngkir` (BigInt, armada terkecil cukup + pecah unit, drop point = 0, tanpa pembulatan H6 / sisa < Rp1 dibuang O-01), repo tarif ADMIN append-only, panel admin "Ongkir & Armada" (izin `ongkir.ubah`, sesi TOTP, alasan wajib, `log_admin` + `log_audit`), `POST /api/ongkir/pratinjau` (sesi pembeli T-016c). Tanpa migrasi. Field tarif/kapasitas tetap KOSONG. 1.217 tes lulus dengan PG16. Spes: `docs/spec/T-031-kalkulator-ongkir.md`.
-- Baru ONG-01–ONG-08 (ONG-01 tarif panel admin vs adapter eksternal K-05, ONG-02 jarak garis lurus: butuh Efan).
-- Catatan merge: menyentuh `apps/api/src/app.ts`, `server.ts`, `admin/rute.ts` (aditif) → bisa konflik ringan dengan T-023/T-024.
-- Butuh manusia: Efan mengisi kapasitas & tarif lewat panel sebelum antar rumah dibuka; ONG-01, ONG-02.
-- Putaran perbaikan 1 (Security Auditor): migrasi **0012** trigger append-only `tarif_armada` → **merge SETELAH T-023 (0010/0011)**; `zonaKode` wajib di pratinjau (kontrak dropPoint.zona == grup.zona untuk T-033); berat hanya satuan tayang; kunci optimistik armada pakai versi `diubah_pada` (ABA); tarif pertama kosong semua ditolak; input titik ribuan ketat; UX panel (kg, galat per form, konfirmasi armada aktif terakhir). Baru ONG-09 (tarif bisa ditebak dari respons).
+**Update 7 Des WIB (mode kebut):**
+- Manusia: #45 (T-016c), #46 (T-017), #47 (T-024 link grup) di-merge. 30/50 task done (~60% per task, ~55% per bobot).
+- **T-023 cut-off grup → PR #49**: 3 putaran perbaikan (maks CLAUDE.md). Code Reviewer + Security Auditor LULUS. Probe PG16: job paralel/lease/crash → efek sekali, fuzz 20.000 kasus harga, pagar DB status/snapshot/invoice LUNAS, K-29. Migrasi 0010, 0011. 1224 tes. CO-01–CO-10. **Syarat rilis: J-01 + alert CUTOFF_TERTAHAN.**
+- **T-031 kalkulator ongkir → PR #50** (merge setelah #49; migrasi 0012): Code Reviewer LULUS, Security Auditor 2 putaran LULUS. ONG-01–ONG-09.
+- **T-027 kartu produk + progres grup → PR #51**: Code Reviewer 2 putaran LULUS. KP-01–KP-05 (KP-05 teks pita butuh PM).
+- Urutan merge: **#49 → #50 → #51** (konflik teks keputusan-terbuka.md #50/#51 akan diselesaikan).
+- Butuh manusia: LG-01 (ikut grup dari web), SK-04 (teks hukum), GR-02, ONG-01, U-03/KP-01, X-01, CO-05.
+- Berikutnya: T-033 checkout (tagihan terbit, ongkir grup, saldo, Xendit), J-01 job TTL, T-028 detail produk.
 
 **Update 1 Des WIB (mode kebut):**
 - Manusia: #43 (T-022a engine grup) dan #44 (T-016b redirect) di-merge.
