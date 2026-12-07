@@ -42,7 +42,8 @@ export const REDAKSI_LOG = [
  */
 export function samarkanUrlLog(url: string): string {
   const tanpaQuery = url.split("?")[0] ?? "";
-  return tanpaQuery.replace(/^\/+api\/+grup\/+[^/?]+/i, "/api/grup/[kode]");
+  // `/api/grup/saya` (T-027) bukan kode: dibiarkan agar log tetap bisa dibaca.
+  return tanpaQuery.replace(/^\/+api\/+grup\/+(?!saya(?:\/|$))[^/?]+/i, "/api/grup/[kode]");
 }
 
 /** Serializer `req` log akses: seperti bawaan Fastify, dengan URL disamarkan. */

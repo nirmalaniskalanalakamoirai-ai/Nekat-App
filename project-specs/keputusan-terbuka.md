@@ -363,6 +363,18 @@ Rincian di `docs/spec/T-024-link-grup.md` §7.
 | LG-05 | Deferred deep link Android | Joseph | belum — rekomendasi: Play Install Referrer saja (tanpa SDK atribusi pihak ketiga, tanpa fingerprinting/clipboard); iOS tetap ditunda (H11) |
 | LG-06 | Ajakan "Tambah ke layar utama" untuk anggota tampil setiap buka H-05 (selama tidak ditutup 7 hari), bukan hanya tepat setelah ikut | Randy | belum — DEFAULT seperti sekarang; tinjau dengan UX Researcher |
 
+## Dari T-027 (kartu produk + progres grup, branch `task/T-027-kartu-produk-grup`) — 7 Des
+
+Rincian di `docs/spec/T-027-kartu-produk.md`.
+
+| # | Keputusan | Pemilik | Status |
+|---|---|---|---|
+| KP-01 | Harga di kartu & detail saat pengguna punya grup yang syaratnya terpenuhi: tetap harga satuan + chip "Harga Belanja Bareng Rp…" (konteks KATALOG), atau harga grup aktif + coret harga satuan (T-008 §1.5)? Katalog publik belum mengirim `keteranganHarga` per sesi dan "+" kartu masih masuk keranjang sementara, bukan grup (U-03) | Randy (+ Joseph untuk API) | belum — DEFAULT: konteks KATALOG di kartu & detail (sama persis, PG-6); progres grup hanya lewat pita & chip netral. Chip kartu "✓ Harga Belanja Bareng berlaku" **disembunyikan** selama default ini berlaku, karena kartu masih menampilkan harga satuan dan chip itu menyesatkan (review T-027 putaran 1); pita tetap memberi tahu syarat terpenuhi. Rekomendasi: ubah setelah U-03 diputuskan, lewat field server `keteranganHarga`/`hargaCoret` per sesi di katalog **dan** detail sekaligus (komponen `Harga` sudah mendukung) |
+| KP-02 | Chip progres di kartu untuk satuan tanpa Harga Belanja Bareng (K-27) atau stok habis/sedang dicek | Randy | belum — DEFAULT: tidak tampil (chip "Kurang 1 orang" di barang yang tidak dapat harga grup menyesatkan) |
+| KP-03 | Pengguna punya > 1 grup berjalan (F-16): chip kartu milik grup mana? | Randy | belum — DEFAULT: chip kartu tidak tampil; pita menampilkan semua grup (maks 5) dengan jadwal kirim sebagai pembeda. Ikuti U-03 bila diputuskan |
+| KP-05 | Teks pita grup terpenuhi: T-008 §1.6 "Harga Belanja Bareng berlaku untuk semua barang" bertentangan dengan K-27 (satuan tanpa harga Mitra Grosir tetap harga satuan) | Randy (PM) | belum — DEFAULT: "Grupmu terbuka · Harga Belanja Bareng berlaku untuk barang bertanda Harga Belanja Bareng". Mohon persetujuan PM + penyelarasan T-008 §1.6 |
+| KP-04 | Katalog memanggil `GET /api/grup/saya` juga untuk tamu → 401 tercatat di konsol browser & log akses setiap buka katalog | Joseph | belum — DEFAULT: dibiarkan (tampilan netral, tanpa galat UI). Rekomendasi: penanda sesi non-rahasia (mis. cookie `nekat_masuk=1` non-HttpOnly tanpa isi) agar klien tidak memanggil saat jelas belum masuk |
+
 ## Dari T-031 (kalkulator ongkir & armada, branch `task/T-031-kalkulator-ongkir`) — 7 Des
 
 Rincian di `docs/spec/T-031-kalkulator-ongkir.md`. Agen tidak mengisi angka tarif/kapasitas; semua field kosong bawaan.

@@ -1,7 +1,7 @@
 import type { ItemNavigasi } from "../rute";
 
 export type NamaIkon =
-  ItemNavigasi["ikon"] | "cari" | "lokasi" | "tambah" | "kurang" | "hapus" | "gambar";
+  ItemNavigasi["ikon"] | "cari" | "lokasi" | "tambah" | "kurang" | "hapus" | "gambar" | "centang";
 
 const PATH: Record<NamaIkon, string> = {
   belanja: "M4 7h16l-1.5 11.5a2 2 0 0 1-2 1.5h-9a2 2 0 0 1-2-1.5L4 7Zm4 0V6a4 4 0 0 1 8 0v1",
@@ -15,6 +15,7 @@ const PATH: Record<NamaIkon, string> = {
   kurang: "M5 12h14",
   hapus: "M4 7h16M10 11v6m4-6v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3",
   gambar: "M4 5h16v14H4V5Zm0 11 4.5-4.5 3.5 3.5 2.5-2.5L20 17M15 9h.01",
+  centang: "M5 12.5 9.5 17 19 7.5",
 };
 
 /** Ikon garis sederhana orisinal NEKAT; selalu dekoratif (label teks ada di sampingnya). */

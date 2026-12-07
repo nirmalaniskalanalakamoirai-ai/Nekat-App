@@ -167,3 +167,14 @@
 .kartu__garis--pendek {
   width: 60%;
 }
+
+/* Promo: chip di baris sendiri, terpisah dari blok Harga (T-008 §1.5, TC-UI-03). */
+.kartu__promo {
+  margin: 0;
+  align-self: flex-start;
+  max-width: 100%;
+  white-space: normal;
+  line-height: var(--leading-tight);
+  padding-block: var(--space-1);
+  overflow-wrap: anywhere;
+}

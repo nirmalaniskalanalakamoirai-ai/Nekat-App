@@ -215,6 +215,7 @@ describe.skipIf(!URL_ADMIN)("engine grup T-022a (PostgreSQL nyata)", () => {
     for (const [m, u] of [
       ["POST", "/api/grup"],
       ["GET", "/api/grup/ABCDEF"],
+      ["GET", "/api/grup/saya"],
       ["POST", "/api/grup/ABCDEF/gabung"],
       ["PUT", `/api/grup/ABCDEF/keranjang/${v("sj1")}`],
       ["DELETE", `/api/grup/ABCDEF/keranjang/${v("sj1")}`],
@@ -788,5 +789,81 @@ describe.skipIf(!URL_ADMIN)("engine grup T-022a (PostgreSQL nyata)", () => {
       await appPendek.close();
       await tutupDb(dbPendek);
     }
+  });
+  it("T-027 GET /api/grup/saya: grup berjalan milik akun sesi, urut cut-off, tanpa PII (K-32)", async () => {
+    const a = await buatAkun({ nama: "Rina" });
+    const lain = await buatAkun({ nama: "Budi" });
+    // Tanpa grup → kosong.
+    expect((await minta(a, "GET", "/api/grup/saya")).json).toEqual({ grup: [] });
+
+    // Grup host di slotB (cut-off lebih lambat), lalu gabung grup orang lain di slotC (cut-off lebih awal).
+    await q(
+      `UPDATE slot_kirim SET cut_off_pada = '2098-12-31T05:00:00Z' WHERE id = '${v("slotC")}'`,
+    );
+    const kodeHost = kodeDari(await buatGrup(a, "slotB"));
+    const kodeLain = kodeDari(await buatGrup(lain, "slotC"));
+    expect((await taruh(lain, kodeLain, "sj1", 2)).status).toBe(200);
+    expect((await gabung(a, kodeLain)).status).toBe(200);
+    expect((await taruh(a, kodeHost, "sj1", 1)).status).toBe(200);
+    // Grup milik orang lain tempat `a` BUKAN anggota tidak ikut.
+    const asing = kodeDari(await buatGrup(await buatAkun(), "slot"));
+
+    const r = await minta(a, "GET", "/api/grup/saya");
+    expect(r.status).toBe(200);
+    const daftar = r.json["grup"] as Record<string, unknown>[];
+    expect(daftar.map((g) => g["kode"])).toEqual([kodeLain, kodeHost]);
+    expect(daftar[0]).toMatchObject({
+      peranSaya: "ANGGOTA",
+      pathLink: `/g/${kodeLain}`,
+      status: "DIBUKA",
+      tagihanTerbit: false,
+      syarat: { akunBerbarang: 1, minAkun: 3, kurangAkun: 2, minTotal: 5000, terpenuhi: false },
+    });
+    expect(daftar[1]).toMatchObject({ peranSaya: "HOST", syarat: { akunBerbarang: 1 } });
+    expect(Object.keys(daftar[0] ?? {}).sort()).toEqual(
+      ["kode", "pathLink", "peranSaya", "slot", "status", "syarat", "tagihanTerbit"].sort(),
+    );
+    for (const terlarang of [a, lain, asing, "Rina", "Budi", "samaran", "keranjang"]) {
+      expect(r.teks).not.toContain(terlarang);
+    }
+    // Akun lain melihat grupnya sendiri saja.
+    const rl = await minta(lain, "GET", "/api/grup/saya");
+    expect((rl.json["grup"] as { kode: string }[]).map((g) => g.kode)).toEqual([kodeLain]);
+
+    // Keluar sebagai anggota → hilang dari daftar. Host keluar tanpa anggota lain → grup BATAL (status
+    // akhir, K-33) → juga hilang.
+    expect((await minta(a, "POST", `/api/grup/${kodeLain}/keluar`)).status).toBe(200);
+    const k = await minta(a, "POST", `/api/grup/${kodeHost}/keluar`);
+    expect(k.json).toMatchObject({ grupBatal: true });
+    expect((await minta(a, "GET", "/api/grup/saya")).json).toEqual({ grup: [] });
+  });
+  it("T-027 GET /api/grup/saya: 5 grup pasca cut-off/bertagihan tidak memakan batas → grup DIBUKA tetap tampil", async () => {
+    const a = await buatAkun();
+    // 6 slot baru zona1; cut-off 5 slot pertama LEBIH AWAL dari slot DIBUKA.
+    const slotBaru: string[] = [];
+    for (let i = 1; i <= 6; i++) {
+      slotBaru.push(
+        await satu(`INSERT INTO slot_kirim (zona_id, tanggal, mulai, selesai, cut_off_pada, status)
+          VALUES ('${v("zona1")}', '2099-03-1${String(i)}', '07:00', '23:00',
+                  '2099-01-0${String(i)}T00:00:00Z', 'DIBUKA') RETURNING id`),
+      );
+    }
+    const kode: string[] = [];
+    for (const s of slotBaru) {
+      const r = await minta(a, "POST", "/api/grup", { slotKirimId: s, tujuan: dp() });
+      expect(r.status).toBe(201);
+      kode.push(kodeDari(r));
+    }
+    const set = (k: string | undefined, kolom: string) =>
+      q(`UPDATE grup SET ${kolom} WHERE kode_link = '${k ?? ""}'`);
+    await set(kode[0], "status = 'CUT_OFF'");
+    await set(kode[1], "status = 'DIPROSES', tagihan_diterbitkan_pada = now()");
+    await set(kode[2], "status = 'HARGA_TERKUNCI', tagihan_diterbitkan_pada = now()");
+    await set(kode[3], "status = 'TAGIHAN_TERBIT', tagihan_diterbitkan_pada = now()");
+    await set(kode[4], "status = 'DITAHAN', ditahan_pada = now(), alasan_status = 'uji'");
+
+    const r = await minta(a, "GET", "/api/grup/saya");
+    expect(r.status).toBe(200);
+    expect((r.json["grup"] as { kode: string }[]).map((g) => g.kode)).toEqual([kode[5]]);
   });
 });
