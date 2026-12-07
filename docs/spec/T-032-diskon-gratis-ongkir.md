@@ -1,0 +1,107 @@
+# T-032 — Aturan diskon & gratis ongkir
+
+| Atribut | Nilai |
+|---|---|
+| Task | T-032 (kode) — Backend Architect |
+| Branch | `task/T-032-diskon-gratis-ongkir` (berbasis `task/T-031-kalkulator-ongkir`, PR #50) |
+| Urutan merge | **Merge setelah #49 (T-023) dan #50 (T-031).** Migrasi **0013** (`when` 1796300000000 > 0012). Konflik `_journal.json`: pertahankan entri 10, 11, 12, 13 berurutan |
+| Sumber wajib | `keputusan.md` §4, P-07, K-16, K-41, P-13, P-15, K-21, K-23, K-28, P-20, P-23, P-26, P-27, K-25, K-37; `keputusan-terbuka.md` U-09; `docs/spec/engine-harga.md` §3.6, §4 (PG-3), §6, §7; T-004 §3.13; T-031 |
+| Dipakai oleh | T-033 (checkout/penerbitan tagihan), J-01 (job kedaluwarsa), T-027 (chip promo kartu) |
+| Keputusan baru | DS-01..DS-10 di `project-specs/keputusan-terbuka.md` |
+
+**Tidak ada aturan, nilai diskon, kuota, minimal belanja, subsidi, atau β di kode, seed, maupun dokumen ini.** Angka di tes fiktif. Semua kosong bawaan; β kosong = tidak ada promo yang diterapkan (gagal tertutup, DS-06).
+
+## 1. Ringkasan
+
+| Butir | Lokasi |
+|---|---|
+| Domain murni: evaluasi diskon & gratis ongkir, pagar PG-3, alokasi sisa terbesar, pratinjau dampak, promo kartu, aturan simpan admin, port kuota | `packages/domain/src/promo/` |
+| Migrasi 0013: kolom `label_tampil` & `minimal_belanja_rp`, izin `promo.ubah`, trigger kuota & jaring DB | `packages/db/migrasi/0013_promo_kuota_t032.sql` |
+| Repo: admin (`buatRepoAdminPromo`), katalog (`buatRepoPromoKatalog`), kuota (`buatKuotaPromo`) | `packages/db/src/repo/promo.ts` |
+| API admin `/api/admin/promo…` | `apps/api/src/admin/rute-promo.ts` (di dalam plugin `ruteAdmin`) |
+| API katalog: field `promo` kartu & detail | `apps/api/src/katalog/{promo,rute}.ts` |
+| Panel web "Diskon & Gratis Ongkir" | `apps/web/src/admin/{Promo.tsx,promo.ts}` |
+
+## 2. Representasi & pagar
+
+- Uang: rupiah integer; semua perkalian BigInt. Persen = basis poin (1 bp = 0,01 %; DB `numeric(9,4)`, presisi lebih halus → aturan tidak valid). β = `konfigurasi['promo.batas_bawah_bp']` (jsonb integer, 0..1.000.000; nilai rusak = belum diatur).
+- **PG-3 (P-07, K-16, K-28)** per baris: `(D×q − P − S) × φ_penyebut × 10000 ≥ M × q × φ_pembilang × (10000 + β)` — nilai TANPA PPN dibanding modal × (1 + β). `lantaiPagarPromo` dibulatkan ke atas, `pengurangMaksPagar = max(0, D×q − lantai)`. Masukan rusak/β kosong → 0 (tanpa promo).
+- Konsekuensi: harga akhir per baris tidak pernah di bawah modal, dan bila ada promo ≥ modal × (1+β). Diuji properti (2.000 kasus acak, PRNG berbenih).
+- Alokasi (§3.6): metode sisa terbesar, Σ bagian = total persis, seri → id terkecil.
+
+## 3. Diskon (`evaluasiDiskon`)
+
+1. Syarat aturan: aktif; `berlakuMulai ≤ sekarang < berlakuSampai`; level member cocok (DS-03); cakupan ZONA berisi zona konteks; kuota tersisa (`terpakai < kuota`); `maksPerAkun` (pemeriksaan awal, penegak akhir = reservasi DB); nilai valid (PERSEN 1..9999 bp, NOMINAL > 0).
+2. Barang dalam cakupan: SEMUA/LEVEL/ZONA = semua baris; PRODUK = id produk; KATEGORI = kategori produk atau induknya.
+3. Subtotal cakupan `S = Σ D×q`; minimal belanja (opsional, DS-02) dibanding `S` sebelum diskon.
+4. Potongan **atas total cakupan** (K-21): PERSEN `⌊S × bp / 10000⌋` (pecahan dibuang, K-28); NOMINAL `min(nilai, S)`.
+5. Dibagi ke baris menurut `D×q` (sisa terbesar), lalu tiap bagian dipotong sampai `pengurangMaksPagar`; sisa **tidak** dipindah (DS-05). Baris yang dipotong → peringatan admin `PROMO_DIBATASI`; semua 0 → `TERBLOKIR_PAGAR_MODAL` + `PROMO_TERBLOKIR`.
+6. **Tidak menumpuk** (P-15): dipakai SATU aturan dengan potongan terbesar SETELAH pagar; seri → id terkecil. Hasil berisi semua kandidat + alasan (untuk log/antrean).
+7. Mode host (K-37): dipanggil per akun (engine-harga §6.1.5).
+
+## 4. Gratis ongkir (`evaluasiGratisOngkir`)
+
+- Masukan: baris yang sama + potongan diskon per baris + ongkir jadi T-031 (K-25: ongkir di tagihan barang). Ongkir 0 (drop point) → `TIDAK_BERLAKU`.
+- Syarat: umum (aktif, periode, level, kuota, per akun) + zona (`null` = semua). Minimal belanja dihitung **sesudah diskon** atas seluruh barang (P-13).
+- Subsidi: PENUH = ongkir; MAKS = `min(ongkir, maks)`. Dibagi ke baris menurut **harga barang** `D×q` (P-20).
+- Pagar per baris atas potongan + subsidi. Satu baris gagal → **TIDAK_MEMENUHI_SYARAT**, pesanan tidak dibatalkan, ongkir normal, `alasan[]` (baris & pesan pembeli tanpa angka modal) + `jalanKeluar = [AMBIL_DI_DROP_POINT, BAYAR_ONGKIR_NORMAL]` (P-27).
+- Satu aturan per tagihan: subsidi terbesar yang lolos; berdampingan dengan diskon (DS-01).
+
+## 5. Kuota (port `PortKuotaPromo`, implementasi `buatKuotaPromo`)
+
+- `reservasi(ex, {jenis, aturanId, invoiceId, akunId})` dipanggil DI DALAM transaksi penerbitan tagihan T-033 (ex = transaksi pemanggil → savepoint; ex = Db → transaksi sendiri). Urutan kunci: tagihan `FOR SHARE` (wajib `DITERBITKAN`) → aturan `FOR UPDATE` → pemakaian. Semua reservasi satu aturan berurutan; `CHECK terpakai <= kuota` menjadi lantai terakhir.
+- Idempoten per (aturan, tagihan): panggilan ulang → `{ok, baru:false}`, `terpakai` tetap.
+- Sekali pakai per tagihan: satu diskon & satu gratis ongkir hidup (`SUDAH_ADA_PROMO_LAIN`; balapan dua aturan berbeda ditangkap UK `promo_satu_*_per_invoice_uk` → 23505 → alasan yang sama).
+- Gagal: `KUOTA_HABIS`, `BATAS_PER_AKUN_TERCAPAI`, `ATURAN_TIDAK_BERLAKU` (nonaktif/di luar periode, jam DB), `ATURAN_TIDAK_ADA`, `TAGIHAN_TIDAK_AKTIF`, `SUDAH_DILEPAS`. T-033 WAJIB menghitung ulang tagihan tanpa promo itu bila gagal.
+- **Pelepasan otomatis (trigger 0013 `invoice_sinkron_pemakaian_promo`)**: tagihan → KEDALUWARSA/DIBATALKAN ⇒ reservasi `DIRESERVASI` → `DILEPAS` + `terpakai − 1`; → LUNAS ⇒ `TERPAKAI`. Berlaku juga untuk tagihan yang digantikan tagihan gabungan (`menggantikan_invoice_ids`, K-37); DIGANTI sendiri tidak melepas. `lepas(ex, invoiceId)` manual untuk kompensasi; `pemakaianAkun` untuk `KonteksPromo.pemakaianAkun`.
+- Jaring DB: status `pemakaian_promo` hanya maju (DIRESERVASI → TERPAKAI | DILEPAS), kunci (aturan, tagihan, akun) tetap, baris tidak bisa dihapus; aturan tidak bisa dihapus (nonaktifkan saja).
+
+## 6. Panel admin
+
+Semua rute di dalam plugin `ruteAdmin` (T-036): sesi penuh ber-TOTP (H9), CSRF untuk mutasi, origin/`Sec-Fetch-Site`, JSON, batas laju, RBAC.
+
+| Rute | Izin | Isi |
+|---|---|---|
+| `GET /api/admin/promo` | `promo.ubah` | konfigurasi β (`versi`, `rusak`), aturan diskon & gratis ongkir (`terpakai`, `versi`), batas teknis |
+| `PUT /api/admin/promo/konfigurasi` | `konfigurasi.ubah` (owner) | `{batasBawahBp: int \| null, versiSebelum: string \| null, alasan}` → 204 |
+| `POST /api/admin/promo/diskon/pratinjau` | `promo.ubah` | dampak tanpa menyimpan |
+| `POST /api/admin/promo/diskon` | `promo.ubah` | semua kunci wajib (null = kosong) + `alasan` → 201 `{id, dampak}` |
+| `PUT /api/admin/promo/diskon/:id` | `promo.ubah` | + `versiSebelum` → 200 `{dampak}` |
+| `PATCH /api/admin/promo/diskon/:id/status` | `promo.ubah` | `{aktif, versiSebelum, alasan}` |
+| `POST`/`PUT`/`PATCH …/promo/gratis-ongkir…` | `promo.ubah` | sama untuk gratis ongkir |
+
+- Izin baru `promo.ubah` (owner & admin): migrasi 0013 (bila peran sudah ada) + seed. Konfigurasi β memakai `konfigurasi.ubah` (owner saja, DS-10).
+- Alasan wajib (3–500). Body ketat (field asing → 400); angka integer dalam batas teknis (`BATAS_TEKNIS_PROMO`, bukan angka bisnis). Aturan simpan domain (`cekAturanDiskonAdmin`, `cekAturanGratisOngkirAdmin`): cakupan butuh id, LEVEL butuh level, periode maju, kuota ≥ terpakai, aktif wajib nilai → 422 `DITOLAK`. Id cakupan wajib ada di DB.
+- **Gerbang aktivasi diskon**: β wajib (`BATAS_PROMO_BELUM_DIATUR` 422; repo juga mengecek di transaksi). Pratinjau dampak atas satuan TAYANG di snapshot katalog gudang PUSAT (harga dari sumber yang sama dengan kartu): per (satuan, level harga) `AMAN`/`DIBATASI`/`TERBLOKIR` untuk keranjang terburuk 1 unit. **Semua** terdampak terblokir → 422 `PROMO_DI_BAWAH_BATAS` (keputusan #4 "menolak dan memberi peringatan"); sebagian → disimpan + daftar peringatan (nama produk, satuan, level, status — tanpa modal/harga). Sumber pratinjau tidak tersedia → 503.
+- Kunci optimistik `versi` = `diubah_pada` mikrodetik (diisi `clock_timestamp()`, tahan ABA) → 409 `KONFLIK`. Perubahan kuota oleh reservasi tidak mengubah `versi`.
+- Audit satu transaksi: `log_admin` (izin, entitas `aturan_diskon`/`aturan_gratis_ongkir`/`konfigurasi`, sebelum/sesudah, alasan, ip_hmac) + `log_audit` (`PROMO_DISKON_DIBUAT|DIUBAH`, `PROMO_GRATIS_ONGKIR_DIBUAT|DIUBAH`, `KONFIGURASI_PROMO_DIUBAH`). Terbaca di `/api/admin/log?entitasJenis=…`.
+- Web: menu "Diskon & Gratis Ongkir" (izin `promo.ubah`), form β (hanya bila `konfigurasi.ubah`), form buat diskon (+ tombol pratinjau dampak) & gratis ongkir, kartu aturan dengan aktifkan/nonaktifkan + alasan. Isian kosong = null; persen → basis poin tanpa float; waktu diisi sebagai WIB.
+
+## 7. API katalog (U-09, PG-6)
+
+- `promo` di kartu dan detail: `{label, berlakuSampai(ISO)} | null` — **tanpa** nominal, id aturan, atau harga setelah promo (DS-04). Satu fungsi (`promoProdukKatalog`) untuk kartu dan detail; harga tidak disentuh (diuji: harga kartu = detail = tanpa promo).
+- Konteks anonim = level perorangan; `?zona=` dipetakan ke `zona.id` untuk aturan ZONA. Chip disembunyikan bila aturan pasti terblokir pagar untuk semua satuan produk, kuota habis, di luar periode, atau β belum diatur. Banyak aturan → berakhir paling awal, lalu id.
+- Gagal memuat promo (DB) → katalog tetap 200 dengan `promo: null` + log galat. Cache = `KATALOG_CACHE_DETIK`.
+
+## 8. Tes
+
+| Lapis | Berkas | Isi |
+|---|---|---|
+| Unit domain | `packages/domain/src/promo/promo.test.ts` | pagar (PPN, pembulatan ke atas, gagal tertutup), alokasi, persen total + pecahan dibuang, nominal ≤ subtotal, cakupan produk/kategori induk, pembatasan per baris tanpa pindah sisa, terblokir, tidak menumpuk + seri, semua syarat, β kosong, gratis ongkir PENUH/MAKS/minimal sesudah diskon/P-27/pagar gabungan/drop point/zona, pratinjau dampak, promo kartu, aturan simpan admin. **Properti** (2.000 kasus): tidak pernah di bawah modal, ≥ β bila ada promo, Σ potongan ≤ subtotal, Σ subsidi ≤ ongkir; alokasi Σ = total |
+| Integrasi PG16 repo | `packages/db/src/promo.int.test.ts` | 0013 (izin, kolom, CHECK), β + KONFLIK + nilai rusak, versi/ABA, rujukan, log_admin + log_audit, larangan hapus; **race 24 reservasi paralel kuota 5 → tepat 5**; idempoten; per akun paralel; 2 diskon berbeda paralel → 1; gratis ongkir berdampingan; pelepasan KEDALUWARSA/DIBATALKAN, TERPAKAI saat LUNAS, gabungan K-37; rollback transaksi pemanggil; jaring status |
+| Rute admin (palsu) | `apps/api/src/admin/promo.test.ts` | 401 tanpa sesi & sesi pra (belum TOTP), 403 CSRF/origin/tanpa izin/admin ubah β, 503, body ketat, 422 domain, gerbang aktivasi (β, semua terblokir, peringatan tanpa modal), pratinjau, status, 404/409 |
+| Rute admin PG16 | `apps/api/src/admin/promo.int.test.ts` | login kata sandi + TOTP, izin dari seed DB, β owner vs admin, buat/aktif/nonaktif, 409, log & audit nyata, izin dicabut → 403 |
+| Katalog | `apps/api/src/katalog.test.ts` | chip label+tanggal, kartu = detail, harga tidak berubah, tanpa nominal/id/nama internal, terblokir → tanpa chip, β kosong & repo gagal → null |
+| Web | `apps/web/src/admin/promo.test.ts` | persen → bp, kosong = null, WIB ↔ ISO |
+
+## 9. Ditunda (bukan T-032)
+
+- Pemanggilan dari penerbitan tagihan (T-033): susun `BarisPromo` dari snapshot invoice, tulis `potongan_baris_rp`/`subsidi_ongkir_baris_rp`/baris `DISKON`/`SUBSIDI_ONGKIR`, panggil `reservasi`; job J-01 cukup mengubah status tagihan (trigger melepas kuota).
+- Pencatatan `TIDAK_MEMENUHI` (P-27) di `pemakaian_promo` dan antrean admin untuk `PROMO_DIBATASI` — menunggu T-033.
+- Promo di cut-off (P-23/P-26, `hitungHargaFinal`) — tetap di engine harga T-023.
+- Render chip promo di kartu web (T-027/#51; klien sekarang mengabaikan field `promo`).
+- Pemilih produk/kategori/zona di panel (sekarang isian id); kombinasi zona + kategori (DS-08); snapshot meta Drizzle 0013.
+
+## 10. Keputusan baru
+
+DS-01..DS-10 di `project-specs/keputusan-terbuka.md` (bagian "Dari T-032").

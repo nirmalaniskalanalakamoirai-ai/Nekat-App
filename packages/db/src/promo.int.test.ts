@@ -1,0 +1,595 @@
+// Tes integrasi promo (T-032) terhadap PostgreSQL NYATA: migrasi 0013 (kolom, izin, trigger), repo admin
+// (kunci optimistik, β wajib untuk aktif, rujukan cakupan, log_admin + log_audit), kuota (race N paralel
+// tidak melebihi kuota, idempoten, per akun, satu diskon per tagihan), pelepasan otomatis saat tagihan
+// KEDALUWARSA/DIBATALKAN dan TERPAKAI saat LUNAS (termasuk tagihan gabungan K-37).
+// Jalan bila DATABASE_URL_TEST diisi. Database sementara per run. SEMUA DATA & ANGKA FIKTIF.
+import { randomBytes } from "node:crypto";
+import type { DataAturanDiskonAdmin, DataAturanGratisOngkirAdmin } from "@nekat/domain";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+  buatDb,
+  buatKuotaPromo,
+  buatRepoAdminPromo,
+  buatRepoPromoKatalog,
+  GalatRepoAdmin,
+  jalankanMigrasi,
+  jalankanSeed,
+  KUNCI_KONFIG_PROMO,
+  tutupDb,
+  type Db,
+  type KonteksLog,
+} from "./index.js";
+
+const URL_ADMIN = process.env["DATABASE_URL_TEST"];
+
+describe.skipIf(!URL_ADMIN)("promo T-032 (PostgreSQL nyata)", () => {
+  let db: Db;
+  const namaDb = `nekat_uji_promo_${randomBytes(4).toString("hex")}`;
+  const id: Record<string, string> = {};
+  const v = (k: string) => id[k] ?? "";
+  const q = async (s: string) => (await db.$client.query<Record<string, unknown>>(s)).rows;
+  const satu = async (s: string) => String((await q(s))[0]?.["id"]);
+  let log: KonteksLog;
+  let nomorHp = 81600000000 + Math.floor(Math.random() * 1_000_000);
+  let nomorKode = Math.floor(Math.random() * 100_000);
+
+  const galat = async (p: Promise<unknown>) => {
+    try {
+      await p;
+    } catch (e) {
+      if (e instanceof GalatRepoAdmin) return e.kode;
+      throw e;
+    }
+    return "TIDAK_GAGAL";
+  };
+  const kodePg = async (p: Promise<unknown>) => {
+    try {
+      await p;
+    } catch (e) {
+      return (e as { code?: string }).code ?? "?";
+    }
+    return "TIDAK_GAGAL";
+  };
+
+  const kodeLink = () => {
+    const abjad = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let n = nomorKode++;
+    let s = "";
+    for (let i = 0; i < 6; i++) {
+      s += abjad[n % abjad.length] ?? "A";
+      n = Math.floor(n / abjad.length);
+    }
+    return s;
+  };
+  const buatAkun = () =>
+    satu(`INSERT INTO akun (nomor_hp_e164, hp_hmac, hp_hmac_kunci_versi, hp_terverifikasi_pada)
+          VALUES ('+62${String(nomorHp++)}', '\\x${randomBytes(16).toString("hex")}', 1, now()) RETURNING id`);
+
+  /** Grup TAGIHAN_TERBIT + peserta + tagihan DITERBITKAN (nilai fiktif). */
+  async function buatTagihan(akunId?: string) {
+    const akun = akunId ?? (await buatAkun());
+    const g =
+      await satu(`INSERT INTO grup (kode_link, host_akun_id, zona_id, slot_kirim_id, gudang_id)
+      VALUES ('${kodeLink()}', '${akun}', '${v("zona")}', '${v("slot")}', '${v("gudang")}') RETURNING id`);
+    const k = await satu(
+      `INSERT INTO keranjang (akun_id, grup_id, status) VALUES ('${akun}', '${g}', 'DIPAKAI_GRUP') RETURNING id`,
+    );
+    const p = await satu(`INSERT INTO peserta_grup (grup_id, akun_id, keranjang_id, peran, status)
+      VALUES ('${g}', '${akun}', '${k}', 'HOST', 'MENUNGGU_BAYAR') RETURNING id`);
+    await q(
+      `UPDATE grup SET tagihan_diterbitkan_pada = now(), status = 'TAGIHAN_TERBIT' WHERE id = '${g}'`,
+    );
+    const inv =
+      await satu(`INSERT INTO invoice (nomor, grup_id, pembayar_akun_id, diterbitkan_pada, ttl_menit,
+        kedaluwarsa_pada, subtotal_barang_rp, total_rp, saldo_dipakai_rp, sisa_bayar_rp)
+      VALUES ('INV-${randomBytes(4).toString("hex")}', '${g}', '${akun}', date_trunc('second', now()), 60,
+        date_trunc('second', now()) + interval '60 minutes', 1000, 1000, 0, 1000) RETURNING id`);
+    await q(
+      `INSERT INTO invoice_peserta (invoice_id, peserta_id, grup_id) VALUES ('${inv}', '${p}', '${g}')`,
+    );
+    return { akun, grup: g, invoice: inv, peserta: p };
+  }
+
+  const AWAL = new Date(Date.now() - 86_400_000);
+  const AKHIR = new Date(Date.now() + 86_400_000);
+  const diskon = (ubah: Partial<DataAturanDiskonAdmin> = {}): DataAturanDiskonAdmin => ({
+    nama: "Diskon uji",
+    labelTampil: null,
+    jenis: "PERSEN",
+    nilaiBp: null,
+    nilaiRp: null,
+    cakupanJenis: "SEMUA",
+    cakupanIds: [],
+    level: null,
+    minimalBelanjaRp: null,
+    berlakuMulai: AWAL,
+    berlakuSampai: AKHIR,
+    kuota: null,
+    maksPerAkun: null,
+    aktif: false,
+    ...ubah,
+  });
+  const gratis = (
+    ubah: Partial<DataAturanGratisOngkirAdmin> = {},
+  ): DataAturanGratisOngkirAdmin => ({
+    nama: "Gratis ongkir uji",
+    minimalBelanjaRp: null,
+    zonaId: null,
+    level: null,
+    berlakuMulai: AWAL,
+    berlakuSampai: AKHIR,
+    subsidiJenis: "PENUH",
+    subsidiMaksRp: null,
+    kuota: null,
+    maksPerAkun: null,
+    aktif: false,
+    ...ubah,
+  });
+
+  beforeAll(async () => {
+    const a = buatDb(URL_ADMIN ?? "");
+    await a.$client.query(`CREATE DATABASE ${namaDb}`);
+    await tutupDb(a);
+    const u = new URL(URL_ADMIN ?? "");
+    u.pathname = `/${namaDb}`;
+    db = buatDb(u.toString());
+    await jalankanMigrasi(db);
+    await jalankanSeed(db);
+    id["admin"] = await satu(`INSERT INTO admin (nama, nomor_hp_e164)
+      VALUES ('Admin Uji', '+6281300000032') RETURNING id`);
+    log = { adminId: v("admin"), izinKode: "promo.ubah", ipHmac: null, alasan: "uji" };
+    id["gudang"] = await satu(
+      "INSERT INTO gudang (kode_konfig, nama, jenis) VALUES ('g-promo', 'Pusat', 'PUSAT') RETURNING id",
+    );
+    id["zona"] = await satu(`INSERT INTO zona (kode_konfig, nama_kelurahan, gudang_id)
+      VALUES ('z-promo', 'Kelurahan Uji', '${v("gudang")}') RETURNING id`);
+    id["dp"] = await satu(`INSERT INTO drop_point (kode_konfig, zona_id, gudang_id, nama, jam_ambil)
+      VALUES ('dp-promo', '${v("zona")}', '${v("gudang")}', 'DP Uji', '08.00–20.00') RETURNING id`);
+    await q(
+      `UPDATE zona SET drop_point_pusat_id = '${v("dp")}', aktif = true WHERE id = '${v("zona")}'`,
+    );
+    id["slot"] = await satu(`INSERT INTO slot_kirim (zona_id, tanggal, mulai, selesai, cut_off_pada)
+      VALUES ('${v("zona")}', '2026-12-30', '09:00', '12:00', '2026-12-29T00:00:00Z') RETURNING id`);
+  }, 60_000);
+
+  afterAll(async () => {
+    await tutupDb(db);
+    const a = buatDb(URL_ADMIN ?? "");
+    await a.$client.query(`DROP DATABASE IF EXISTS ${namaDb} WITH (FORCE)`);
+    await tutupDb(a);
+  });
+
+  it("0013: kolom baru kosong bawaan, izin promo.ubah untuk owner & admin, tanpa aturan/angka di seed", async () => {
+    const izin = await q(
+      "SELECT peran_kode FROM peran_izin WHERE izin_kode = 'promo.ubah' ORDER BY peran_kode",
+    );
+    expect(izin.map((x) => x["peran_kode"])).toEqual(["admin", "owner"]);
+    expect(await q("SELECT 1 FROM aturan_diskon")).toHaveLength(0);
+    expect(await q("SELECT 1 FROM aturan_gratis_ongkir")).toHaveLength(0);
+    expect(
+      await q(`SELECT 1 FROM konfigurasi WHERE kunci = '${KUNCI_KONFIG_PROMO.batasBawahBp}'`),
+    ).toHaveLength(0);
+    expect(
+      await kodePg(
+        q(`INSERT INTO aturan_diskon (nama, jenis, berlaku_mulai, berlaku_sampai, minimal_belanja_rp)
+        VALUES ('x', 'PERSEN', now(), now() + interval '1 day', 0)`),
+      ),
+    ).toBe("23514");
+  });
+
+  it("admin: aktif tanpa β ditolak; nonaktif kosong boleh; β diatur dengan kunci optimistik + log", async () => {
+    const repo = buatRepoAdminPromo(db);
+    expect(await galat(repo.buatDiskon(diskon({ aktif: true, nilaiBp: 1_000 }), log))).toBe(
+      "DITOLAK",
+    );
+    id["d1"] = await repo.buatDiskon(diskon(), log);
+    const k0 = await repo.konfigurasi();
+    expect(k0).toEqual({ batasBawahBp: null, rusak: false, versi: null });
+    expect(await galat(repo.aturKonfigurasi(500, "123", log))).toBe("KONFLIK");
+    await repo.aturKonfigurasi(500, null, { ...log, izinKode: "konfigurasi.ubah" });
+    const k1 = await repo.konfigurasi();
+    expect(k1.batasBawahBp).toBe(500);
+    expect(await galat(repo.aturKonfigurasi(600, null, log))).toBe("KONFLIK");
+    expect(await galat(repo.aturKonfigurasi(500, k1.versi, log))).toBe("DITOLAK");
+    expect(await galat(repo.aturKonfigurasi(-1, k1.versi, log))).toBe("DITOLAK");
+    const aud = await q(
+      "SELECT jenis, data FROM log_audit WHERE ref_jenis = 'konfigurasi' ORDER BY id",
+    );
+    expect(aud.map((x) => x["jenis"])).toEqual(["KONFIGURASI_PROMO_DIUBAH"]);
+
+    // nilai rusak → dianggap belum diatur (gagal tertutup)
+    await q(
+      `UPDATE konfigurasi SET nilai = '"5%"'::jsonb WHERE kunci = '${KUNCI_KONFIG_PROMO.batasBawahBp}'`,
+    );
+    expect(await repo.konfigurasi()).toMatchObject({ batasBawahBp: null, rusak: true });
+    await q(
+      `UPDATE konfigurasi SET nilai = '500'::jsonb WHERE kunci = '${KUNCI_KONFIG_PROMO.batasBawahBp}'`,
+    );
+  });
+
+  it("admin: ubah dengan versi, KONFLIK ABA, rujukan cakupan, kuota ≥ terpakai, log_admin + log_audit", async () => {
+    const repo = buatRepoAdminPromo(db);
+    const d1 = await repo.ambilDiskon(v("d1"));
+    expect(d1).not.toBeNull();
+    const versi = d1?.versi ?? "";
+    await repo.ubahDiskon(
+      v("d1"),
+      diskon({ aktif: true, nilaiBp: 1_250, labelTampil: "Hemat" }),
+      versi,
+      log,
+    );
+    expect(await galat(repo.ubahDiskon(v("d1"), diskon({ nilaiBp: 1 }), versi, log))).toBe(
+      "KONFLIK",
+    );
+    const d2 = await repo.ambilDiskon(v("d1"));
+    expect(d2).toMatchObject({ nilaiBp: 1_250, aktif: true, labelTampil: "Hemat", terpakai: 0 });
+    const r = await q(`SELECT nilai_persen::text AS p FROM aturan_diskon WHERE id = '${v("d1")}'`);
+    expect(r[0]?.["p"]).toBe("12.5000");
+    expect(
+      await galat(
+        repo.ubahDiskon(
+          v("d1"),
+          diskon({ aktif: true, nilaiBp: 1_250, labelTampil: "Hemat" }),
+          d2?.versi ?? "",
+          log,
+        ),
+      ),
+    ).toBe("DITOLAK");
+    expect(
+      await galat(
+        repo.buatDiskon(
+          diskon({ cakupanJenis: "PRODUK", cakupanIds: ["00000000-0000-7000-8000-000000000000"] }),
+          log,
+        ),
+      ),
+    ).toBe("DITOLAK");
+    expect(
+      await galat(repo.ubahDiskon("00000000-0000-7000-8000-000000000000", diskon(), "1", log)),
+    ).toBe("TIDAK_ADA");
+
+    const la = await q(
+      `SELECT izin_kode, sebelum, sesudah, alasan FROM log_admin WHERE entitas_jenis = 'aturan_diskon' AND entitas_id = '${v("d1")}' ORDER BY id`,
+    );
+    expect(la).toHaveLength(2);
+    expect(la[0]).toMatchObject({ izin_kode: "promo.ubah", sebelum: null, alasan: "uji" });
+    expect(la[1]?.["sesudah"]).toMatchObject({ nilaiBp: 1_250, aktif: true });
+    const au = await q(
+      `SELECT jenis, aktor FROM log_audit WHERE ref_jenis = 'aturan_diskon' AND ref_id = '${v("d1")}' ORDER BY id`,
+    );
+    expect(au.map((x) => x["jenis"])).toEqual(["PROMO_DISKON_DIBUAT", "PROMO_DISKON_DIUBAH"]);
+
+    // gratis ongkir: buat/ubah + zona tidak ada → TIDAK_ADA
+    id["g1"] = await repo.buatGratisOngkir(gratis({ aktif: true, zonaId: v("zona") }), log);
+    expect(
+      await galat(
+        repo.buatGratisOngkir(gratis({ zonaId: "00000000-0000-7000-8000-000000000000" }), log),
+      ),
+    ).toBe("TIDAK_ADA");
+    const g1 = await repo.ambilGratisOngkir(v("g1"));
+    await repo.ubahGratisOngkir(
+      v("g1"),
+      gratis({ aktif: true, zonaId: v("zona"), subsidiJenis: "MAKS", subsidiMaksRp: 7_000 }),
+      g1?.versi ?? "",
+      log,
+    );
+    expect(await repo.ambilGratisOngkir(v("g1"))).toMatchObject({
+      subsidiJenis: "MAKS",
+      subsidiMaksRp: 7_000,
+    });
+
+    // aturan tidak bisa dihapus (nonaktifkan saja)
+    expect(await kodePg(q(`DELETE FROM aturan_diskon WHERE id = '${v("d1")}'`))).toBe("42501");
+  });
+
+  it("katalog: hanya aturan aktif yang belum berakhir; id zona dari kode", async () => {
+    const repo = buatRepoPromoKatalog(db);
+    const aktif = await repo.aturanDiskonAktif();
+    expect(aktif.map((x) => x.id)).toEqual([v("d1")]);
+    expect(await repo.idZona("z-promo")).toBe(v("zona"));
+    expect(await repo.idZona("z-tidak-ada")).toBeNull();
+    expect((await repo.konfigurasi()).batasBawahBp).toBe(500);
+  });
+
+  it("kuota: N reservasi PARALEL tidak melebihi kuota; idempoten; terpakai = Σ reservasi hidup", async () => {
+    const repo = buatRepoAdminPromo(db);
+    const kuota = buatKuotaPromo();
+    id["dk"] = await repo.buatDiskon(diskon({ aktif: true, nilaiBp: 500, kuota: 5 }), log);
+    const N = 24;
+    const tagihan = await Promise.all(Array.from({ length: N }, () => buatTagihan()));
+    // Koneksi pool terpisah per permintaan → benar-benar bersaing di DB.
+    const hasil = await Promise.all(
+      tagihan.map((t) =>
+        kuota.reservasi(db, {
+          jenis: "DISKON",
+          aturanId: v("dk"),
+          invoiceId: t.invoice,
+          akunId: t.akun,
+        }),
+      ),
+    );
+    const ok = hasil.filter((h) => h.ok);
+    expect(ok).toHaveLength(5);
+    expect(hasil.filter((h) => !h.ok).every((h) => h.alasan === "KUOTA_HABIS")).toBe(true);
+    const [a] = await q(`SELECT terpakai FROM aturan_diskon WHERE id = '${v("dk")}'`);
+    expect(a?.["terpakai"]).toBe(5);
+    const [n] = await q(
+      `SELECT count(*)::int AS n FROM pemakaian_promo WHERE aturan_diskon_id = '${v("dk")}' AND status = 'DIRESERVASI'`,
+    );
+    expect(n?.["n"]).toBe(5);
+
+    // Idempoten: ulang untuk tagihan yang sudah berhasil → sama, terpakai tetap.
+    const iMenang = hasil.findIndex((h) => h.ok);
+    const tMenang = tagihan[iMenang];
+    if (!tMenang) throw new Error("tidak ada pemenang");
+    const ulang = await Promise.all(
+      [1, 2, 3].map(() =>
+        kuota.reservasi(db, {
+          jenis: "DISKON",
+          aturanId: v("dk"),
+          invoiceId: tMenang.invoice,
+          akunId: tMenang.akun,
+        }),
+      ),
+    );
+    expect(ulang.every((h) => h.ok && !h.baru)).toBe(true);
+    expect(
+      (await q(`SELECT terpakai FROM aturan_diskon WHERE id = '${v("dk")}'`))[0]?.["terpakai"],
+    ).toBe(5);
+
+    // Kedaluwarsa → dilepas otomatis (trigger), kuota bisa dipakai tagihan lain.
+    await q(`UPDATE invoice SET status = 'KEDALUWARSA' WHERE id = '${tMenang.invoice}'`);
+    expect(
+      (await q(`SELECT terpakai FROM aturan_diskon WHERE id = '${v("dk")}'`))[0]?.["terpakai"],
+    ).toBe(4);
+    expect(
+      (await q(`SELECT status FROM pemakaian_promo WHERE invoice_id = '${tMenang.invoice}'`))[0]?.[
+        "status"
+      ],
+    ).toBe("DILEPAS");
+    // Reservasi ulang untuk tagihan yang sudah kedaluwarsa ditolak.
+    const r2 = await kuota.reservasi(db, {
+      jenis: "DISKON",
+      aturanId: v("dk"),
+      invoiceId: tMenang.invoice,
+      akunId: tMenang.akun,
+    });
+    expect(r2).toEqual({ ok: false, alasan: "TAGIHAN_TIDAK_AKTIF" });
+    const kalah = tagihan.find((_, i) => !hasil[i]?.ok);
+    if (!kalah) throw new Error("tidak ada yang kalah");
+    const r3 = await kuota.reservasi(db, {
+      jenis: "DISKON",
+      aturanId: v("dk"),
+      invoiceId: kalah.invoice,
+      akunId: kalah.akun,
+    });
+    expect(r3).toMatchObject({ ok: true, baru: true });
+
+    // LUNAS → TERPAKAI (terpakai tidak berubah); DIBATALKAN pada yang lain → dilepas.
+    await q(
+      `UPDATE invoice SET status = 'LUNAS', lunas_pada = now() WHERE id = '${kalah.invoice}'`,
+    );
+    expect(
+      (await q(`SELECT status FROM pemakaian_promo WHERE invoice_id = '${kalah.invoice}'`))[0]?.[
+        "status"
+      ],
+    ).toBe("TERPAKAI");
+    expect(
+      (await q(`SELECT terpakai FROM aturan_diskon WHERE id = '${v("dk")}'`))[0]?.["terpakai"],
+    ).toBe(5);
+    const lain = tagihan.find((t, i) => hasil[i]?.ok && t !== tMenang);
+    if (!lain) throw new Error("tidak ada");
+    await q(`UPDATE invoice SET status = 'DIBATALKAN' WHERE id = '${lain.invoice}'`);
+    expect(
+      (await q(`SELECT terpakai FROM aturan_diskon WHERE id = '${v("dk")}'`))[0]?.["terpakai"],
+    ).toBe(4);
+
+    // Kuota tidak bisa diturunkan di bawah terpakai (domain/repo + CHECK DB).
+    const dk = await repo.ambilDiskon(v("dk"));
+    expect(
+      await galat(
+        repo.ubahDiskon(
+          v("dk"),
+          diskon({ aktif: true, nilaiBp: 500, kuota: 3 }),
+          dk?.versi ?? "",
+          log,
+        ),
+      ),
+    ).toBe("DITOLAK");
+    expect(
+      await kodePg(q(`UPDATE aturan_diskon SET terpakai = kuota + 1 WHERE id = '${v("dk")}'`)),
+    ).toBe("23514");
+  }, 60_000);
+
+  it("kuota: maks per akun (paralel), satu diskon per tagihan (P-15), aturan nonaktif/di luar periode", async () => {
+    const repo = buatRepoAdminPromo(db);
+    const kuota = buatKuotaPromo();
+    id["dm"] = await repo.buatDiskon(diskon({ aktif: true, nilaiBp: 100, maksPerAkun: 2 }), log);
+    const akun = await buatAkun();
+    const tagihan = await Promise.all(Array.from({ length: 6 }, () => buatTagihan(akun)));
+    const hasil = await Promise.all(
+      tagihan.map((t) =>
+        kuota.reservasi(db, {
+          jenis: "DISKON",
+          aturanId: v("dm"),
+          invoiceId: t.invoice,
+          akunId: akun,
+        }),
+      ),
+    );
+    expect(hasil.filter((h) => h.ok)).toHaveLength(2);
+    expect(hasil.filter((h) => !h.ok && h.alasan === "BATAS_PER_AKUN_TERCAPAI")).toHaveLength(4);
+    expect((await kuota.pemakaianAkun(db, akun, "DISKON")).get(v("dm"))).toBe(2);
+
+    // Tagihan yang sudah punya diskon dm tidak bisa memakai diskon lain.
+    const tOk = tagihan[hasil.findIndex((h) => h.ok)];
+    if (!tOk) throw new Error("x");
+    id["dlain"] = await repo.buatDiskon(diskon({ aktif: true, nilaiBp: 100 }), log);
+    expect(
+      await kuota.reservasi(db, {
+        jenis: "DISKON",
+        aturanId: v("dlain"),
+        invoiceId: tOk.invoice,
+        akunId: akun,
+      }),
+    ).toEqual({ ok: false, alasan: "SUDAH_ADA_PROMO_LAIN" });
+    // … tetapi gratis ongkir boleh berdampingan (jenis promo berbeda, DS-01).
+    expect(
+      await kuota.reservasi(db, {
+        jenis: "GRATIS_ONGKIR",
+        aturanId: v("g1"),
+        invoiceId: tOk.invoice,
+        akunId: akun,
+      }),
+    ).toMatchObject({ ok: true, baru: true });
+    expect(
+      (await q(`SELECT terpakai FROM aturan_gratis_ongkir WHERE id = '${v("g1")}'`))[0]?.[
+        "terpakai"
+      ],
+    ).toBe(1);
+    // Pelepasan manual (port) melepas keduanya.
+    expect(await kuota.lepas(db, tOk.invoice)).toBe(2);
+    expect(
+      (await q(`SELECT terpakai FROM aturan_gratis_ongkir WHERE id = '${v("g1")}'`))[0]?.[
+        "terpakai"
+      ],
+    ).toBe(0);
+    expect(await kuota.lepas(db, tOk.invoice)).toBe(0);
+
+    id["dnon"] = await repo.buatDiskon(diskon({ nilaiBp: 100 }), log);
+    const t = await buatTagihan();
+    expect(
+      await kuota.reservasi(db, {
+        jenis: "DISKON",
+        aturanId: v("dnon"),
+        invoiceId: t.invoice,
+        akunId: t.akun,
+      }),
+    ).toEqual({
+      ok: false,
+      alasan: "ATURAN_TIDAK_BERLAKU",
+    });
+    id["dlewat"] = await repo.buatDiskon(
+      diskon({
+        aktif: true,
+        nilaiBp: 100,
+        berlakuMulai: new Date(Date.now() - 3 * 86_400_000),
+        berlakuSampai: new Date(Date.now() - 86_400_000),
+      }),
+      log,
+    );
+    expect(
+      await kuota.reservasi(db, {
+        jenis: "DISKON",
+        aturanId: v("dlewat"),
+        invoiceId: t.invoice,
+        akunId: t.akun,
+      }),
+    ).toEqual({
+      ok: false,
+      alasan: "ATURAN_TIDAK_BERLAKU",
+    });
+    expect(
+      await kuota.reservasi(db, {
+        jenis: "DISKON",
+        aturanId: "00000000-0000-7000-8000-000000000000",
+        invoiceId: t.invoice,
+        akunId: t.akun,
+      }),
+    ).toEqual({ ok: false, alasan: "ATURAN_TIDAK_ADA" });
+  }, 60_000);
+
+  it("dua diskon BERBEDA untuk tagihan yang sama secara paralel → tepat satu (P-15)", async () => {
+    const repo = buatRepoAdminPromo(db);
+    const kuota = buatKuotaPromo();
+    const lain = await Promise.all(
+      [1, 2, 3, 4].map(() => repo.buatDiskon(diskon({ aktif: true, nilaiBp: 100 }), log)),
+    );
+    for (let ulang = 0; ulang < 5; ulang++) {
+      const t = await buatTagihan();
+      const h = await Promise.all(
+        lain.map((aturanId) =>
+          kuota.reservasi(db, { jenis: "DISKON", aturanId, invoiceId: t.invoice, akunId: t.akun }),
+        ),
+      );
+      expect(h.filter((x) => x.ok)).toHaveLength(1);
+      expect(h.filter((x) => !x.ok).every((x) => x.alasan === "SUDAH_ADA_PROMO_LAIN")).toBe(true);
+      const [n] = await q(
+        `SELECT count(*)::int AS n FROM pemakaian_promo WHERE invoice_id = '${t.invoice}'`,
+      );
+      expect(n?.["n"]).toBe(1);
+    }
+    const r = await q(
+      `SELECT sum(terpakai)::int AS s FROM aturan_diskon WHERE id IN (${lain.map((x) => `'${x}'`).join(",")})`,
+    );
+    expect(r[0]?.["s"]).toBe(5);
+  }, 60_000);
+
+  it("reservasi di dalam transaksi pemanggil: rollback pemanggil membatalkan reservasi", async () => {
+    const kuota = buatKuotaPromo();
+    const t = await buatTagihan();
+    const sebelum = (await q(`SELECT terpakai FROM aturan_diskon WHERE id = '${v("dlain")}'`))[0]?.[
+      "terpakai"
+    ];
+    await db
+      .transaction(async (tx) => {
+        const h = await kuota.reservasi(tx, {
+          jenis: "DISKON",
+          aturanId: v("dlain"),
+          invoiceId: t.invoice,
+          akunId: t.akun,
+        });
+        expect(h.ok).toBe(true);
+        throw new Error("batal");
+      })
+      .catch(() => undefined);
+    expect(
+      (await q(`SELECT terpakai FROM aturan_diskon WHERE id = '${v("dlain")}'`))[0]?.["terpakai"],
+    ).toBe(sebelum);
+    expect(await q(`SELECT 1 FROM pemakaian_promo WHERE invoice_id = '${t.invoice}'`)).toHaveLength(
+      0,
+    );
+  });
+
+  it("tagihan gabungan (K-37): reservasi tagihan lama ikut status tagihan pengganti", async () => {
+    const kuota = buatKuotaPromo();
+    const t = await buatTagihan();
+    await kuota.reservasi(db, {
+      jenis: "DISKON",
+      aturanId: v("dlain"),
+      invoiceId: t.invoice,
+      akunId: t.akun,
+    });
+    const terpakai = async () =>
+      (await q(`SELECT terpakai FROM aturan_diskon WHERE id = '${v("dlain")}'`))[0]?.["terpakai"];
+    const awal = await terpakai();
+    await q(`UPDATE invoice_peserta SET aktif = false WHERE invoice_id = '${t.invoice}'`);
+    await q(`UPDATE invoice SET status = 'DIGANTI' WHERE id = '${t.invoice}'`);
+    expect(await terpakai()).toBe(awal); // DIGANTI tidak melepas
+    const gab =
+      await satu(`INSERT INTO invoice (nomor, grup_id, pembayar_akun_id, gabungan, diterbitkan_pada, ttl_menit,
+        kedaluwarsa_pada, menggantikan_invoice_ids, subtotal_barang_rp, total_rp, saldo_dipakai_rp, sisa_bayar_rp)
+      VALUES ('INV-${randomBytes(4).toString("hex")}', '${t.grup}', '${t.akun}', true, now(), 60, now() + interval '30 minutes',
+        ARRAY['${t.invoice}']::uuid[], 1000, 1000, 0, 1000) RETURNING id`);
+    await q(`UPDATE invoice SET status = 'KEDALUWARSA' WHERE id = '${gab}'`);
+    expect(await terpakai()).toBe(Number(awal) - 1);
+    expect(
+      (await q(`SELECT status FROM pemakaian_promo WHERE invoice_id = '${t.invoice}'`))[0]?.[
+        "status"
+      ],
+    ).toBe("DILEPAS");
+  });
+
+  it("jaring DB: status pemakaian hanya maju; kunci tetap; tidak bisa dihapus", async () => {
+    const [p] = await q("SELECT id FROM pemakaian_promo WHERE status = 'DILEPAS' LIMIT 1");
+    const pid = String(p?.["id"]);
+    expect(
+      await kodePg(q(`UPDATE pemakaian_promo SET status = 'DIRESERVASI' WHERE id = '${pid}'`)),
+    ).toBe("23514");
+    expect(
+      await kodePg(
+        q(`UPDATE pemakaian_promo SET akun_id = '${await buatAkun()}' WHERE id = '${pid}'`),
+      ),
+    ).toBe("23514");
+    expect(await kodePg(q(`DELETE FROM pemakaian_promo WHERE id = '${pid}'`))).toBe("23514");
+  });
+});

@@ -9,6 +9,7 @@ import { tentukanZona } from "@nekat/domain";
 import { ruteAdmin, type OpsiRuteAdmin } from "./admin/rute.js";
 import { ruteGrup, type OpsiRuteGrup } from "./grup/rute.js";
 import type { LayananKatalog } from "./katalog/layanan.js";
+import type { LayananPromoKatalog } from "./katalog/promo.js";
 import { ruteKatalog } from "./katalog/rute.js";
 import { ruteSaldo, type OpsiRuteSaldo } from "./saldo/rute.js";
 import { ruteLegal, type OpsiRuteLegal } from "./legal/rute.js";
@@ -67,6 +68,8 @@ export interface OpsiApp {
   readonly lokasi?: KonfigLokasi | null;
   /** Katalog (T-025); null/undefined = DB belum dikonfigurasi (rute katalog menjawab 503). */
   readonly katalog?: LayananKatalog | null;
+  /** T-032: chip promo kartu/detail (U-09); null/undefined = `promo: null`. */
+  readonly promoKatalog?: LayananPromoKatalog | null;
   /** Panel admin (T-036); null/undefined = belum dikonfigurasi (rute /api/admin menjawab 503). */
   readonly admin?: OpsiRuteAdmin | null;
   /**
@@ -260,7 +263,11 @@ export function buatApp(opsi: OpsiApp = {}) {
   );
 
   // T-025 katalog pembeli: kategori + jumlah, daftar/pencarian, detail.
-  void app.register(ruteKatalog, { layanan: opsi.katalog ?? null, lokasi });
+  void app.register(ruteKatalog, {
+    layanan: opsi.katalog ?? null,
+    lokasi,
+    promo: opsi.promoKatalog ?? null,
+  });
 
   // T-036 panel admin: login + TOTP, RBAC, CSRF, CRUD katalog, stok, log.
   void app.register(ruteAdmin, {
