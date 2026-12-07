@@ -502,7 +502,14 @@ async function wajibPesertaDiInvoice(
   const [p] = await tx
     .select({ grupId: invoicePeserta.grupId })
     .from(invoicePeserta)
-    .where(and(eq(invoicePeserta.invoiceId, invoiceId), eq(invoicePeserta.pesertaId, pesertaId)));
+    .where(
+      and(
+        eq(invoicePeserta.invoiceId, invoiceId),
+        eq(invoicePeserta.pesertaId, pesertaId),
+        // T-023 putaran 3 (R2): hanya tautan peserta ↔ invoice yang AKTIF.
+        eq(invoicePeserta.aktif, true),
+      ),
+    );
   if (!p || (grupId !== undefined && p.grupId !== grupId)) {
     throw new GalatSaldo("SUMBER_TIDAK_SESUAI", "Peserta/grup tidak termasuk invoice sumber dana");
   }
@@ -598,8 +605,8 @@ async function wajibAlokasiPertama(tx: Tx, barisId: string, kunci: string): Prom
  * Putaran 2 audit N2: per peserta per invoice, Σ REFUND baris barangnya + Σ SELISIH_HARGA peserta + jumlah
  * ≤ Σ (harga_dibayar × qty − potongan) baris BARANG peserta yang belum dibatalkan. SELISIH dicatat per
  * peserta (kunci `selisih:{grup}:{peserta}`), sehingga tidak bisa dipetakan per baris; pagar per peserta ini
- * menutup kombinasi refund penuh baris + selisih. Peserta tanpa baris BARANG (data uji lama T-021) hanya
- * dijaga pagar per invoice.
+ * menutup kombinasi refund penuh baris + selisih. SELISIH untuk peserta tanpa baris BARANG ditolak (R2).
+ * Baris yang dirujuk refund ikut dihitung walau sudah `dibatalkan` (urutan K-29: tandai batal → refund).
  */
 async function wajibDalamNilaiBarangPeserta(
   tx: Tx,
@@ -617,7 +624,8 @@ async function wajibDalamNilaiBarangPeserta(
       SELECT b.id, COALESCE(b.harga_dibayar_rp, 0)::numeric * b.qty - b.potongan_baris_rp AS nilai
         FROM baris_invoice b, p
        WHERE b.invoice_id = ${invoiceId} AND b.peserta_id = p.id AND b.jenis = 'BARANG'
-         AND NOT b.dibatalkan)
+         -- K-29: baris yang dirujuk refund tetap dihitung walau sudah ditandai dibatalkan.
+         AND (NOT b.dibatalkan OR b.id = ${"barisId" in ref ? ref.barisId : null}::uuid))
     SELECT EXISTS (SELECT 1 FROM barang) AS ada_barang,
            (COALESCE((SELECT SUM(l.jumlah_rp) FROM ledger_saldo l
                        WHERE l.jenis = 'REFUND' AND l.referensi_jenis = 'BARIS_INVOICE'
@@ -627,7 +635,17 @@ async function wajibDalamNilaiBarangPeserta(
                            AND l.referensi_id = p.id AND l.invoice_id = ${invoiceId}), 0)
             + ${jumlah}::bigint) <= COALESCE((SELECT SUM(nilai) FROM barang), 0) AS lolos`);
   const b = r.rows[0];
-  if (b?.ada_barang === true && b.lolos !== true) {
+  // R2: SELISIH tanpa baris BARANG peserta tidak punya dasar (tidak ada harga yang bisa turun).
+  if (b?.ada_barang !== true) {
+    if ("pesertaId" in ref) {
+      throw new GalatSaldo(
+        "SUMBER_TIDAK_SESUAI",
+        "Peserta tidak punya baris barang di invoice ini",
+      );
+    }
+    throw new GalatSaldo("MELEBIHI_DIBAYAR", "Baris barang tidak ditemukan untuk refund");
+  }
+  if (b.lolos !== true) {
     throw new GalatSaldo("MELEBIHI_DIBAYAR", "Total pengembalian melebihi nilai barang peserta");
   }
 }

@@ -35,6 +35,7 @@ async function sqlAdmin(s: string, params: unknown[] = []) {
 
 describe.skipIf(!URL_ADMIN)("T-023 cut-off grup J-05 (PostgreSQL nyata)", () => {
   let db: Db;
+  let urlUji = "";
   let repo: RepoCutoff;
   const namaDb = `nekat_uji_cutoff_${hex()}`;
   const id: Record<string, string> = {};
@@ -305,7 +306,8 @@ describe.skipIf(!URL_ADMIN)("T-023 cut-off grup J-05 (PostgreSQL nyata)", () => 
     await sqlAdmin(`CREATE DATABASE ${namaDb}`);
     const u = new URL(URL_ADMIN ?? "");
     u.pathname = `/${namaDb}`;
-    db = buatDb(u.toString());
+    urlUji = u.toString();
+    db = buatDb(urlUji);
     await jalankanMigrasi(db);
     await jalankanSeed(db);
     repo = buatRepoCutoff(db);
@@ -833,10 +835,9 @@ describe.skipIf(!URL_ADMIN)("T-023 cut-off grup J-05 (PostgreSQL nyata)", () => 
       q(`UPDATE baris_invoice SET level_harga = 'FRANCHISE' WHERE id = $1`, [akhir.barisId]),
     ).rejects.toThrow(/baris_snapshot_lunas/);
     await expect(
-      q(
-        `UPDATE baris_invoice SET dibatalkan = true, dibatalkan_alasan = 'STOK_HABIS' WHERE id = $1`,
-        [akhir.barisId],
-      ),
+      q(`UPDATE baris_invoice SET dibatalkan = true, dibatalkan_alasan = 'DIGANTI' WHERE id = $1`, [
+        akhir.barisId,
+      ]),
     ).rejects.toThrow(/baris_snapshot_lunas/);
     await expect(
       q(
@@ -1140,5 +1141,174 @@ describe.skipIf(!URL_ADMIN)("T-023 cut-off grup J-05 (PostgreSQL nyata)", () => 
         [grupId],
       ),
     ).toBe(1);
+  });
+
+  // ---- Putaran perbaikan 3 (audit keamanan R1, R2, K-29) ----
+
+  it("R1: baris tidak bisa dipindah dari invoice DITERBITKAN ke invoice LUNAS", async () => {
+    const slot = await buatSlot();
+    const { anggota } = await buatGrup(slot, [{}, {}, {}, { status: "MENUNGGU_BAYAR" }]);
+    const lunas = anggota[0];
+    const terbuka = anggota[3];
+    await expect(
+      q(`UPDATE baris_invoice SET invoice_id = $2, peserta_id = $3 WHERE id = $1`, [
+        terbuka?.barisId,
+        lunas?.invoiceId,
+        lunas?.pesertaId,
+      ]),
+    ).rejects.toThrow(/baris_snapshot_final/);
+    await expect(
+      q(`UPDATE reservasi_stok SET baris_invoice_id = $2 WHERE baris_invoice_id = $1`, [
+        terbuka?.barisId,
+        lunas?.barisId,
+      ]),
+    ).rejects.toThrow(/reservasi_invoice_final/);
+  });
+
+  it("R1: INSERT baris yang bersaing dengan transisi LUNAS menunggu kunci lalu ditolak", async () => {
+    const slot = await buatSlot();
+    const { anggota, sj } = await buatGrup(slot, [{}, {}, {}, { status: "MENUNGGU_BAYAR" }]);
+    const t = anggota[3];
+    if (!t?.invoiceId) throw new Error("fixture");
+    const dbA = buatDb(urlUji);
+    const dbB = buatDb(urlUji);
+    const a = await dbA.$client.connect();
+    const b = await dbB.$client.connect();
+    try {
+      await a.query("BEGIN");
+      await a.query(`UPDATE invoice SET status = 'LUNAS', lunas_pada = now() WHERE id = $1`, [
+        t.invoiceId,
+      ]);
+      let selesai = false;
+      const sisip = b
+        .query(
+          `INSERT INTO baris_invoice (invoice_id, peserta_id, jenis, satuan_jual_id, nama_snapshot, qty,
+             level_harga, harga_dibayar_rp, modal_snapshot_rp, versi_harga, bebas_ppn, nilai_rp)
+           VALUES ($1, $2, 'BARANG', $3, 'palsu', 1, 'MITRA_GROSIR', 5, 1, 'v', true, 5)`,
+          [t.invoiceId, t.pesertaId, sj],
+        )
+        .finally(() => {
+          selesai = true;
+        });
+      await tidur(200);
+      // Masih menunggu kunci FOR SHARE (transaksi A memegang FOR NO KEY UPDATE atas invoice).
+      expect(selesai).toBe(false);
+      await a.query("COMMIT");
+      await expect(sisip).rejects.toThrow(/baris_snapshot_final/);
+    } finally {
+      a.release();
+      b.release();
+      await tutupDb(dbA);
+      await tutupDb(dbB);
+    }
+    expect(
+      await angka(`SELECT count(*)::int AS v FROM baris_invoice WHERE invoice_id = $1`, [
+        t.invoiceId,
+      ]),
+    ).toBe(1);
+  });
+
+  it("R2: invoice LUNAS & invoice_peserta tetap; SELISIH tanpa baris BARANG / tautan nonaktif ditolak", async () => {
+    const slot = await buatSlot();
+    const { grupId, anggota } = await buatGrup(slot, [{}, {}, {}, { status: "MENUNGGU_BAYAR" }]);
+    const a = anggota[0];
+    const t = anggota[3];
+    if (!a?.invoiceId || !t?.invoiceId) throw new Error("fixture");
+    for (const set of [
+      `total_rp = total_rp + 1, subtotal_barang_rp = subtotal_barang_rp + 1, sisa_bayar_rp = sisa_bayar_rp + 1`,
+      `pembayar_akun_id = '${t.akunId}'`,
+      `lunas_pada = lunas_pada + interval '1 minute'`,
+    ]) {
+      await expect(q(`UPDATE invoice SET ${set} WHERE id = $1`, [a.invoiceId])).rejects.toThrow(
+        /invoice_lunas_tetap/,
+      );
+    }
+    await expect(
+      q(`UPDATE invoice_peserta SET aktif = false WHERE invoice_id = $1`, [a.invoiceId]),
+    ).rejects.toThrow(/invoice_peserta_tetap/);
+    await expect(
+      q(`DELETE FROM invoice_peserta WHERE invoice_id = $1`, [a.invoiceId]),
+    ).rejects.toThrow(/invoice_peserta_tetap/);
+    await expect(
+      q(
+        `INSERT INTO invoice_peserta (invoice_id, peserta_id, grup_id, aktif) VALUES ($1, $2, $3, false)`,
+        [a.invoiceId, t.pesertaId, grupId],
+      ),
+    ).rejects.toThrow(/invoice_peserta_tetap/);
+    const selisih = (pesertaId: string, invoiceId: string, akunId: string) =>
+      db.transaction((tx) =>
+        kredit(tx, {
+          akunId,
+          jumlahRp: 1,
+          sumber: { jenis: "SELISIH_HARGA", invoiceId, grupId, pesertaId },
+        }),
+      );
+    // Tautan nonaktif: peserta t dinonaktifkan dari invoicenya SELAGI terbuka, lalu invoice lunas.
+    await q(`UPDATE invoice_peserta SET aktif = false WHERE invoice_id = $1`, [t.invoiceId]);
+    await q(`UPDATE invoice SET status = 'LUNAS', lunas_pada = now() WHERE id = $1`, [t.invoiceId]);
+    await expect(selisih(t.pesertaId, t.invoiceId, t.akunId)).rejects.toThrow(
+      /tidak termasuk invoice/,
+    );
+    // Peserta dengan tautan AKTIF tetapi tanpa baris BARANG di invoice ini (hanya biaya admin) → ditolak.
+    const inv2 = await satu(
+      `INSERT INTO invoice (nomor, grup_id, pembayar_akun_id, diterbitkan_pada, ttl_menit, kedaluwarsa_pada,
+         subtotal_barang_rp, biaya_admin_rp, total_rp, saldo_dipakai_rp, sisa_bayar_rp)
+       VALUES ($1, $2, $3, now(), 60, now() + interval '60 minutes', 0, 500, 500, 0, 500) RETURNING id`,
+      [`INV-${hex()}`, grupId, t.akunId],
+    );
+    await q(`INSERT INTO invoice_peserta (invoice_id, peserta_id, grup_id) VALUES ($1, $2, $3)`, [
+      inv2,
+      t.pesertaId,
+      grupId,
+    ]);
+    await q(
+      `INSERT INTO baris_invoice (invoice_id, peserta_id, jenis, nama_snapshot, nilai_rp)
+       VALUES ($1, $2, 'BIAYA_ADMIN', 'Biaya admin', 500)`,
+      [inv2, t.pesertaId],
+    );
+    await q(`UPDATE invoice SET status = 'LUNAS', lunas_pada = now() WHERE id = $1`, [inv2]);
+    await expect(selisih(t.pesertaId, inv2, t.akunId)).rejects.toThrow(/tidak punya baris barang/);
+    expect(await saldo(t.akunId)).toBe(0);
+  });
+
+  it("K-29: tandai baris batal lalu refund STOK_HABIS dalam satu transaksi → OK, tetap ≤ yang dibayar", async () => {
+    const slot = await buatSlot();
+    const { anggota } = await buatGrup(slot, [{ qty: 2 }, {}, {}]);
+    const a = anggota[0];
+    if (!a?.barisId) throw new Error("fixture");
+    const r = await db.transaction(async (tx) => {
+      await tx.execute(
+        `UPDATE baris_invoice SET dibatalkan = true, dibatalkan_alasan = 'STOK_HABIS' WHERE id = '${a.barisId ?? ""}'`,
+      );
+      return kredit(tx, {
+        akunId: a.akunId,
+        jumlahRp: 2_000,
+        sumber: { jenis: "REFUND", alasan: "STOK_HABIS", barisInvoiceId: a.barisId ?? "" },
+      });
+    });
+    expect(r.ok).toBe(true);
+    expect(await saldo(a.akunId)).toBe(2_000);
+    // Refund lain atas baris yang sama melebihi D·q − P → ditolak.
+    await expect(
+      db.transaction((tx) =>
+        kredit(tx, {
+          akunId: a.akunId,
+          jumlahRp: 1,
+          sumber: {
+            jenis: "REFUND",
+            alasan: "ALOKASI",
+            barisInvoiceId: a.barisId ?? "",
+            jobCutoffId: `cutoff:${slot}`,
+          },
+        }),
+      ),
+    ).rejects.toThrow(/melebihi/i);
+    // Pembatalan selain bentuk K-29 (mis. dibuka lagi) tetap ditolak.
+    await expect(
+      q(`UPDATE baris_invoice SET dibatalkan = false, dibatalkan_alasan = NULL WHERE id = $1`, [
+        a.barisId,
+      ]),
+    ).rejects.toThrow(/baris_snapshot_lunas/);
+    expect(await saldo(a.akunId)).toBe(2_000);
   });
 });

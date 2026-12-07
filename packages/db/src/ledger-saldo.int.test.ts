@@ -141,6 +141,8 @@ describe.skipIf(!URL_ADMIN)("ledger saldo T-021 (PostgreSQL nyata)", () => {
   /** Invoice LUNAS tanpa saldo (dibayar penuh lewat kanal). */
   const invoiceLunas = async (pembayar: string, total: number) => {
     const inv = await buatInvoice(pembayar, total);
+    // T-023 putaran 3: SELISIH wajib punya baris BARANG peserta; baris ditulis SEBELUM lunas (trigger 0010).
+    await baris(inv, total);
     await lunaskan(inv.invoiceId);
     return inv;
   };

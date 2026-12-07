@@ -117,24 +117,54 @@ CREATE TRIGGER "peserta_grup_tidak_mundur_setelah_kunci" BEFORE UPDATE OF status
 --> statement-breakpoint
 
 -- 3. Baris invoice: kolom cut-off sekali tulis; snapshot (K-15) tetap setelah invoice berstatus final
---    (LUNAS, KEDALUWARSA, DIBATALKAN, DIGANTI): tidak ada INSERT/DELETE baris, kolom snapshot tidak berubah.
---    `dibatalkan` hanya boleh berubah selama invoice belum LUNAS — jalur K-29 (batal per baris setelah
---    lunas) belum ada; bila dibangun (T-033/T-034), trigger ini dilonggarkan khusus jalur itu.
-CREATE OR REPLACE FUNCTION cek_baris_invoice_snapshot() RETURNS trigger
+--    (LUNAS, KEDALUWARSA, DIBATALKAN, DIGANTI). Status invoice LAMA dan BARU dibaca dengan FOR SHARE
+--    (putaran 3 audit R1): transisi invoice ke LUNAS menunggu penulis baris yang sedang berjalan, dan penulis
+--    yang datang belakangan melihat status terbaru. Penulis baris (T-033) WAJIB mengunci invoice lebih dulu.
+--    Pengecualian tunggal setelah LUNAS = bentuk K-29: baris BARANG ditandai dibatalkan (false → true,
+--    alasan STOK_HABIS) tanpa kolom lain berubah; uangnya tetap dijaga pagar ledger per baris/peserta.
+CREATE OR REPLACE FUNCTION status_invoice_terkunci(p_invoice uuid) RETURNS text
 LANGUAGE plpgsql AS $$
 DECLARE st text;
 BEGIN
-  SELECT i.status INTO st FROM invoice i
-   WHERE i.id = CASE WHEN TG_OP = 'INSERT' THEN NEW.invoice_id ELSE OLD.invoice_id END;
-  IF TG_OP IN ('INSERT', 'DELETE') THEN
-    IF st IN ('LUNAS', 'KEDALUWARSA', 'DIBATALKAN', 'DIGANTI') THEN
-      RAISE EXCEPTION 'baris_snapshot_final: % baris tidak diizinkan pada invoice %', TG_OP, st
+  IF p_invoice IS NULL THEN
+    RETURN NULL;
+  END IF;
+  SELECT i.status INTO st FROM invoice i WHERE i.id = p_invoice FOR SHARE;
+  RETURN st;
+END;
+$$;
+--> statement-breakpoint
+CREATE OR REPLACE FUNCTION cek_baris_invoice_snapshot() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+  st_lama text;
+  st_baru text;
+  final text[] := ARRAY['LUNAS', 'KEDALUWARSA', 'DIBATALKAN', 'DIGANTI'];
+BEGIN
+  IF TG_OP <> 'INSERT' THEN
+    st_lama := status_invoice_terkunci(OLD.invoice_id);
+  END IF;
+  IF TG_OP <> 'DELETE' AND (TG_OP = 'INSERT' OR NEW.invoice_id IS DISTINCT FROM OLD.invoice_id) THEN
+    st_baru := status_invoice_terkunci(NEW.invoice_id);
+  END IF;
+  IF TG_OP = 'INSERT' THEN
+    IF st_baru = ANY (final) THEN
+      RAISE EXCEPTION 'baris_snapshot_final: INSERT baris tidak diizinkan pada invoice %', st_baru
         USING ERRCODE = 'check_violation';
     END IF;
-    IF TG_OP = 'DELETE' THEN
-      RETURN OLD;
-    END IF;
     RETURN NEW;
+  END IF;
+  IF TG_OP = 'DELETE' THEN
+    IF st_lama = ANY (final) THEN
+      RAISE EXCEPTION 'baris_snapshot_final: DELETE baris tidak diizinkan pada invoice %', st_lama
+        USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN OLD;
+  END IF;
+  IF NEW.invoice_id IS DISTINCT FROM OLD.invoice_id
+     AND (st_lama = ANY (final) OR st_baru = ANY (final)) THEN
+    RAISE EXCEPTION 'baris_snapshot_final: baris % tidak bisa dipindah dari/ke invoice final', OLD.id
+      USING ERRCODE = 'check_violation';
   END IF;
   IF (OLD.harga_final_rp IS NOT NULL AND NEW.harga_final_rp IS DISTINCT FROM OLD.harga_final_rp)
      OR (OLD.modal_cutoff_rp IS NOT NULL AND NEW.modal_cutoff_rp IS DISTINCT FROM OLD.modal_cutoff_rp)
@@ -144,14 +174,13 @@ BEGIN
     RAISE EXCEPTION 'baris_cutoff_sekali_tulis: kolom cut-off baris % sudah terisi', OLD.id
       USING ERRCODE = 'check_violation';
   END IF;
-  IF st IN ('LUNAS', 'KEDALUWARSA', 'DIBATALKAN', 'DIGANTI') AND (
+  IF st_lama = ANY (final) AND (
        NEW.harga_dibayar_rp IS DISTINCT FROM OLD.harga_dibayar_rp
        OR NEW.modal_snapshot_rp IS DISTINCT FROM OLD.modal_snapshot_rp
        OR NEW.qty IS DISTINCT FROM OLD.qty
        OR NEW.potongan_baris_rp IS DISTINCT FROM OLD.potongan_baris_rp
        OR NEW.subsidi_ongkir_baris_rp IS DISTINCT FROM OLD.subsidi_ongkir_baris_rp
        OR NEW.nilai_rp IS DISTINCT FROM OLD.nilai_rp
-       OR NEW.invoice_id IS DISTINCT FROM OLD.invoice_id
        OR NEW.peserta_id IS DISTINCT FROM OLD.peserta_id
        OR NEW.level_harga IS DISTINCT FROM OLD.level_harga
        OR NEW.satuan_jual_id IS DISTINCT FROM OLD.satuan_jual_id
@@ -160,12 +189,14 @@ BEGIN
        OR NEW.versi_harga IS DISTINCT FROM OLD.versi_harga
        OR NEW.ppn_baris_rp IS DISTINCT FROM OLD.ppn_baris_rp
        OR NEW.dpp_baris_rp IS DISTINCT FROM OLD.dpp_baris_rp) THEN
-    RAISE EXCEPTION 'baris_snapshot_lunas: snapshot baris % tidak bisa diubah setelah invoice %', OLD.id, st
+    RAISE EXCEPTION 'baris_snapshot_lunas: snapshot baris % tidak bisa diubah setelah invoice %', OLD.id, st_lama
       USING ERRCODE = 'check_violation';
   END IF;
-  IF st = 'LUNAS' AND (NEW.dibatalkan IS DISTINCT FROM OLD.dibatalkan
-                         OR NEW.dibatalkan_alasan IS DISTINCT FROM OLD.dibatalkan_alasan) THEN
-    RAISE EXCEPTION 'baris_snapshot_lunas: pembatalan baris % setelah lunas belum didukung (K-29)', OLD.id
+  IF st_lama = 'LUNAS' AND (NEW.dibatalkan IS DISTINCT FROM OLD.dibatalkan
+                            OR NEW.dibatalkan_alasan IS DISTINCT FROM OLD.dibatalkan_alasan)
+     AND NOT (OLD.jenis = 'BARANG' AND NOT OLD.dibatalkan AND NEW.dibatalkan
+              AND NEW.dibatalkan_alasan = 'STOK_HABIS') THEN
+    RAISE EXCEPTION 'baris_snapshot_lunas: pembatalan baris % setelah lunas hanya bentuk K-29 (STOK_HABIS)', OLD.id
       USING ERRCODE = 'check_violation';
   END IF;
   RETURN NEW;
@@ -177,29 +208,50 @@ CREATE TRIGGER "baris_invoice_snapshot_tetap" BEFORE INSERT OR UPDATE OR DELETE 
 --> statement-breakpoint
 
 -- 3b. Reservasi stok baris invoice final: tidak dibuat/dihapus/dipindah; status hanya maju
---     (AKTIF → TERPAKAI/DILEPAS, TERPAKAI → DILEPAS). Perubahan status oleh cut-off & pelepasan tetap boleh.
+--     (AKTIF → TERPAKAI/DILEPAS, TERPAKAI → DILEPAS). Status invoice lama & baru dibaca FOR SHARE (R1).
+CREATE OR REPLACE FUNCTION status_invoice_baris_terkunci(p_baris uuid) RETURNS text
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF p_baris IS NULL THEN
+    RETURN NULL;
+  END IF;
+  RETURN status_invoice_terkunci((SELECT b.invoice_id FROM baris_invoice b WHERE b.id = p_baris));
+END;
+$$;
+--> statement-breakpoint
 CREATE OR REPLACE FUNCTION cek_reservasi_invoice_final() RETURNS trigger
 LANGUAGE plpgsql AS $$
-DECLARE st text;
+DECLARE
+  st_lama text;
+  st_baru text;
+  final text[] := ARRAY['LUNAS', 'KEDALUWARSA', 'DIBATALKAN', 'DIGANTI'];
 BEGIN
-  SELECT i.status INTO st FROM baris_invoice b JOIN invoice i ON i.id = b.invoice_id
-   WHERE b.id = CASE WHEN TG_OP = 'INSERT' THEN NEW.baris_invoice_id ELSE OLD.baris_invoice_id END;
-  IF TG_OP IN ('INSERT', 'DELETE') THEN
-    IF st IN ('LUNAS', 'KEDALUWARSA', 'DIBATALKAN', 'DIGANTI') THEN
-      RAISE EXCEPTION 'reservasi_invoice_final: % reservasi tidak diizinkan pada invoice %', TG_OP, st
+  IF TG_OP <> 'INSERT' THEN
+    st_lama := status_invoice_baris_terkunci(OLD.baris_invoice_id);
+  END IF;
+  IF TG_OP <> 'DELETE' AND (TG_OP = 'INSERT' OR NEW.baris_invoice_id IS DISTINCT FROM OLD.baris_invoice_id) THEN
+    st_baru := status_invoice_baris_terkunci(NEW.baris_invoice_id);
+  END IF;
+  IF TG_OP = 'INSERT' THEN
+    IF st_baru = ANY (final) THEN
+      RAISE EXCEPTION 'reservasi_invoice_final: INSERT reservasi tidak diizinkan pada invoice %', st_baru
         USING ERRCODE = 'check_violation';
-    END IF;
-    IF TG_OP = 'DELETE' THEN
-      RETURN OLD;
     END IF;
     RETURN NEW;
   END IF;
-  IF st IN ('LUNAS', 'KEDALUWARSA', 'DIBATALKAN', 'DIGANTI') AND (
+  IF TG_OP = 'DELETE' THEN
+    IF st_lama = ANY (final) THEN
+      RAISE EXCEPTION 'reservasi_invoice_final: DELETE reservasi tidak diizinkan pada invoice %', st_lama
+        USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN OLD;
+  END IF;
+  IF (st_lama = ANY (final) OR st_baru = ANY (final)) AND (
        NEW.baris_invoice_id IS DISTINCT FROM OLD.baris_invoice_id
        OR NEW.sku_id IS DISTINCT FROM OLD.sku_id
        OR NEW.gudang_id IS DISTINCT FROM OLD.gudang_id
        OR NEW.qty_satuan_dasar IS DISTINCT FROM OLD.qty_satuan_dasar) THEN
-    RAISE EXCEPTION 'reservasi_invoice_final: reservasi % tidak bisa diubah setelah invoice %', OLD.id, st
+    RAISE EXCEPTION 'reservasi_invoice_final: reservasi % tidak bisa diubah/dipindah pada invoice final', OLD.id
       USING ERRCODE = 'check_violation';
   END IF;
   IF NEW.status IS DISTINCT FROM OLD.status
@@ -213,6 +265,70 @@ $$;
 --> statement-breakpoint
 CREATE TRIGGER "reservasi_stok_invoice_final" BEFORE INSERT OR UPDATE OR DELETE ON "reservasi_stok"
   FOR EACH ROW EXECUTE FUNCTION cek_reservasi_invoice_final();
+--> statement-breakpoint
+
+-- 3d. Putaran 3 audit R2: invoice LUNAS tetap (bukti bayar, K-45): pembayar, nominal, waktu lunas, dan
+--     komponen total tidak berubah. Status LUNAS sendiri sudah final (0004 §8).
+CREATE OR REPLACE FUNCTION cek_invoice_lunas_tetap() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF OLD.status = 'LUNAS' AND (
+       NEW.pembayar_akun_id IS DISTINCT FROM OLD.pembayar_akun_id
+       OR NEW.grup_id IS DISTINCT FROM OLD.grup_id
+       OR NEW.nomor IS DISTINCT FROM OLD.nomor
+       OR NEW.gabungan IS DISTINCT FROM OLD.gabungan
+       OR NEW.total_rp IS DISTINCT FROM OLD.total_rp
+       OR NEW.subtotal_barang_rp IS DISTINCT FROM OLD.subtotal_barang_rp
+       OR NEW.potongan_rp IS DISTINCT FROM OLD.potongan_rp
+       OR NEW.biaya_admin_rp IS DISTINCT FROM OLD.biaya_admin_rp
+       OR NEW.ongkir_rp IS DISTINCT FROM OLD.ongkir_rp
+       OR NEW.subsidi_ongkir_rp IS DISTINCT FROM OLD.subsidi_ongkir_rp
+       OR NEW.ppn_rp IS DISTINCT FROM OLD.ppn_rp
+       OR NEW.dpp_rp IS DISTINCT FROM OLD.dpp_rp
+       OR NEW.saldo_dipakai_rp IS DISTINCT FROM OLD.saldo_dipakai_rp
+       OR NEW.sisa_bayar_rp IS DISTINCT FROM OLD.sisa_bayar_rp
+       OR NEW.lunas_pada IS DISTINCT FROM OLD.lunas_pada
+       OR NEW.diterbitkan_pada IS DISTINCT FROM OLD.diterbitkan_pada
+       OR NEW.menggantikan_invoice_ids IS DISTINCT FROM OLD.menggantikan_invoice_ids) THEN
+    RAISE EXCEPTION 'invoice_lunas_tetap: invoice % sudah LUNAS, isinya tidak bisa diubah', OLD.id
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+--> statement-breakpoint
+CREATE TRIGGER "invoice_lunas_tetap" BEFORE UPDATE ON "invoice"
+  FOR EACH ROW EXECUTE FUNCTION cek_invoice_lunas_tetap();
+--> statement-breakpoint
+
+-- 3e. invoice_peserta pada invoice final: tidak disisipkan, dihapus, atau diubah (termasuk `aktif`).
+--     Pergantian ke invoice gabungan (K-17) dan J-01 bekerja pada invoice yang masih DITERBITKAN.
+CREATE OR REPLACE FUNCTION cek_invoice_peserta_tetap() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+  st_lama text;
+  st_baru text;
+  final text[] := ARRAY['LUNAS', 'KEDALUWARSA', 'DIBATALKAN', 'DIGANTI'];
+BEGIN
+  IF TG_OP <> 'INSERT' THEN
+    st_lama := status_invoice_terkunci(OLD.invoice_id);
+  END IF;
+  IF TG_OP <> 'DELETE' THEN
+    st_baru := status_invoice_terkunci(NEW.invoice_id);
+  END IF;
+  IF st_lama = ANY (final) OR st_baru = ANY (final) THEN
+    RAISE EXCEPTION 'invoice_peserta_tetap: % tidak diizinkan pada invoice final', TG_OP
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF TG_OP = 'DELETE' THEN
+    RETURN OLD;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+--> statement-breakpoint
+CREATE TRIGGER "invoice_peserta_tetap" BEFORE INSERT OR UPDATE OR DELETE ON "invoice_peserta"
+  FOR EACH ROW EXECUTE FUNCTION cek_invoice_peserta_tetap();
 --> statement-breakpoint
 
 -- 3c. Putaran 2 audit N2: refund ALOKASI cut-off maksimal SATU entri per baris, apa pun slotnya (kunci
