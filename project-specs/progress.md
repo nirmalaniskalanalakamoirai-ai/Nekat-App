@@ -1,10 +1,13 @@
 # Progress
 
-**Update 2 Des WIB (T-023):**
-- Manusia: #37 (T-026) dan #42 (T-030) di-merge.
-- **T-023 cut-off grup**: inti job J-05 selesai di branch `task/T-023-cutoff-grup` (belum PR): lease `job_run(cutoff:{slot})`, evaluasi dari baris di dalam kunci (BigInt), grup tanpa tagihan → BATAL, akun lunas < 3 → BATAL + REFUND penuh, harga final `min(D, harga cut-off)` tidak pernah naik, selisih & refund alokasi FIFO ke saldo (ledger T-021), DITAHAN bila di bawah modal / stok / harga / PPN / akun beku, outbox WA + picking, migrasi 0010 (trigger tolak keranjang grup tutup). 50 tes baru, termasuk paralel 12 transaksi/worker → efek sekali. Spes `docs/spec/T-023-cutoff-grup.md`.
-- Ditunda: penerbitan tagihan (T-033), J-01 TTL, pilihan K-11 sebelum batas terbit, penyelesaian DITAHAN/F-13 (T-039/T-023b), ongkir & daftar antar (T-040), pengirim WA.
-- Butuh keputusan: CO-01–CO-10 (terutama CO-03 bersama AD-02, CO-04 biaya admin A8, CO-05 akun beku).
+**Update 7 Des WIB (mode kebut):**
+- Manusia: #45 (T-016c), #46 (T-017), #47 (T-024 link grup) di-merge. 30/50 task done (~60% per task, ~55% per bobot).
+- **T-023 cut-off grup → PR #49**: 3 putaran perbaikan (maks CLAUDE.md). Code Reviewer + Security Auditor LULUS. Probe PG16: job paralel/lease/crash → efek sekali, fuzz 20.000 kasus harga, pagar DB status/snapshot/invoice LUNAS, K-29. Migrasi 0010, 0011. 1224 tes. CO-01–CO-10. **Syarat rilis: J-01 + alert CUTOFF_TERTAHAN.**
+- **T-031 kalkulator ongkir → PR #50** (merge setelah #49; migrasi 0012): Code Reviewer LULUS, Security Auditor 2 putaran LULUS. ONG-01–ONG-09.
+- **T-027 kartu produk + progres grup → PR #51**: Code Reviewer 2 putaran LULUS. KP-01–KP-05 (KP-05 teks pita butuh PM).
+- Urutan merge: **#49 → #50 → #51** (konflik teks keputusan-terbuka.md #50/#51 akan diselesaikan).
+- Butuh manusia: LG-01 (ikut grup dari web), SK-04 (teks hukum), GR-02, ONG-01, U-03/KP-01, X-01, CO-05.
+- Berikutnya: T-033 checkout (tagihan terbit, ongkir grup, saldo, Xendit), J-01 job TTL, T-028 detail produk.
 
 **Update 1 Des WIB (mode kebut):**
 - Manusia: #43 (T-022a engine grup) dan #44 (T-016b redirect) di-merge.
