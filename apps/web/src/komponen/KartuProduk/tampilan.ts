@@ -64,5 +64,7 @@ export function teksPromo(promo: PromoKartu | null, sekarangMs: number): string 
   if (promo.berlakuSampai === null) return promo.label;
   const t = Date.parse(promo.berlakuSampai);
   if (Number.isNaN(t)) return promo.label;
+  // Promo yang sudah lewat tidak ditampilkan (server seharusnya sudah membuangnya; pertahanan klien).
+  if (t <= sekarangMs) return null;
   return `${promo.label} · s.d. ${hariRelatif(tanggalWib(t), sekarangMs)}`;
 }

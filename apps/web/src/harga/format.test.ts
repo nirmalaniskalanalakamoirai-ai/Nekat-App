@@ -50,6 +50,7 @@ describe("teksHargaKatalog", () => {
       aktif: "Rp2.222",
       perSatuan: "/pcs",
       chipGrup: "Harga Belanja Bareng Rp1.111",
+      nominalGrup: "Rp1.111",
       kalimat: "Rp2.222 per pcs, Harga Belanja Bareng Rp1.111.",
     });
   });

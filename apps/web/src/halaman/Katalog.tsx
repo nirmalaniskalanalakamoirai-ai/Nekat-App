@@ -9,6 +9,7 @@ import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "rea
 import { Link, useLocation, useNavigate } from "react-router";
 import { GalatApi } from "../api/klien";
 import { apiGrup } from "../grup/api";
+import { KUNCI_GRUP_SAYA } from "../grup/sesi";
 import { chipKartu, grupBerjalan } from "../grup/progres";
 import { satuanPendek } from "../harga/format";
 import { ID_PITA_OFFLINE, useOnline } from "../jaringan/online";
@@ -134,7 +135,7 @@ export function Katalog() {
   // Tanpa login (401) / akun tidak boleh ikut grup (403) → null; galat lain → tanpa data. Keduanya =
   // tampilan netral (tanpa pita & chip), katalog tetap jalan.
   const grupQ = useQuery({
-    queryKey: ["grup", "saya"],
+    queryKey: KUNCI_GRUP_SAYA,
     queryFn: apiGrup.saya,
     staleTime: 30_000,
     retry: 1,

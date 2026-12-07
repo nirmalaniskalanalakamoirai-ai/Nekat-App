@@ -67,7 +67,7 @@ describe("teksPita (kolom Pita T-008 §1.6)", () => {
       { akunBerbarang: 3, kurangAkun: 0, kurangRupiah: 0, terpenuhi: true },
     );
     expect(teksPita(g, false, SEKARANG)).toBe(
-      "Grupmu terbuka · Harga Belanja Bareng berlaku untuk semua barang",
+      "Grupmu terbuka · Harga Belanja Bareng berlaku untuk barang bertanda Harga Belanja Bareng",
     );
   });
 
@@ -101,6 +101,11 @@ describe("teksPita (kolom Pita T-008 §1.6)", () => {
   it("angka dari server apa adanya, klien tidak mengurangkan", () => {
     // kurangRupiah sengaja tidak sama dengan minTotal - totalGrup: tetap ditampilkan nilai server.
     expect(teksPita(grup({}, { kurangRupiah: 1 }), false, SEKARANG)).toContain("Rp1 lagi");
+  });
+
+  it("KP-05: teks terpenuhi tidak menjanjikan 'semua barang' (K-27)", () => {
+    const g = grup({}, { kurangAkun: 0, akunBerbarang: 3, kurangRupiah: 0, terpenuhi: true });
+    expect(teksPita(g, false, SEKARANG)).not.toContain("semua barang");
   });
 
   it("tanpa kata terlarang (TC-UI-08)", () => {
@@ -160,6 +165,17 @@ describe("grupBerjalan & chipKartu (keputusan tampilan)", () => {
     expect(chipKartu(dasar)).toEqual({ teks: "Kurang 1 orang", nada: "group" });
   });
 
+  it("KP-01: syarat terpenuhi → chip success TIDAK di kartu (kartu masih harga satuan)", () => {
+    const g = grup({ status: "AKTIF" }, { kurangAkun: 0, kurangRupiah: 0, terpenuhi: true });
+    expect(chipKartu({ ...dasar, grup: [g] })).toBeNull();
+    // Kurang belanja saja tetap chip netral.
+    const kr = grup({ status: "AKTIF" }, { kurangAkun: 0, akunBerbarang: 3 });
+    expect(chipKartu({ ...dasar, grup: [kr] })).toEqual({
+      teks: "Tambah Rp556 lagi",
+      nada: "group",
+    });
+  });
+
   it("> 1 grup (U-03 belum diputuskan) → tanpa chip di kartu", () => {
     expect(chipKartu({ ...dasar, grup: [grup(), grup({ kode: "ZZZZZZ" })] })).toBeNull();
   });
@@ -189,7 +205,7 @@ describe("batangProgres", () => {
     const [orang, total] = batangProgres(
       syarat({ akunBerbarang: 5, totalGrup: 9007199254740991, totalJenuh: true }),
     );
-    expect(orang).toMatchObject({ nilai: 3, persen: 100, teks: "5 dari 3 orang" });
+    expect(orang).toMatchObject({ nilai: 3, persen: 100, teks: "3 orang tercapai" });
     expect(total).toMatchObject({ nilai: 5000, persen: 100, teks: "Rp5.000 tercapai" });
   });
 

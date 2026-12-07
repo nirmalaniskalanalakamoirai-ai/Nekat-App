@@ -113,8 +113,8 @@ export interface RepoGrup {
   /** Tanpa kunci. `null` = kode tidak ada. */
   baca(m: { readonly akunId: string; readonly kode: string }): Promise<KeadaanGrup | null>;
   /**
-   * T-027: kode grup yang masih berjalan (status bukan akhir) tempat akun sesi menjadi peserta hidup,
-   * urut cut-off slot terdekat. Tanpa kunci. Maks `batas` kode.
+   * T-027: kode grup tahap pengumpulan (status DIBUKA/AKTIF, tagihan belum terbit) tempat akun sesi
+   * menjadi peserta hidup, urut cut-off slot terdekat. Tanpa kunci. Maks `batas` kode.
    */
   daftarKodeGrupSaya(m: { readonly akunId: string; readonly batas: number }): Promise<string[]>;
 }

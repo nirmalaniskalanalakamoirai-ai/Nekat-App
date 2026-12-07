@@ -1,7 +1,7 @@
 // Rute grup & keranjang grup pembeli (T-022a, docs/flow/group-order.md §8):
 //   POST   /api/grup                                   buat grup (host = akun sesi)
 //   POST   /api/grup/:kode/gabung                      gabung lewat kode link
-//   GET    /api/grup/saya                              grup berjalan akun sesi (T-027; ringkas, tanpa PII)
+//   GET    /api/grup/saya                              grup tahap pengumpulan akun sesi (T-027; tanpa PII)
 //   GET    /api/grup/:kode                             ringkasan (K-32: tanpa isi barang anggota lain)
 //   PUT    /api/grup/:kode/keranjang/:satuanJualId     { qty } absolut, idempoten → KonteksBelanja
 //   DELETE /api/grup/:kode/keranjang/:satuanJualId     hapus baris → KonteksBelanja

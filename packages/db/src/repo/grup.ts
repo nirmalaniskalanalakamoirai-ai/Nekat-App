@@ -601,7 +601,9 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
           and(
             eq(pesertaGrup.akunId, m.akunId),
             pesertaHidup,
-            notInArray(grup.status, [...STATUS_GRUP_AKHIR]),
+            // Hanya tahap pengumpulan (K-22): grup pasca cut-off/bertagihan tidak boleh memakan batas.
+            inArray(grup.status, [...STATUS_PENGUMPULAN]),
+            isNull(grup.tagihanDiterbitkanPada),
           ),
         )
         .orderBy(asc(slotKirim.cutOffPada), asc(grup.id))

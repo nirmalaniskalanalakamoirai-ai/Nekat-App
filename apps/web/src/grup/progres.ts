@@ -63,7 +63,9 @@ export function teksPita(g: GrupSaya, banyak: boolean, sekarangMs: number): stri
     case "BELUM_BERLAKU":
       return `${nama} terbuka · Harga Belanja Bareng belum berlaku`;
     case "TERPENUHI":
-      return `${nama} terbuka · Harga Belanja Bareng berlaku untuk semua barang`;
+      // KP-05: T-008 §1.6 "untuk semua barang" bertentangan dengan K-27 (satuan tanpa Harga Belanja
+      // Bareng tetap harga satuan). Menunggu persetujuan PM.
+      return `${nama} terbuka · Harga Belanja Bareng berlaku untuk barang bertanda Harga Belanja Bareng`;
   }
 }
 
@@ -108,7 +110,10 @@ export interface MasukanChipKartu {
 export function chipKartu(m: MasukanChipKartu): ChipProgres | null {
   if (!m.online || !m.adaHargaGrup || !m.bisaDibeli || m.grup.length !== 1) return null;
   const g = m.grup[0];
-  return g ? teksChip(g.syarat) : null;
+  const chip = g ? teksChip(g.syarat) : null;
+  // KP-01: chip "✓ Harga Belanja Bareng berlaku" disembunyikan selama kartu masih menampilkan harga
+  // satuan (konteks KATALOG) dan "+" belum masuk grup (U-03): chip itu menyesatkan. Chip netral tetap.
+  return chip?.nada === "success" ? null : chip;
 }
 
 export interface Batang {
@@ -134,7 +139,10 @@ export function batangProgres(s: SyaratGrup): Batang[] {
       nilai: Math.min(s.akunBerbarang, s.minAkun),
       maks: s.minAkun,
       persen: persen(s.akunBerbarang, s.minAkun),
-      teks: `${String(s.akunBerbarang)} dari ${String(s.minAkun)} orang`,
+      teks:
+        s.akunBerbarang >= s.minAkun
+          ? `${String(s.minAkun)} orang tercapai`
+          : `${String(s.akunBerbarang)} dari ${String(s.minAkun)} orang`,
     },
   ];
   const total = formatRupiah(s.totalGrup);

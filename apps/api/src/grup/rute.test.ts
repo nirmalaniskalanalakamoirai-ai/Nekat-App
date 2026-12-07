@@ -357,6 +357,30 @@ describe("GET /api/grup/saya (T-027, layanan palsu)", () => {
     }
   });
 
+  it.each(["AKUN_DIBEKUKAN", "AKUN_DIHAPUS"] as const)(
+    "akun %s → 403 dengan kode jelas, layanan tidak dipanggil",
+    async (tolak) => {
+      let dipanggil = false;
+      const a = buatApp({
+        logger: false,
+        grup: {
+          layanan: {
+            grupSaya: () => {
+              dipanggil = true;
+              return Promise.resolve([]);
+            },
+          } as unknown as LayananGrup,
+          autentikasi: () => Promise.resolve({ tolak }),
+        },
+      });
+      const r = await a.inject({ method: "GET", url: "/api/grup/saya" });
+      expect(r.statusCode).toBe(403);
+      expect(r.json()).toMatchObject({ kode: tolak });
+      expect(r.headers["cache-control"]).toBe("no-store");
+      expect(dipanggil).toBe(false);
+    },
+  );
+
   it("tanpa grup → daftar kosong (bukan 404)", async () => {
     const r = await appSaya(() => Promise.resolve([])).inject({
       method: "GET",

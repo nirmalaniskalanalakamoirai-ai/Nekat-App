@@ -110,6 +110,15 @@ describe("promo (terpisah dari harga, U-09 label saja)", () => {
     ).toBe("Hemat FIKTIF · s.d. Sabtu, 12 Jan");
   });
 
+  it("promo yang sudah lewat tidak ditampilkan", () => {
+    expect(
+      teksPromo({ label: "Lama FIKTIF", berlakuSampai: "2030-01-09T02:59:59Z" }, SEKARANG),
+    ).toBeNull();
+    expect(
+      teksPromo({ label: "Lama FIKTIF", berlakuSampai: "2030-01-09T03:00:00Z" }, SEKARANG),
+    ).toBeNull();
+  });
+
   it("kePromo: bentuk tidak dikenal → null; nominal diabaikan", () => {
     expect(kePromo(null)).toBeNull();
     expect(kePromo("promo")).toBeNull();

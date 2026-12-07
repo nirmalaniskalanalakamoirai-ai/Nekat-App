@@ -179,17 +179,14 @@ export class LayananGrup {
   }
 
   /**
-   * T-027: grup berjalan milik akun sesi (peserta hidup, status bukan akhir), urut cut-off terdekat.
+   * T-027: grup tahap pengumpulan milik akun sesi (peserta hidup, DIBUKA/AKTIF, tagihan belum terbit),
+   * urut cut-off terdekat. Dibaca paralel (urutan hasil = urutan kode).
    * Grup yang ditinggalkan di antara dua baca (balapan keluar) dilewati.
    */
   async grupSaya(akunId: string): Promise<KonteksGrup[]> {
     const kode = await this.#o.repo.daftarKodeGrupSaya({ akunId, batas: MAKS_GRUP_SAYA });
-    const hasil: KonteksGrup[] = [];
-    for (const k of kode) {
-      const h = await this.baca(akunId, k);
-      if (h?.jenis === "ANGGOTA") hasil.push(h.konteks);
-    }
-    return hasil;
+    const hasil = await Promise.all(kode.map((k) => this.baca(akunId, k)));
+    return hasil.flatMap((h) => (h?.jenis === "ANGGOTA" ? [h.konteks] : []));
   }
 }
 

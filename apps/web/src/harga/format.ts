@@ -110,6 +110,8 @@ export interface TeksHarga {
   readonly perSatuan: string;
   /** "Harga Belanja Bareng Rp11.111" atau null bila tidak berlaku / tidak valid. */
   readonly chipGrup: string | null;
+  /** Nominal chip saja ("Rp11.111"), untuk tata letak dua baris terkendali (label / nominal). */
+  readonly nominalGrup: string | null;
   /** K-27: "Tidak dapat Harga Belanja Bareng" atau null. */
   readonly catatan: string | null;
   /** Satu kalimat utuh untuk pembaca layar (T-008 §1.9): dibaca tepat sekali. */
@@ -156,6 +158,7 @@ export function teksHarga(t: TampilanHargaKartu, kode: KodeSatuan): TeksHarga | 
     aktif,
     perSatuan: `/${pendek}`,
     chipGrup,
+    nominalGrup,
     catatan,
     kalimat: `${bagian.join(", ")}.`,
   };

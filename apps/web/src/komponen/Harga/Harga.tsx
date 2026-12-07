@@ -5,7 +5,12 @@
 //
 // Pembaca layar (§1.9): SATU `.sr-only` berisi kalimat utuh di awal blok; semua angka & label visual
 // `aria-hidden` agar harga dibaca tepat sekali (TC-UI-12h).
-import { teksHarga, type KodeSatuan, type TampilanHargaKartu } from "../../harga/format";
+import {
+  TEKS_HARGA,
+  teksHarga,
+  type KodeSatuan,
+  type TampilanHargaKartu,
+} from "../../harga/format";
 import { TEKS } from "../../teks/id";
 import "./harga.css";
 
@@ -55,9 +60,11 @@ export function Harga({ tampilan, kode, varian }: HargaProps) {
         {teks.aktif}
         <span className="harga__per">{teks.perSatuan}</span>
       </span>
-      {teks.chipGrup !== null && (
+      {/* Dua baris terkendali (label / nominal): di kartu 390 px chip tidak patah di tengah frasa. */}
+      {teks.nominalGrup !== null && (
         <span className="chip chip--group harga__grup" aria-hidden="true">
-          {teks.chipGrup}
+          <span className="harga__grup-label">{TEKS_HARGA.belanjaBareng}</span>{" "}
+          <span className="harga__grup-nominal">{teks.nominalGrup}</span>
         </span>
       )}
       {teks.catatan !== null && (

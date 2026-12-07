@@ -164,6 +164,15 @@ describe("Harga", () => {
     expect(teks("kartu")).toEqual(teks("detail"));
   });
 
+  it("chip Belanja Bareng: label & nominal dua span (tidak patah di tengah frasa)", () => {
+    const html = renderToStaticMarkup(
+      createElement(Harga, { tampilan: tampilanSatuan(satuan), kode: "PCS_1", varian: "kartu" }),
+    );
+    expect(html).toContain(
+      '<span class="chip chip--group harga__grup" aria-hidden="true"><span class="harga__grup-label">Harga Belanja Bareng</span> <span class="harga__grup-nominal">Rp1.111</span></span>',
+    );
+  });
+
   it("nominal besar tidak disingkat (TC-UI-11)", () => {
     const html = renderToStaticMarkup(
       createElement(Harga, {

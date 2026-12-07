@@ -837,4 +837,33 @@ describe.skipIf(!URL_ADMIN)("engine grup T-022a (PostgreSQL nyata)", () => {
     expect(k.json).toMatchObject({ grupBatal: true });
     expect((await minta(a, "GET", "/api/grup/saya")).json).toEqual({ grup: [] });
   });
+  it("T-027 GET /api/grup/saya: 5 grup pasca cut-off/bertagihan tidak memakan batas → grup DIBUKA tetap tampil", async () => {
+    const a = await buatAkun();
+    // 6 slot baru zona1; cut-off 5 slot pertama LEBIH AWAL dari slot DIBUKA.
+    const slotBaru: string[] = [];
+    for (let i = 1; i <= 6; i++) {
+      slotBaru.push(
+        await satu(`INSERT INTO slot_kirim (zona_id, tanggal, mulai, selesai, cut_off_pada, status)
+          VALUES ('${v("zona1")}', '2099-03-1${String(i)}', '07:00', '23:00',
+                  '2099-01-0${String(i)}T00:00:00Z', 'DIBUKA') RETURNING id`),
+      );
+    }
+    const kode: string[] = [];
+    for (const s of slotBaru) {
+      const r = await minta(a, "POST", "/api/grup", { slotKirimId: s, tujuan: dp() });
+      expect(r.status).toBe(201);
+      kode.push(kodeDari(r));
+    }
+    const set = (k: string | undefined, kolom: string) =>
+      q(`UPDATE grup SET ${kolom} WHERE kode_link = '${k ?? ""}'`);
+    await set(kode[0], "status = 'CUT_OFF'");
+    await set(kode[1], "status = 'DIPROSES', tagihan_diterbitkan_pada = now()");
+    await set(kode[2], "status = 'HARGA_TERKUNCI', tagihan_diterbitkan_pada = now()");
+    await set(kode[3], "status = 'TAGIHAN_TERBIT', tagihan_diterbitkan_pada = now()");
+    await set(kode[4], "status = 'DITAHAN', ditahan_pada = now(), alasan_status = 'uji'");
+
+    const r = await minta(a, "GET", "/api/grup/saya");
+    expect(r.status).toBe(200);
+    expect((r.json["grup"] as { kode: string }[]).map((g) => g.kode)).toEqual([kode[5]]);
+  });
 });
