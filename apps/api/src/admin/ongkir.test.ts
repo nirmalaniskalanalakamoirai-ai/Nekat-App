@@ -42,6 +42,7 @@ function repoOngkirPalsu(galat?: GalatRepoAdmin): RepoAdminOngkir & { panggilan:
     kapasitasGram: null,
     aktif: false,
     diubahPada: new Date("2026-12-01T00:00:00Z"),
+    versi: "1796083200000000",
     tarif: null,
   };
   return {
@@ -140,7 +141,7 @@ const TARIF_SAH = {
 };
 const UBAH_SAH = {
   kapasitasGram: 20_000,
-  sebelum: { kapasitasGram: null, aktif: false },
+  versiSebelum: "1796083200000000",
   alasan: "Isi kapasitas uji",
 };
 
@@ -219,6 +220,7 @@ describe("panel admin ongkir: isi & validasi", () => {
           kapasitasGram: null,
           aktif: false,
           diubahPada: "2026-12-01T00:00:00.000Z",
+          versi: "1796083200000000",
           tarif: null,
           siapDipakai: false,
         },
@@ -264,7 +266,7 @@ describe("panel admin ongkir: isi & validasi", () => {
       headers: l.h,
       payload: {
         kapasitasGram: null,
-        sebelum: { kapasitasGram: 20_000, aktif: false },
+        versiSebelum: "1796083200000001",
         alasan: "Kosongkan",
       },
     });
@@ -273,6 +275,8 @@ describe("panel admin ongkir: isi & validasi", () => {
       { kapasitasGram: 20_000 },
       { kapasitasGram: null },
     ]);
+    // Versi baris (kunci optimistik tahan ABA) diteruskan apa adanya ke repo.
+    expect(repo.panggilan.map((p) => p.sebelum)).toEqual(["1796083200000000", "1796083200000001"]);
   });
 
   it("validasi: alasan wajib, integer ≥ 0, batas teknis, key tarif wajib, field asing ditolak (400)", async () => {
@@ -302,8 +306,10 @@ describe("panel admin ongkir: isi & validasi", () => {
       { ...UBAH_SAH, kapasitasGram: 0 },
       { ...UBAH_SAH, kapasitasGram: BATAS_TEKNIS_ONGKIR.kapasitasGramMaks + 1 },
       { ...UBAH_SAH, kapasitasGram: 10.5 },
-      { sebelum: UBAH_SAH.sebelum, alasan: "tanpa isian" },
-      { ...UBAH_SAH, sebelum: undefined },
+      { versiSebelum: UBAH_SAH.versiSebelum, alasan: "tanpa isian" },
+      { ...UBAH_SAH, versiSebelum: undefined },
+      { ...UBAH_SAH, versiSebelum: "2026-12-01T00:00:00Z" },
+      { ...UBAH_SAH, sebelum: { kapasitasGram: null, aktif: false } },
       { ...UBAH_SAH, aktif: "ya" },
     ];
     for (const payload of ubahSalah) {

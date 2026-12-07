@@ -5,6 +5,7 @@
 - Baru ONG-01–ONG-08 (ONG-01 tarif panel admin vs adapter eksternal K-05, ONG-02 jarak garis lurus: butuh Efan).
 - Catatan merge: menyentuh `apps/api/src/app.ts`, `server.ts`, `admin/rute.ts` (aditif) → bisa konflik ringan dengan T-023/T-024.
 - Butuh manusia: Efan mengisi kapasitas & tarif lewat panel sebelum antar rumah dibuka; ONG-01, ONG-02.
+- Putaran perbaikan 1 (Security Auditor): migrasi **0012** trigger append-only `tarif_armada` → **merge SETELAH T-023 (0010/0011)**; `zonaKode` wajib di pratinjau (kontrak dropPoint.zona == grup.zona untuk T-033); berat hanya satuan tayang; kunci optimistik armada pakai versi `diubah_pada` (ABA); tarif pertama kosong semua ditolak; input titik ribuan ketat; UX panel (kg, galat per form, konfirmasi armada aktif terakhir). Baru ONG-09 (tarif bisa ditebak dari respons).
 
 **Update 1 Des WIB (mode kebut):**
 - Manusia: #43 (T-022a engine grup) dan #44 (T-016b redirect) di-merge.

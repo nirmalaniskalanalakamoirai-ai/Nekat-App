@@ -71,8 +71,16 @@ describe.skipIf(!URL_ADMIN)("ongkir T-031 (PostgreSQL nyata)", () => {
     app.inject({ method: "POST", url: "/api/ongkir/pratinjau", payload: payload as object });
   const keAlamat = (qty: number) => ({
     tujuan: { jenis: "ALAMAT", alamatId: v("alamat") },
+    zonaKode: "z-int-ongkir",
     keranjang: [{ satuanJualId: v("sj"), qty }],
   });
+  /** Versi armada yang sedang dilihat admin (kunci optimistik PATCH). */
+  const versi = async (kode: string) => {
+    const r = await app.inject({ method: "GET", url: "/api/admin/ongkir", headers: h });
+    return r
+      .json<{ armada: { kode: string; versi: string }[] }>()
+      .armada.find((a) => a.kode === kode)?.versi;
+  };
 
   beforeAll(async () => {
     const a = buatDb(URL_ADMIN ?? "");
@@ -94,6 +102,14 @@ describe.skipIf(!URL_ADMIN)("ongkir T-031 (PostgreSQL nyata)", () => {
     await q(
       `UPDATE zona SET drop_point_pusat_id = '${v("dp")}', aktif = true WHERE id = '${v("zona")}'`,
     );
+    // Zona kedua (aktif) dengan drop point sendiri: dipakai uji ZONA_BERBEDA.
+    id["zona2"] = await satu(`INSERT INTO zona (kode_konfig, nama_kelurahan, gudang_id)
+      VALUES ('z-int-ongkir-2', 'Kelurahan Uji 2', '${v("g")}') RETURNING id`);
+    id["dp2"] = await satu(`INSERT INTO drop_point (kode_konfig, zona_id, gudang_id, nama)
+      VALUES ('dp-int-ongkir-2', '${v("zona2")}', '${v("g")}', 'DP Uji 2') RETURNING id`);
+    await q(
+      `UPDATE zona SET drop_point_pusat_id = '${v("dp2")}', aktif = true WHERE id = '${v("zona2")}'`,
+    );
     id["akun"] =
       await satu(`INSERT INTO akun (nomor_hp_e164, hp_hmac, hp_hmac_kunci_versi, hp_terverifikasi_pada)
       VALUES ('+6281399990031', '\\x${randomBytes(16).toString("hex")}', 1, now()) RETURNING id`);
@@ -104,8 +120,9 @@ describe.skipIf(!URL_ADMIN)("ongkir T-031 (PostgreSQL nyata)", () => {
     const s = await satu(
       `INSERT INTO sku (produk_id, kode_sku, satuan_dasar) VALUES ('${p}', 'ONGKIR-INT', 'pcs') RETURNING id`,
     );
-    id["sj"] = await satu(`INSERT INTO satuan_jual (sku_id, jenis, isi_satuan_dasar, berat_gram)
-      VALUES ('${s}', 'PCS_1', 1, 5000) RETURNING id`);
+    id["sj"] =
+      await satu(`INSERT INTO satuan_jual (sku_id, jenis, isi_satuan_dasar, berat_gram, tayang)
+      VALUES ('${s}', 'PCS_1', 1, 5000, true) RETURNING id`);
 
     const repoAuth = buatRepoAuthAdmin(db);
     const rahasia = buatRahasiaTotp();
@@ -187,10 +204,31 @@ describe.skipIf(!URL_ADMIN)("ongkir T-031 (PostgreSQL nyata)", () => {
     expect(r.json<{ kode: string }>().kode).toBe("ARMADA_KOSONG");
     const d = await pratinjau({
       tujuan: { jenis: "DROP_POINT", dropPointKode: "dp-int-ongkir" },
+      zonaKode: "z-int-ongkir",
       keranjang: [{ satuanJualId: v("sj"), qty: 1 }],
     });
     expect(d.statusCode).toBe(200);
     expect(d.json()).toMatchObject({ caraKirim: "DROP_POINT", ongkirRp: 0 });
+  });
+
+  it("drop point / alamat di zona lain dari zonaKode → 403 ZONA_BERBEDA; zonaKode wajib (400)", async () => {
+    for (const tujuan of [
+      { jenis: "DROP_POINT", dropPointKode: "dp-int-ongkir-2" },
+      { jenis: "DROP_POINT", dropPointId: v("dp2") },
+    ]) {
+      const r = await pratinjau({
+        tujuan,
+        zonaKode: "z-int-ongkir",
+        keranjang: [{ satuanJualId: v("sj"), qty: 1 }],
+      });
+      expect(r.statusCode).toBe(403);
+      expect(r.json<{ kode: string }>().kode).toBe("ZONA_BERBEDA");
+    }
+    const alamatLain = await pratinjau({ ...keAlamat(1), zonaKode: "z-int-ongkir-2" });
+    expect(alamatLain.statusCode).toBe(403);
+    const dasar = keAlamat(1);
+    const tanpaZona = { tujuan: dasar.tujuan, keranjang: dasar.keranjang };
+    expect((await pratinjau(tanpaZona)).statusCode).toBe(400);
   });
 
   it("admin melihat armada kosong; mengaktifkan tanpa tarif ditolak 422", async () => {
@@ -206,7 +244,7 @@ describe.skipIf(!URL_ADMIN)("ongkir T-031 (PostgreSQL nyata)", () => {
       headers: h,
       payload: {
         kapasitasGram: 20_000,
-        sebelum: { kapasitasGram: null, aktif: false },
+        versiSebelum: await versi("MOTOR"),
         alasan: "Isi kapasitas motor uji",
       },
     });
@@ -217,7 +255,7 @@ describe.skipIf(!URL_ADMIN)("ongkir T-031 (PostgreSQL nyata)", () => {
       headers: h,
       payload: {
         aktif: true,
-        sebelum: { kapasitasGram: 20_000, aktif: false },
+        versiSebelum: await versi("MOTOR"),
         alasan: "Aktifkan",
       },
     });
@@ -257,7 +295,7 @@ describe.skipIf(!URL_ADMIN)("ongkir T-031 (PostgreSQL nyata)", () => {
       headers: h,
       payload: {
         aktif: true,
-        sebelum: { kapasitasGram: 20_000, aktif: false },
+        versiSebelum: await versi("MOTOR"),
         alasan: "Aktifkan motor",
       },
     });

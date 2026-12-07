@@ -164,6 +164,8 @@ export interface ArmadaOngkir {
   kapasitasGram: number | null;
   aktif: boolean;
   diubahPada: string;
+  /** Versi baris untuk kunci optimistik PATCH (`versiSebelum`). */
+  versi: string;
   tarif: TarifArmada | null;
   siapDipakai: boolean;
 }
@@ -238,7 +240,7 @@ export const apiAdmin = {
     data: {
       kapasitasGram?: number | null;
       aktif?: boolean;
-      sebelum: { kapasitasGram: number | null; aktif: boolean };
+      versiSebelum: string;
       alasan: string;
     },
   ) => minta<undefined>("PATCH", `/ongkir/armada/${encodeURIComponent(kode)}`, data),

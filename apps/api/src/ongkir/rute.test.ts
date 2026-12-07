@@ -119,8 +119,13 @@ function siapkan(o: OpsiPalsu = {}, jarak: SumberJarak = jarakTetap) {
       autentikasi: () => Promise.resolve({ akunId: AKUN }),
     },
   });
+  // zonaKode wajib; bawaan zona uji (kasus yang mengirim zonaKode sendiri menimpanya).
   const kirim = (payload: unknown) =>
-    app.inject({ method: "POST", url: "/api/ongkir/pratinjau", payload: payload as object });
+    app.inject({
+      method: "POST",
+      url: "/api/ongkir/pratinjau",
+      payload: { zonaKode: "zona-uji", ...(payload as object) },
+    });
   return { app, kirim, p, peristiwa };
 }
 
@@ -139,7 +144,11 @@ describe("POST /api/ongkir/pratinjau — autentikasi", () => {
     const r = await app.inject({
       method: "POST",
       url: "/api/ongkir/pratinjau",
-      payload: { tujuan: { jenis: "ALAMAT", alamatId: ALAMAT }, keranjang: KERANJANG },
+      payload: {
+        tujuan: { jenis: "ALAMAT", alamatId: ALAMAT },
+        zonaKode: "zona-uji",
+        keranjang: KERANJANG,
+      },
     });
     expect(r.statusCode).toBe(401);
     expect(r.headers["cache-control"]).toBe("no-store");
@@ -167,7 +176,11 @@ describe("POST /api/ongkir/pratinjau — autentikasi", () => {
     const r = await app.inject({
       method: "POST",
       url: "/api/ongkir/pratinjau",
-      payload: { tujuan: { jenis: "ALAMAT", alamatId: ALAMAT }, keranjang: KERANJANG },
+      payload: {
+        tujuan: { jenis: "ALAMAT", alamatId: ALAMAT },
+        zonaKode: "zona-uji",
+        keranjang: KERANJANG,
+      },
     });
     expect(r.statusCode).toBe(503);
   });
@@ -361,7 +374,7 @@ describe("POST /api/ongkir/pratinjau — hasil", () => {
 
 describe("POST /api/ongkir/pratinjau — body ketat (TC-OS-31)", () => {
   it("ongkir/berat/akun dari klien, satuan ganda, qty 0, keranjang kosong, tujuan ganda → 400", async () => {
-    const { kirim, p } = siapkan();
+    const { app, kirim, p } = siapkan();
     const dasar = { tujuan: { jenis: "ALAMAT", alamatId: ALAMAT }, keranjang: KERANJANG };
     for (const body of [
       { ...dasar, ongkirRp: 0 },
@@ -385,7 +398,30 @@ describe("POST /api/ongkir/pratinjau — body ketat (TC-OS-31)", () => {
       const r = await kirim(body);
       expect(r.statusCode, JSON.stringify(body).slice(0, 120)).toBe(400);
     }
+    // zonaKode wajib (tanpa / format salah → 400).
+    for (const zonaKode of [undefined, "", "Zona Uji"]) {
+      const r = await app.inject({
+        method: "POST",
+        url: "/api/ongkir/pratinjau",
+        payload: { ...dasar, zonaKode },
+      });
+      expect(r.statusCode).toBe(400);
+    }
     expect(p.panggilan).toHaveLength(0);
+  });
+
+  it("drop point / alamat di zona lain dari zonaKode → 403 ZONA_BERBEDA, tarif tidak dibaca", async () => {
+    for (const tujuan of [
+      { jenis: "DROP_POINT", dropPointId: DP },
+      { jenis: "DROP_POINT", dropPointKode: "dp-uji" },
+      { jenis: "ALAMAT", alamatId: ALAMAT },
+    ]) {
+      const s = siapkan();
+      const r = await s.kirim({ tujuan, zonaKode: "zona-lain", keranjang: KERANJANG });
+      expect(r.statusCode).toBe(403);
+      expect(r.json<{ kode: string }>().kode).toBe("ZONA_BERBEDA");
+      expect(s.p.bacaArmada).toBe(0);
+    }
   });
 
   it("batas laju per akun → 429 + Retry-After", async () => {
@@ -402,7 +438,11 @@ describe("POST /api/ongkir/pratinjau — body ketat (TC-OS-31)", () => {
       app.inject({
         method: "POST",
         url: "/api/ongkir/pratinjau",
-        payload: { tujuan: { jenis: "DROP_POINT", dropPointId: DP }, keranjang: KERANJANG },
+        payload: {
+          tujuan: { jenis: "DROP_POINT", dropPointId: DP },
+          zonaKode: "zona-uji",
+          keranjang: KERANJANG,
+        },
       });
     expect((await kirim()).statusCode).toBe(200);
     expect((await kirim()).statusCode).toBe(200);

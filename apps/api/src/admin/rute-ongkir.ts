@@ -1,7 +1,7 @@
 // Rute panel admin armada & tarif ongkir (T-031), didaftarkan DI DALAM plugin `ruteAdmin` sehingga
 // mewarisi semua lapis T-036: sesi penuh ber-TOTP (H9), CSRF untuk mutasi, origin, batas laju, RBAC.
 //   GET   /api/admin/ongkir                       daftar armada + versi tarif ADMIN yang berlaku
-//   PATCH /api/admin/ongkir/armada/:kode          kapasitas / aktif (kunci optimistik `sebelum`)
+//   PATCH /api/admin/ongkir/armada/:kode          kapasitas / aktif (kunci optimistik `versiSebelum`)
 //   POST  /api/admin/ongkir/armada/:kode/tarif    versi tarif baru (append-only, kunci `tarifIdSebelum`)
 //
 // Izin `ongkir.ubah` (seed T-013). Alasan WAJIB. Setiap perubahan → log_admin + log_audit (repo).
@@ -34,11 +34,8 @@ const skemaUbahArmada = z
   .strictObject({
     kapasitasGram: kapasitas.nullable().optional(),
     aktif: z.boolean().optional(),
-    /** Nilai yang sedang dilihat admin (kunci optimistik). */
-    sebelum: z.strictObject({
-      kapasitasGram: z.number().int().positive().nullable(),
-      aktif: z.boolean(),
-    }),
+    /** `versi` armada yang sedang dilihat admin (kunci optimistik, tahan ABA). */
+    versiSebelum: z.string().regex(/^\d{1,20}$/),
     alasan: alasanWajib,
   })
   .refine((b) => b.kapasitasGram !== undefined || b.aktif !== undefined, {
@@ -63,6 +60,7 @@ const skemaDaftar = z.object({
       kapasitasGram: z.number().int().nullable(),
       aktif: z.boolean(),
       diubahPada: z.string(),
+      versi: z.string(),
       tarif: z
         .object({
           id: z.string(),
@@ -103,6 +101,7 @@ export function daftarRuteOngkirAdmin(r: Router, dep: DepRuteOngkirAdmin): void 
           kapasitasGram: a.kapasitasGram,
           aktif: a.aktif,
           diubahPada: a.diubahPada.toISOString(),
+          versi: a.versi,
           tarif: a.tarif && {
             id: a.tarif.id,
             tarifDasarRp: a.tarif.dasarRp,
@@ -134,7 +133,7 @@ export function daftarRuteOngkirAdmin(r: Router, dep: DepRuteOngkirAdmin): void 
           ...(b.kapasitasGram !== undefined ? { kapasitasGram: b.kapasitasGram } : {}),
           ...(b.aktif !== undefined ? { aktif: b.aktif } : {}),
         },
-        b.sebelum,
+        b.versiSebelum,
         dep.konteks(req, O, b.alasan),
       );
       return reply.code(204).send();

@@ -1,5 +1,5 @@
 // Rute pratinjau ongkir pembeli (T-031; dipakai checkout T-033):
-//   POST /api/ongkir/pratinjau   { tujuan, zonaKode?, keranjang[] } → ongkir perkiraan atau ongkir 0 (drop point)
+//   POST /api/ongkir/pratinjau   { tujuan, zonaKode, keranjang[] } → ongkir perkiraan atau ongkir 0 (drop point)
 //
 // - Hook autentikasi pembeli T-016c (sesi cookie + CSRF pada POST; dibekukan/dihapus 403); tanpa login
 //   terkonfigurasi → 401 untuk semua permintaan. `akunId` hanya dari sesi.
@@ -88,7 +88,8 @@ const skemaTujuan = z.union([
 const skemaBody = z
   .strictObject({
     tujuan: skemaTujuan,
-    zonaKode: kodeKonfig.optional(),
+    /** WAJIB: zona yang dipilih pembeli; alamat/drop point di zona lain → 403 ZONA_BERBEDA. */
+    zonaKode: kodeKonfig,
     keranjang: z
       .array(
         z.strictObject({

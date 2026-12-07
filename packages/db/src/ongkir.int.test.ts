@@ -84,8 +84,12 @@ describe.skipIf(!URL_ADMIN)("repo ongkir (PostgreSQL nyata)", () => {
     const s = await satu(
       `INSERT INTO sku (produk_id, kode_sku, satuan_dasar) VALUES ('${p}', 'ONGKIR-1', 'pcs') RETURNING id`,
     );
-    id["sj"] = await satu(`INSERT INTO satuan_jual (sku_id, jenis, isi_satuan_dasar, berat_gram)
-      VALUES ('${s}', 'PCS_1', 1, 1500) RETURNING id`);
+    id["sj"] =
+      await satu(`INSERT INTO satuan_jual (sku_id, jenis, isi_satuan_dasar, berat_gram, tayang)
+      VALUES ('${s}', 'PCS_1', 1, 1500, true) RETURNING id`);
+    id["sjTidakTayang"] =
+      await satu(`INSERT INTO satuan_jual (sku_id, jenis, isi_satuan_dasar, berat_gram)
+      VALUES ('${s}', 'DUS', 12, 18000) RETURNING id`);
   });
 
   afterAll(async () => {
@@ -107,13 +111,25 @@ describe.skipIf(!URL_ADMIN)("repo ongkir (PostgreSQL nyata)", () => {
     expect(konfig.every((k) => !k.aktif && k.tarif === null)).toBe(true);
   });
 
+  /** Versi baris armada saat ini (kunci optimistik). */
+  const versi = async (kode: string) =>
+    (await buatRepoAdminOngkir(db).daftarArmada()).find((a) => a.kode === kode)?.versi ?? "";
+
   it("aktifkan tanpa kapasitas/tarif lengkap → DITOLAK; tarif kosong boleh disimpan selama nonaktif", async () => {
     const repo = buatRepoAdminOngkir(db);
-    const awal = { kapasitasGram: null, aktif: false };
-    expect(await galat(repo.ubahArmada("MOTOR", { aktif: true }, awal, log))).toBe("DITOLAK");
-    await repo.ubahArmada("MOTOR", { kapasitasGram: 20_000 }, awal, log);
-    const siap = { kapasitasGram: 20_000, aktif: false };
-    expect(await galat(repo.ubahArmada("MOTOR", { aktif: true }, siap, log))).toBe("DITOLAK");
+    expect(await galat(repo.ubahArmada("MOTOR", { aktif: true }, await versi("MOTOR"), log))).toBe(
+      "DITOLAK",
+    );
+    await repo.ubahArmada("MOTOR", { kapasitasGram: 20_000 }, await versi("MOTOR"), log);
+    expect(await galat(repo.ubahArmada("MOTOR", { aktif: true }, await versi("MOTOR"), log))).toBe(
+      "DITOLAK",
+    );
+    // Versi pertama yang ketiga tarifnya kosong = tidak mengubah apa pun → DITOLAK, tanpa baris.
+    expect(
+      await galat(
+        repo.simpanTarif("MOTOR", { dasarRp: null, perKgRp: null, perKmRp: null }, null, log),
+      ),
+    ).toBe("DITOLAK");
     // Tarif sebagian kosong (nonaktif) boleh: "field kosong = belum diatur".
     const t1 = await repo.simpanTarif(
       "MOTOR",
@@ -121,24 +137,25 @@ describe.skipIf(!URL_ADMIN)("repo ongkir (PostgreSQL nyata)", () => {
       null,
       log,
     );
-    expect(await galat(repo.ubahArmada("MOTOR", { aktif: true }, siap, log))).toBe("DITOLAK");
+    expect(await galat(repo.ubahArmada("MOTOR", { aktif: true }, await versi("MOTOR"), log))).toBe(
+      "DITOLAK",
+    );
     const t2 = await repo.simpanTarif(
       "MOTOR",
       { dasarRp: 5_000, perKgRp: 1_000, perKmRp: 2_000 },
       t1,
       log,
     );
-    await repo.ubahArmada("MOTOR", { aktif: true }, siap, log);
+    await repo.ubahArmada("MOTOR", { aktif: true }, await versi("MOTOR"), log);
     // Armada aktif: mengosongkan tarif / kapasitas ditolak (konsisten dengan kalkulator gagal tertutup).
-    const aktif = { kapasitasGram: 20_000, aktif: true };
     expect(
       await galat(
         repo.simpanTarif("MOTOR", { dasarRp: 5_000, perKgRp: null, perKmRp: 2_000 }, t2, log),
       ),
     ).toBe("DITOLAK");
-    expect(await galat(repo.ubahArmada("MOTOR", { kapasitasGram: null }, aktif, log))).toBe(
-      "DITOLAK",
-    );
+    expect(
+      await galat(repo.ubahArmada("MOTOR", { kapasitasGram: null }, await versi("MOTOR"), log)),
+    ).toBe("DITOLAK");
     // Kalkulator membaca versi terbaru.
     const konfig = await buatRepoPratinjauOngkir(db).bacaArmada();
     expect(konfig.find((k) => k.kode === "MOTOR")).toEqual({
@@ -151,13 +168,15 @@ describe.skipIf(!URL_ADMIN)("repo ongkir (PostgreSQL nyata)", () => {
     expect(await q("SELECT id FROM tarif_armada WHERE armada_kode = 'MOTOR'")).toHaveLength(2);
   });
 
-  it("kunci optimistik: sebelum/tarifIdSebelum basi → KONFLIK; tanpa perubahan → DITOLAK", async () => {
+  it("kunci optimistik: versi basi (termasuk A→B→A) / tarifIdSebelum basi → KONFLIK; tanpa perubahan → DITOLAK", async () => {
     const repo = buatRepoAdminOngkir(db);
-    expect(
-      await galat(
-        repo.ubahArmada("MOTOR", { kapasitasGram: 25_000 }, { kapasitasGram: 1, aktif: true }, log),
-      ),
-    ).toBe("KONFLIK");
+    // ABA: admin X melihat versi v0; admin Y mengubah 20 kg → 25 kg → 20 kg. Nilai sama dengan yang
+    // dilihat X, tetapi versi berubah → X ditolak (bukan menimpa diam-diam).
+    const v0 = await versi("MOTOR");
+    await repo.ubahArmada("MOTOR", { kapasitasGram: 25_000 }, v0, log);
+    await repo.ubahArmada("MOTOR", { kapasitasGram: 20_000 }, await versi("MOTOR"), log);
+    expect(await versi("MOTOR")).not.toBe(v0);
+    expect(await galat(repo.ubahArmada("MOTOR", { aktif: false }, v0, log))).toBe("KONFLIK");
     expect(
       await galat(repo.simpanTarif("MOTOR", { dasarRp: 1, perKgRp: 1, perKmRp: 1 }, null, log)),
     ).toBe("KONFLIK");
@@ -172,16 +191,10 @@ describe.skipIf(!URL_ADMIN)("repo ongkir (PostgreSQL nyata)", () => {
         ),
       ),
     ).toBe("DITOLAK");
-    expect(
-      await galat(
-        repo.ubahArmada("MOTOR", { aktif: true }, { kapasitasGram: 20_000, aktif: true }, log),
-      ),
-    ).toBe("DITOLAK");
-    expect(
-      await galat(
-        repo.ubahArmada("TIDAK_ADA", { aktif: false }, { kapasitasGram: null, aktif: false }, log),
-      ),
-    ).toBe("TIDAK_ADA");
+    expect(await galat(repo.ubahArmada("MOTOR", { aktif: true }, await versi("MOTOR"), log))).toBe(
+      "DITOLAK",
+    );
+    expect(await galat(repo.ubahArmada("TIDAK_ADA", { aktif: false }, "0", log))).toBe("TIDAK_ADA");
   });
 
   it("dua admin menyimpan tarif bersamaan dari versi yang sama → tepat satu berhasil", async () => {
@@ -212,9 +225,9 @@ describe.skipIf(!URL_ADMIN)("repo ongkir (PostgreSQL nyata)", () => {
       `SELECT jenis, aktor, ref_jenis, ref_id, data FROM log_audit
        WHERE jenis IN ('ONGKIR_ARMADA_DIUBAH', 'ONGKIR_TARIF_DIUBAH') ORDER BY id`,
     );
-    // Perubahan berhasil: kapasitas, tarif t1, tarif t2, aktif, tarif bersamaan (1) = 5.
-    expect(la).toHaveLength(5);
-    expect(au).toHaveLength(5);
+    // Perubahan berhasil: kapasitas, tarif t1, tarif t2, aktif, ABA (2), tarif bersamaan (1) = 7.
+    expect(la).toHaveLength(7);
+    expect(au).toHaveLength(7);
     expect(la[0]).toMatchObject({
       entitas_jenis: "armada",
       entitas_id: "MOTOR",
@@ -239,6 +252,25 @@ describe.skipIf(!URL_ADMIN)("repo ongkir (PostgreSQL nyata)", () => {
     expect(JSON.stringify([la, au])).not.toContain("6281300000031");
     // Penolakan (DITOLAK/KONFLIK) tidak meninggalkan log maupun versi tarif.
     expect(await q("SELECT id FROM tarif_armada WHERE armada_kode = 'MOTOR'")).toHaveLength(3);
+  });
+
+  it("tarif_armada append-only di DB (0012): UPDATE & DELETE ditolak untuk semua peran", async () => {
+    const [baris] = await q("SELECT id FROM tarif_armada WHERE armada_kode = 'MOTOR' LIMIT 1");
+    const tid = String(baris?.["id"]);
+    const kodeGalat = async (sqlTeks: string) => {
+      try {
+        await q(sqlTeks);
+        return "TIDAK_GAGAL";
+      } catch (e) {
+        return String((e as { code?: unknown }).code);
+      }
+    };
+    expect(await kodeGalat(`UPDATE tarif_armada SET tarif_dasar_rp = 1 WHERE id = '${tid}'`)).toBe(
+      "42501",
+    );
+    expect(await kodeGalat(`DELETE FROM tarif_armada WHERE id = '${tid}'`)).toBe("42501");
+    expect(await kodeGalat("DELETE FROM tarif_armada")).toBe("42501");
+    expect(await q(`SELECT id FROM tarif_armada WHERE id = '${tid}'`)).toHaveLength(1);
   });
 
   it("DB tetap menolak angka negatif / kapasitas 0 walau repo dilewati (CHECK)", async () => {
@@ -287,7 +319,10 @@ describe.skipIf(!URL_ADMIN)("repo ongkir (PostgreSQL nyata)", () => {
       dp,
     );
     expect(await r.tujuan(v("akun"), { jenis: "DROP_POINT", dropPointId: v("dpMati") })).toBeNull();
-    expect(await r.beratSatuan([v("sj"), v("akun")])).toEqual(new Map([[v("sj"), 1500]]));
+    // Hanya satuan tayang; tidak tayang / id lain tidak dikenal.
+    expect(await r.beratSatuan([v("sj"), v("sjTidakTayang"), v("akun")])).toEqual(
+      new Map([[v("sj"), 1500]]),
+    );
     expect(await r.beratSatuan([])).toEqual(new Map());
     expect(await r.hargaMitraDropPoint()).toBe(false);
     await q(

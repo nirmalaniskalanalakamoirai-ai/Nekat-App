@@ -32,8 +32,11 @@ export interface BarisKeranjangPratinjau {
 
 export interface PermintaanPratinjau {
   readonly tujuan: TujuanPratinjauMasukan;
-  /** Opsional: zona yang sedang dipilih pembeli; beda dengan zona tujuan → ZONA_BERBEDA. */
-  readonly zonaKode?: string | undefined;
+  /**
+   * Zona yang sedang dipilih pembeli (wajib). Alamat & drop point harus di zona ini, selain itu
+   * ZONA_BERBEDA. T-033 memakai grup.zona sebagai nilai ini (kontrak dropPoint.zona == grup.zona).
+   */
+  readonly zonaKode: string;
   readonly keranjang: readonly BarisKeranjangPratinjau[];
 }
 
@@ -99,7 +102,7 @@ export class LayananOngkir {
     const tujuan = await repo.tujuan(akunId, p.tujuan);
     if (tujuan === null) return gagal("TUJUAN_TIDAK_VALID");
     if (tujuan.zonaKode === null || !tujuan.zonaAktif) return gagal("LUAR_ZONA");
-    if (p.zonaKode !== undefined && p.zonaKode !== tujuan.zonaKode) return gagal("ZONA_BERBEDA");
+    if (p.zonaKode !== tujuan.zonaKode) return gagal("ZONA_BERBEDA");
 
     // Berat dari server. Id tak dikenal → galat (bukan dilewati diam-diam).
     const ids = p.keranjang.map((b) => b.satuanJualId);

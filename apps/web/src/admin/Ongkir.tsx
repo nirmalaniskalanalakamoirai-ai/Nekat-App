@@ -2,10 +2,11 @@
 // (tarif dasar, tarif/kg, tarif/km). Semua field KOSONG bawaan; isian kosong dikirim sebagai null
 // (= belum diatur), tidak pernah diganti angka. Alasan wajib, tercatat di log perubahan.
 // Armada aktif wajib punya kapasitas & tarif lengkap (server menolak bila tidak).
+// Galat isian ditampilkan per form; menonaktifkan armada aktif terakhir minta konfirmasi.
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { apiAdmin, GalatAdmin, nilaiForm, type ArmadaOngkir } from "./api";
-import { bacaAngkaAtauKosong, tampilAngka } from "./ongkir";
+import { bacaAngkaAtauKosong, menonaktifkanTerakhir, pratinjauKg, tampilAngka } from "./ongkir";
 
 const KUNCI = ["admin", "ongkir"] as const;
 
@@ -41,33 +42,28 @@ export function HalamanOngkir() {
         </p>
       )}
       {data.data?.armada.map((a) => (
-        <KartuArmada key={a.kode} a={a} batas={data.data.batas} />
+        <KartuArmada key={a.kode} a={a} batas={data.data.batas} daftar={data.data.armada} />
       ))}
     </section>
   );
 }
 
+interface Batas {
+  kapasitasGramMaks: number;
+  tarifRpMaks: number;
+}
+
 function KartuArmada({
   a,
   batas,
+  daftar,
 }: {
   a: ArmadaOngkir;
-  batas: { kapasitasGramMaks: number; tarifRpMaks: number };
+  batas: Batas;
+  daftar: readonly ArmadaOngkir[];
 }) {
-  const qc = useQueryClient();
-  const [galatIsian, setGalatIsian] = useState<string | null>(null);
-  const segarkan = () => qc.invalidateQueries({ queryKey: KUNCI });
-  const ubah = useMutation({
-    mutationFn: (d: Parameters<typeof apiAdmin.ubahArmada>[1]) => apiAdmin.ubahArmada(a.kode, d),
-    onSuccess: segarkan,
-  });
-  const tarif = useMutation({
-    mutationFn: (d: Parameters<typeof apiAdmin.simpanTarif>[1]) => apiAdmin.simpanTarif(a.kode, d),
-    onSuccess: segarkan,
-  });
   const t = a.tarif;
   const idJudul = `armada-${a.kode}`;
-
   return (
     <article className="adm-kartu l-stack" aria-labelledby={idJudul}>
       <header className="l-cluster">
@@ -79,7 +75,10 @@ function KartuArmada({
       </header>
       <dl className="adm-ringkas">
         <dt>Kapasitas</dt>
-        <dd>{tampilAngka(a.kapasitasGram, "gram")}</dd>
+        <dd>
+          {tampilAngka(a.kapasitasGram, "gram")}
+          {a.kapasitasGram !== null && ` (${pratinjauKg(String(a.kapasitasGram))})`}
+        </dd>
         <dt>Tarif dasar</dt>
         <dd>{tampilAngka(t?.tarifDasarRp ?? null, "rupiah")}</dd>
         <dt>Tarif per kg</dt>
@@ -89,136 +88,184 @@ function KartuArmada({
         <dt>Tarif berlaku sejak</dt>
         <dd>{t ? fmtWaktu.format(new Date(t.berlakuMulai)) : "—"}</dd>
       </dl>
+      {/* key: form dimuat ulang dari data terbaru setelah simpan (isian & galat lokal direset). */}
+      <FormArmada key={`armada-${a.versi}`} a={a} batas={batas} daftar={daftar} />
+      <FormTarif key={`tarif-${t?.id ?? "kosong"}`} a={a} batas={batas} />
+    </article>
+  );
+}
 
-      {/* key: isian tak terkendali dimuat ulang dari data terbaru setelah simpan. */}
-      <form
-        key={`armada-${a.diubahPada}`}
-        className="l-cluster"
-        aria-label={`Kapasitas & status ${a.nama}`}
-        onSubmit={(e) => {
-          e.preventDefault();
-          const f = new FormData(e.currentTarget);
-          const kap = bacaAngkaAtauKosong(nilaiForm(f, "kapasitas"), batas.kapasitasGramMaks, 1);
-          if (!kap.ok) {
-            setGalatIsian(`Kapasitas: ${kap.pesan}`);
+function FormArmada({
+  a,
+  batas,
+  daftar,
+}: {
+  a: ArmadaOngkir;
+  batas: Batas;
+  daftar: readonly ArmadaOngkir[];
+}) {
+  const qc = useQueryClient();
+  const [kapasitas, setKapasitas] = useState(
+    a.kapasitasGram === null ? "" : String(a.kapasitasGram),
+  );
+  const [galat, setGalat] = useState<string | null>(null);
+  const ubah = useMutation({
+    mutationFn: (d: Parameters<typeof apiAdmin.ubahArmada>[1]) => apiAdmin.ubahArmada(a.kode, d),
+    onSuccess: () => qc.invalidateQueries({ queryKey: KUNCI }),
+  });
+  const idGalat = `galat-armada-${a.kode}`;
+  return (
+    <form
+      className="l-cluster"
+      aria-label={`Kapasitas & status ${a.nama}`}
+      aria-describedby={galat ? idGalat : undefined}
+      onSubmit={(e) => {
+        e.preventDefault();
+        const f = new FormData(e.currentTarget);
+        const kap = bacaAngkaAtauKosong(kapasitas, batas.kapasitasGramMaks, 1);
+        if (!kap.ok) {
+          setGalat(`Kapasitas: ${kap.pesan}`);
+          return;
+        }
+        const aktif = f.get("aktif") === "on";
+        if (
+          menonaktifkanTerakhir(daftar, a.kode, aktif) &&
+          !window.confirm(
+            `${a.nama} adalah armada aktif terakhir. Bila dinonaktifkan, antar ke rumah tidak tersedia untuk semua pembeli (hanya ambil di drop point). Lanjutkan?`,
+          )
+        ) {
+          return;
+        }
+        setGalat(null);
+        ubah.mutate({
+          kapasitasGram: kap.nilai,
+          aktif,
+          // Kunci optimistik versi baris (409 bila sudah diubah admin lain, termasuk A→B→A).
+          versiSebelum: a.versi,
+          alasan: nilaiForm(f, "alasan"),
+        });
+      }}
+    >
+      <label className="adm-field">
+        <span>Kapasitas (gram)</span>
+        <input
+          className="input adm-angka"
+          name="kapasitas"
+          inputMode="numeric"
+          value={kapasitas}
+          onChange={(e) => {
+            setKapasitas(e.target.value);
+          }}
+          placeholder="Kosong"
+          aria-describedby={`kg-${a.kode}`}
+        />
+        <span id={`kg-${a.kode}`} className="adm-catatan" aria-live="polite">
+          {pratinjauKg(kapasitas)}
+        </span>
+      </label>
+      <label className="adm-centang">
+        <input type="checkbox" name="aktif" defaultChecked={a.aktif} />
+        <span>Aktif</span>
+      </label>
+      <input
+        className="input"
+        name="alasan"
+        required
+        minLength={3}
+        maxLength={500}
+        placeholder="Alasan perubahan"
+        aria-label={`Alasan ubah armada ${a.nama}`}
+      />
+      <button className="btn btn--secondary" disabled={ubah.isPending}>
+        Simpan armada
+      </button>
+      <span role="status" aria-live="polite" className="adm-catatan">
+        {ubah.isSuccess ? "Tersimpan." : ""}
+      </span>
+      {(galat ?? ubah.error) && (
+        <span id={idGalat} className="adm-galat" role="alert">
+          {galat ?? pesanGalat(ubah.error, "Gagal menyimpan.")}
+        </span>
+      )}
+    </form>
+  );
+}
+
+function FormTarif({ a, batas }: { a: ArmadaOngkir; batas: Batas }) {
+  const qc = useQueryClient();
+  const [galat, setGalat] = useState<string | null>(null);
+  const tarif = useMutation({
+    mutationFn: (d: Parameters<typeof apiAdmin.simpanTarif>[1]) => apiAdmin.simpanTarif(a.kode, d),
+    onSuccess: () => qc.invalidateQueries({ queryKey: KUNCI }),
+  });
+  const t = a.tarif;
+  const idGalat = `galat-tarif-${a.kode}`;
+  return (
+    <form
+      className="l-cluster"
+      aria-label={`Tarif ${a.nama}`}
+      aria-describedby={galat ? idGalat : undefined}
+      onSubmit={(e) => {
+        e.preventDefault();
+        const f = new FormData(e.currentTarget);
+        const label = { dasar: "Tarif dasar", perKg: "Tarif per kg", perKm: "Tarif per km" };
+        const nilai: (number | null)[] = [];
+        for (const n of ["dasar", "perKg", "perKm"] as const) {
+          const h = bacaAngkaAtauKosong(nilaiForm(f, n), batas.tarifRpMaks);
+          if (!h.ok) {
+            setGalat(`${label[n]}: ${h.pesan}`);
             return;
           }
-          setGalatIsian(null);
-          ubah.mutate({
-            kapasitasGram: kap.nilai,
-            aktif: f.get("aktif") === "on",
-            // Kunci optimistik: nilai yang sedang dilihat (409 bila sudah diubah admin lain).
-            sebelum: { kapasitasGram: a.kapasitasGram, aktif: a.aktif },
-            alasan: nilaiForm(f, "alasan"),
-          });
-        }}
-      >
-        <label className="adm-field">
-          <span>Kapasitas (gram)</span>
+          nilai.push(h.nilai);
+        }
+        setGalat(null);
+        tarif.mutate({
+          tarifDasarRp: nilai[0] ?? null,
+          tarifPerKgRp: nilai[1] ?? null,
+          tarifPerKmRp: nilai[2] ?? null,
+          tarifIdSebelum: t?.id ?? null,
+          alasan: nilaiForm(f, "alasan"),
+        });
+      }}
+    >
+      {(
+        [
+          ["dasar", "Tarif dasar (Rp)", t?.tarifDasarRp],
+          ["perKg", "Tarif per kg (Rp)", t?.tarifPerKgRp],
+          ["perKm", "Tarif per km (Rp)", t?.tarifPerKmRp],
+        ] as const
+      ).map(([nama, label, nilai]) => (
+        <label key={nama} className="adm-field">
+          <span>{label}</span>
           <input
             className="input adm-angka"
-            name="kapasitas"
+            name={nama}
             inputMode="numeric"
-            defaultValue={a.kapasitasGram ?? ""}
+            defaultValue={nilai ?? ""}
             placeholder="Kosong"
           />
         </label>
-        <label className="adm-centang">
-          <input type="checkbox" name="aktif" defaultChecked={a.aktif} />
-          <span>Aktif</span>
-        </label>
-        <input
-          className="input"
-          name="alasan"
-          required
-          minLength={3}
-          maxLength={500}
-          placeholder="Alasan perubahan"
-          aria-label={`Alasan ubah armada ${a.nama}`}
-        />
-        <button className="btn btn--secondary" disabled={ubah.isPending}>
-          Simpan armada
-        </button>
-        <span role="status" aria-live="polite" className="adm-catatan">
-          {ubah.isSuccess ? "Tersimpan." : ""}
+      ))}
+      <input
+        className="input"
+        name="alasan"
+        required
+        minLength={3}
+        maxLength={500}
+        placeholder="Alasan perubahan"
+        aria-label={`Alasan ubah tarif ${a.nama}`}
+      />
+      <button className="btn btn--secondary" disabled={tarif.isPending}>
+        Simpan tarif
+      </button>
+      <span role="status" aria-live="polite" className="adm-catatan">
+        {tarif.isSuccess ? "Tersimpan sebagai versi tarif baru." : ""}
+      </span>
+      {(galat ?? tarif.error) && (
+        <span id={idGalat} className="adm-galat" role="alert">
+          {galat ?? pesanGalat(tarif.error, "Gagal menyimpan.")}
         </span>
-        {ubah.error && (
-          <span className="adm-galat" role="alert">
-            {pesanGalat(ubah.error, "Gagal menyimpan.")}
-          </span>
-        )}
-      </form>
-
-      <form
-        key={`tarif-${t?.id ?? "kosong"}`}
-        className="l-cluster"
-        aria-label={`Tarif ${a.nama}`}
-        onSubmit={(e) => {
-          e.preventDefault();
-          const f = new FormData(e.currentTarget);
-          const isian = (["dasar", "perKg", "perKm"] as const).map((n) =>
-            bacaAngkaAtauKosong(nilaiForm(f, n), batas.tarifRpMaks),
-          );
-          const salah = isian.find((i) => !i.ok);
-          if (salah !== undefined) {
-            setGalatIsian(`Tarif: ${salah.pesan}`);
-            return;
-          }
-          setGalatIsian(null);
-          const nilai = isian.map((i) => (i.ok ? i.nilai : null));
-          tarif.mutate({
-            tarifDasarRp: nilai[0] ?? null,
-            tarifPerKgRp: nilai[1] ?? null,
-            tarifPerKmRp: nilai[2] ?? null,
-            tarifIdSebelum: t?.id ?? null,
-            alasan: nilaiForm(f, "alasan"),
-          });
-        }}
-      >
-        {(
-          [
-            ["dasar", "Tarif dasar (Rp)", t?.tarifDasarRp],
-            ["perKg", "Tarif per kg (Rp)", t?.tarifPerKgRp],
-            ["perKm", "Tarif per km (Rp)", t?.tarifPerKmRp],
-          ] as const
-        ).map(([nama, label, nilai]) => (
-          <label key={nama} className="adm-field">
-            <span>{label}</span>
-            <input
-              className="input adm-angka"
-              name={nama}
-              inputMode="numeric"
-              defaultValue={nilai ?? ""}
-              placeholder="Kosong"
-            />
-          </label>
-        ))}
-        <input
-          className="input"
-          name="alasan"
-          required
-          minLength={3}
-          maxLength={500}
-          placeholder="Alasan perubahan"
-          aria-label={`Alasan ubah tarif ${a.nama}`}
-        />
-        <button className="btn btn--secondary" disabled={tarif.isPending}>
-          Simpan tarif
-        </button>
-        <span role="status" aria-live="polite" className="adm-catatan">
-          {tarif.isSuccess ? "Tersimpan sebagai versi tarif baru." : ""}
-        </span>
-        {tarif.error && (
-          <span className="adm-galat" role="alert">
-            {pesanGalat(tarif.error, "Gagal menyimpan.")}
-          </span>
-        )}
-      </form>
-      {galatIsian && (
-        <p className="adm-galat" role="alert">
-          {galatIsian}
-        </p>
       )}
-    </article>
+    </form>
   );
 }

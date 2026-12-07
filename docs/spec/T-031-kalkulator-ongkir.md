@@ -6,7 +6,7 @@
 | Branch | `task/T-031-kalkulator-ongkir` (belum PR) |
 | Sumber wajib | `project-specs/keputusan.md` §4, §6, #4, H6, K-05, K-25, K-28, P-12, F-20, K-38; `docs/flow/ongkir-slot.md` (T-006) §2–§4, §6, §9, §10.1, §11 |
 | Dipakai oleh | T-033 (checkout), T-040 (daftar antar), T-032 (gratis ongkir) |
-| Migrasi | **Tidak ada.** Tabel `armada`, `tarif_armada`, `konfigurasi`, `log_admin`, `log_audit` sudah ada (0003/0006). Tidak bergantung urutan 0010/0011 (T-023) |
+| Migrasi | **0012** `0012_tarif_append_only_t031.sql` (putaran 1): trigger `tarif_armada_append_only` (UPDATE/DELETE ditolak, fungsi `tolak_ubah_append_only()` dari 0002). Tabel lain sudah ada (0003/0006). **Urutan merge: SETELAH T-023** (`task/T-023-cutoff-grup`, 0010 & 0011). `when` jurnal 0012 (1796200000000) > 0011 T-023 (1796148371509); konflik `_journal.json` saat merge: pertahankan entri 10, 11, 12 berurutan. Tanpa snapshot meta (hanya trigger) |
 
 **Tidak ada angka tarif, kapasitas, atau harga di kode, seed, maupun dokumen ini.** Angka di tes adalah fiktif untuk uji. Semua field kosong bawaan; kosong = belum diatur = antar rumah tidak tersedia (gagal tertutup).
 
@@ -56,14 +56,14 @@ Semua rute di dalam plugin `ruteAdmin` (T-036) → mewarisi: sesi penuh **setela
 | Rute | Izin | Isi |
 |---|---|---|
 | `GET /api/admin/ongkir` | `ongkir.ubah` | armada + versi tarif ADMIN berlaku (`null` = belum diatur), `siapDipakai`, batas teknis |
-| `PATCH /api/admin/ongkir/armada/:kode` | `ongkir.ubah` | `{ kapasitasGram?: int 1..1e8 \| null, aktif?: bool, sebelum: {kapasitasGram, aktif}, alasan }` → 204 |
+| `PATCH /api/admin/ongkir/armada/:kode` | `ongkir.ubah` | `{ kapasitasGram?: int 1..1e8 \| null, aktif?: bool, versiSebelum: string (dari GET `versi`), alasan }` → 204 |
 | `POST /api/admin/ongkir/armada/:kode/tarif` | `ongkir.ubah` | `{ tarifDasarRp, tarifPerKgRp, tarifPerKmRp: int 0..1e9 \| null (ketiganya WAJIB dikirim), tarifIdSebelum: uuid \| null, alasan }` → 201 `{id}` |
 
 - **Alasan wajib** (3–500 karakter). Body ketat (field lain → 400). Kode armada `^[A-Z][A-Z0-9_]{0,31}$`.
 - **Field kosong:** dikirim sebagai `null`, disimpan `NULL`. Web mengubah isian kosong menjadi `null`, tidak pernah 0.
 - **Konsistensi (domain `cekKeadaanArmadaAdmin`):** armada aktif wajib kapasitas + tarif lengkap; mengaktifkan tanpa itu, atau mengosongkan field armada aktif → 422 `DITOLAK`. Simpan yang tidak mengubah apa pun → 422.
-- **Kunci optimistik:** `sebelum` / `tarifIdSebelum` beda dengan DB → 409 `KONFLIK`. Baris `armada` dikunci `FOR UPDATE`; versi tarif memakai `clock_timestamp()` setelah kunci (urutan versi = urutan commit). Dua admin bersamaan dari versi sama → tepat satu berhasil (diuji di PG16).
-- **Tarif append-only:** setiap simpan = baris `tarif_armada` baru (`sumber_adapter = 'ADMIN'`, berlaku segera). Riwayat lengkap tetap ada.
+- **Kunci optimistik:** PATCH armada memakai `versiSebelum` = `versi` dari GET (`diubah_pada` dalam mikrodetik epoch, diisi `clock_timestamp()` setiap simpan) sehingga perubahan A→B→A admin lain tetap terdeteksi (ABA); tarif memakai `tarifIdSebelum`. Beda dengan DB → 409 `KONFLIK`. Baris `armada` dikunci `FOR UPDATE`; versi tarif memakai `clock_timestamp()` setelah kunci (urutan versi = urutan commit). Dua admin bersamaan dari versi sama → tepat satu berhasil (diuji di PG16).
+- **Tarif append-only:** setiap simpan = baris `tarif_armada` baru (`sumber_adapter = 'ADMIN'`, berlaku segera). UPDATE/DELETE ditolak DB (trigger 0012, SQLSTATE 42501); tidak ada jalur aplikasi sah yang meng-UPDATE tarif, jadi tanpa pengecualian. Versi pertama yang ketiga tarifnya kosong (tidak mengubah apa pun) → 422.
 - **Audit (satu transaksi dengan perubahan):** `log_admin` (izin, entitas `armada`/`tarif_armada`, `sebelum`/`sesudah` lewat `redaksiUntukLog`, alasan, `ip_hmac`) **dan** `log_audit` (`ONGKIR_ARMADA_DIUBAH` / `ONGKIR_TARIF_DIUBAH`, aktor `ADMIN`, data `{adminId, izin, sebelum, sesudah}`; alasan teks bebas hanya di `log_admin`). Penolakan tidak meninggalkan log. Log terbaca di `/api/admin/log?entitasJenis=armada|tarif_armada`.
 - DB tetap menjadi lantai terakhir: CHECK `tarif_nonneg`, `armada_kapasitas_positif`, `armada_aktif_butuh_kapasitas`.
 
@@ -75,11 +75,11 @@ Semua rute di dalam plugin `ruteAdmin` (T-036) → mewarisi: sesi penuh **setela
 { "tujuan": { "jenis": "ALAMAT", "alamatId": "<uuid>" }
          | { "jenis": "DROP_POINT", "dropPointId": "<uuid>" }
          | { "jenis": "DROP_POINT", "dropPointKode": "dp-…" },
-  "zonaKode": "z-…",                         // opsional; beda → 403 ZONA_BERBEDA
+  "zonaKode": "z-…",                         // WAJIB; alamat/drop point di zona lain → 403 ZONA_BERBEDA
   "keranjang": [{ "satuanJualId": "<uuid>", "qty": 1 }] }   // 1..200 baris, qty 1..1.000.000, unik
 ```
 
-Alur: tujuan milik akun (alamat tidak dihapus) / drop point aktif → zona aktif → berat dari `satuan_jual.berat_gram` (klien tidak pernah mengirim berat/ongkir, TC-OS-31) → drop point: ongkir 0 + flag `hargaMitraDropPoint` → antar rumah: titik alamat wajib, asal = gudang penerima zona (F-20) dengan koordinat dari `config/lokasi.json` (M7), jarak lewat `SumberJarak`, lalu `hitungOngkir`.
+Alur: tujuan milik akun (alamat tidak dihapus) / drop point aktif → zona aktif → zona tujuan == `zonaKode` → berat dari `satuan_jual.berat_gram` **hanya satuan `tayang = true`** (lainnya = `SATUAN_TIDAK_DIKENAL`; klien tidak pernah mengirim berat/ongkir, TC-OS-31) → drop point: ongkir 0 + flag `hargaMitraDropPoint` → antar rumah: titik alamat wajib, asal = gudang penerima zona (F-20) dengan koordinat dari `config/lokasi.json` (M7), jarak lewat `SumberJarak`, lalu `hitungOngkir`.
 
 | Hasil | HTTP |
 |---|---|
@@ -104,7 +104,20 @@ Alur: tujuan milik akun (alamat tidak dihapus) / drop point aktif → zona aktif
 | Rute pratinjau (palsu) | `apps/api/src/ongkir/rute.test.ts` | 401/403/503, rumus, drop point tanpa baca tarif, flag O-05, gagal tertutup, semua kode galat → status, pecah armada, body ketat, 429, tanpa koordinat di respons/log |
 | Integrasi PG16 repo | `packages/db/src/ongkir.int.test.ts` | seed kosong, aturan aktif/kosong, versi append-only, KONFLIK/DITOLAK/TIDAK_ADA, **2 admin paralel → 1 menang**, log_admin + log_audit, CHECK DB, tarif masa depan & sumber non-ADMIN diabaikan, tujuan milik akun/dihapus/luar zona/drop point mati/kode, flag jsonb ketat |
 | Integrasi PG16 API | `apps/api/src/ongkir/ongkir.int.test.ts` | admin CLI → kata sandi + TOTP → isi kapasitas & tarif lewat HTTP → pratinjau (503 sebelum diisi, rumus haversine sesudah, pecah unit), log terbaca di `/api/admin/log` |
-| Web | `apps/web/src/admin/ongkir.test.ts` | isian kosong → null (bukan 0), validasi angka |
+| Web | `apps/web/src/admin/ongkir.test.ts` | isian kosong → null (bukan 0); titik hanya pemisah ribuan benar (`^\d{1,3}(\.\d{3})+$\|^\d+$`; "2.5", "1.50" ditolak); pratinjau "= x kg"; peringatan armada aktif terakhir |
+
+## 6a. Kontrak untuk T-033 (checkout)
+
+- **dropPoint.zona == grup.zona** (dan alamat.zona == grup.zona): T-033 WAJIB mengirim/memakai zona grup sebagai `zonaKode` (atau memanggil `LayananOngkir.pratinjau` dengan `zonaKode` = kode zona grup) dan menolak tujuan di zona lain (403 `ZONA_BERBEDA`), juga di transaksi penerbitan tagihan (cek ulang di server, bukan hanya UI).
+- Berat dihitung hanya dari satuan tayang; satuan yang berhenti tayang setelah masuk keranjang membuat pratinjau 422 `SATUAN_TIDAK_DIKENAL` (keranjang perlu dimuat ulang).
+- Tampilkan ongkir antar rumah sebagai "perkiraan" (ONG-04).
+
+## 6b. Panel admin web (putaran 1)
+
+- Isian angka: kosong = null; titik hanya sebagai pemisah ribuan yang benar.
+- Kapasitas (gram) menampilkan pratinjau "= x kg" di samping isian.
+- Galat ditampilkan per form (armada / tarif), bukan satu pesan bersama.
+- Menonaktifkan armada aktif terakhir meminta konfirmasi (antar rumah jadi tidak tersedia).
 
 ## 7. Ditunda (bukan T-031)
 
@@ -116,4 +129,4 @@ Alur: tujuan milik akun (alamat tidak dihapus) / drop point aktif → zona aktif
 
 ## 8. Keputusan baru
 
-ONG-01..ONG-08 di `project-specs/keputusan-terbuka.md` (bagian "Dari T-031").
+ONG-01..ONG-09 di `project-specs/keputusan-terbuka.md` (bagian "Dari T-031").

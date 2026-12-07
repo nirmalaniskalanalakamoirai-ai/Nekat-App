@@ -30,6 +30,9 @@ import {
 import { GalatRepoAdmin, type KonteksLog } from "./admin-katalog.js";
 
 type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
+
+/** `diubah_pada` → mikrodetik epoch (teks); presisi penuh timestamptz (Date JS hanya milidetik). */
+const versiArmada = sql<string>`(extract(epoch from ${armada.diubahPada}) * 1000000)::bigint::text`;
 type Pembaca = Pick<Db, "selectDistinctOn">;
 
 /** Nilai `tarif_armada.sumber_adapter` untuk tarif yang diisi lewat panel admin. */
@@ -55,6 +58,11 @@ export interface ArmadaAdmin {
   readonly kapasitasGram: number | null;
   readonly aktif: boolean;
   readonly diubahPada: Date;
+  /**
+   * Versi baris armada untuk kunci optimistik = `diubah_pada` dalam mikrodetik epoch (teks). Berubah di
+   * setiap simpan, jadi perubahan A→B→A oleh admin lain tetap terdeteksi (masalah ABA).
+   */
+  readonly versi: string;
   /** Versi tarif ADMIN terbaru yang sudah berlaku; null = belum pernah diisi. */
   readonly tarif: TarifTersimpan | null;
 }
@@ -73,18 +81,15 @@ export interface DataTarifAdmin {
 export interface RepoAdminOngkir {
   daftarArmada(): Promise<ArmadaAdmin[]>;
   /**
-   * Ubah kapasitas/aktif. `sebelum` = nilai yang dilihat admin (kunci optimistik): beda → KONFLIK.
+   * Ubah kapasitas/aktif. `versiSebelum` = `ArmadaAdmin.versi` yang dilihat admin (kunci optimistik):
+   * beda → KONFLIK.
    * Keadaan akhir tidak konsisten (aktif tanpa kapasitas/tarif lengkap) → DITOLAK.
    */
-  ubahArmada(
-    kode: string,
-    ubah: UbahArmada,
-    sebelum: { readonly kapasitasGram: number | null; readonly aktif: boolean },
-    log: KonteksLog,
-  ): Promise<void>;
+  ubahArmada(kode: string, ubah: UbahArmada, versiSebelum: string, log: KonteksLog): Promise<void>;
   /**
    * Simpan versi tarif ADMIN baru (append-only, berlaku segera). `tarifIdSebelum` = id versi yang
-   * dilihat admin (null = belum ada); beda → KONFLIK. Sama persis dengan versi berlaku → DITOLAK.
+   * dilihat admin (null = belum ada); beda → KONFLIK. Sama persis dengan versi berlaku, atau versi
+   * pertama yang ketiga tarifnya kosong (tidak mengubah apa pun) → DITOLAK.
    */
   simpanTarif(
     kode: string,
@@ -122,7 +127,7 @@ export type TujuanPratinjau =
 export interface RepoPratinjauOngkir extends SumberKonfigArmada {
   /** null = tidak ditemukan / bukan milik akun / drop point nonaktif. */
   tujuan(akunId: string, t: TujuanPratinjauMasukan): Promise<TujuanPratinjau>;
-  /** Berat per satuan jual (gram). Id tak dikenal tidak ada di Map. */
+  /** Berat per satuan jual TAYANG (gram). Id tak dikenal / tidak tayang tidak ada di Map. */
   beratSatuan(ids: readonly string[]): Promise<Map<string, number>>;
   /** Flag O-05 `hargaMitraDropPoint` (bawaan false). */
   hargaMitraDropPoint(): Promise<boolean>;
@@ -225,6 +230,7 @@ async function kunciArmada(tx: Tx, kode: string) {
       kode: armada.kode,
       kapasitasGram: armada.kapasitasGram,
       aktif: armada.aktif,
+      versi: versiArmada,
     })
     .from(armada)
     .where(eq(armada.kode, kode))
@@ -247,6 +253,7 @@ export function buatRepoAdminOngkir(db: Db): RepoAdminOngkir {
             kapasitasGram: armada.kapasitasGram,
             aktif: armada.aktif,
             diubahPada: armada.diubahPada,
+            versi: versiArmada,
           })
           .from(armada)
           .orderBy(asc(armada.kapasitasGram), asc(armada.kode)),
@@ -255,10 +262,10 @@ export function buatRepoAdminOngkir(db: Db): RepoAdminOngkir {
       return daftar.map((a) => ({ ...a, tarif: tarif.get(a.kode) ?? null }));
     },
 
-    async ubahArmada(kode, ubah, sebelum, log) {
+    async ubahArmada(kode, ubah, versiSebelum, log) {
       await db.transaction(async (tx) => {
         const a = await kunciArmada(tx, kode);
-        if (a.kapasitasGram !== sebelum.kapasitasGram || a.aktif !== sebelum.aktif) {
+        if (a.versi !== versiSebelum) {
           throw new GalatRepoAdmin(
             "KONFLIK",
             "Armada sudah diubah orang lain. Muat ulang lalu coba lagi.",
@@ -276,7 +283,8 @@ export function buatRepoAdminOngkir(db: Db): RepoAdminOngkir {
         if (!cek.ok) throw new GalatRepoAdmin("DITOLAK", cek.alasan);
         await tx
           .update(armada)
-          .set({ ...baru, diubahPada: sql`now()` })
+          // clock_timestamp: versi selalu berubah (now() = awal transaksi, bisa sama/lebih tua).
+          .set({ ...baru, diubahPada: sql`clock_timestamp()` })
           .where(eq(armada.kode, kode));
         await tulisLog(
           tx,
@@ -305,6 +313,9 @@ export function buatRepoAdminOngkir(db: Db): RepoAdminOngkir {
           lama.perKmRp === data.perKmRp
         ) {
           throw new GalatRepoAdmin("DITOLAK", "Tarif sama dengan yang sedang berlaku.");
+        }
+        if (!lama && data.dasarRp === null && data.perKgRp === null && data.perKmRp === null) {
+          throw new GalatRepoAdmin("DITOLAK", "Tidak ada perubahan: semua tarif masih kosong.");
         }
         const cek = cekKeadaanArmadaAdmin({
           aktif: a.aktif,
@@ -402,7 +413,8 @@ export function buatRepoPratinjauOngkir(db: Db): RepoPratinjauOngkir {
       const baris = await db
         .select({ id: satuanJual.id, beratGram: satuanJual.beratGram })
         .from(satuanJual)
-        .where(inArray(satuanJual.id, [...ids]));
+        // Hanya satuan yang tayang (bisa dibeli); lainnya = tidak dikenal (tidak membocorkan berat).
+        .where(and(inArray(satuanJual.id, [...ids]), eq(satuanJual.tayang, true)));
       return new Map(baris.map((b) => [b.id, b.beratGram]));
     },
 
