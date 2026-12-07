@@ -5,8 +5,9 @@
 //   transaksi, baris dikunci FOR UPDATE, kunci optimistik `versi` (= diubah_pada mikrodetik, tahan ABA).
 // - TIDAK ada angka bawaan. Field kosong = NULL. `terpakai` tidak pernah ditulis panel admin.
 // - Kuota: baris aturan dikunci FOR UPDATE → semua reservasi satu aturan berurutan; CHECK
-//   `terpakai <= kuota` menjadi lantai terakhir. Pelepasan otomatis oleh trigger 0013 saat tagihan
-//   KEDALUWARSA/DIBATALKAN; LUNAS → TERPAKAI.
+//   `terpakai <= kuota` menjadi lantai terakhir. `terpakai` HANYA ditulis trigger pemakaian (0013).
+//   Pelepasan otomatis oleh trigger 0013 saat tagihan KEDALUWARSA/DIBATALKAN; LUNAS → TERPAKAI;
+//   berlaku untuk seluruh rantai tagihan yang digantikan (K-37, `rantai_invoice`).
 import {
   batasBawahValid,
   persenKeBp,
@@ -611,11 +612,20 @@ async function reservasiDalam(
   kolom: ReturnType<typeof sql.identifier>,
 ): Promise<HasilReservasiPromo> {
   return ex.transaction(async (tx) => {
+    // Tagihan dikunci FOR SHARE: status & keanggotaan akun tidak berubah selama reservasi.
     const [inv] = await baris(
       tx,
-      sql`SELECT status FROM invoice WHERE id = ${p.invoiceId}::uuid FOR SHARE`,
+      sql`SELECT status, pembayar_akun_id FROM invoice WHERE id = ${p.invoiceId}::uuid FOR SHARE`,
     );
     if (inv?.["status"] !== "DITERBITKAN") return { ok: false, alasan: "TAGIHAN_TIDAK_AKTIF" };
+    if (inv["pembayar_akun_id"] !== p.akunId) {
+      const [peserta] = await baris(
+        tx,
+        sql`SELECT 1 AS ada FROM invoice_peserta ip JOIN peserta_grup pg ON pg.id = ip.peserta_id
+             WHERE ip.invoice_id = ${p.invoiceId}::uuid AND ip.aktif AND pg.akun_id = ${p.akunId}::uuid`,
+      );
+      if (!peserta) return { ok: false, alasan: "AKUN_BUKAN_PESERTA" };
+    }
 
     const [a] = await baris(
       tx,
@@ -625,24 +635,37 @@ async function reservasiDalam(
     );
     if (!a) return { ok: false, alasan: "ATURAN_TIDAK_ADA" };
 
-    // Idempoten per (aturan, tagihan).
-    const [lama] = await baris(
+    const [persis] = await baris(
       tx,
-      sql`SELECT id, status, akun_id FROM pemakaian_promo
-               WHERE ${kolom} = ${p.aturanId}::uuid AND invoice_id = ${p.invoiceId}::uuid`,
+      sql`SELECT status FROM pemakaian_promo
+           WHERE ${kolom} = ${p.aturanId}::uuid AND invoice_id = ${p.invoiceId}::uuid`,
     );
-    if (lama) {
-      const hidup = lama["status"] === "DIRESERVASI" || lama["status"] === "TERPAKAI";
-      if (!hidup) return { ok: false, alasan: "SUDAH_DILEPAS" };
-      if (lama["akun_id"] !== p.akunId) return { ok: false, alasan: "SUDAH_ADA_PROMO_LAIN" };
-      return { ok: true, pemakaianId: String(lama["id"]), baru: false };
+    if (persis && persis["status"] !== "DIRESERVASI" && persis["status"] !== "TERPAKAI") {
+      return { ok: false, alasan: "SUDAH_DILEPAS" };
     }
+
+    // K-37: reservasi hidup di tagihan yang DIGANTIKAN tagihan ini (transitif) dianggap milik tagihan
+    // ini — untuk idempotensi maupun P-15 — sehingga penggabungan tidak memakan kuota dua kali.
+    const hidup = await baris(
+      tx,
+      sql`SELECT id, ${kolom} AS aturan, akun_id, invoice_id FROM pemakaian_promo
+           WHERE invoice_id IN (SELECT id FROM rantai_invoice(${p.invoiceId}::uuid))
+             AND ${kolom} IS NOT NULL AND status IN ('DIRESERVASI', 'TERPAKAI')`,
+    );
+    const sama = hidup.find((x) => x["aturan"] === p.aturanId && x["akun_id"] === p.akunId);
+    if (sama) return { ok: true, pemakaianId: String(sama["id"]), baru: false };
+    // P-15: satu promo per jenis per akun di rantai, dan satu per tagihan (UK DB).
+    if (hidup.some((x) => x["akun_id"] === p.akunId || x["invoice_id"] === p.invoiceId)) {
+      return { ok: false, alasan: "SUDAH_ADA_PROMO_LAIN" };
+    }
+
     if (a["aktif"] !== true || a["dalam_periode"] !== true) {
       return { ok: false, alasan: "ATURAN_TIDAK_BERLAKU" };
     }
     const kuota = a["kuota"] === null ? null : Number(a["kuota"]);
-    if (kuota !== null && Number(a["terpakai"]) >= kuota)
+    if (kuota !== null && Number(a["terpakai"]) >= kuota) {
       return { ok: false, alasan: "KUOTA_HABIS" };
+    }
     if (a["maks_per_akun"] !== null) {
       const [n] = await baris(
         tx,
@@ -654,23 +677,13 @@ async function reservasiDalam(
         return { ok: false, alasan: "BATAS_PER_AKUN_TERCAPAI" };
       }
     }
-    // P-15: satu diskon & satu gratis ongkir hidup per tagihan.
-    const [lain] = await baris(
-      tx,
-      sql`SELECT 1 AS ada FROM pemakaian_promo
-               WHERE invoice_id = ${p.invoiceId}::uuid AND ${kolom} IS NOT NULL
-                 AND status IN ('DIRESERVASI', 'TERPAKAI')`,
-    );
-    if (lain) return { ok: false, alasan: "SUDAH_ADA_PROMO_LAIN" };
 
+    // `terpakai` dinaikkan trigger `pemakaian_promo_hitung_terpakai` (0013), di transaksi yang sama.
     const [baru] = await baris(
       tx,
       sql`INSERT INTO pemakaian_promo (${kolom}, invoice_id, akun_id, status)
               VALUES (${p.aturanId}::uuid, ${p.invoiceId}::uuid, ${p.akunId}::uuid, 'DIRESERVASI')
               RETURNING id`,
-    );
-    await tx.execute(
-      sql`UPDATE ${tabel} SET terpakai = terpakai + 1 WHERE id = ${p.aturanId}::uuid`,
     );
     return { ok: true, pemakaianId: String(baru?.["id"]), baru: true };
   });
@@ -695,26 +708,14 @@ export function buatKuotaPromo(): PortKuotaPromo<EksekutorPromo> {
     async lepas(ex, invoiceId) {
       return ex.transaction(async (tx) => {
         await tx.execute(sql`SELECT 1 FROM invoice WHERE id = ${invoiceId}::uuid FOR UPDATE`);
+        // Sama dengan trigger 0013: seluruh rantai tagihan (K-37); `terpakai` diurus trigger pemakaian.
         const dilepas = await baris(
           tx,
           sql`UPDATE pemakaian_promo SET status = 'DILEPAS', diubah_pada = now()
-               WHERE invoice_id = ${invoiceId}::uuid AND status = 'DIRESERVASI'
-           RETURNING aturan_diskon_id, aturan_gratis_ongkir_id`,
+               WHERE status = 'DIRESERVASI'
+                 AND invoice_id IN (SELECT id FROM rantai_invoice(${invoiceId}::uuid))
+           RETURNING id`,
         );
-        for (const r of dilepas) {
-          const diskonId = r["aturan_diskon_id"];
-          if (typeof diskonId === "string") {
-            await tx.execute(
-              sql`UPDATE aturan_diskon SET terpakai = terpakai - 1 WHERE id = ${diskonId}::uuid`,
-            );
-          } else {
-            const gratisId = r["aturan_gratis_ongkir_id"];
-            if (typeof gratisId !== "string") throw new Error("pemakaian_promo tanpa aturan");
-            await tx.execute(
-              sql`UPDATE aturan_gratis_ongkir SET terpakai = terpakai - 1 WHERE id = ${gratisId}::uuid`,
-            );
-          }
-        }
         return dilepas.length;
       });
     },

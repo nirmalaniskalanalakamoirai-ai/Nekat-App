@@ -3,8 +3,9 @@
 --      `minimal_belanja_rp` (backlog "minimal belanja"; DS-02). Tanpa nilai bawaan.
 --   2. Izin `promo.ubah` (panel "Diskon & Gratis Ongkir"). Pemetaan peran hanya bila peran sudah ada
 --      (DB baru: dibuat seed `jalankanSeed`, yang juga memuat izin ini).
---   3. Kuota: tagihan KEDALUWARSA/DIBATALKAN → reservasi DIRESERVASI dilepas + `terpakai` dikurangi;
---      LUNAS → TERPAKAI. Ikut tagihan yang digantikan tagihan gabungan (K-37, `menggantikan_invoice_ids`).
+--   3. Kuota: tagihan KEDALUWARSA/DIBATALKAN → reservasi DIRESERVASI dilepas; LUNAS → TERPAKAI, untuk
+--      SELURUH rantai tagihan yang digantikan (K-37, `rantai_invoice`, transitif). `terpakai` dihitung
+--      HANYA oleh trigger `pemakaian_promo` (satu sumber kebenaran); versi aturan tidak berubah karena kuota.
 --   4. Jaring pengaman: status `pemakaian_promo` hanya maju (DIRESERVASI → TERPAKAI | DILEPAS), kunci
 --      (aturan, tagihan, akun) tetap, baris tidak bisa dihapus; aturan promo tidak bisa dihapus
 --      (nonaktifkan saja; riwayat pemakaian menunjuk ke aturan).
@@ -32,10 +33,23 @@ INSERT INTO "peran_izin" ("peran_kode", "izin_kode")
   SELECT p.kode, 'promo.ubah' FROM "peran" p WHERE p.kode IN ('owner', 'admin')
   ON CONFLICT DO NOTHING;
 --> statement-breakpoint
+-- Rantai tagihan: tagihan itu sendiri + semua yang digantikannya, TRANSITIF (K-37; gabungan yang
+-- diganti lagi). UNION (bukan UNION ALL) → berhenti walau ada siklus data rusak.
+CREATE OR REPLACE FUNCTION rantai_invoice(p_invoice uuid) RETURNS TABLE (id uuid)
+LANGUAGE sql STABLE AS $$
+  WITH RECURSIVE r(id) AS (
+    SELECT p_invoice
+    UNION
+    SELECT g.x FROM r JOIN invoice i ON i.id = r.id CROSS JOIN LATERAL unnest(i.menggantikan_invoice_ids) AS g(x)
+  )
+  SELECT id FROM r;
+$$;
+--> statement-breakpoint
+-- Status tagihan → status reservasi pada SELURUH rantainya. `terpakai` diurus trigger pemakaian
+-- (satu sumber kebenaran).
 CREATE OR REPLACE FUNCTION sinkron_pemakaian_promo_invoice() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE
-  r record;
   tujuan text;
 BEGIN
   IF NEW.status = OLD.status THEN
@@ -48,26 +62,60 @@ BEGIN
   ELSE
     RETURN NULL; -- DIGANTI: reservasi ikut tagihan gabungan pengganti (K-37)
   END IF;
-  FOR r IN
-    UPDATE "pemakaian_promo" SET status = tujuan, diubah_pada = now()
-     WHERE status = 'DIRESERVASI'
-       AND (invoice_id = NEW.id OR invoice_id = ANY (NEW.menggantikan_invoice_ids))
-    RETURNING aturan_diskon_id, aturan_gratis_ongkir_id
-  LOOP
-    IF tujuan = 'DILEPAS' THEN
-      IF r.aturan_diskon_id IS NOT NULL THEN
-        UPDATE "aturan_diskon" SET terpakai = terpakai - 1 WHERE id = r.aturan_diskon_id;
-      ELSE
-        UPDATE "aturan_gratis_ongkir" SET terpakai = terpakai - 1 WHERE id = r.aturan_gratis_ongkir_id;
-      END IF;
-    END IF;
-  END LOOP;
+  UPDATE "pemakaian_promo" SET status = tujuan, diubah_pada = now()
+   WHERE status = 'DIRESERVASI'
+     AND invoice_id IN (SELECT id FROM rantai_invoice(NEW.id));
   RETURN NULL;
 END;
 $$;
 --> statement-breakpoint
 CREATE TRIGGER "invoice_sinkron_pemakaian_promo" AFTER UPDATE OF status ON "invoice"
   FOR EACH ROW EXECUTE FUNCTION sinkron_pemakaian_promo_invoice();
+--> statement-breakpoint
+-- `terpakai` = jumlah reservasi hidup (DIRESERVASI + TERPAKAI), dijaga HANYA oleh trigger ini:
+-- INSERT hidup → +1; hidup → DILEPAS → −1. Repo tidak pernah menulis `terpakai` langsung.
+CREATE OR REPLACE FUNCTION hitung_terpakai_promo() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+  delta integer := 0;
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.status IN ('DIRESERVASI', 'TERPAKAI') THEN delta := 1; END IF;
+  ELSIF OLD.status IN ('DIRESERVASI', 'TERPAKAI') AND NEW.status = 'DILEPAS' THEN
+    delta := -1;
+  END IF;
+  IF delta = 0 THEN
+    RETURN NULL;
+  END IF;
+  IF NEW.aturan_diskon_id IS NOT NULL THEN
+    UPDATE "aturan_diskon" SET terpakai = terpakai + delta WHERE id = NEW.aturan_diskon_id;
+  ELSE
+    UPDATE "aturan_gratis_ongkir" SET terpakai = terpakai + delta WHERE id = NEW.aturan_gratis_ongkir_id;
+  END IF;
+  RETURN NULL;
+END;
+$$;
+--> statement-breakpoint
+CREATE TRIGGER "pemakaian_promo_hitung_terpakai" AFTER INSERT OR UPDATE OF status ON "pemakaian_promo"
+  FOR EACH ROW EXECUTE FUNCTION hitung_terpakai_promo();
+--> statement-breakpoint
+-- Versi aturan (kunci optimistik panel = `diubah_pada`) tidak berubah bila yang berubah HANYA
+-- `terpakai` (reservasi/pelepasan kuota), agar admin dengan versi yang sama tidak mendapat KONFLIK palsu.
+CREATE OR REPLACE FUNCTION pertahankan_versi_aturan_promo() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF (to_jsonb(NEW) - 'terpakai' - 'diubah_pada') = (to_jsonb(OLD) - 'terpakai' - 'diubah_pada') THEN
+    NEW.diubah_pada := OLD.diubah_pada;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+--> statement-breakpoint
+CREATE TRIGGER "aturan_diskon_versi_tetap" BEFORE UPDATE ON "aturan_diskon"
+  FOR EACH ROW EXECUTE FUNCTION pertahankan_versi_aturan_promo();
+--> statement-breakpoint
+CREATE TRIGGER "aturan_gratis_ongkir_versi_tetap" BEFORE UPDATE ON "aturan_gratis_ongkir"
+  FOR EACH ROW EXECUTE FUNCTION pertahankan_versi_aturan_promo();
 --> statement-breakpoint
 CREATE OR REPLACE FUNCTION cek_pemakaian_promo_maju() RETURNS trigger
 LANGUAGE plpgsql AS $$

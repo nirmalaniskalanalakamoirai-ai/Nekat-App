@@ -24,6 +24,9 @@ const URL_ADMIN = process.env["DATABASE_URL_TEST"];
 const SCRYPT_UJI = { logN: 10, r: 8, p: 1 };
 const SANDI = "kata-sandi-integrasi-promo";
 const ORIGIN = "https://nekat.contoh";
+// Periode relatif terhadap jam tes (aturan selalu sedang berlaku saat tes dijalankan).
+const MULAI = new Date(Date.now() - 86_400_000).toISOString();
+const SAMPAI = new Date(Date.now() + 30 * 86_400_000).toISOString();
 
 function cookieDari(setCookie: string | string[] | undefined, nama: string): string {
   const daftar = Array.isArray(setCookie) ? setCookie : setCookie ? [setCookie] : [];
@@ -42,7 +45,7 @@ describe.skipIf(!URL_ADMIN)("panel promo T-032 (PostgreSQL nyata)", () => {
   const q = async (s: string) => (await db.$client.query<Record<string, unknown>>(s)).rows;
   const repoAuth = () => buatRepoAuthAdmin(db);
 
-  async function masuk(hp: string, rahasia: string) {
+  async function masuk(hp: string, rahasia: Buffer) {
     const r1 = await app.inject({
       method: "POST",
       url: "/api/admin/masuk",
@@ -137,8 +140,8 @@ describe.skipIf(!URL_ADMIN)("panel promo T-032 (PostgreSQL nyata)", () => {
     cakupanIds: [],
     level: null,
     minimalBelanjaRp: null,
-    berlakuMulai: "2026-12-01T00:00:00Z",
-    berlakuSampai: "2026-12-31T00:00:00Z",
+    berlakuMulai: MULAI,
+    berlakuSampai: SAMPAI,
     kuota: 100,
     maksPerAkun: 1,
     aktif: true,
@@ -217,8 +220,8 @@ describe.skipIf(!URL_ADMIN)("panel promo T-032 (PostgreSQL nyata)", () => {
         minimalBelanjaRp: 50_000,
         zonaId: null,
         level: null,
-        berlakuMulai: "2026-12-01T00:00:00Z",
-        berlakuSampai: "2026-12-31T00:00:00Z",
+        berlakuMulai: MULAI,
+        berlakuSampai: SAMPAI,
         subsidiJenis: "MAKS",
         subsidiMaksRp: 10_000,
         kuota: null,

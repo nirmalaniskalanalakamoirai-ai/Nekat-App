@@ -8,7 +8,10 @@
 // - Idempoten per (aturan, tagihan): panggilan ulang untuk pasangan yang sama tidak menambah `terpakai`.
 // - Sekali pakai per tagihan: paling banyak satu diskon dan satu gratis ongkir hidup per tagihan (P-15).
 // - Pelepasan OTOMATIS di DB saat status tagihan → KEDALUWARSA / DIBATALKAN (trigger 0013); LUNAS →
-//   TERPAKAI. Tagihan gabungan (K-37) membawa reservasi tagihan yang digantikannya.
+//   TERPAKAI. Tagihan gabungan (K-37) membawa reservasi tagihan yang digantikannya (transitif):
+//   reservasi hidup di tagihan lama dianggap milik tagihan gabungan (tidak memakan kuota dua kali).
+// - URUTAN WAJIB (K-37): ubah status tagihan lama ke DIGANTI dan terbitkan gabungan (dengan
+//   `menggantikan_invoice_ids`) DULU, baru panggil `reservasi` untuk tagihan gabungan.
 // - `lepas` manual hanya untuk tagihan yang tidak lewat status itu (mis. kompensasi T-033).
 
 export type JenisAturanPromo = "DISKON" | "GRATIS_ONGKIR";
@@ -26,6 +29,8 @@ export type AlasanReservasiGagal =
   | "KUOTA_HABIS"
   | "BATAS_PER_AKUN_TERCAPAI"
   | "TAGIHAN_TIDAK_AKTIF"
+  /** akunId bukan pembayar tagihan dan bukan peserta aktif `invoice_peserta`. */
+  | "AKUN_BUKAN_PESERTA"
   | "SUDAH_ADA_PROMO_LAIN"
   | "SUDAH_DILEPAS";
 
