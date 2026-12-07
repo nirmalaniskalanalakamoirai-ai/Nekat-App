@@ -1,6 +1,7 @@
 // Rute grup & keranjang grup pembeli (T-022a, docs/flow/group-order.md §8):
 //   POST   /api/grup                                   buat grup (host = akun sesi)
 //   POST   /api/grup/:kode/gabung                      gabung lewat kode link
+//   GET    /api/grup/saya                              grup berjalan akun sesi (T-027; ringkas, tanpa PII)
 //   GET    /api/grup/:kode                             ringkasan (K-32: tanpa isi barang anggota lain)
 //   PUT    /api/grup/:kode/keranjang/:satuanJualId     { qty } absolut, idempoten → KonteksBelanja
 //   DELETE /api/grup/:kode/keranjang/:satuanJualId     hapus baris → KonteksBelanja
@@ -201,6 +202,15 @@ const skemaKonteks = z.object({
   ),
 });
 
+/**
+ * T-027 `GET /api/grup/saya`: ringkasan syarat grup berjalan milik akun sesi untuk pita/kartu katalog.
+ * K-32: TANPA keranjang, daftar anggota/samaran, akunId, nomor HP, alamat. Syarat = agregat grup (sama
+ * dengan yang sudah dilihat anggota di `GET /api/grup/:kode`).
+ */
+const skemaGrupSaya = z.object({
+  grup: z.array(skemaGrupRingkas.extend({ peranSaya: z.enum(["HOST", "ANGGOTA"]) })),
+});
+
 const skemaBukanAnggota = z.object({
   grup: z.object({
     kode: z.string(),
@@ -246,6 +256,20 @@ const keSyarat = (s: KonteksGrup["syarat"]) => ({
   kurangRupiah: s.kurangRupiah,
   terpenuhi: s.terpenuhi,
 });
+
+/** DTO ringkas grup saya (T-027): dibentuk eksplisit, hanya field publik-anggota. */
+export function keGrupSaya(k: KonteksGrup): z.infer<typeof skemaGrupSaya>["grup"][number] {
+  const g = k.keadaan.grup;
+  return {
+    kode: g.kode,
+    pathLink: pathLink(g.kode),
+    status: g.status,
+    tagihanTerbit: g.tagihanDiterbitkanPada !== null,
+    slot: keSlot(k.keadaan.slot),
+    syarat: keSyarat(k.syarat),
+    peranSaya: k.keadaan.saya.peran,
+  };
+}
 
 /** DTO KonteksBelanja (T-008 §1.3/§7): dibentuk eksplisit; tidak memuat modal/margin/akun lain. */
 export function keKonteks(k: KonteksGrup): z.infer<typeof skemaKonteks> {
@@ -454,6 +478,16 @@ export const ruteGrup: FastifyPluginCallbackZod<OpsiRuteGrup> = (r, opsi, selesa
       return keKonteks(k);
     },
   );
+
+  // Rute statis: didaftarkan sebelum `/:kode` agar jelas (find-my-way tetap mengutamakan statis).
+  // "saya" bukan kode valid (6 karakter), jadi tidak bentrok dengan link grup.
+  r.get("/api/grup/saya", { schema: { response: respons(skemaGrupSaya) } }, async (req, reply) => {
+    const sesi = req.akunSesi;
+    if (!sesi) return reply.code(401).send(GALAT_BELUM_MASUK_GRUP);
+    if (!opsi.layanan) return reply.code(503).send(GALAT.BELUM_SIAP);
+    const daftar = await opsi.layanan.grupSaya(sesi.akunId);
+    return { grup: daftar.map(keGrupSaya) };
+  });
 
   r.get(
     "/api/grup/:kode",

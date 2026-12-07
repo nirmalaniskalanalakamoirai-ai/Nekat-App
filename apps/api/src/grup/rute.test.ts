@@ -1,8 +1,9 @@
 // Tes rute grup tanpa DB (T-022a): autentikasi bawaan 401, 503 tanpa layanan, validasi body ketat.
 import { Writable } from "node:stream";
+import { keRupiah } from "@nekat/shared";
 import { describe, expect, it } from "vitest";
 import { buatApp, samarkanUrlLog } from "../app.js";
-import type { LayananGrup } from "./layanan.js";
+import type { KonteksGrup, LayananGrup } from "./layanan.js";
 import type { BatasGrup } from "./rute.js";
 
 /** Penangkap log JSON pino (untuk tes redaksi & level). */
@@ -26,6 +27,7 @@ const SJ = "00000000-0000-7000-8000-0000000000bb";
 const RUTE = [
   ["POST", "/api/grup", { slotKirimId: SJ, tujuan: { jenis: "DROP_POINT", dropPointId: SJ } }],
   ["GET", "/api/grup/ABCDEF", undefined],
+  ["GET", "/api/grup/saya", undefined],
   ["POST", "/api/grup/ABCDEF/gabung", { tujuan: { jenis: "DROP_POINT", dropPointId: SJ } }],
   ["PUT", `/api/grup/ABCDEF/keranjang/${SJ}`, { qty: 1 }],
   ["DELETE", `/api/grup/ABCDEF/keranjang/${SJ}`, undefined],
@@ -124,6 +126,9 @@ describe("penyamaran kode grup di log akses", () => {
     expect(samarkanUrlLog("//api//grup//AB2CDE/x")).toBe("/api/grup/[kode]/x");
     expect(samarkanUrlLog("/API/Grup/AB2CDE")).toBe("/api/grup/[kode]");
     expect(samarkanUrlLog("/api/katalog/produk?q=gula")).toBe("/api/katalog/produk");
+    // T-027: rute statis "saya" bukan kode → tetap terbaca di log.
+    expect(samarkanUrlLog("/api/grup/saya")).toBe("/api/grup/saya");
+    expect(samarkanUrlLog("/api/grup/sayaku")).toBe("/api/grup/[kode]");
   });
 
   it("log permintaan tidak memuat kode grup", async () => {
@@ -230,5 +235,149 @@ describe("batas enumerasi & galat database (layanan palsu)", () => {
     await a.close();
     expect(r.statusCode).toBe(500);
     expect(log.baris.some((b) => (JSON.parse(b) as { level: number }).level === 50)).toBe(true);
+  });
+});
+
+describe("GET /api/grup/saya (T-027, layanan palsu)", () => {
+  const AKUN_LAIN = "00000000-0000-7000-8000-0000000000cc";
+  // FIKTIF: angka uji, bukan harga/minimum NEKAT.
+  const konteks: KonteksGrup = {
+    keadaan: {
+      jenis: "ANGGOTA",
+      grup: {
+        id: "00000000-0000-7000-8000-0000000000d1",
+        kode: "QW7RTY",
+        status: "DIBUKA",
+        tagihanDiterbitkanPada: null,
+        minAkun: 3,
+        gudangId: "00000000-0000-7000-8000-0000000000d2",
+        zonaId: "00000000-0000-7000-8000-0000000000d3",
+      },
+      slot: {
+        id: "00000000-0000-7000-8000-0000000000d4",
+        tanggal: "2099-01-02",
+        mulai: "09:00:00",
+        selesai: "12:00:00",
+        cutOffPada: new Date("2099-01-01T13:00:00Z"),
+        status: "DIBUKA",
+      },
+      saya: { pesertaId: "p-saya", peran: "ANGGOTA" },
+      anggota: [
+        {
+          pesertaId: "p-host",
+          peran: "HOST",
+          samaran: "Sa***",
+          saya: false,
+          bergabungPada: new Date(0),
+        },
+      ],
+      barisSemua: [{ akunId: AKUN_LAIN, satuanJualId: SJ, qty: 7 }],
+      barisSaya: [{ satuanJualId: SJ, qty: 1 }],
+    },
+    syarat: {
+      akunBerbarang: 2,
+      totalGrup: keRupiah(4444),
+      totalJenuh: false,
+      terpenuhi: false,
+      kurangAkun: 1,
+      kurangRupiah: keRupiah(556),
+      minAkun: 3,
+      minTotal: keRupiah(5000),
+    },
+    satuan: new Map(),
+  };
+
+  const appSaya = (grupSaya: (akunId: string) => Promise<KonteksGrup[]>) =>
+    buatApp({
+      logger: false,
+      grup: {
+        layanan: { grupSaya } as unknown as LayananGrup,
+        autentikasi: () => Promise.resolve({ akunId: AKUN }),
+      },
+    });
+
+  it("200: ringkasan syarat grup milik akun sesi, akunId dari sesi, no-store", async () => {
+    let diminta = "";
+    const r = await appSaya((a) => {
+      diminta = a;
+      return Promise.resolve([konteks]);
+    }).inject({ method: "GET", url: "/api/grup/saya" });
+    expect(r.statusCode).toBe(200);
+    expect(r.headers["cache-control"]).toBe("no-store");
+    expect(diminta).toBe(AKUN);
+    expect(r.json()).toEqual({
+      grup: [
+        {
+          kode: "QW7RTY",
+          pathLink: "/g/QW7RTY",
+          status: "DIBUKA",
+          tagihanTerbit: false,
+          peranSaya: "ANGGOTA",
+          slot: {
+            id: "00000000-0000-7000-8000-0000000000d4",
+            tanggal: "2099-01-02",
+            mulai: "09:00:00",
+            selesai: "12:00:00",
+            cutOffPada: "2099-01-01T13:00:00.000Z",
+          },
+          syarat: {
+            akunBerbarang: 2,
+            minAkun: 3,
+            kurangAkun: 1,
+            totalGrup: 4444,
+            totalJenuh: false,
+            minTotal: 5000,
+            kurangRupiah: 556,
+            terpenuhi: false,
+          },
+        },
+      ],
+    });
+  });
+
+  it("K-32: tanpa keranjang, anggota/samaran, id akun, gudang, zona", async () => {
+    const r = await appSaya(() => Promise.resolve([konteks])).inject({
+      method: "GET",
+      url: "/api/grup/saya",
+    });
+    for (const terlarang of [
+      AKUN,
+      AKUN_LAIN,
+      "Sa***",
+      "samaran",
+      "anggota",
+      "keranjang",
+      "qtyDiKeranjang",
+      "p-saya",
+      "0000000000d1",
+      "0000000000d2",
+      "0000000000d3",
+    ]) {
+      expect(r.body).not.toContain(terlarang);
+    }
+  });
+
+  it("tanpa grup → daftar kosong (bukan 404)", async () => {
+    const r = await appSaya(() => Promise.resolve([])).inject({
+      method: "GET",
+      url: "/api/grup/saya",
+    });
+    expect(r.statusCode).toBe(200);
+    expect(r.json()).toEqual({ grup: [] });
+  });
+
+  it("tidak memakai jatah enumerasi kode (rute statis)", async () => {
+    const a = buatApp({
+      logger: false,
+      grup: {
+        layanan: { grupSaya: () => Promise.resolve([]) } as unknown as LayananGrup,
+        autentikasi: () => Promise.resolve({ akunId: AKUN }),
+        batas: { enumerasiPerAkunPerMenit: 1, permintaanPerAkunPerMenit: 1_000 },
+      },
+    });
+    const st: number[] = [];
+    for (let i = 0; i < 3; i++)
+      st.push((await a.inject({ method: "GET", url: "/api/grup/saya" })).statusCode);
+    expect(st).toEqual([200, 200, 200]);
   });
 });

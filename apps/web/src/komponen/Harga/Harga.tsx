@@ -1,23 +1,32 @@
-// Komponen `Harga` (T-008 §1.4) untuk konteks KATALOG. Satu-satunya tempat angka harga dirender, agar
-// harga kartu = harga detail = baris keranjang (PG-6, CLAUDE.md). Input hanya angka dari server.
+// Komponen `Harga` (T-008 §1.4). Satu-satunya tempat angka harga dirender, agar harga kartu = harga
+// detail = baris keranjang = halaman grup (PG-6, CLAUDE.md). Masukan hanya `TampilanHargaKartu` dari
+// server (lewat `tampilanDariKatalog` untuk katalog); komponen tidak menghitung dan tidak menebak dari
+// syarat grup. Promo TIDAK PERNAH dirender di sini (aturan §1.4 no. 7): induk merender chip promo.
 //
-// Belum ada di API (T-025): `hargaCoret`, `teksStatus`, `keteranganHarga`, `idVersiHarga`. Di konteks
-// katalog tanpa grup ketiganya memang kosong/null (T-008 R3, §1.3), jadi tidak ada `<s>` dan tidak
-// ada teks status. Promo TIDAK PERNAH dirender di sini (aturan §1.4 no. 7).
-import { teksHargaKatalog, type HargaKatalog, type KodeSatuan } from "../../harga/format";
+// Pembaca layar (§1.9): SATU `.sr-only` berisi kalimat utuh di awal blok; semua angka & label visual
+// `aria-hidden` agar harga dibaca tepat sekali (TC-UI-12h).
+import { teksHarga, type KodeSatuan, type TampilanHargaKartu } from "../../harga/format";
 import { TEKS } from "../../teks/id";
 import "./harga.css";
 
+export type VarianHarga = "kartu" | "detail" | "baris";
+
 export interface HargaProps {
   /** null = harga tidak boleh tampil (offline): diganti "—". */
-  readonly harga: HargaKatalog | null;
+  readonly tampilan: TampilanHargaKartu | null;
   readonly kode: KodeSatuan;
-  readonly varian: "kartu" | "baris";
+  readonly varian: VarianHarga;
 }
 
-export function Harga({ harga, kode, varian }: HargaProps) {
-  const teks = harga === null ? null : teksHargaKatalog(harga, kode);
-  const kelasAngka = varian === "kartu" ? "price price--card" : "price harga__baris";
+const KELAS_ANGKA: Record<VarianHarga, string> = {
+  kartu: "price price--card",
+  detail: "price price--detail",
+  baris: "price harga__baris",
+};
+
+export function Harga({ tampilan, kode, varian }: HargaProps) {
+  const teks = tampilan === null ? null : teksHarga(tampilan, kode);
+  const kelasAngka = KELAS_ANGKA[varian];
   if (teks === null) {
     return (
       <div className={`harga harga--${varian}`}>
@@ -30,8 +39,18 @@ export function Harga({ harga, kode, varian }: HargaProps) {
   }
   return (
     <div className={`harga harga--${varian}`}>
-      {/* T-008 §1.9: kalimat utuh dibaca SEKALI; angka visual aria-hidden. */}
       <span className="sr-only">{teks.kalimat}</span>
+      {teks.labelGrup !== null && (
+        <span className="harga__label-grup" aria-hidden="true">
+          {teks.labelGrup}
+        </span>
+      )}
+      {/* Aturan 1: coret SEBELUM harga aktif. */}
+      {teks.coret !== null && (
+        <s className="price--strike" aria-hidden="true">
+          {teks.coret}
+        </s>
+      )}
       <span className={kelasAngka} aria-hidden="true">
         {teks.aktif}
         <span className="harga__per">{teks.perSatuan}</span>
@@ -39,6 +58,11 @@ export function Harga({ harga, kode, varian }: HargaProps) {
       {teks.chipGrup !== null && (
         <span className="chip chip--group harga__grup" aria-hidden="true">
           {teks.chipGrup}
+        </span>
+      )}
+      {teks.catatan !== null && (
+        <span className="harga__catatan" aria-hidden="true">
+          {teks.catatan}
         </span>
       )}
     </div>

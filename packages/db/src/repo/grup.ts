@@ -591,6 +591,24 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
         return { hostDipindah: true, grupBatal: false };
       }),
 
+    async daftarKodeGrupSaya(m) {
+      const baris = await db
+        .select({ kode: grup.kodeLink })
+        .from(pesertaGrup)
+        .innerJoin(grup, eq(grup.id, pesertaGrup.grupId))
+        .innerJoin(slotKirim, eq(slotKirim.id, grup.slotKirimId))
+        .where(
+          and(
+            eq(pesertaGrup.akunId, m.akunId),
+            pesertaHidup,
+            notInArray(grup.status, [...STATUS_GRUP_AKHIR]),
+          ),
+        )
+        .orderBy(asc(slotKirim.cutOffPada), asc(grup.id))
+        .limit(m.batas);
+      return baris.map((b) => b.kode);
+    },
+
     // Satu snapshot konsisten (grup, slot, peserta, barang) tanpa kunci.
     baca: (m) =>
       db.transaction(

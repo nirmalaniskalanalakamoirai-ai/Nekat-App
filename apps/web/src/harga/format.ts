@@ -65,29 +65,103 @@ export interface HargaKatalog {
   readonly hargaBelanjaBareng: number | null;
 }
 
+/**
+ * Keterangan harga per satuan, turunan SERVER (T-008 §1.3, §7 butir 6). Katalog publik (T-025) belum
+ * mengirimnya → selalu null di katalog; rute grup (T-022a) sudah mengirim per baris.
+ */
+export type KeteranganHarga = "GRUP_BERLAKU" | "GROSIR_TIDAK_TERSEDIA" | null;
+
+/**
+ * Masukan blok `Harga` (bagian tampilan dari `TampilanHarga` engine-harga §7). SEMUA angka dari server;
+ * klien hanya memilih teks, tidak menghitung (R13). Promo TIDAK termasuk (selalu elemen terpisah).
+ */
+export interface TampilanHargaKartu {
+  /** Harga yang dibayar untuk satuan ini di konteks ini (integer rupiah). */
+  readonly hargaAktif: number;
+  /** P-17: harga satuan riil; tampil dicoret hanya bila > hargaAktif (R3). */
+  readonly hargaCoret: number | null;
+  /** K-38: info "Harga Belanja Bareng" (katalog / grup belum terpenuhi). */
+  readonly hargaGrup: number | null;
+  readonly keterangan: KeteranganHarga;
+}
+
+/**
+ * PG-6: SATU-SATUNYA jalan dari harga katalog (T-025) ke tampilan harga. Dipakai kartu, detail (T-028),
+ * dan baris keranjang sehingga satuan yang sama selalu menghasilkan teks identik. Konteks KATALOG:
+ * harga aktif = Harga Satuan, tanpa coret (R3), Harga Belanja Bareng sebagai chip info.
+ */
+export function tampilanDariKatalog(h: HargaKatalog): TampilanHargaKartu {
+  return {
+    hargaAktif: h.hargaSatuan,
+    hargaCoret: null,
+    hargaGrup: h.hargaBelanjaBareng,
+    keterangan: null,
+  };
+}
+
 export interface TeksHarga {
+  /** "Rp2.222" dicoret (P-17) atau null. */
+  readonly coret: string | null;
+  /** Label kecil "Harga Belanja Bareng" di atas angka (keterangan GRUP_BERLAKU) atau null. */
+  readonly labelGrup: string | null;
   /** "Rp12.345" */
   readonly aktif: string;
   /** "/pcs" */
   readonly perSatuan: string;
   /** "Harga Belanja Bareng Rp11.111" atau null bila tidak berlaku / tidak valid. */
   readonly chipGrup: string | null;
+  /** K-27: "Tidak dapat Harga Belanja Bareng" atau null. */
+  readonly catatan: string | null;
   /** Satu kalimat utuh untuk pembaca layar (T-008 §1.9): dibaca tepat sekali. */
   readonly kalimat: string;
 }
 
+export const TEKS_HARGA = {
+  belanjaBareng: "Harga Belanja Bareng",
+  tidakDapatGrup: "Tidak dapat Harga Belanja Bareng",
+  srCoret: "Harga satuan",
+} as const;
+
 /**
- * Teks blok `Harga` untuk konteks KATALOG (tanpa grup): harga aktif = Harga Satuan, tanpa harga coret
- * (P-17/R3: coret hanya bila server memberi harga lebih murah yang berlaku; katalog tanpa grup → tidak
- * ada). `null` bila harga satuan tidak valid → kartu tidak dirender (R5).
+ * Teks blok `Harga` (T-008 §1.4 aturan 1–7). `null` bila harga aktif tidak valid → harga tidak
+ * ditampilkan sama sekali (R5: lebih baik kosong daripada angka keliru).
  */
-export function teksHargaKatalog(harga: HargaKatalog, kode: KodeSatuan): TeksHarga | null {
-  const aktif = formatRupiah(harga.hargaSatuan);
+export function teksHarga(t: TampilanHargaKartu, kode: KodeSatuan): TeksHarga | null {
+  const aktif = formatRupiah(t.hargaAktif);
   if (aktif === null) return null;
   const pendek = satuanPendek(kode);
-  const nominalGrup =
-    harga.hargaBelanjaBareng === null ? null : formatRupiah(harga.hargaBelanjaBareng);
-  const chipGrup = nominalGrup === null ? null : `Harga Belanja Bareng ${nominalGrup}`;
-  const kalimat = `${aktif} per ${pendek}${chipGrup === null ? "" : `, ${chipGrup}`}.`;
-  return { aktif, perSatuan: `/${pendek}`, chipGrup, kalimat };
+  const k = t.keterangan;
+  // R3/P-17: coret hanya harga yang benar-benar lebih tinggi; K-27 tidak pernah memakai coret.
+  const coret =
+    k !== "GROSIR_TIDAK_TERSEDIA" && t.hargaCoret !== null && t.hargaCoret > t.hargaAktif
+      ? formatRupiah(t.hargaCoret)
+      : null;
+  const labelGrup = k === "GRUP_BERLAKU" ? TEKS_HARGA.belanjaBareng : null;
+  // Aturan 4: chip info hanya di konteks tanpa keterangan (katalog / grup belum terpenuhi).
+  const nominalGrup = k === null && t.hargaGrup !== null ? formatRupiah(t.hargaGrup) : null;
+  const chipGrup = nominalGrup === null ? null : `${TEKS_HARGA.belanjaBareng} ${nominalGrup}`;
+  const catatan = k === "GROSIR_TIDAK_TERSEDIA" ? TEKS_HARGA.tidakDapatGrup : null;
+
+  const bagian = [
+    coret === null
+      ? `${aktif} per ${pendek}`
+      : `${TEKS_HARGA.srCoret} ${coret}, sekarang ${aktif} per ${pendek}`,
+  ];
+  if (labelGrup !== null) bagian.push(labelGrup);
+  if (chipGrup !== null) bagian.push(chipGrup);
+  if (catatan !== null) bagian.push(catatan);
+  return {
+    coret,
+    labelGrup,
+    aktif,
+    perSatuan: `/${pendek}`,
+    chipGrup,
+    catatan,
+    kalimat: `${bagian.join(", ")}.`,
+  };
+}
+
+/** Konteks KATALOG (tanpa grup): `teksHarga(tampilanDariKatalog(h))`. */
+export function teksHargaKatalog(harga: HargaKatalog, kode: KodeSatuan): TeksHarga | null {
+  return teksHarga(tampilanDariKatalog(harga), kode);
 }

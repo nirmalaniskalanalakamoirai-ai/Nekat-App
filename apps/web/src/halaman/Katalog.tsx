@@ -8,6 +8,8 @@ import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import { GalatApi } from "../api/klien";
+import { apiGrup } from "../grup/api";
+import { chipKartu, grupBerjalan } from "../grup/progres";
 import { satuanPendek } from "../harga/format";
 import { ID_PITA_OFFLINE, useOnline } from "../jaringan/online";
 import {
@@ -31,6 +33,7 @@ import { hapus, keranjangPenuh, qtyDi, tambah, ubahQty, urungkan } from "../kera
 import { useKeranjang } from "../keranjang/simpanan";
 import { DeretTab, idTab } from "../komponen/DeretTab/DeretTab";
 import { KartuProduk } from "../komponen/KartuProduk/KartuProduk";
+import { PitaGrup } from "../komponen/ProgresGrup/ProgresGrup";
 import { Snackbar, useSnackbar } from "../komponen/Snackbar/Snackbar";
 import { Ikon } from "../layout/Ikon";
 import { TEKS } from "../teks/id";
@@ -126,6 +129,20 @@ export function Katalog() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- hanya bereaksi pada ketikan
   }, [teks]);
+
+  // ---- Grup berjalan milik pengguna (T-027) ----
+  // Tanpa login (401) / akun tidak boleh ikut grup (403) → null; galat lain → tanpa data. Keduanya =
+  // tampilan netral (tanpa pita & chip), katalog tetap jalan.
+  const grupQ = useQuery({
+    queryKey: ["grup", "saya"],
+    queryFn: apiGrup.saya,
+    staleTime: 30_000,
+    retry: 1,
+  });
+  const grupSaya = grupBerjalan(grupQ.data);
+  // Acuan "hari ini/besok" (jadwal grup, batas promo): waktu data grup terakhir, atau saat halaman dibuka.
+  const [dibukaMs] = useState(() => Date.now());
+  const sekarangMs = grupQ.dataUpdatedAt || dibukaMs;
 
   // ---- Data ----
   const kategoriQ = useQuery({
@@ -352,6 +369,13 @@ export function Katalog() {
               alasanHalaman={alasanHalaman}
               onTambah={onTambah}
               onUbahQty={onUbahQty}
+              sekarangMs={sekarangMs}
+              chipProgres={chipKartu({
+                grup: grupSaya,
+                adaHargaGrup: p.satuan.harga.hargaBelanjaBareng !== null,
+                bisaDibeli: p.satuan.tersedia,
+                online,
+              })}
             />
           ))}
         </div>
@@ -424,6 +448,8 @@ export function Katalog() {
           </Link>
         </div>
       )}
+
+      {online && grupSaya.length > 0 && <PitaGrup grup={grupSaya} sekarangMs={sekarangMs} />}
 
       {mode.jenis !== "cari" && kategoriQ.isError && kategori.length === 0 && (
         <div className="katalog__galat-kategori" role="alert">
