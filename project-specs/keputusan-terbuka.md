@@ -362,3 +362,18 @@ Rincian di `docs/spec/T-024-link-grup.md` §7.
 | LG-04 | Nama grup di pesan WhatsApp & kepala H-05 (API belum punya nama grup) | Randy | belum — DEFAULT sementara tanpa nama ("Belanja Bareng di NEKAT"); tambah nama terfilter (maks 30 huruf) di T-022b bila diinginkan |
 | LG-05 | Deferred deep link Android | Joseph | belum — rekomendasi: Play Install Referrer saja (tanpa SDK atribusi pihak ketiga, tanpa fingerprinting/clipboard); iOS tetap ditunda (H11) |
 | LG-06 | Ajakan "Tambah ke layar utama" untuk anggota tampil setiap buka H-05 (selama tidak ditutup 7 hari), bukan hanya tepat setelah ikut | Randy | belum — DEFAULT seperti sekarang; tinjau dengan UX Researcher |
+
+## Dari T-031 (kalkulator ongkir & armada, branch `task/T-031-kalkulator-ongkir`) — 7 Des
+
+Rincian di `docs/spec/T-031-kalkulator-ongkir.md`. Agen tidak mengisi angka tarif/kapasitas; semua field kosong bawaan.
+
+| # | Keputusan | Pemilik | Status |
+|---|---|---|---|
+| ONG-01 | K-05/#4: angka tarif dari aplikasi eksternal, tetapi adapternya belum ada. Selama itu satu-satunya sumber = tarif panel admin (`sumber_adapter = 'ADMIN'`, flow §3.3 sumber #3). Boleh pilot berjalan dengan tarif panel admin saja? | Efan (+ Joseph) | belum — DEFAULT kini: tarif ADMIN dipakai, kosong → antar rumah tidak tersedia (drop point tetap). Rekomendasi: boleh untuk pilot, adapter eksternal disambung di port `SumberKonfigArmada` tanpa ubah domain |
+| ONG-02 | Sumber jarak (O-02): belum ada jarak rute. Sementara jarak **garis lurus** (haversine) gudang penerima zona → titik alamat, dibulatkan ke meter terdekat. Jarak jalan nyata lebih panjang → ongkir cenderung di bawah biaya nyata | Efan (+ Operations) | belum — DEFAULT kini: garis lurus (port `SumberJarak`). Rekomendasi: jarak rute dari aplikasi eksternal (#4); selama garis lurus, selisih biaya dicatat sebagai penanggungan (O-13) |
+| ONG-03 | Armada AKTIF dengan kapasitas/tarif kosong: flow §4.1 melewatinya (pakai armada lain), T-031 menolak seluruh antar rumah (503 `ONGKIR_TIDAK_TERSEDIA`) agar ongkir tidak diam-diam pindah ke armada lebih besar/mahal. Panel juga mencegah keadaan itu (aktif wajib lengkap) | Joseph | belum — DEFAULT kini: tolak (gagal tertutup). Rekomendasi: tetap |
+| ONG-04 | `POST /api/ongkir/pratinjau` menghitung per keranjang satu akun ke satu alamat (label "perkiraan"); ongkir per grup (O-03) + pembagian K-25/K-44 baru dihitung T-033 saat tagihan terbit, sehingga angka akhir bisa beda dari perkiraan | Randy + Efan | belum — rekomendasi: tampilkan "perkiraan" + catatan "ongkir final di tagihan"; T-033 memakai `bagiOngkir` |
+| ONG-05 | Batas TEKNIS isian panel (bukan angka bisnis): kapasitas 1–100.000.000 gram per unit; tarif 0–Rp1.000.000.000 per komponen | Joseph | belum — DEFAULT seperti tertulis (konstanta `BATAS_TEKNIS_ONGKIR`) |
+| ONG-06 | Berat > armada terbesar dipecah tanpa batas jumlah unit (flow §4.3). Domain mengelompokkan unit (aman memori), tetapi `kuotasi_ongkir` (T-033) satu baris per unit | Joseph (+ Operations) | belum — rekomendasi: T-033 menolak kuotasi > N unit (N di konfigurasi, kosong bawaan → tanpa batas) atau menambah kolom `jumlah_unit` (migrasi expand) |
+| ONG-07 | Flag O-05 `hargaMitraDropPoint` = kunci `konfigurasi` `ongkir.harga_mitra_drop_point`; hanya jsonb boolean `true` menyalakan, bawaan tidak ada = mati. T-031 hanya membaca & meneruskan (respons pratinjau drop point); engine harga belum memakainya | Efan | belum — menunggu O-05; flag tetap mati |
+| ONG-08 | Izin baca panel ongkir memakai `ongkir.ubah` (tidak ada `ongkir.lihat`), sejalan A-03 | Joseph | belum — DEFAULT seperti sekarang; tambah izin baca saat ada peran CS |

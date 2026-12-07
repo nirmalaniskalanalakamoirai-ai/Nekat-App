@@ -1,4 +1,5 @@
-// H-14 Panel admin (T-036, T-007 §6): login + TOTP wajib (H9), produk/SKU/satuan, stok, log.
+// H-14 Panel admin (T-036, T-007 §6): login + TOTP wajib (H9), produk/SKU/satuan, stok,
+// ongkir & armada (T-031), log.
 // Dimuat lazy dari main.tsx agar tidak menambah bundle pembeli.
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
@@ -7,6 +8,7 @@ import { apiAdmin, aturCsrf, aturSaatSesiHabis, type GalatAdmin, type Saya } fro
 import { HalamanLog } from "./Log";
 import { akhiriSesi, KUNCI_SAYA, mulaiSesi } from "./sesi";
 import { Masuk } from "./Masuk";
+import { HalamanOngkir } from "./Ongkir";
 import { DaftarProduk, FormProduk } from "./Produk";
 import { HalamanStok } from "./Stok";
 import "./admin.css";
@@ -14,6 +16,7 @@ import "./admin.css";
 const MENU = [
   { ke: "/admin/produk", label: "Produk", izin: "produk.ubah" },
   { ke: "/admin/stok", label: "Stok & Gudang", izin: "stok.ubah" },
+  { ke: "/admin/ongkir", label: "Ongkir & Armada", izin: "ongkir.ubah" },
   { ke: "/admin/log", label: "Log perubahan", izin: null },
 ] as const;
 
@@ -195,6 +198,14 @@ export function AdminApp() {
               element={
                 <Jaga ok={boleh("stok.ubah")}>
                   <HalamanStok />
+                </Jaga>
+              }
+            />
+            <Route
+              path="ongkir"
+              element={
+                <Jaga ok={boleh("ongkir.ubah")}>
+                  <HalamanOngkir />
                 </Jaga>
               }
             />

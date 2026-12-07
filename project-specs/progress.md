@@ -1,5 +1,11 @@
 # Progress
 
+**Update 7 Des WIB (T-031):**
+- **T-031 kalkulator ongkir & armada → branch `task/T-031-kalkulator-ongkir`** (belum PR, menunggu Evidence Collector + Code Reviewer): domain `hitungOngkir` (BigInt, armada terkecil cukup + pecah unit, drop point = 0, tanpa pembulatan H6 / sisa < Rp1 dibuang O-01), repo tarif ADMIN append-only, panel admin "Ongkir & Armada" (izin `ongkir.ubah`, sesi TOTP, alasan wajib, `log_admin` + `log_audit`), `POST /api/ongkir/pratinjau` (sesi pembeli T-016c). Tanpa migrasi. Field tarif/kapasitas tetap KOSONG. 1.217 tes lulus dengan PG16. Spes: `docs/spec/T-031-kalkulator-ongkir.md`.
+- Baru ONG-01–ONG-08 (ONG-01 tarif panel admin vs adapter eksternal K-05, ONG-02 jarak garis lurus: butuh Efan).
+- Catatan merge: menyentuh `apps/api/src/app.ts`, `server.ts`, `admin/rute.ts` (aditif) → bisa konflik ringan dengan T-023/T-024.
+- Butuh manusia: Efan mengisi kapasitas & tarif lewat panel sebelum antar rumah dibuka; ONG-01, ONG-02.
+
 **Update 1 Des WIB (mode kebut):**
 - Manusia: #43 (T-022a engine grup) dan #44 (T-016b redirect) di-merge.
 - **T-016c → PR #45**: saldo, tagihan & grup memakai login OTP (sesi + CSRF); CSRF gagal 403; akun dibekukan/dihapus 403; batas bayar per akun (X-06); klien tagihan kini mengirim CSRF; `pool.on("error")` + `tutupDb` (flake 57P01 di tes hilang). Code Reviewer + Security Auditor LULUS. 873 tes. Baru C16-01–C16-03.

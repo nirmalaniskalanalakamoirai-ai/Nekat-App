@@ -149,6 +149,25 @@ export interface BarisLog {
   alasan: string | null;
 }
 
+export interface TarifArmada {
+  id: string;
+  tarifDasarRp: number | null;
+  tarifPerKgRp: number | null;
+  tarifPerKmRp: number | null;
+  berlakuMulai: string;
+  sumber: string;
+}
+
+export interface ArmadaOngkir {
+  kode: string;
+  nama: string;
+  kapasitasGram: number | null;
+  aktif: boolean;
+  diubahPada: string;
+  tarif: TarifArmada | null;
+  siapDipakai: boolean;
+}
+
 // ---------- Panggilan ----------
 
 export const apiAdmin = {
@@ -209,6 +228,31 @@ export const apiAdmin = {
     alasan: string;
   }) => minta<undefined>("PUT", "/stok", data),
 
+  ongkir: () =>
+    minta<{
+      armada: ArmadaOngkir[];
+      batas: { kapasitasGramMaks: number; tarifRpMaks: number };
+    }>("GET", "/ongkir"),
+  ubahArmada: (
+    kode: string,
+    data: {
+      kapasitasGram?: number | null;
+      aktif?: boolean;
+      sebelum: { kapasitasGram: number | null; aktif: boolean };
+      alasan: string;
+    },
+  ) => minta<undefined>("PATCH", `/ongkir/armada/${encodeURIComponent(kode)}`, data),
+  simpanTarif: (
+    kode: string,
+    data: {
+      tarifDasarRp: number | null;
+      tarifPerKgRp: number | null;
+      tarifPerKmRp: number | null;
+      tarifIdSebelum: string | null;
+      alasan: string;
+    },
+  ) => minta<{ id: string }>("POST", `/ongkir/armada/${encodeURIComponent(kode)}/tarif`, data),
+
   log: (sebelumId?: number) =>
     minta<{ log: BarisLog[]; berikutnya: number | null }>(
       "GET",
@@ -229,4 +273,6 @@ export const LABEL_ENTITAS: Record<string, string> = {
   sku: "SKU",
   satuan_jual: "Satuan jual",
   stok_lokasi: "Stok",
+  armada: "Armada",
+  tarif_armada: "Tarif ongkir",
 };

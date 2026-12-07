@@ -5,7 +5,12 @@
 // - Respons tidak pernah memuat hash kata sandi, rahasia TOTP, kode pemulihan, ID sesi mentah di body.
 // - Body tidak dicatat di log (Fastify bawaan); jangan tambahkan log body di sini.
 // - Harga/modal/margin/MOQ/bebas_ppn tidak bisa diubah lewat rute ini (T-037).
-import { GalatRepoAdmin, type RepoAdminKatalog, type SesiAdminAktif } from "@nekat/db";
+import {
+  GalatRepoAdmin,
+  type RepoAdminKatalog,
+  type RepoAdminOngkir,
+  type SesiAdminAktif,
+} from "@nekat/db";
 import {
   cekProduk,
   IZIN,
@@ -34,6 +39,7 @@ import {
 } from "./http-util.js";
 import { samaConstantTime } from "./kripto.js";
 import type { LayananAuthAdmin } from "./layanan-auth.js";
+import { daftarRuteOngkirAdmin } from "./rute-ongkir.js";
 
 declare module "fastify" {
   interface FastifyContextConfig {
@@ -50,6 +56,8 @@ declare module "fastify" {
 export interface OpsiRuteAdmin {
   readonly auth: LayananAuthAdmin | null;
   readonly katalog: RepoAdminKatalog | null;
+  /** Armada & tarif ongkir (T-031); null/undefined = rute /ongkir menjawab 503. */
+  readonly ongkir?: RepoAdminOngkir | null;
   readonly sumberInventori: NamaSumberInventory;
   readonly originDiizinkan: readonly string[];
   /** Batas laju (untuk tes). */
@@ -729,6 +737,10 @@ export const ruteAdmin: FastifyPluginCallbackZod<OpsiRuteAdmin> = (r, opsi, sele
     return reply.code(204).send();
   });
 
+  // ---------- Ongkir: armada & tarif (T-031) ----------
+
+  daftarRuteOngkirAdmin(r, { ongkir: opsi.ongkir ?? null, konteks });
+
   // ---------- Log perubahan ----------
   // Semua admin bersesi penuh boleh membaca (izin baca khusus menunggu keputusan, lihat laporan).
 
@@ -737,7 +749,9 @@ export const ruteAdmin: FastifyPluginCallbackZod<OpsiRuteAdmin> = (r, opsi, sele
     {
       schema: {
         querystring: z.object({
-          entitasJenis: z.enum(["produk", "sku", "satuan_jual", "stok_lokasi"]).optional(),
+          entitasJenis: z
+            .enum(["produk", "sku", "satuan_jual", "stok_lokasi", "armada", "tarif_armada"])
+            .optional(),
           entitasId: z.string().max(80).optional(),
           sebelumId: z.coerce.number().int().positive().optional(),
           batas: z.coerce.number().int().min(1).max(100).default(50),

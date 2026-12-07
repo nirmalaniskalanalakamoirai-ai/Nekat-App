@@ -1,0 +1,345 @@
+// Tes rute panel admin ongkir (T-031) dengan repo palsu: sesi ber-TOTP wajib (H9), CSRF, RBAC
+// `ongkir.ubah`, alasan wajib, validasi integer ≥ 0 + batas teknis, field kosong = null (bukan 0),
+// galat repo → 409/422, belum dikonfigurasi → 503. Angka FIKTIF.
+import {
+  GalatRepoAdmin,
+  type ArmadaAdmin,
+  type DataTarifAdmin,
+  type KonteksLog,
+  type RepoAdminOngkir,
+  type UbahArmada,
+} from "@nekat/db";
+import { BATAS_TEKNIS_ONGKIR } from "@nekat/domain";
+import { describe, expect, it } from "vitest";
+import { buatApp } from "../app.js";
+import { buatAdminBaru } from "./buat-admin.js";
+import { COOKIE_PRA, COOKIE_SESI } from "./http-util.js";
+import { buatRahasiaTotp, kodeTotp, langkahTotp } from "./kripto.js";
+import { LayananAuthAdmin } from "./layanan-auth.js";
+import { KONFIG_UJI, RepoAuthPalsu, repoKatalogPalsu } from "./palsu.test-util.js";
+
+const SCRYPT_UJI = { logN: 10, r: 8, p: 1 };
+const HP = "+6281200000031";
+const SANDI = "kata-sandi-uji-ongkir-01";
+const ORIGIN = "https://nekat.contoh";
+const TARIF_ID = "0190f1a2-0000-7000-8000-000000000031";
+
+type Panggilan =
+  | { jenis: "ubahArmada"; kode: string; ubah: UbahArmada; sebelum: unknown; log: KonteksLog }
+  | {
+      jenis: "simpanTarif";
+      kode: string;
+      tarif: DataTarifAdmin;
+      sebelum: string | null;
+      log: KonteksLog;
+    };
+
+function repoOngkirPalsu(galat?: GalatRepoAdmin): RepoAdminOngkir & { panggilan: Panggilan[] } {
+  const panggilan: Panggilan[] = [];
+  const motor: ArmadaAdmin = {
+    kode: "MOTOR",
+    nama: "Motor",
+    kapasitasGram: null,
+    aktif: false,
+    diubahPada: new Date("2026-12-01T00:00:00Z"),
+    tarif: null,
+  };
+  return {
+    panggilan,
+    daftarArmada: () => Promise.resolve([motor]),
+    ubahArmada(kode, ubah, sebelum, log) {
+      panggilan.push({ jenis: "ubahArmada", kode, ubah, sebelum, log });
+      return galat ? Promise.reject(galat) : Promise.resolve();
+    },
+    simpanTarif(kode, tarif, sebelum, log) {
+      panggilan.push({ jenis: "simpanTarif", kode, tarif, sebelum, log });
+      return galat ? Promise.reject(galat) : Promise.resolve(TARIF_ID);
+    },
+  };
+}
+
+function cookieDari(setCookie: string | string[] | undefined, nama: string): string {
+  const daftar = Array.isArray(setCookie) ? setCookie : setCookie ? [setCookie] : [];
+  for (const c of daftar) {
+    const m = new RegExp(`^${nama}=([^;]*)`).exec(c);
+    if (m?.[1]) return m[1];
+  }
+  return "";
+}
+
+async function siapkan(opsi: { ongkir?: RepoAdminOngkir | null; tanpaIzin?: boolean } = {}) {
+  let jam = new Date("2026-12-07T03:00:00Z");
+  const repo = new RepoAuthPalsu();
+  const rahasia = buatRahasiaTotp();
+  const { id } = await buatAdminBaru(
+    repo,
+    KONFIG_UJI,
+    {
+      nama: "Owner Ongkir",
+      nomorHpE164: HP,
+      peran: "owner",
+      kataSandi: SANDI,
+      rahasiaTotp: rahasia,
+      kodeKonfirmasi: kodeTotp(rahasia, langkahTotp(jam)),
+    },
+    { sekarang: jam, scrypt: SCRYPT_UJI },
+  );
+  const ongkir = opsi.ongkir === undefined ? repoOngkirPalsu() : opsi.ongkir;
+  const app = buatApp({
+    logger: false,
+    admin: {
+      auth: new LayananAuthAdmin({
+        repo,
+        konfig: KONFIG_UJI,
+        sekarang: () => jam,
+        scrypt: SCRYPT_UJI,
+      }),
+      katalog: repoKatalogPalsu(),
+      ongkir,
+      sumberInventori: "local",
+      originDiizinkan: KONFIG_UJI.originDiizinkan,
+      batasMasukPerMenit: 100,
+    },
+  });
+  jam = new Date(jam.getTime() + 30_000);
+  const r1 = await app.inject({
+    method: "POST",
+    url: "/api/admin/masuk",
+    headers: { origin: ORIGIN },
+    payload: { nomorHp: HP, kataSandi: SANDI },
+  });
+  const pra = cookieDari(r1.headers["set-cookie"], COOKIE_PRA);
+  const csrfPra = r1.json<{ csrfToken: string }>().csrfToken;
+  const r2 = await app.inject({
+    method: "POST",
+    url: "/api/admin/masuk/totp",
+    headers: { cookie: `${COOKIE_PRA}=${pra}`, "x-csrf-token": csrfPra, origin: ORIGIN },
+    payload: { kode: kodeTotp(rahasia, langkahTotp(jam)) },
+  });
+  expect(r2.statusCode).toBe(200);
+  const sesi = cookieDari(r2.headers["set-cookie"], COOKIE_SESI);
+  const csrf = r2.json<{ csrfToken: string }>().csrfToken;
+  // Peran tanpa izin apa pun (RBAC), diubah setelah sesi penuh dibuat.
+  if (opsi.tanpaIzin) repo.aturPeran(id, []);
+  return {
+    app,
+    ongkir,
+    adminId: id,
+    pra,
+    csrfPra,
+    h: { cookie: `${COOKIE_SESI}=${sesi}`, "x-csrf-token": csrf, origin: ORIGIN },
+  };
+}
+
+const TARIF_SAH = {
+  tarifDasarRp: 1_000,
+  tarifPerKgRp: 0,
+  tarifPerKmRp: null,
+  tarifIdSebelum: null,
+  alasan: "Isi tarif awal uji",
+};
+const UBAH_SAH = {
+  kapasitasGram: 20_000,
+  sebelum: { kapasitasGram: null, aktif: false },
+  alasan: "Isi kapasitas uji",
+};
+
+describe("panel admin ongkir: sesi, TOTP, CSRF, izin", () => {
+  it("tanpa sesi → 401; sesi pra (baru kata sandi, belum TOTP) → 401; repo tidak disentuh", async () => {
+    const l = await siapkan();
+    const repo = l.ongkir as ReturnType<typeof repoOngkirPalsu>;
+    for (const [method, url, payload] of [
+      ["GET", "/api/admin/ongkir", {}],
+      ["PATCH", "/api/admin/ongkir/armada/MOTOR", UBAH_SAH],
+      ["POST", "/api/admin/ongkir/armada/MOTOR/tarif", TARIF_SAH],
+    ] as const) {
+      const tanpa = await l.app.inject({ method, url, headers: { origin: ORIGIN }, payload });
+      expect(tanpa.statusCode).toBe(401);
+      const pra = await l.app.inject({
+        method,
+        url,
+        headers: { cookie: `${COOKIE_SESI}=${l.pra}`, "x-csrf-token": l.csrfPra, origin: ORIGIN },
+        payload,
+      });
+      expect(pra.statusCode).toBe(401);
+    }
+    expect(repo.panggilan).toHaveLength(0);
+  });
+
+  it("mutasi tanpa CSRF → 403; origin asing → 403", async () => {
+    const l = await siapkan();
+    const tanpaCsrf = await l.app.inject({
+      method: "POST",
+      url: "/api/admin/ongkir/armada/MOTOR/tarif",
+      headers: { cookie: l.h.cookie, origin: ORIGIN },
+      payload: TARIF_SAH,
+    });
+    expect(tanpaCsrf.statusCode).toBe(403);
+    const asing = await l.app.inject({
+      method: "PATCH",
+      url: "/api/admin/ongkir/armada/MOTOR",
+      headers: { ...l.h, origin: "https://jahat.contoh" },
+      payload: UBAH_SAH,
+    });
+    expect(asing.statusCode).toBe(403);
+    expect((l.ongkir as ReturnType<typeof repoOngkirPalsu>).panggilan).toHaveLength(0);
+  });
+
+  it("tanpa izin ongkir.ubah → 403 TANPA_IZIN untuk baca & ubah", async () => {
+    const l = await siapkan({ tanpaIzin: true });
+    const r = await l.app.inject({ method: "GET", url: "/api/admin/ongkir", headers: l.h });
+    expect(r.statusCode).toBe(403);
+    expect(r.json<{ kode: string }>().kode).toBe("TANPA_IZIN");
+    const t = await l.app.inject({
+      method: "POST",
+      url: "/api/admin/ongkir/armada/MOTOR/tarif",
+      headers: l.h,
+      payload: TARIF_SAH,
+    });
+    expect(t.statusCode).toBe(403);
+  });
+
+  it("repo ongkir belum dikonfigurasi → 503", async () => {
+    const l = await siapkan({ ongkir: null });
+    const r = await l.app.inject({ method: "GET", url: "/api/admin/ongkir", headers: l.h });
+    expect(r.statusCode).toBe(503);
+  });
+});
+
+describe("panel admin ongkir: isi & validasi", () => {
+  it("GET menampilkan field kosong apa adanya (null) + batas teknis, tanpa angka bawaan", async () => {
+    const l = await siapkan();
+    const r = await l.app.inject({ method: "GET", url: "/api/admin/ongkir", headers: l.h });
+    expect(r.statusCode).toBe(200);
+    expect(r.json()).toEqual({
+      armada: [
+        {
+          kode: "MOTOR",
+          nama: "Motor",
+          kapasitasGram: null,
+          aktif: false,
+          diubahPada: "2026-12-01T00:00:00.000Z",
+          tarif: null,
+          siapDipakai: false,
+        },
+      ],
+      batas: { ...BATAS_TEKNIS_ONGKIR },
+    });
+  });
+
+  it("simpan tarif: null diteruskan sebagai kosong (bukan 0), konteks log berisi admin, izin, alasan, ip", async () => {
+    const l = await siapkan();
+    const r = await l.app.inject({
+      method: "POST",
+      url: "/api/admin/ongkir/armada/MOTOR/tarif",
+      headers: l.h,
+      payload: TARIF_SAH,
+    });
+    expect(r.statusCode).toBe(201);
+    expect(r.json()).toEqual({ id: TARIF_ID });
+    const p = (l.ongkir as ReturnType<typeof repoOngkirPalsu>).panggilan[0];
+    expect(p).toMatchObject({
+      jenis: "simpanTarif",
+      kode: "MOTOR",
+      tarif: { dasarRp: 1_000, perKgRp: 0, perKmRp: null },
+      sebelum: null,
+      log: { adminId: l.adminId, izinKode: "ongkir.ubah", alasan: "Isi tarif awal uji" },
+    });
+    expect(Buffer.isBuffer(p?.log.ipHmac)).toBe(true);
+  });
+
+  it("ubah armada: hanya field yang dikirim diteruskan; kapasitas boleh dikosongkan (null)", async () => {
+    const l = await siapkan();
+    const repo = l.ongkir as ReturnType<typeof repoOngkirPalsu>;
+    const a = await l.app.inject({
+      method: "PATCH",
+      url: "/api/admin/ongkir/armada/MOTOR",
+      headers: l.h,
+      payload: UBAH_SAH,
+    });
+    expect(a.statusCode).toBe(204);
+    const b = await l.app.inject({
+      method: "PATCH",
+      url: "/api/admin/ongkir/armada/MOTOR",
+      headers: l.h,
+      payload: {
+        kapasitasGram: null,
+        sebelum: { kapasitasGram: 20_000, aktif: false },
+        alasan: "Kosongkan",
+      },
+    });
+    expect(b.statusCode).toBe(204);
+    expect(repo.panggilan.map((p) => p.jenis === "ubahArmada" && p.ubah)).toEqual([
+      { kapasitasGram: 20_000 },
+      { kapasitasGram: null },
+    ]);
+  });
+
+  it("validasi: alasan wajib, integer ≥ 0, batas teknis, key tarif wajib, field asing ditolak (400)", async () => {
+    const l = await siapkan();
+    const repo = l.ongkir as ReturnType<typeof repoOngkirPalsu>;
+    const tarifSalah: Record<string, unknown>[] = [
+      { ...TARIF_SAH, alasan: undefined },
+      { ...TARIF_SAH, alasan: "  " },
+      { ...TARIF_SAH, tarifDasarRp: -1 },
+      { ...TARIF_SAH, tarifPerKgRp: 1.5 },
+      { ...TARIF_SAH, tarifPerKmRp: "100" },
+      { ...TARIF_SAH, tarifDasarRp: BATAS_TEKNIS_ONGKIR.tarifRpMaks + 1 },
+      { ...TARIF_SAH, tarifPerKmRp: undefined },
+      { ...TARIF_SAH, sumberAdapter: "EKSTERNAL" },
+      { ...TARIF_SAH, tarifIdSebelum: "bukan-uuid" },
+    ];
+    for (const payload of tarifSalah) {
+      const r = await l.app.inject({
+        method: "POST",
+        url: "/api/admin/ongkir/armada/MOTOR/tarif",
+        headers: l.h,
+        payload,
+      });
+      expect(r.statusCode, JSON.stringify(payload)).toBe(400);
+    }
+    const ubahSalah: Record<string, unknown>[] = [
+      { ...UBAH_SAH, kapasitasGram: 0 },
+      { ...UBAH_SAH, kapasitasGram: BATAS_TEKNIS_ONGKIR.kapasitasGramMaks + 1 },
+      { ...UBAH_SAH, kapasitasGram: 10.5 },
+      { sebelum: UBAH_SAH.sebelum, alasan: "tanpa isian" },
+      { ...UBAH_SAH, sebelum: undefined },
+      { ...UBAH_SAH, aktif: "ya" },
+    ];
+    for (const payload of ubahSalah) {
+      const r = await l.app.inject({
+        method: "PATCH",
+        url: "/api/admin/ongkir/armada/MOTOR",
+        headers: l.h,
+        payload,
+      });
+      expect(r.statusCode, JSON.stringify(payload)).toBe(400);
+    }
+    const kodeSalah = await l.app.inject({
+      method: "PATCH",
+      url: "/api/admin/ongkir/armada/motor;drop",
+      headers: l.h,
+      payload: UBAH_SAH,
+    });
+    expect(kodeSalah.statusCode).toBe(400);
+    expect(repo.panggilan).toHaveLength(0);
+  });
+
+  it("galat repo: KONFLIK → 409, DITOLAK → 422, TIDAK_ADA → 404 (pesan aman)", async () => {
+    for (const [kode, status] of [
+      ["KONFLIK", 409],
+      ["DITOLAK", 422],
+      ["TIDAK_ADA", 404],
+    ] as const) {
+      const l = await siapkan({ ongkir: repoOngkirPalsu(new GalatRepoAdmin(kode, "uji")) });
+      const r = await l.app.inject({
+        method: "POST",
+        url: "/api/admin/ongkir/armada/MOTOR/tarif",
+        headers: l.h,
+        payload: TARIF_SAH,
+      });
+      expect(r.statusCode).toBe(status);
+      expect(r.json()).toEqual({ kode, pesan: "uji" });
+    }
+  });
+});
