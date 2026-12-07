@@ -1,5 +1,10 @@
-// `KartuProduk` (T-008 §1) untuk katalog (T-026), konteks KATALOG tanpa grup.
-// Data = respons nyata GET /api/katalog/produk (T-025). Tidak ada harga dihitung di klien.
+// `KartuProduk` (T-008 §1) untuk katalog (T-026, final T-027).
+// Data = respons nyata GET /api/katalog/produk (T-025). Tidak ada harga dihitung di klien: blok `Harga`
+// menerima `tampilanSatuan(satuan)`, fungsi yang SAMA dengan detail (PG-6). Promo = chip terpisah di
+// luar `Harga`. Progres grup = chip pendek dari induk (`chipKartu`, T-008 §1.6 / U-02).
+//
+// Harga kartu tetap konteks KATALOG walau pengguna punya grup (KP-01 T-027): katalog publik belum
+// mengirim `keteranganHarga` per sesi, dan "+" kartu masih masuk keranjang sementara (U-03), bukan grup.
 //
 // Penyesuaian karena field T-008 belum ada di API (dicatat di laporan T-026):
 // - `slug` → tautan memakai `id` produk (/p/{id}); `foto.alt` → foto dekoratif (alt kosong), nama
@@ -7,17 +12,18 @@
 // - Stok `TERBATAS`/`sisa` belum ada → baris "Sisa {n}" tidak dirender.
 // - `TIDAK_DIKETAHUI` (T-019, IG-02 DEFAULT): chip "Stok sedang dicek, coba lagi sebentar", tombol "+"
 //   disabled; foto tidak diabukan (bukan stok habis).
-// - Konteks grup (ProgresGrupRingkas, keteranganHarga) belum ada (T-022) → tidak dirender.
 import { useEffect, useId, useRef, type ReactNode } from "react";
 import { Link } from "react-router";
+import type { ChipProgres as DataChip } from "../../grup/progres";
 import { labelSatuan, satuanPendek } from "../../harga/format";
-import type { KartuProdukApi } from "../../katalog/api";
-import { ID_PITA_OFFLINE } from "../../jaringan/online";
+import { tampilanSatuan, type KartuProdukApi } from "../../katalog/api";
 import { Ikon } from "../../layout/Ikon";
 import { QTY_MAKS } from "../../keranjang/keranjang";
 import { TEKS } from "../../teks/id";
 import { Harga } from "../Harga/Harga";
+import { ChipProgres } from "../ProgresGrup/ProgresGrup";
 import { Stepper } from "../Stepper/Stepper";
+import { putuskanKartu, teksPromo } from "./tampilan";
 import "./kartu-produk.css";
 
 export interface KartuProdukProps {
@@ -32,6 +38,10 @@ export interface KartuProdukProps {
   readonly alasanHalaman: string | null;
   readonly onTambah: (data: KartuProdukApi) => void;
   readonly onUbahQty: (data: KartuProdukApi, qty: number) => void;
+  /** Chip progres grup (T-008 §1.6); null = netral (tanpa login / tanpa grup / tidak relevan). */
+  readonly chipProgres?: DataChip | null;
+  /** Waktu acuan "s.d. hari ini/besok" promo (dari induk; render tetap murni). */
+  readonly sekarangMs: number;
 }
 
 export function KartuProduk({
@@ -41,20 +51,18 @@ export function KartuProduk({
   alasanHalaman,
   onTambah,
   onUbahQty,
+  chipProgres = null,
+  sekarangMs,
 }: KartuProdukProps) {
   const idNama = useId();
   const idStatus = useId();
   const s = data.satuan;
   const pendek = satuanPendek(s.kode);
-  const habisProduk = data.statusStok === "HABIS";
-  const labelProduk =
-    data.statusStok === "TERSEDIA"
-      ? null
-      : (data.labelStok ?? (habisProduk ? TEKS.stokHabis : TEKS.stokDicek));
-
-  // Alasan "+" nonaktif, urut prioritas: offline → halaman (zona) → stok.
-  const alasan = !online ? ID_PITA_OFFLINE : alasanHalaman;
-  const bolehBeli = alasan === null && s.tersedia;
+  const t = putuskanKartu({ data, qty, online, alasanHalaman });
+  const labelProduk = t.labelStok;
+  const alasan = t.alasanHalaman;
+  const bolehBeli = t.bolehBeli;
+  const promo = t.tampilHarga ? teksPromo(data.promo, sekarangMs) : null;
 
   // Fokus tidak hilang saat "+" berganti stepper dan sebaliknya (T-007 AX5).
   const refCepat = useRef<HTMLButtonElement>(null);
@@ -67,8 +75,8 @@ export function KartuProduk({
   }, [qty]);
 
   let aksiCepat: ReactNode = null;
-  if (qty === 0) {
-    if (s.statusStok === "HABIS" && alasan === null) {
+  if (t.aksi !== "STEPPER") {
+    if (t.aksi === "TEKS_HABIS") {
       // K-20 / TC-UI-06: bukan tombol, tidak fokusable.
       aksiCepat = <p className="kartu__habis">{TEKS.stokHabisPendek}</p>;
     } else {
@@ -96,7 +104,7 @@ export function KartuProduk({
   return (
     <article className="kartu" aria-labelledby={idNama}>
       <Link to={`/p/${encodeURIComponent(data.id)}`} className="kartu__tautan">
-        <figure className={habisProduk ? "kartu__foto kartu__foto--habis" : "kartu__foto"}>
+        <figure className={t.fotoAbu ? "kartu__foto kartu__foto--habis" : "kartu__foto"}>
           {data.gambarUrl ? (
             <img
               src={data.gambarUrl}
@@ -111,7 +119,7 @@ export function KartuProduk({
               <Ikon nama="gambar" ukuran={32} />
             </span>
           )}
-          {labelProduk !== null && online && (
+          {labelProduk !== null && t.tampilHarga && (
             <span id={idStatus} className="chip kartu__status">
               {labelProduk}
             </span>
@@ -125,7 +133,15 @@ export function KartuProduk({
 
       <div className="kartu__bawah">
         <p className="kartu__satuan">{TEKS.kartuPer(labelSatuan(s))}</p>
-        <Harga harga={online ? s.harga : null} kode={s.kode} varian="kartu" />
+        <Harga tampilan={t.tampilHarga ? tampilanSatuan(s) : null} kode={s.kode} varian="kartu" />
+        {/* Promo SELALU elemen terpisah dari `Harga` (CLAUDE.md, TC-UI-03); tanpa promo = tanpa ruang. */}
+        {promo !== null && (
+          <p className="chip chip--promo kartu__promo">
+            <span className="sr-only">Promo: </span>
+            {promo}
+          </p>
+        )}
+        {chipProgres !== null && t.tampilHarga && <ChipProgres chip={chipProgres} />}
         {qty > 0 && (
           <Stepper
             nama={data.nama}

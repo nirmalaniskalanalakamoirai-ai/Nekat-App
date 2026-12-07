@@ -2,8 +2,10 @@
 // Nomor HP (+62 tetap) → kirim kode → kode 6 digit (one-time-code) + opt-in WA (N-13, bawaan TIDAK
 // dicentang) → kembali ke halaman asal (`?kembali=`). Pesan tidak membedakan nomor baru/lama.
 import { normalisasiNomorHp, samarkanNomorHp } from "@nekat/shared";
+import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState, type SyntheticEvent } from "react";
 import { useNavigate, useSearchParams } from "react-router";
+import { aturUlangGrupSaya } from "../grup/sesi";
 import { apiLegal } from "../legal/api";
 import { arahSetelahMasuk } from "../legal/tujuan";
 import { apiMasuk, GalatMasuk, PESAN_JARINGAN } from "./api";
@@ -45,6 +47,7 @@ function useSisaDetik(batas: number | null): number {
 
 export function HalamanMasuk() {
   const navigate = useNavigate();
+  const qc = useQueryClient();
   const [params] = useSearchParams();
   const tujuan = tujuanSetelahMasuk(params.get("kembali"));
 
@@ -136,6 +139,8 @@ export function HalamanMasuk() {
     setGalat(null);
     try {
       await apiMasuk.verifikasi(nomor, kode, waOptin);
+      // T-027: buang "grup saya" milik tamu/akun sebelumnya.
+      void aturUlangGrupSaya(qc);
       void navigate(await arahSesudahMasuk(tujuan), { replace: true });
     } catch (err) {
       setGalat(pesanDari(err));

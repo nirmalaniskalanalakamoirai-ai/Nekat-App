@@ -3,11 +3,20 @@
 // (slug, foto.alt, keteranganHarga, hargaCoret, teksStatus, promoPerProduk, stok TERBATAS/sisa,
 // KonteksBelanja) sengaja TIDAK dipakai; tampilan aman tanpa field itu.
 //
+// T-027: `promo` di API masih selalu `null` (T-032). Klien sudah menerima bentuk promo engine-harga §7
+// TANPA nominal (`{ label, berlakuSampai }`, U-09 DEFAULT "label saja"); bentuk lain → null (tidak tampil).
+//
 // Respons divalidasi ringan di klien: kartu yang tidak lolos (mis. harga bukan integer, kode satuan
 // di luar P-03) DIBUANG dan dicatat tanpa data pribadi (T-008 R5, TC-UI-09, TC-UI-28).
 import { isRupiah, STATUS_STOK_TAMPIL, type StatusStok } from "@nekat/shared";
 import { minta } from "../api/klien";
-import { isKodeSatuan, type HargaKatalog, type KodeSatuan } from "../harga/format";
+import {
+  isKodeSatuan,
+  tampilanDariKatalog,
+  type HargaKatalog,
+  type KodeSatuan,
+  type TampilanHargaKartu,
+} from "../harga/format";
 
 /** Batas API (rute.ts): q 2–100 karakter, perHalaman ≤ 50. */
 export const PANJANG_CARI_MIN = 2;
@@ -30,6 +39,16 @@ export interface SatuanKartu {
   readonly labelStok: string | null;
 }
 
+/** Promo terpisah dari harga (CLAUDE.md, PG-6). Tanpa nominal (U-09 DEFAULT). */
+export interface PromoKartu {
+  readonly label: string;
+  /** ISO-8601 dengan offset; null = tanpa batas tanggal. */
+  readonly berlakuSampai: string | null;
+}
+
+/** Panjang maksimum label promo yang ditampilkan (kartu sempit); lebih panjang → promo dibuang. */
+export const PANJANG_LABEL_PROMO_MAKS = 60;
+
 export interface KartuProdukApi {
   readonly id: string;
   readonly nama: string;
@@ -41,8 +60,8 @@ export interface KartuProdukApi {
   readonly tersedia: boolean;
   readonly statusStok: StatusStok;
   readonly labelStok: string | null;
-  /** Selalu null sampai T-032 (promo terpisah dari harga). */
-  readonly promo: null;
+  /** null sampai T-032 (API selalu null kini). Promo terpisah dari harga. */
+  readonly promo: PromoKartu | null;
 }
 
 export interface HalamanProduk {
@@ -81,6 +100,24 @@ const isStatus = (x: unknown): x is StatusStok =>
 function laporBuang(alasan: string, id: unknown) {
   // Tanpa PII: hanya ID produk/satuan & alasan.
   console.error(`katalog: data dibuang (${alasan})`, { id: isStr(id) ? id : null });
+}
+
+/** Promo dari respons; bentuk tidak dikenal / tidak valid → null (tidak ditampilkan). */
+export function kePromo(x: unknown): PromoKartu | null {
+  if (!isObj(x)) return null;
+  const label = isStr(x["label"]) ? x["label"].trim() : "";
+  const sampai = x["berlakuSampai"] ?? null;
+  if (label === "" || label.length > PANJANG_LABEL_PROMO_MAKS) return null;
+  if (sampai !== null && !(isStr(sampai) && !Number.isNaN(Date.parse(sampai)))) return null;
+  return { label, berlakuSampai: sampai };
+}
+
+/**
+ * PG-6: satu-satunya jalan dari satuan katalog ke tampilan harga (kartu, detail T-028, keranjang).
+ * Kartu dan detail memanggil fungsi ini dengan satuan yang sama → teks harga identik.
+ */
+export function tampilanSatuan(s: SatuanKartu): TampilanHargaKartu {
+  return tampilanDariKatalog(s.harga);
 }
 
 function keRingkas(x: unknown): RingkasKategori | null {
@@ -161,7 +198,7 @@ export function keKartu(x: unknown): KartuProdukApi | null {
     tersedia: x["tersedia"] && x["statusStok"] === "TERSEDIA",
     statusStok: x["statusStok"],
     labelStok: x["labelStok"],
-    promo: null,
+    promo: kePromo(x["promo"]),
   };
 }
 
@@ -203,7 +240,7 @@ function keKategori(x: unknown): KategoriApi[] {
   return hasil;
 }
 
-function keDetail(x: unknown): DetailProdukApi {
+export function keDetail(x: unknown): DetailProdukApi {
   if (
     !isObj(x) ||
     !isStr(x["id"]) ||
