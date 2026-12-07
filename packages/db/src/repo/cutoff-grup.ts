@@ -1,0 +1,865 @@
+// Repositori job cut-off J-05 (T-023, port `RepoCutoff`). Spesifikasi: docs/spec/T-023-cutoff-grup.md,
+// docs/flow/group-order.md §3/§6, docs/flow/pembayaran.md §3.5/§8, docs/spec/T-010-notifikasi-job.md J-05.
+//
+// URUTAN KUNCI satu transaksi grup (pembayaran.md §3.5 butir 5, posisi T-023 dicatat di sana):
+//   grup FOR UPDATE → slot_kirim FOR SHARE → reservasi_stok grup (posisi "stok SKU", urut id)
+//   → peserta_grup FOR UPDATE (urut id) → kunciLedgerBatch: invoice FOR UPDATE (urut id)
+//   → akun FOR SHARE (urut id) → akun_saldo FOR UPDATE (urut id).
+// Tutup slot: grup-grup slot FOR UPDATE (urut id) → slot_kirim FOR UPDATE → job_run.
+// Data luar (InventorySource, engine harga) diambil pemanggil DI LUAR transaksi; tidak ada HTTP di sini.
+//
+// Idempotensi: status grup sebagai checkpoint (update bersyarat WHERE status = asal di bawah kunci grup),
+// kunci unik ledger (`selisih:`, `refund:`, `refund_ongkir:`), outbox (`wa:…`, `picking:…`), tinjauan
+// (unik terbuka). `job_run` hanya mencegah putaran ganda yang boros, BUKAN satu-satunya pagar efek.
+//
+// Angka uang dibaca sebagai teks lalu diubah ke number; nilai di luar batas bilangan bulat aman menjadi
+// NaN sehingga domain menolak (DITAHAN DATA_TIDAK_KONSISTEN) — tidak pernah dipotong diam-diam.
+import {
+  evaluasiCutoff,
+  GalatSaldo,
+  kunciJobCutoff,
+  kunciPickingCutoff,
+  kunciWaCutoff,
+  STATUS_GRUP_BELUM_SELESAI_CUTOFF,
+  STATUS_GRUP_CUTOFF,
+  type BarisCutoff,
+  type DataGrupCutoff,
+  type HasilKunciHarga,
+  type HasilTerapkanCutoff,
+  type InvoiceCutoff,
+  type AlasanDitahanCutoff,
+  type MasukanTerapkanCutoff,
+  type KeputusanCutoff,
+  type PesanCutoff,
+  type PesertaCutoff,
+  type RepoCutoff,
+  type TemplateWaCutoff,
+} from "@nekat/domain";
+import { permintaanPickingSchema, RupiahTidakValidError } from "@nekat/shared";
+import { and, eq, inArray, sql } from "drizzle-orm";
+import type { Db } from "../koneksi.js";
+import { antreanTinjauan, grup, logAudit, outbox, pesertaGrup } from "../skema/index.js";
+import { kredit, kunciLedgerBatch, type Tx } from "./ledger-saldo.js";
+
+type Pembaca = Db | Tx;
+
+const JAM_MS = 3_600_000;
+/** Basi pesan WA cut-off (T-010 §2.1: grup_dikunci/grup_batal + 72 jam). */
+const BASI_WA_JAM = 72;
+/** WA yang ditandai kritis (T-010 §1.5: WA-08/08b). */
+const KRITIS: ReadonlySet<TemplateWaCutoff> = new Set(["grup_batal_dana", "grup_batal"]);
+
+const daftar = (xs: readonly string[]) =>
+  sql.join(
+    xs.map((x) => sql`${x}`),
+    sql`, `,
+  );
+
+/** Teks bigint dari PG → number; di luar batas aman → NaN (domain menolak). */
+function angka(v: unknown): number {
+  const s = typeof v === "string" ? v : typeof v === "number" ? String(v) : null;
+  if (s === null || !/^-?\d+$/.test(s)) return Number.NaN;
+  const b = BigInt(s);
+  return b > BigInt(Number.MAX_SAFE_INTEGER) || b < BigInt(Number.MIN_SAFE_INTEGER)
+    ? Number.NaN
+    : Number(b);
+}
+
+const angkaNull = (v: unknown): number | null => (v === null || v === undefined ? null : angka(v));
+
+const waktu = (v: unknown): Date | null =>
+  v instanceof Date ? v : typeof v === "string" ? new Date(v) : null;
+
+interface BarisGrupMentah extends Record<string, unknown> {
+  id: string;
+  status: string;
+  min_akun: number;
+  tagihan_diterbitkan_pada: Date | string | null;
+  slot_kirim_id: string;
+  gudang_id: string;
+}
+
+async function barisGrup(tx: Pembaca, grupId: string, kunci: boolean) {
+  const r = await tx.execute<BarisGrupMentah>(sql`
+    SELECT id, status, min_akun, tagihan_diterbitkan_pada, slot_kirim_id, gudang_id
+      FROM grup WHERE id = ${grupId} ${kunci ? sql`FOR UPDATE` : sql``}`);
+  return r.rows[0];
+}
+
+/** Semua data evaluasi grup (pemanggil sudah memegang kunci bila di dalam transaksi terapkan). */
+async function bacaData(tx: Pembaca, g: BarisGrupMentah): Promise<DataGrupCutoff> {
+  const inv = await tx.execute<{
+    id: string;
+    status: string;
+    pembayar_akun_id: string;
+    total_rp: string;
+    lunas_pada: Date | string | null;
+    sudah_kembali_rp: string;
+  }>(sql`
+    SELECT i.id, i.status, i.pembayar_akun_id, i.total_rp::text AS total_rp, i.lunas_pada,
+           COALESCE((SELECT SUM(l.jumlah_rp) FROM ledger_saldo l
+                      WHERE l.invoice_id = i.id
+                        AND l.jenis IN ('REFUND', 'REFUND_ONGKIR', 'SELISIH_HARGA')), 0)::text
+             AS sudah_kembali_rp
+      FROM invoice i WHERE i.grup_id = ${g.id} ORDER BY i.id`);
+  const invoice: InvoiceCutoff[] = inv.rows.map((i) => ({
+    id: i.id,
+    status: i.status,
+    pembayarAkunId: i.pembayar_akun_id,
+    totalRp: angka(i.total_rp),
+    lunasPada: waktu(i.lunas_pada),
+    sudahKembaliRp: angka(i.sudah_kembali_rp),
+  }));
+
+  const ps = await tx.execute<{
+    id: string;
+    akun_id: string;
+    status: string;
+    invoice_id: string | null;
+    cara_kirim: string | null;
+    drop_point_id: string | null;
+    berbarang: boolean;
+  }>(sql`
+    SELECT p.id, p.akun_id, p.status, ip.invoice_id, p.cara_kirim, p.drop_point_id,
+           EXISTS (SELECT 1 FROM item_keranjang k WHERE k.keranjang_id = p.keranjang_id) AS berbarang
+      FROM peserta_grup p
+      LEFT JOIN invoice_peserta ip ON ip.peserta_id = p.id AND ip.aktif
+     WHERE p.grup_id = ${g.id} ORDER BY p.id`);
+  const peserta: PesertaCutoff[] = ps.rows.map((p) => ({
+    id: p.id,
+    akunId: p.akun_id,
+    status: p.status,
+    invoiceId: p.invoice_id,
+    caraKirim: p.cara_kirim,
+    dropPointId: p.drop_point_id,
+    berbarang: p.berbarang,
+  }));
+
+  const br = await tx.execute<{
+    id: string;
+    invoice_id: string;
+    peserta_id: string;
+    jenis: string;
+    satuan_jual_id: string | null;
+    sku_id: string | null;
+    isi_satuan_dasar: number | null;
+    qty: number;
+    level_harga: string | null;
+    harga_dibayar_rp: string | null;
+    potongan_baris_rp: string;
+    subsidi_ongkir_baris_rp: string;
+    bebas_ppn: boolean | null;
+    nilai_rp: string;
+    dibatalkan: boolean;
+  }>(sql`
+    SELECT b.id, b.invoice_id, b.peserta_id, b.jenis, b.satuan_jual_id, sj.sku_id,
+           sj.isi_satuan_dasar, b.qty, b.level_harga, b.harga_dibayar_rp::text AS harga_dibayar_rp,
+           b.potongan_baris_rp::text AS potongan_baris_rp,
+           b.subsidi_ongkir_baris_rp::text AS subsidi_ongkir_baris_rp, b.bebas_ppn,
+           b.nilai_rp::text AS nilai_rp, b.dibatalkan
+      FROM baris_invoice b
+      JOIN invoice i ON i.id = b.invoice_id
+      LEFT JOIN satuan_jual sj ON sj.id = b.satuan_jual_id
+     WHERE i.grup_id = ${g.id} ORDER BY b.id`);
+  const baris: BarisCutoff[] = br.rows.map((b) => ({
+    id: b.id,
+    invoiceId: b.invoice_id,
+    pesertaId: b.peserta_id,
+    jenis: b.jenis,
+    satuanJualId: b.satuan_jual_id,
+    skuId: b.sku_id,
+    isiSatuanDasar: b.isi_satuan_dasar,
+    qty: b.qty,
+    levelHarga: b.level_harga,
+    hargaDibayarRp: angkaNull(b.harga_dibayar_rp),
+    potonganBarisRp: angka(b.potongan_baris_rp),
+    subsidiOngkirBarisRp: angka(b.subsidi_ongkir_baris_rp),
+    bebasPpn: b.bebas_ppn,
+    nilaiRp: angka(b.nilai_rp),
+    dibatalkan: b.dibatalkan,
+  }));
+
+  const akunIds = [
+    ...new Set([...peserta.map((p) => p.akunId), ...invoice.map((i) => i.pembayarAkunId)]),
+  ];
+  const aktif =
+    akunIds.length === 0
+      ? []
+      : (
+          await tx.execute<{ id: string }>(sql`
+            SELECT id FROM akun WHERE id IN (${daftar(akunIds)}) AND status = 'AKTIF'`)
+        ).rows.map((r) => r.id);
+
+  return {
+    grupId: g.id,
+    status: g.status,
+    minAkun: g.min_akun,
+    tagihanDiterbitkan: g.tagihan_diterbitkan_pada !== null,
+    invoice,
+    peserta,
+    baris,
+    akunAktif: new Set(aktif),
+  };
+}
+
+// ---- Efek bersama ----
+
+async function sisipkanWa(
+  tx: Tx,
+  grupId: string,
+  pesan: readonly PesanCutoff[],
+  peristiwa: string,
+  sekarang: Date,
+  tambahan: Record<string, unknown> = {},
+): Promise<void> {
+  for (const p of pesan) {
+    // Payload tanpa nomor HP/nama/alamat (T-010 §1.1, §3.3): pengirim mengambil nomor saat kirim.
+    await tx
+      .insert(outbox)
+      .values({
+        grupId,
+        jenis: "WA",
+        kunciIdempotensi: kunciWaCutoff(p.template, grupId, p.akunId),
+        payload: {
+          template: p.template,
+          versi: 1,
+          peristiwa,
+          kritis: KRITIS.has(p.template),
+          akunId: p.akunId,
+          ref: { jenis: "grup", id: grupId },
+          parameter: { grupId, nominalRp: p.nominalRp, ...tambahan },
+        },
+        kirimSetelah: sekarang,
+        kedaluwarsaPesan: new Date(sekarang.getTime() + BASI_WA_JAM * JAM_MS),
+      })
+      .onConflictDoNothing({ target: outbox.kunciIdempotensi });
+  }
+}
+
+async function audit(tx: Tx, jenis: string, grupId: string, data: Record<string, unknown>) {
+  // Tanpa PII: hanya id, status, hitungan, nominal agregat.
+  await tx
+    .insert(logAudit)
+    .values({ jenis, aktor: "SISTEM", refJenis: "grup", refId: grupId, data });
+}
+
+async function lepasReservasi(tx: Tx, barisIds: readonly string[], sekarang: Date, ke: string) {
+  if (barisIds.length === 0) return;
+  await tx.execute(sql`
+    UPDATE reservasi_stok SET status = ${ke}, selesai_pada = ${sekarang}
+     WHERE baris_invoice_id IN (${daftar(barisIds)}) AND status = 'AKTIF'`);
+}
+
+async function ubahStatusGrup(
+  tx: Tx,
+  grupId: string,
+  dari: readonly string[],
+  set: Record<string, unknown>,
+): Promise<void> {
+  const r = await tx
+    .update(grup)
+    .set(set)
+    .where(and(eq(grup.id, grupId), inArray(grup.status, [...dari])))
+    .returning({ id: grup.id });
+  // Di bawah kunci grup status sudah diperiksa; 0 baris = invarian rusak → rollback.
+  if (r.length !== 1) throw new Error("transisi grup cut-off tidak berlaku di dalam kunci");
+}
+
+async function ubahStatusPeserta(
+  tx: Tx,
+  ids: readonly string[],
+  dari: string,
+  set: Record<string, unknown>,
+): Promise<void> {
+  if (ids.length === 0) return;
+  const r = await tx
+    .update(pesertaGrup)
+    .set(set)
+    .where(and(inArray(pesertaGrup.id, [...ids]), eq(pesertaGrup.status, dari)))
+    .returning({ id: pesertaGrup.id });
+  if (r.length !== ids.length) throw new Error("transisi peserta cut-off tidak berlaku");
+}
+
+/** `MAX_SAFE_INTEGER` bila jenuh (kolom cache saja, spes T-022a §1). */
+const jenuh = (b: bigint) =>
+  b > BigInt(Number.MAX_SAFE_INTEGER) ? Number.MAX_SAFE_INTEGER : Number(b);
+
+// ---- Penerapan per keputusan ----
+
+async function terapkanBatalTanpaTagihan(
+  tx: Tx,
+  g: BarisGrupMentah,
+  k: Extract<KeputusanCutoff, { jenis: "BATAL_TANPA_TAGIHAN" }>,
+  sekarang: Date,
+): Promise<HasilTerapkanCutoff> {
+  await ubahStatusPeserta(tx, k.pesertaDibatalkan, "AKTIF", {
+    status: "BATAL",
+    diubahPada: sekarang,
+  });
+  await ubahStatusGrup(tx, g.id, ["DIBUKA", "AKTIF"], {
+    status: "BATAL",
+    alasanStatus: "TAGIHAN_TIDAK_TERBIT",
+    dibatalkanPada: sekarang,
+    hargaGrupBerlaku: false,
+    diubahPada: sekarang,
+  });
+  await sisipkanWa(tx, g.id, k.pesan, "GRUP_BATAL", sekarang, { alasan: "TAGIHAN_TIDAK_TERBIT" });
+  await audit(tx, "CUTOFF_GRUP_BATAL", g.id, {
+    alasan: "TAGIHAN_TIDAK_TERBIT",
+    peserta: k.pesertaDibatalkan.length,
+  });
+  return { jenis: "BATAL_TANPA_TAGIHAN" };
+}
+
+async function terapkanBatalKurangLunas(
+  tx: Tx,
+  g: BarisGrupMentah,
+  d: DataGrupCutoff,
+  k: Extract<KeputusanCutoff, { jenis: "BATAL_KURANG_AKUN_LUNAS" }>,
+  sekarang: Date,
+): Promise<HasilTerapkanCutoff> {
+  let refundRp = 0;
+  let danaDitahan = 0;
+  const danaPerPembayar = new Map<string, number>();
+  for (const r of [...k.refund].sort((a, b) => (a.pesertaId < b.pesertaId ? -1 : 1))) {
+    if (r.jumlahRp === 0) {
+      await ubahStatusPeserta(tx, [r.pesertaId], "LUNAS", {
+        status: "DIREFUND",
+        diubahPada: sekarang,
+      });
+      continue;
+    }
+    const h = await kredit(tx, {
+      akunId: r.pembayarAkunId,
+      jumlahRp: r.jumlahRp,
+      sumber: {
+        jenis: "REFUND",
+        alasan: "GRUP_BATAL",
+        invoiceId: r.invoiceId,
+        pesertaId: r.pesertaId,
+        grupId: g.id,
+      },
+    });
+    if (h.ok) {
+      if (!h.duplikat) refundRp += h.jumlahRp;
+      danaPerPembayar.set(
+        r.pembayarAkunId,
+        (danaPerPembayar.get(r.pembayarAkunId) ?? 0) + r.jumlahRp,
+      );
+      await ubahStatusPeserta(tx, [r.pesertaId], "LUNAS", {
+        status: "DIREFUND",
+        diubahPada: sekarang,
+      });
+    } else {
+      // B-10.5 / F-10: akun pembayar beku → dana ditahan sampai admin memutuskan (kunci sama nanti).
+      danaDitahan++;
+      await ubahStatusPeserta(tx, [r.pesertaId], "LUNAS", {
+        status: "DANA_DITAHAN",
+        danaDitahan: true,
+        kreditTertahanRp: r.jumlahRp,
+        diubahPada: sekarang,
+      });
+      await tx
+        .insert(antreanTinjauan)
+        .values({
+          jenis: "DANA_DITAHAN",
+          entitasJenis: "peserta_grup",
+          entitasId: r.pesertaId,
+          data: { grupId: g.id, invoiceId: r.invoiceId, alasan: "GRUP_BATAL", kode: h.kode },
+        })
+        .onConflictDoNothing();
+    }
+  }
+  await ubahStatusPeserta(tx, k.pesertaDibatalkan, "AKTIF", {
+    status: "BATAL",
+    diubahPada: sekarang,
+  });
+  await lepasReservasi(
+    tx,
+    d.baris.map((b) => b.id),
+    sekarang,
+    "DILEPAS",
+  );
+  await ubahStatusGrup(tx, g.id, ["TAGIHAN_TERBIT"], {
+    status: "BATAL",
+    alasanStatus: "KURANG_AKUN_LUNAS",
+    dibatalkanPada: sekarang,
+    akunLunas: k.akunLunas,
+    hargaGrupBerlaku: false,
+    diubahPada: sekarang,
+  });
+  const denganDana: PesanCutoff[] = [...danaPerPembayar.entries()]
+    .sort(([a], [b]) => (a < b ? -1 : 1))
+    .map(([akunId, nominalRp]) => ({ akunId, template: "grup_batal_dana", nominalRp }));
+  const sudah = new Set(denganDana.map((p) => p.akunId));
+  // Akun beku tidak menerima WA (T-010 §2.1 catatan terakhir).
+  const tanpaDana = k.pesanTanpaDana.filter(
+    (p) => !sudah.has(p.akunId) && d.akunAktif.has(p.akunId),
+  );
+  await sisipkanWa(tx, g.id, [...denganDana, ...tanpaDana], "GRUP_BATAL", sekarang, {
+    alasan: "KURANG_AKUN_LUNAS",
+  });
+  await audit(tx, "CUTOFF_GRUP_BATAL", g.id, {
+    alasan: "KURANG_AKUN_LUNAS",
+    akunLunas: k.akunLunas,
+    refundRp,
+    danaDitahan,
+  });
+  return { jenis: "BATAL_KURANG_AKUN_LUNAS", refundRp, danaDitahan };
+}
+
+async function terapkanDitahan(
+  tx: Tx,
+  g: BarisGrupMentah,
+  k: Extract<KeputusanCutoff, { jenis: "DITAHAN" }>,
+  sekarang: Date,
+): Promise<HasilTerapkanCutoff> {
+  await ubahStatusGrup(tx, g.id, ["TAGIHAN_TERBIT"], {
+    status: "DITAHAN",
+    alasanStatus: k.alasan,
+    ditahanPada: sekarang,
+    diubahPada: sekarang,
+  });
+  await tx
+    .insert(antreanTinjauan)
+    .values({
+      jenis: "GRUP_DITAHAN",
+      entitasJenis: "grup",
+      entitasId: g.id,
+      data: { alasan: k.alasan, sumber: "CUTOFF" },
+    })
+    .onConflictDoNothing();
+  await sisipkanWa(tx, g.id, k.pesan, "GRUP_DITAHAN", sekarang);
+  await audit(tx, "CUTOFF_GRUP_DITAHAN", g.id, { alasan: k.alasan });
+  return { jenis: "DITAHAN", alasan: k.alasan };
+}
+
+async function terapkanKunciHarga(
+  tx: Tx,
+  g: BarisGrupMentah,
+  d: DataGrupCutoff,
+  h: HasilKunciHarga,
+  slot: { tanggal: string; mulai: string; selesai: string; id: string },
+  sekarang: Date,
+): Promise<HasilTerapkanCutoff> {
+  const jobCutoffId = kunciJobCutoff(slot.id);
+  // 1. Snapshot harga final per baris (sekali: kolom cut-off harus masih kosong).
+  for (const b of h.baris) {
+    const r = await tx.execute(sql`
+      UPDATE baris_invoice
+         SET modal_cutoff_rp = ${b.modalCutoffRp}, harga_final_rp = ${b.hargaFinalRp},
+             nilai_bersih_final_rp = ${b.nilaiBersihFinalRp}, qty_teralokasi = ${b.qtyTeralokasi},
+             diubah_pada = ${sekarang}
+       WHERE id = ${b.id} AND jenis = 'BARANG' AND NOT dibatalkan
+         AND qty_teralokasi IS NULL AND harga_final_rp IS NULL`);
+    if (r.rowCount !== 1) throw new Error("baris invoice sudah dikunci / berubah");
+  }
+
+  // 2. Ledger (langsung di transaksi ini, pembayaran.md §3.3). Kunci diturunkan dari sumber (T-021).
+  let selisihRp = 0;
+  let refundRp = 0;
+  const wajibOk = async (p: Promise<Awaited<ReturnType<typeof kredit>>>) => {
+    const r = await p;
+    // Akun sudah diperiksa AKTIF di bawah `akun` FOR SHARE; penolakan di sini = invarian rusak.
+    if (!r.ok) throw new Error(`kredit cut-off ditolak: ${r.kode}`);
+    return r;
+  };
+  for (const p of h.peserta) {
+    if (p.selisihRp > 0) {
+      const r = await wajibOk(
+        kredit(tx, {
+          akunId: p.pembayarAkunId,
+          jumlahRp: p.selisihRp,
+          sumber: { jenis: "SELISIH_HARGA", invoiceId: p.invoiceId, grupId: g.id, pesertaId: p.id },
+        }),
+      );
+      if (!r.duplikat) selisihRp += r.jumlahRp;
+    }
+    if (p.refundOngkirRp > 0) {
+      const r = await wajibOk(
+        kredit(tx, {
+          akunId: p.pembayarAkunId,
+          jumlahRp: p.refundOngkirRp,
+          sumber: { jenis: "REFUND_ONGKIR", invoiceId: p.invoiceId, pesertaId: p.id },
+        }),
+      );
+      if (!r.duplikat) refundRp += r.jumlahRp;
+    }
+  }
+  const pembayarPeserta = new Map(h.peserta.map((p) => [p.id, p.pembayarAkunId]));
+  for (const b of h.baris) {
+    if (b.refundAlokasiRp === 0) continue;
+    const r = await wajibOk(
+      kredit(tx, {
+        akunId: pembayarPeserta.get(b.pesertaId) ?? "",
+        jumlahRp: b.refundAlokasiRp,
+        sumber: { jenis: "REFUND", alasan: "ALOKASI", barisInvoiceId: b.id, jobCutoffId },
+      }),
+    );
+    if (!r.duplikat) refundRp += r.jumlahRp;
+  }
+
+  // 3. Status peserta (A7 / A8) dan reservasi stok.
+  const terkunci = h.peserta.filter((p) => p.statusBaru === "TERKUNCI").map((p) => p.id);
+  const direfund = h.peserta.filter((p) => p.statusBaru === "DIREFUND").map((p) => p.id);
+  await ubahStatusPeserta(tx, terkunci, "LUNAS", { status: "TERKUNCI", diubahPada: sekarang });
+  await ubahStatusPeserta(tx, direfund, "LUNAS", { status: "DIREFUND", diubahPada: sekarang });
+  const teralokasi = new Set(h.baris.filter((b) => b.qtyTeralokasi > 0).map((b) => b.id));
+  await lepasReservasi(tx, [...teralokasi], sekarang, "TERPAKAI");
+  await lepasReservasi(
+    tx,
+    d.baris.filter((b) => !teralokasi.has(b.id)).map((b) => b.id),
+    sekarang,
+    "DILEPAS",
+  );
+
+  // 4. Grup → HARGA_TERKUNCI (G5).
+  await ubahStatusGrup(tx, g.id, ["TAGIHAN_TERBIT"], {
+    status: "HARGA_TERKUNCI",
+    alasanStatus: null,
+    akunLunas: h.akunLunas,
+    totalBelanjaRp: jenuh(h.totalLunasRp),
+    diubahPada: sekarang,
+  });
+
+  // 5. Outbox picking (bila ada unit teralokasi, G12) + WA tepat satu per akun.
+  const picking = h.totalTeralokasi > 0;
+  if (picking) {
+    const payload = permintaanPickingSchema.parse({
+      grupId: g.id,
+      lokasiId: g.gudang_id,
+      kunciIdempotensi: kunciPickingCutoff(g.id),
+      slotKirim: { tanggal: slot.tanggal, mulai: slot.mulai, selesai: slot.selesai },
+      baris: h.picking.map((p) => ({
+        anggotaId: p.pesertaId,
+        skuId: p.skuId,
+        qty: p.qty,
+        caraKirim: p.caraKirim,
+        dropPointId: p.dropPointId,
+      })),
+    });
+    await tx
+      .insert(outbox)
+      .values({
+        grupId: g.id,
+        jenis: "PICKING",
+        kunciIdempotensi: payload.kunciIdempotensi,
+        payload,
+      })
+      .onConflictDoNothing({ target: outbox.kunciIdempotensi });
+  }
+  await sisipkanWa(tx, g.id, h.pesan, "HARGA_TERKUNCI", sekarang);
+
+  const adminTertahan = h.peserta.filter((p) => p.biayaAdminTertahanRp > 0);
+  await audit(tx, "CUTOFF_HARGA_TERKUNCI", g.id, {
+    akunLunas: h.akunLunas,
+    baris: h.baris.length,
+    teralokasi: h.totalTeralokasi,
+    selisihRp,
+    refundRp,
+    ditahanPagarRp: h.baris.reduce((s, b) => s + b.ditahanPagarRp, 0),
+    hargaCutoffTidakValid: h.baris.filter((b) => b.hargaCutoffTidakValid).map((b) => b.id),
+    // CO-04: biaya admin peserta A8 tidak otomatis kembali; dicatat untuk keuangan/admin.
+    biayaAdminA8: {
+      peserta: adminTertahan.length,
+      totalRp: adminTertahan.reduce((s, p) => s + p.biayaAdminTertahanRp, 0),
+    },
+  });
+  return { jenis: "HARGA_TERKUNCI", selisihRp, refundRp, picking };
+}
+
+// ---- Galat permanen & percobaan gagal (audit T-023 butir 2, 6, 7) ----
+
+/** Galat nominal deterministik: angka di luar batas aman / bukan rupiah sah. */
+function galatNominal(e: unknown): boolean {
+  let x: unknown = e;
+  for (let i = 0; i < 5 && x instanceof Error; i++) {
+    if (x instanceof RupiahTidakValidError) return true;
+    if (x instanceof GalatSaldo && x.kode === "NOMINAL_TIDAK_VALID") return true;
+    x = x.cause;
+  }
+  return false;
+}
+
+/** Akun penerima WA-09: peserta LUNAS grup + pembayar invoicenya (tanpa membaca nominal). */
+async function pesanDitahan(tx: Tx, grupId: string): Promise<PesanCutoff[]> {
+  const r = await tx.execute<{ akun_id: string }>(sql`
+    SELECT DISTINCT x.akun_id FROM (
+      SELECT p.akun_id FROM peserta_grup p WHERE p.grup_id = ${grupId} AND p.status = 'LUNAS'
+      UNION
+      SELECT i.pembayar_akun_id FROM peserta_grup p
+        JOIN invoice_peserta ip ON ip.peserta_id = p.id AND ip.aktif
+        JOIN invoice i ON i.id = ip.invoice_id
+       WHERE p.grup_id = ${grupId} AND p.status = 'LUNAS') x
+     ORDER BY x.akun_id`);
+  return r.rows.map((b) => ({ akunId: b.akun_id, template: "grup_ditahan", nominalRp: 0 }));
+}
+
+/**
+ * DITAHAN di transaksi terpisah (setelah transaksi cut-off rollback). Hanya dari TAGIHAN_TERBIT; status lain
+ * tidak menyentuh uang sehingga cukup DILEWATI.
+ */
+function tandaiDitahan(
+  db: Db,
+  grupId: string,
+  alasan: AlasanDitahanCutoff,
+  sekarang: Date,
+  data: Record<string, unknown>,
+): Promise<HasilTerapkanCutoff> {
+  return db.transaction(async (tx) => {
+    const g = await barisGrup(tx, grupId, true);
+    if (g?.status !== "TAGIHAN_TERBIT") return { jenis: "DILEWATI" };
+    await audit(tx, "CUTOFF_DITAHAN_GALAT", grupId, { alasan, ...data });
+    return terapkanDitahan(
+      tx,
+      g,
+      { jenis: "DITAHAN", alasan, pesan: await pesanDitahan(tx, grupId) },
+      sekarang,
+    );
+  });
+}
+
+function catatPercobaanGagal(
+  db: Db,
+  m: Parameters<RepoCutoff["catatPercobaanGagal"]>[0],
+): ReturnType<RepoCutoff["catatPercobaanGagal"]> {
+  return db.transaction(async (tx) => {
+    // Kunci grup: hitungan percobaan berserial per grup (dua worker tidak saling menimpa).
+    const g = await barisGrup(tx, m.grupId, true);
+    if (!g) return { percobaan: 0, ditahan: null };
+    // Hitungan BERTURUT-TURUT: hanya percobaan sesudah reset terakhir (sukses/kemajuan, putaran 2 N4).
+    const hitung = async () => {
+      const r = await tx.execute<{ n: number }>(sql`
+        SELECT count(*)::int AS n FROM log_audit
+         WHERE jenis = 'CUTOFF_PERCOBAAN_GAGAL' AND ref_jenis = 'grup' AND ref_id = ${m.grupId}
+           AND data->>'jenis' = ${m.jenis}
+           AND id > COALESCE((SELECT max(id) FROM log_audit
+                               WHERE jenis = 'CUTOFF_PERCOBAAN_RESET' AND ref_jenis = 'grup'
+                                 AND ref_id = ${m.grupId}), 0)`);
+      return r.rows[0]?.n ?? 0;
+    };
+    const sebelum = await hitung();
+    // Grup yang tidak bisa DITAHAN (DIBUKA/AKTIF): catatan dibatasi `batas` baris (log tidak tumbuh tanpa batas).
+    if (g.status !== "TAGIHAN_TERBIT" && sebelum >= m.batas) {
+      return { percobaan: sebelum, ditahan: null };
+    }
+    await audit(tx, "CUTOFF_PERCOBAAN_GAGAL", m.grupId, { jenis: m.jenis, kelas: m.kelas });
+    const percobaan = sebelum + 1;
+    if (percobaan < m.batas || g.status !== "TAGIHAN_TERBIT") return { percobaan, ditahan: null };
+    const alasan: AlasanDitahanCutoff =
+      m.jenis === "STOK_SEMENTARA" ? "STOK_TIDAK_TERKONFIRMASI" : "DATA_TIDAK_KONSISTEN";
+    await terapkanDitahan(
+      tx,
+      g,
+      { jenis: "DITAHAN", alasan, pesan: await pesanDitahan(tx, m.grupId) },
+      m.sekarang,
+    );
+    return { percobaan, ditahan: alasan };
+  });
+}
+
+/** Reset hitungan berturut-turut; hanya menulis bila catatan terakhir grup adalah percobaan gagal. */
+async function resetPercobaanGagal(db: Db, grupId: string): Promise<void> {
+  await db.execute(sql`
+    INSERT INTO log_audit (jenis, aktor, ref_jenis, ref_id, data)
+    SELECT 'CUTOFF_PERCOBAAN_RESET', 'SISTEM', 'grup', ${grupId}, NULL
+     WHERE (SELECT jenis FROM log_audit
+             WHERE ref_jenis = 'grup' AND ref_id = ${grupId}
+               AND jenis IN ('CUTOFF_PERCOBAAN_GAGAL', 'CUTOFF_PERCOBAAN_RESET')
+             ORDER BY id DESC LIMIT 1) = 'CUTOFF_PERCOBAAN_GAGAL'`);
+}
+
+const POLA_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+// ---- Repo ----
+
+function terapkanTx(db: Db, m: MasukanTerapkanCutoff): Promise<HasilTerapkanCutoff> {
+  return db.transaction(async (tx): Promise<HasilTerapkanCutoff> => {
+    // 1. grup FOR UPDATE (checkpoint status).
+    const g = await barisGrup(tx, m.grupId, true);
+    if (!g || !STATUS_GRUP_CUTOFF.includes(g.status)) return { jenis: "DILEWATI" };
+    // 2. slot_kirim FOR SHARE: cut-off wajib sudah lewat (pagar bila dipanggil terlalu awal).
+    const sr = await tx.execute<{
+      id: string;
+      tanggal: string;
+      mulai: string;
+      selesai: string;
+      cut_off_pada: Date | string;
+    }>(sql`
+        SELECT id, tanggal::text AS tanggal, to_char(mulai, 'HH24:MI') AS mulai,
+               to_char(selesai, 'HH24:MI') AS selesai, cut_off_pada
+          FROM slot_kirim WHERE id = ${g.slot_kirim_id} FOR SHARE`);
+    const slot = sr.rows[0];
+    const cutOff = waktu(slot?.cut_off_pada);
+    if (!slot || cutOff === null || cutOff.getTime() > m.sekarang.getTime()) {
+      return { jenis: "DILEWATI" };
+    }
+    // 3. reservasi stok grup (posisi "stok SKU").
+    await tx.execute(sql`
+        SELECT r.id FROM reservasi_stok r
+          JOIN baris_invoice b ON b.id = r.baris_invoice_id
+          JOIN invoice i ON i.id = b.invoice_id
+         WHERE i.grup_id = ${g.id} ORDER BY r.id FOR UPDATE OF r`);
+    // 4. peserta FOR UPDATE.
+    await tx.execute(
+      sql`SELECT id FROM peserta_grup WHERE grup_id = ${g.id} ORDER BY id FOR UPDATE`,
+    );
+    // 5. invoice → akun FOR SHARE → akun_saldo (sekaligus, urut id; T-021 kunciLedgerBatch).
+    const inv = await tx.execute<{ id: string; pembayar_akun_id: string }>(
+      sql`SELECT id, pembayar_akun_id FROM invoice WHERE grup_id = ${g.id}`,
+    );
+    if (inv.rows.length > 0) {
+      const akunPeserta = await tx.execute<{ akun_id: string }>(
+        sql`SELECT akun_id FROM peserta_grup WHERE grup_id = ${g.id}`,
+      );
+      await kunciLedgerBatch(tx, {
+        invoiceIds: inv.rows.map((i) => i.id),
+        akunIds: [
+          ...akunPeserta.rows.map((a) => a.akun_id),
+          ...inv.rows.map((i) => i.pembayar_akun_id),
+        ],
+      });
+    }
+
+    // Evaluasi ulang dari baris DI DALAM kunci (bukan cache, spes T-022a §1).
+    const d = await bacaData(tx, g);
+    const k = evaluasiCutoff(d, m.eksternal);
+    switch (k.jenis) {
+      case "DILEWATI":
+        return { jenis: "DILEWATI" };
+      case "MENUNGGU_TAGIHAN":
+        return { jenis: "MENUNGGU_TAGIHAN" };
+      case "BUTUH_EKSTERNAL":
+        return { jenis: "BUTUH_EKSTERNAL" };
+      case "BATAL_TANPA_TAGIHAN":
+        return terapkanBatalTanpaTagihan(tx, g, k, m.sekarang);
+      case "BATAL_KURANG_AKUN_LUNAS":
+        return terapkanBatalKurangLunas(tx, g, d, k, m.sekarang);
+      case "DITAHAN":
+        return terapkanDitahan(tx, g, k, m.sekarang);
+      case "KUNCI_HARGA":
+        return terapkanKunciHarga(tx, g, d, k.hasil, slot, m.sekarang);
+    }
+  });
+}
+
+export function buatRepoCutoff(db: Db): RepoCutoff {
+  return {
+    async slotJatuhTempo(sekarang, batas) {
+      const r = await db.execute<{ id: string; cut_off_pada: Date | string }>(sql`
+        SELECT s.id, s.cut_off_pada FROM slot_kirim s
+         WHERE s.status IN ('DIBUKA', 'DITUTUP') AND s.cut_off_pada <= ${sekarang}
+           AND NOT EXISTS (SELECT 1 FROM job_run j
+                            WHERE j.kunci = 'cutoff:' || s.id::text AND j.status = 'SELESAI')
+         ORDER BY s.cut_off_pada, s.id LIMIT ${batas}`);
+      return r.rows.map((s) => ({ id: s.id, cutOffPada: waktu(s.cut_off_pada) ?? sekarang }));
+    },
+
+    async ambilLease(kunci, pemegang, sekarang, leaseMs) {
+      const sampai = new Date(sekarang.getTime() + leaseMs);
+      const r = await db.execute(sql`
+        INSERT INTO job_run (kunci, status, pemegang, lease_sampai, mulai_pada)
+        VALUES (${kunci}, 'BERJALAN', ${pemegang}, ${sampai}, ${sekarang})
+        ON CONFLICT (kunci) DO UPDATE
+           SET status = 'BERJALAN', pemegang = EXCLUDED.pemegang,
+               lease_sampai = EXCLUDED.lease_sampai, selesai_pada = NULL
+         WHERE job_run.status <> 'SELESAI'
+           AND (job_run.pemegang = EXCLUDED.pemegang OR job_run.lease_sampai IS NULL
+                OR job_run.lease_sampai < ${sekarang})
+        RETURNING kunci, cursor`);
+      const b = r.rows[0] as { cursor: string | null } | undefined;
+      return b ? { cursor: b.cursor } : null;
+    },
+
+    async simpanCursor(kunci, pemegang, cursor) {
+      await db.execute(sql`
+        UPDATE job_run SET cursor = ${cursor}
+         WHERE kunci = ${kunci} AND pemegang = ${pemegang} AND status = 'BERJALAN'`);
+    },
+
+    async daftarGrup(slotId, batas, setelahIdMentah = null) {
+      // Kursor rusak (bukan UUID) → mulai dari awal, bukan galat.
+      const setelahId =
+        setelahIdMentah !== null && POLA_UUID.test(setelahIdMentah) ? setelahIdMentah : null;
+      const r = await db.execute<{ id: string; gudang_id: string }>(sql`
+        SELECT id, gudang_id FROM grup
+         WHERE slot_kirim_id = ${slotId} AND status IN (${daftar(STATUS_GRUP_CUTOFF)})
+           ${setelahId === null ? sql`` : sql`AND id > ${setelahId}`}
+         ORDER BY id LIMIT ${batas}`);
+      return r.rows.map((x) => ({ id: x.id, gudangId: x.gudang_id }));
+    },
+
+    evaluasi: (grupId) =>
+      db.transaction(
+        async (tx) => {
+          const g = await barisGrup(tx, grupId, false);
+          if (!g) return { jenis: "DILEWATI", status: "TIDAK_ADA" } as const;
+          return evaluasiCutoff(await bacaData(tx, g));
+        },
+        { isolationLevel: "repeatable read", accessMode: "read only" },
+      ),
+
+    terapkan: async (m) => {
+      try {
+        return await terapkanTx(db, m);
+      } catch (e) {
+        // Butir 2 audit: angka di luar batas aman (mis. total_rp invoice) bersifat permanen → DITAHAN,
+        // bukan GALAT yang diulang tanpa akhir.
+        if (!galatNominal(e)) throw e;
+        return tandaiDitahan(db, m.grupId, "DATA_TIDAK_KONSISTEN", m.sekarang, {
+          sumber: "GALAT_NOMINAL",
+          kelas: e instanceof Error ? e.name : "GalatLain",
+        });
+      }
+    },
+
+    catatPercobaanGagal: (m) => catatPercobaanGagal(db, m),
+
+    resetPercobaanGagal: (grupId) => resetPercobaanGagal(db, grupId),
+
+    tutupSlot: (slotId, kunci, pemegang, sekarang) =>
+      db.transaction(async (tx) => {
+        // grup-grup slot (urut id) → slot → job_run (pembayaran.md §3.5: transaksi yang mengubah slot).
+        await tx.execute(
+          sql`SELECT id FROM grup WHERE slot_kirim_id = ${slotId} ORDER BY id FOR UPDATE`,
+        );
+        const s = await tx.execute<{ status: string }>(
+          sql`SELECT status FROM slot_kirim WHERE id = ${slotId} FOR UPDATE`,
+        );
+        if (s.rows[0] === undefined || s.rows[0].status === "DIBATALKAN") return false;
+        // Dibaca ulang SETELAH kunci slot: grup baru yang commit sebelum kunci slot ikut terlihat.
+        const sisa = await tx.execute<{ n: number }>(sql`
+          SELECT count(*)::int AS n FROM grup
+           WHERE slot_kirim_id = ${slotId} AND status IN (${daftar(STATUS_GRUP_BELUM_SELESAI_CUTOFF)})`);
+        if ((sisa.rows[0]?.n ?? 0) > 0) return false;
+        const j = await tx.execute(sql`
+          UPDATE job_run SET status = 'SELESAI', selesai_pada = ${sekarang}, lease_sampai = NULL
+           WHERE kunci = ${kunci} AND status = 'BERJALAN' AND pemegang = ${pemegang}
+           RETURNING kunci`);
+        if (j.rows.length !== 1) return false;
+        await tx.execute(sql`
+          UPDATE slot_kirim SET status = 'DITUTUP', diubah_pada = ${sekarang}
+           WHERE id = ${slotId} AND status IN ('DIBUKA', 'DITUTUP')`);
+        return true;
+      }),
+
+    async klaimStokGrupLain(grupId, gudangId, skuIds) {
+      if (skuIds.length === 0) return new Map();
+      // CO-06: reservasi AKTIF grup lain (tagihan terbit, belum cut-off) + unit teralokasi grup
+      // HARGA_TERKUNCI yang belum dipicking. Konservatif: lebih baik refund daripada menjual stok ganda.
+      const r = await db.execute<{ sku_id: string; qty: string }>(sql`
+        SELECT r.sku_id,
+               SUM(CASE WHEN r.status = 'AKTIF' THEN r.qty_satuan_dasar
+                        ELSE COALESCE(b.qty_teralokasi, 0)::bigint * sj.isi_satuan_dasar END)::text AS qty
+          FROM reservasi_stok r
+          JOIN baris_invoice b ON b.id = r.baris_invoice_id
+          JOIN invoice i ON i.id = b.invoice_id
+          JOIN grup g ON g.id = i.grup_id
+          JOIN satuan_jual sj ON sj.id = b.satuan_jual_id
+         WHERE r.gudang_id = ${gudangId} AND r.sku_id IN (${daftar(skuIds)}) AND g.id <> ${grupId}
+           AND (r.status = 'AKTIF' OR (r.status = 'TERPAKAI' AND g.status = 'HARGA_TERKUNCI'))
+         GROUP BY r.sku_id`);
+      return new Map(r.rows.map((x) => [x.sku_id, angka(x.qty)]));
+    },
+  };
+}

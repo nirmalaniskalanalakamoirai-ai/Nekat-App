@@ -66,6 +66,9 @@ export const jobRun = pgTable(
     leaseSampai: ts("lease_sampai"),
     mulaiPada: ts("mulai_pada").notNull().defaultNow(),
     selesaiPada: ts("selesai_pada"),
+    // T-023 (T-010 §4.1 `cursor`): posisi lanjut putaran berikutnya (mis. id grup terakhir) agar grup
+    // yang macet di depan tidak menghalangi grup lain. NULL = mulai dari awal.
+    cursor: text("cursor"),
     ...kolomAudit,
   },
   () => [

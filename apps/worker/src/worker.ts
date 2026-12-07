@@ -59,3 +59,23 @@ export async function daftarkanJobInventori(boss: BossJob, job: JobInventori): P
   // Tiap menit; jadwal kirim ulang per entri diatur kolom `outbox.kirim_setelah`.
   await siapkan(ANTREAN_INVENTORI.kirimPicking, "* * * * *", job.kirimPicking);
 }
+
+/** Antrean job cut-off J-05 (T-023, T-010 §4.2). */
+export const ANTREAN_CUTOFF = "slot-cutoff";
+
+/**
+ * J-05 tiap menit, antrean `singleton` (satu putaran aktif per antrean). Worker lebih dari satu tetap
+ * aman: lease `job_run(cutoff:{slot_id})` + status grup sebagai checkpoint + kunci unik ledger/outbox.
+ */
+export async function daftarkanJobCutoff(
+  boss: BossJob,
+  kerja: () => Promise<unknown>,
+): Promise<void> {
+  if ((await boss.getQueue(ANTREAN_CUTOFF)) === null) {
+    await boss.createQueue(ANTREAN_CUTOFF, { policy: "singleton" });
+  }
+  await boss.schedule(ANTREAN_CUTOFF, "* * * * *");
+  await boss.work(ANTREAN_CUTOFF, async () => {
+    await kerja();
+  });
+}
