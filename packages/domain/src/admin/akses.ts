@@ -5,6 +5,8 @@
 export const IZIN = {
   PRODUK_UBAH: "produk.ubah",
   STOK_UBAH: "stok.ubah",
+  /** T-031: armada & tarif ongkir fallback panel admin. */
+  ONGKIR_UBAH: "ongkir.ubah",
   ADMIN_KELOLA: "admin.kelola",
 } as const;
 

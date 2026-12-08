@@ -17,6 +17,7 @@ import {
   buatDb,
   buatPembacaSnapshotInventori,
   buatRepoAdminKatalog,
+  buatRepoAdminOngkir,
   buatRepoAuthAdmin,
   buatRepoGrup,
   buatRepoKatalog,
@@ -24,6 +25,7 @@ import {
   buatRepoMasukPembeli,
   buatRepoPembayaran,
   buatRepoPersetujuanLegal,
+  buatRepoPratinjauOngkir,
   buatRepoSaldo,
   catatPembatalanGagalDb,
   jadwalkanCekDb,
@@ -32,7 +34,12 @@ import {
   type Db,
   type RepoSaldo,
 } from "@nekat/db";
-import { KONFIGURASI_HARGA_BAWAAN, LayananBayar, LayananKonfirmasi } from "@nekat/domain";
+import {
+  KONFIGURASI_HARGA_BAWAAN,
+  LayananBayar,
+  LayananKonfirmasi,
+  sumberJarakGarisLurus,
+} from "@nekat/domain";
 import { z } from "zod";
 import { alamatAtauCidr, bacaKonfigAdmin, type KonfigAdmin } from "./admin/konfig.js";
 import { LayananAuthAdmin } from "./admin/layanan-auth.js";
@@ -48,6 +55,8 @@ import { bacaKonfigMasuk, type KonfigMasuk } from "./masuk/konfig.js";
 import { hmacHp } from "./masuk/kripto.js";
 import { LayananMasukPembeli, type PeristiwaMasuk } from "./masuk/layanan.js";
 import { bolehEndpointDev, type OpsiRuteMasuk } from "./masuk/rute.js";
+import { LayananOngkir } from "./ongkir/layanan.js";
+import type { OpsiRuteOngkir } from "./ongkir/rute.js";
 import { BATAS_BAYAR_PER_AKUN_PER_MENIT_BAWAAN, type OpsiRuteTagihan } from "./tagihan/rute.js";
 import type { OpsiRuteWebhookXendit } from "./webhook/xendit.js";
 
@@ -223,6 +232,8 @@ if (db && konfigAdmin) {
   admin = {
     auth: new LayananAuthAdmin({ repo: buatRepoAuthAdmin(db), konfig: konfigAdmin }),
     katalog: buatRepoAdminKatalog(db),
+    // T-031: armada & tarif ongkir (izin ongkir.ubah).
+    ongkir: buatRepoAdminOngkir(db),
     sumberInventori: konfigInventory.sumber,
     originDiizinkan: konfigAdmin.originDiizinkan,
     batasMasukGlobalPerMenit: konfigAdmin.masukGlobalPerMenit,
@@ -378,6 +389,25 @@ try {
   process.exit(1);
 }
 
+// T-031: pratinjau ongkir. Butuh DB (tarif/armada/alamat) DAN config lokasi (koordinat gudang asal);
+// salah satu kosong → 503 setelah login. Jarak sementara garis lurus (ONG-02), tarif ADMIN (ONG-04).
+const ongkir: OpsiRuteOngkir = {
+  layanan:
+    db && lokasi
+      ? new LayananOngkir({
+          repo: buatRepoPratinjauOngkir(db),
+          lokasi,
+          jarak: sumberJarakGarisLurus,
+          // Tanpa PII: hanya hasil, cara kirim, nama sumber jarak, jumlah unit.
+          catat: (p) => {
+            if (p.hasil === "OK") return;
+            app.log.info({ ongkir: p }, "ongkir: pratinjau gagal");
+          },
+        })
+      : null,
+  ...autentikasiPembeli,
+};
+
 const app = buatApp({
   lokasi,
   katalog,
@@ -389,6 +419,7 @@ const app = buatApp({
   legal,
   webhookXendit,
   grup,
+  ongkir,
 });
 app.log.info({ waMode: konfigWa.mode, nodeEnv: konfigWa.nodeEnv }, "gateway WhatsApp");
 if (!masuk) {
