@@ -43,7 +43,8 @@ export function pengirimTtl(boss: BossKirim): (invoiceId: string) => Promise<voi
 type BossJob = Pick<PgBoss, "getQueue" | "createQueue" | "schedule" | "work">;
 
 export interface JobTtl {
-  readonly proses: (invoiceId: string) => Promise<unknown>;
+  /** `idJob` = id job pg-boss, ikut ke pemegang lease (R3). */
+  readonly proses: (invoiceId: string, idJob?: string) => Promise<unknown>;
   readonly sapu: () => Promise<unknown>;
 }
 
@@ -52,13 +53,16 @@ export async function daftarkanJobTtl(boss: BossJob, job: JobTtl): Promise<void>
   if ((await boss.getQueue(ANTREAN_TTL.proses)) === null) {
     await boss.createQueue(ANTREAN_TTL.proses, OPSI_ANTREAN_TTL);
   }
-  await boss.work<{ invoiceId?: unknown }>(ANTREAN_TTL.proses, async (jobs) => {
-    for (const j of jobs) {
-      const id = idInvoiceDariData(j.data);
-      // Data rusak = bukan galat sementara: selesai tanpa retry.
-      if (id !== null) await job.proses(id);
-    }
-  });
+  await boss.work<{ invoiceId?: unknown }>(
+    ANTREAN_TTL.proses,
+    async (jobs: { id?: string; data: unknown }[]) => {
+      for (const j of jobs) {
+        const id = idInvoiceDariData(j.data);
+        // Data rusak = bukan galat sementara: selesai tanpa retry.
+        if (id !== null) await job.proses(id, j.id);
+      }
+    },
+  );
   if ((await boss.getQueue(ANTREAN_TTL.sapu)) === null) {
     await boss.createQueue(ANTREAN_TTL.sapu, { policy: "singleton" });
   }

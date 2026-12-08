@@ -59,6 +59,14 @@ function angkaAman(v: unknown): number {
   return Number(b);
 }
 
+export interface OpsiRepoTtl {
+  /**
+   * `SET LOCAL lock_timeout` transaksi kedaluwarsa (ms, R3). Habis → `KUNCI_SIBUK` (diulang run berikutnya),
+   * bukan galat data. Kosong = bawaan server.
+   */
+  readonly lockTimeoutMs?: number;
+}
+
 // Kuota promo TIDAK lewat port: kuota promo dilepas trigger 0013 (T-032) di transaksi yang sama saat
 // status invoice → KEDALUWARSA. Port `lepasKuotaDiskon` (`OpsiRepoTtl`) putaran awal dihapus (R2).
 
@@ -127,11 +135,40 @@ async function tulisWaKedaluwarsa(
   }
 }
 
-function kedaluwarsakanTx(
+/** SQLSTATE 55P03 (lock_not_available) di rantai `cause` (Drizzle membungkus galat pg). */
+function kunciHabisWaktu(e: unknown): boolean {
+  let x: unknown = e;
+  for (let i = 0; i < 5 && x instanceof Error; i++) {
+    if ((x as Error & { code?: unknown }).code === "55P03") return true;
+    x = x.cause;
+  }
+  return false;
+}
+
+async function kedaluwarsakanTx(
   db: Db,
   m: Parameters<RepoTtl["kedaluwarsakan"]>[0],
+  opsi: OpsiRepoTtl,
+): Promise<HasilKedaluwarsakan> {
+  try {
+    return await kedaluwarsakanDalamTx(db, m, opsi);
+  } catch (e) {
+    if (kunciHabisWaktu(e)) return { jenis: "KUNCI_SIBUK" };
+    throw e;
+  }
+}
+
+function kedaluwarsakanDalamTx(
+  db: Db,
+  m: Parameters<RepoTtl["kedaluwarsakan"]>[0],
+  opsi: OpsiRepoTtl,
 ): Promise<HasilKedaluwarsakan> {
   return db.transaction(async (tx): Promise<HasilKedaluwarsakan> => {
+    const lt = opsi.lockTimeoutMs;
+    if (lt !== undefined) {
+      if (!Number.isSafeInteger(lt) || lt <= 0) throw new Error("lockTimeoutMs tidak valid");
+      await tx.execute(sql.raw(`SET LOCAL lock_timeout = ${String(lt)}`));
+    }
     // grup_id invoice tidak pernah berubah: aman dibaca sebelum mengunci.
     const ref = await tx.execute<{ grup_id: string }>(
       sql`SELECT grup_id FROM invoice WHERE id = ${m.invoiceId}`,
@@ -349,7 +386,7 @@ function kedaluwarsakanTx(
   });
 }
 
-export function buatRepoTtl(db: Db): RepoTtl {
+export function buatRepoTtl(db: Db, opsi: OpsiRepoTtl = {}): RepoTtl {
   return {
     async konfigurasi() {
       // Dibaca sebagai teks lalu JSON.parse sekali: kolom jsonb Drizzle mem-parse ulang string, sehingga
@@ -436,7 +473,7 @@ export function buatRepoTtl(db: Db): RepoTtl {
       }
     },
 
-    kedaluwarsakan: (m) => kedaluwarsakanTx(db, m),
+    kedaluwarsakan: (m) => kedaluwarsakanTx(db, m, opsi),
 
     async grupTertahan(sekarang, tenggangDetik, batasMenit, batas) {
       const ambang = new Date(sekarang.getTime() - tenggangDetik * 1_000 - batasMenit * 60_000);
@@ -478,21 +515,47 @@ export function buatPencatatAlert(db: Db): PencatatAlert {
   return (a) =>
     db.transaction(async (tx) => {
       const jenis = `ALERT_${a.kode}`;
-      await tx.execute(
-        sql`SELECT pg_advisory_xact_lock(hashtextextended(${`${jenis}:${a.refJenis}:${a.ref}`}, 0))`,
-      );
+      const agregat = a.jendelaAgregat;
+      // Mode agregat (R3): satu kunci per kode, sehingga rincian & alert global berserial.
+      const kunci = agregat === undefined ? `${jenis}:${a.refJenis}:${a.ref}` : `${jenis}:agregat`;
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${kunci}, 0))`);
       const ada = await tx.execute(sql`
         SELECT 1 FROM log_audit
          WHERE ref_jenis = ${a.refJenis} AND ref_id = ${a.ref} AND jenis = ${jenis}
            AND data->>'jendela' = ${a.jendela}
          LIMIT 1`);
-      if (ada.rows.length > 0) return false;
+      if (ada.rows.length === 0) {
+        await tx.insert(logAudit).values({
+          jenis,
+          aktor: "SISTEM",
+          refJenis: a.refJenis,
+          refId: a.ref,
+          data: {
+            kode: a.kode,
+            jendela: a.jendela,
+            ...(agregat === undefined ? {} : { jendelaAgregat: agregat }),
+            ...(a.data ?? {}),
+          },
+        });
+      }
+      if (agregat === undefined) return ada.rows.length === 0;
+      // Alert global: sekali per (kode, jendelaAgregat), membawa jumlah ref saat itu. Rincian per ref hanya
+      // menjadi baris log_audit di atas (log warn di pemanggil), bukan alert error tersendiri.
+      const global = await tx.execute(sql`
+        SELECT 1 FROM log_audit
+         WHERE ref_jenis = 'global' AND ref_id = ${a.kode} AND jenis = ${jenis}
+           AND data->>'jendela' = ${agregat}
+         LIMIT 1`);
+      if (global.rows.length > 0) return false;
+      const n = await tx.execute<{ n: number }>(sql`
+        SELECT count(DISTINCT ref_id)::int AS n FROM log_audit
+         WHERE jenis = ${jenis} AND ref_jenis <> 'global' AND data->>'jendelaAgregat' = ${agregat}`);
       await tx.insert(logAudit).values({
         jenis,
         aktor: "SISTEM",
-        refJenis: a.refJenis,
-        refId: a.ref,
-        data: { kode: a.kode, jendela: a.jendela, ...(a.data ?? {}) },
+        refJenis: "global",
+        refId: a.kode,
+        data: { kode: a.kode, jendela: agregat, jumlahRef: n.rows[0]?.n ?? 1 },
       });
       return true;
     });

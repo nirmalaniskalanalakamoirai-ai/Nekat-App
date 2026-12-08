@@ -140,10 +140,13 @@ class RepoPalsu implements RepoTtl {
   ringkasan() {
     return Promise.resolve(this.r);
   }
-  ambilLease() {
+  pemegang: string[] = [];
+  ambilLease(_k: string, pemegang: string) {
+    this.pemegang.push(pemegang);
     return Promise.resolve(this.lease ? { cursor: null } : null);
   }
-  akhiriLease(_k: string, _p: string, _s: Date, hasil: "SELESAI" | "LEPAS") {
+  akhiriLease(_k: string, pemegang: string, _s: Date, hasil: "SELESAI" | "LEPAS") {
+    this.pemegang.push(pemegang);
     this.akhir.push(hasil);
     return Promise.resolve();
   }
@@ -447,6 +450,112 @@ describe("LayananTtl.proses", () => {
     });
     expect((await layanan.proses(INV)).hasil).toBe("KEDALUWARSA");
     expect(log).toContain("TTL_LEASE_GAGAL");
+  });
+
+  it("R3: status gateway LAINNYA (AUTHORIZED/PENDING) → galat, tanpa tutup/transaksi, alert bila lama", async () => {
+    const s = siapkan();
+    s.gw.status = { ...STATUS_DASAR, statusNormal: "LAINNYA" };
+    await expect(s.layanan.proses(INV)).rejects.toThrow(GalatGateway);
+    expect(s.gw.ditutup).toEqual([]);
+    expect(s.repo.masukan).toEqual([]);
+    expect(s.repo.akhir).toEqual(["LEPAS"]);
+    expect(s.alert).toMatchObject([{ kode: "TTL_XENDIT", ref: INV }]);
+  });
+
+  it("R3: MENUNGGU tetapi external_id gateway tidak cocok → galat, tanpa tutup/transaksi", async () => {
+    const s = siapkan();
+    s.gw.status = { ...STATUS_DASAR, externalId: "99999999-9999-4999-8999-999999999999" };
+    await expect(s.layanan.proses(INV)).rejects.toThrow(GalatGateway);
+    expect(s.gw.ditutup).toEqual([]);
+    expect(s.repo.masukan).toEqual([]);
+  });
+
+  it("R3: tutup terus TIDAK_AKTIF padahal GET menunggu → PERLU_ULANG + alert TTL_XENDIT (bukan loop senyap)", async () => {
+    const s = siapkan();
+    s.gw.gagalTutup = "TIDAK_AKTIF";
+    expect(await s.layanan.proses(INV)).toEqual({ hasil: "PERLU_ULANG" });
+    expect(s.alert).toMatchObject([
+      { kode: "TTL_XENDIT", ref: INV, data: { kodeGalat: "TIDAK_AKTIF_BERULANG" } },
+    ]);
+  });
+
+  it("R3: lock_timeout habis (KUNCI_SIBUK) → PERLU_ULANG tanpa mengulang transaksi", async () => {
+    const s = siapkan();
+    s.repo.hasilTx = [{ jenis: "KUNCI_SIBUK" }];
+    expect(await s.layanan.proses(INV)).toEqual({ hasil: "PERLU_ULANG" });
+    expect(s.repo.masukan).toHaveLength(1);
+    expect(s.repo.akhir).toEqual(["LEPAS"]);
+  });
+
+  it("R3: evaluasi grup gagal di savepoint → alert TTL_EVALUASI_GRUP_GAGAL (agregat)", async () => {
+    const s = siapkan();
+    s.repo.hasilTx = [
+      {
+        jenis: "KEDALUWARSA",
+        grupId: GRUP,
+        saldoBalikRp: 0,
+        saldoBalikDitahan: false,
+        pesertaDikeluarkan: 1,
+        grup: { jenis: "GAGAL", kelas: "GalatSaldo" },
+      },
+    ];
+    expect((await s.layanan.proses(INV)).hasil).toBe("KEDALUWARSA");
+    expect(s.alert).toMatchObject([
+      {
+        kode: "TTL_EVALUASI_GRUP_GAGAL",
+        refJenis: "grup",
+        ref: GRUP,
+        data: { kelas: "GalatSaldo" },
+      },
+    ]);
+    expect(s.alert[0]?.jendelaAgregat).toBeDefined();
+  });
+
+  it("R3: pemegang lease = pemegang proses + id job pg-boss", async () => {
+    const s = siapkan();
+    await s.layanan.proses(INV, "job-42");
+    expect(s.repo.pemegang).toEqual(["uji:job-42", "uji:job-42"]);
+    const t = siapkan();
+    await t.layanan.proses(INV);
+    expect(t.repo.pemegang).toEqual(["uji", "uji"]);
+  });
+
+  it("R3: anggaran waktu ikut menahan konfirmasi.cek (tanpa cek bila habis)", async () => {
+    const repo = new RepoPalsu();
+    const gw = new GatewayPalsu();
+    gw.status = { ...STATUS_DASAR, statusNormal: "PAID", paidAt: KEDALUWARSA };
+    let ms = 0;
+    let dicek = 0;
+    const layanan = new LayananTtl({
+      repo,
+      gateway: {
+        cekStatus: () => {
+          ms += 70_000;
+          return gw.cekStatus();
+        },
+        kedaluwarsakan: (r) => gw.kedaluwarsakan(r),
+      },
+      konfirmasi: {
+        cek: () => {
+          dicek++;
+          return Promise.resolve({ hasil: "TIDAK_ADA" });
+        },
+      },
+      alert: () => Promise.resolve(true),
+      pemegang: "uji",
+      jam: () => SEKARANG,
+      jamMs: () => ms,
+      anggaranMs: 60_000,
+    });
+    expect(await layanan.proses(INV)).toEqual({ hasil: "PERLU_ULANG" });
+    expect(dicek).toBe(0);
+  });
+
+  it("R3: GET dan TTL_DATA_TIDAK_KONSISTEN & TTL_XENDIT memakai mode agregat (jendelaAgregat)", async () => {
+    const s = siapkan(new Date(KEDALUWARSA.getTime() + 30_000 + 5 * 60_000));
+    s.gw.gagalGet = "TIMEOUT";
+    await expect(s.layanan.proses(INV)).rejects.toThrow(GalatGateway);
+    expect(s.alert[0]?.jendelaAgregat).toBe(s.alert[0]?.jendela);
   });
 
   it("sapu mengirim tagihan jatuh tempo", async () => {

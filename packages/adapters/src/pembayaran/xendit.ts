@@ -210,11 +210,17 @@ export class XenditGateway implements PaymentGateway {
         const d = skemaDaftar.safeParse(h);
         if (!d.success)
           throw new GalatGateway("RESPONS_TIDAK_VALID", "respons daftar Xendit tidak valid");
-        pr = d.data.data.find((x) => x.reference_id === r.pembayaranId) ?? null;
+        // R3: lebih dari satu item = ambigu → tidak dipilih (tidak ditemukan, tidak pasti).
+        pr =
+          d.data.data.length > 1
+            ? null
+            : (d.data.data.find((x) => x.reference_id === r.pembayaranId) ?? null);
         // "Tidak ada" PASTI hanya bila daftar lengkap (has_more bukan true) dan SETIAP item memang milik
         // reference_id ini (filter dihormati). Item lain / halaman lanjutan = tidak tahu (audit R2).
         pasti =
-          d.data.has_more !== true && d.data.data.every((x) => x.reference_id === r.pembayaranId);
+          d.data.has_more !== true &&
+          d.data.data.length <= 1 &&
+          d.data.data.every((x) => x.reference_id === r.pembayaranId);
       }
     }
     if (pr === null) return { ditemukan: false, pasti };

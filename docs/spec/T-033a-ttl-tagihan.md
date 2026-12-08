@@ -3,7 +3,7 @@
 | Atribut | Nilai |
 |---|---|
 | Task | T-033a (sub-task, prasyarat rilis T-023), branch `task/T-033a-ttl-tagihan` |
-| Basis | `main` (sudah memuat #49 T-023 dan #51; di-merge ke branch ini pada putaran perbaikan 2) |
+| Basis | `main` @ 31a2dff (memuat #49 T-023, #50 T-031, #51; di-merge tanpa rebase pada putaran perbaikan 3). T-032 (migrasi 0013) belum di-merge: tes gabungan J-01 + promo menyusul setelah T-032 masuk main |
 | Penyusun | Payments & Billing Engineer (squad Build & QA, pemilik: Joseph) |
 | Status | Draf, menunggu review |
 | Sumber wajib | `project-specs/keputusan.md` K-12, K-47 (terbuka, DEFAULT), F-13, K-29; `docs/flow/pembayaran.md` §3.5, §4.1 I4, §6.2–§6.3, §7, §8.2; `docs/spec/T-010-notifikasi-job.md` §2.1 (WA-03/03s), §4.2 J-01, §4.3 (alert); `docs/spec/T-023-cutoff-grup.md` §1, §8, §10; `docs/spec/T-030-webhook-xendit.md` §3; ledger T-021 (`saldo-balik:{invoice_id}`) |
@@ -57,7 +57,7 @@ Urutan mengikuti `pembayaran.md` §7.
 4. `repo.kedaluwarsakan` dijalankan sebagai **satu transaksi** (§3).
 5. Lease diakhiri. Status `SELESAI` bila tagihan sudah final (`DILEWATI`, `KEDALUWARSA`, `LUNAS_LEWAT_GET`). Hasil lain → `LEPAS` (`lease_sampai = sekarang − 1 ms`), sehingga worker mana pun bisa langsung melanjutkan. Hal yang sama berlaku saat galat.
 
-Sapuan `tagihan-ttl-sapu` (tiap menit, `singleton`) memilih tagihan DITERBITKAN dengan `kedaluwarsa_pada ≤ sekarang − tenggang` yang tidak punya pembayaran NOMINAL_TIDAK_COCOK (indeks `invoice_kedaluwarsa_idx`, maks. 500). Urutannya (R1, pola kursor T-023): tagihan yang belum pernah dicoba lebih dulu, lalu yang percobaan terakhirnya paling lama (`job_run.diubah_pada`). Dengan begitu tagihan yang GET-nya terus gagal tidak memblokir tagihan lain.
+Sapuan `tagihan-ttl-sapu` (tiap menit, `singleton`) memilih tagihan DITERBITKAN dengan `kedaluwarsa_pada ≤ sekarang − tenggang` yang tidak punya pembayaran NOMINAL_TIDAK_COCOK (indeks `invoice_kedaluwarsa_idx`, maks. 500). Tagihan terpilih dikirim ke `tagihan-ttl` (`stately`, `singletonKey = ttl:{invoice_id}`). Urutannya (R1, pola kursor T-023): tagihan yang belum pernah dicoba lebih dulu, lalu yang percobaan terakhirnya paling lama (`job_run.diubah_pada`). Dengan begitu tagihan yang GET-nya terus gagal tidak memblokir tagihan lain.
 
 Anggaran waktu (R1): total panggilan gateway per eksekusi dibatasi `ANGGARAN_GATEWAY_TTL_MS` (80 dtk, di bawah `expireInSeconds` 120). Bila habis → `PERLU_ULANG` tanpa transaksi; dilanjutkan run berikutnya.
 
@@ -67,7 +67,18 @@ Label hasil (R2): `LUNAS_LEWAT_GET` hanya bila J-01 sendiri menjalankan jalur ko
 
 Koneksi DB (R2, audit): klien pool yang diputus server saat transaksi aktif (`pg_terminate_backend`, restart) tidak lagi menjadi `uncaughtException`. `buatDb` memasang listener `error` per klien saat `connect`; query yang berjalan tetap gagal ke pemanggil (rollback, job diulang). Dites di `packages/db/src/koneksi-putus.int.test.ts`.
 
-Log (R1): baris level error `ALERT` hanya dicetak bila pencatat alert menyatakan **baru** (dedup per jendela). Pengulangan dicetak sebagai warn. Tagihan terpilih dikirim ke `tagihan-ttl` (`stately`, `singletonKey = ttl:{invoice_id}`).
+Log (R1): baris level error `ALERT` hanya dicetak bila pencatat alert menyatakan **baru** (dedup per jendela). Pengulangan dicetak sebagai warn.
+
+**Putaran perbaikan 3:**
+
+- **Hanya MENUNGGU yang ditutup & dikedaluwarsakan.** Status gateway `LAINNYA` (AUTHORIZED/PENDING dsb.) dan jawaban MENUNGGU dengan `external_id` yang tidak cocok → `GalatGateway("RESPONS_TIDAK_VALID")`: job diulang, alert `TTL_XENDIT` bila lewat ambang.
+- **Alert agregat (anti badai).** `PermintaanAlert.jendelaAgregat`: per (kode, ref, jendela) hanya dicatat sebagai rincian di `log_audit ALERT_{kode}` (log warn `alertRinci`). Alert level error dikirim sekali per kode per jam WIB dengan `ref_jenis = global`, `ref_id = kode`, `data.jumlahRef` = jumlah ref saat itu. Berlaku untuk `TTL_XENDIT`, `TTL_DATA_TIDAK_KONSISTEN`, `TTL_EVALUASI_GRUP_GAGAL`, `CUTOFF_TERTAHAN`. `TTL_KONFIGURASI` sudah global (satu ref). Tes: 25 tagihan gagal → 1 alert error, 24 warn, 25 rincian.
+- **Loop TIDAK_AKTIF.** Tutup gateway yang terus `TIDAK_AKTIF` padahal GET menunggu (3 putaran per eksekusi) → `PERLU_ULANG` + alert `TTL_XENDIT` (`kodeGalat: TIDAK_AKTIF_BERULANG`) bila sudah lewat ambang 5 menit.
+- **Pencarian `reference_id` dengan > 1 item** → ambigu: tidak dipilih, `pasti: false` (adapter).
+- **`SET LOCAL lock_timeout`** di transaksi kedaluwarsa, env `TTL_LOCK_TIMEOUT_MS` (100–60000, DEFAULT 5000). SQLSTATE 55P03 → `KUNCI_SIBUK` → `PERLU_ULANG` (lease dilepas, sapuan mengirim ulang), bukan galat data.
+- **Pemegang lease** = pemegang proses + id job pg-boss.
+- **Galat di savepoint evaluasi grup** → selain `log_audit`, alert `TTL_EVALUASI_GRUP_GAGAL` (agregat).
+- **Anggaran waktu** juga diperiksa sebelum `konfirmasi.cek` (GET ulang di jalur T-030).
 
 J-01 hanya didaftarkan bila gateway pembayaran aktif, karena GET wajib dilakukan sebelum mengedaluwarsakan. `cutoff-tertahan-alert` selalu didaftarkan.
 
@@ -100,6 +111,12 @@ J-01 hanya didaftarkan bila gateway pembayaran aktif, karena GET wajib dilakukan
 5. Peserta (`invoice_peserta` aktif) MENUNGGU_BAYAR → DIKELUARKAN + `dikeluarkan_pada` (K-12; mode HOST: semua peserta tagihan gabungan).
 6. Outbox `BATAL_PEMBAYARAN_XENDIT` untuk tagihan gateway yang gagal ditutup.
 7. WA-03/03s, kunci `wa:tagihan_kedaluwarsa:invoice:{invoice}:{akun}`. Pembayar menerima 03s bila poin kembali > 0, selain itu 03. Akun lain yang dikeluarkan menerima 03. Hanya akun AKTIF. Basi = cut-off + 24 jam.
+   **Perbedaan dari T-010 §2.1 (R3, dicatat):**
+   - (a) penerima non-pembayar = akun peserta yang **benar-benar dikeluarkan** transaksi ini (`invoice_peserta` aktif, MENUNGGU_BAYAR), bukan "semua anggota bila HOST". Peserta tagihan gabungan yang sudah berstatus lain tidak menerima WA-03;
+   - (b) akun beku/dihapus dilewati; pembayar beku dengan SALDO_BALIK tidak menerima 03s;
+   - (c) bila cut-off sudah lewat saat J-01 berjalan, basi dihitung dari `sekarang + 24 jam`, bukan cut-off;
+   - (d) `kritis: false`;
+   - (e) `nominalRp` hanya untuk pembayar (= SALDO_BALIK yang baru ditulis; 0 pada eksekusi ulang).
 8. `log_audit TTL_TAGIHAN_KEDALUWARSA`.
 
 **Evaluasi grup (K-12)** berjalan di **savepoint**, hanya bila grup `TAGIHAN_TERBIT` dan tidak ada invoice lain yang masih DITERBITKAN:
@@ -143,11 +160,11 @@ GET yang mengatakan "menunggu" lalu pembayaran terjadi sebelum transaksi: tutup 
 
 | Tes | Berkas | Isi |
 |---|---|---|
-| Unit domain (22) | `packages/domain/src/pembayaran/ttl.test.ts` | Konfigurasi gagal tertutup (kosong, teks, 0, pecahan, di luar batas); `putuskanPraTtl`; kunci & jendela; orkestrasi: tutup → transaksi, konfigurasi kosong, lease, GET gagal (lease LEPAS, alert hanya bila lama), GET PAID → konfirmasi → LUNAS_LEWAT_GET, gateway tidak kenal, tutup gagal / TIDAK_AKTIF, ref dari GET, PERLU_ULANG berbatas, nominal/belum waktunya/DILEWATI; alert tertahan per jendela & tenggang kosong; R1: "tidak ada" pasti vs tidak pasti, anggaran waktu, 10 sapuan konfigurasi kosong → 1 log ALERT; R2: label DILEWATI vs LUNAS_LEWAT_GET, `jumlah_rp` tidak aman, akhiriLease gagal |
+| Unit domain (30) | `packages/domain/src/pembayaran/ttl.test.ts` | Konfigurasi gagal tertutup (kosong, teks, 0, pecahan, di luar batas); `putuskanPraTtl`; kunci & jendela; orkestrasi: tutup → transaksi, konfigurasi kosong, lease, GET gagal (lease LEPAS, alert hanya bila lama), GET PAID → konfirmasi → LUNAS_LEWAT_GET, gateway tidak kenal, tutup gagal / TIDAK_AKTIF, ref dari GET, PERLU_ULANG berbatas, nominal/belum waktunya/DILEWATI; alert tertahan per jendela & tenggang kosong; R1: "tidak ada" pasti vs tidak pasti, anggaran waktu, 10 sapuan konfigurasi kosong → 1 log ALERT; R2: label DILEWATI vs LUNAS_LEWAT_GET, `jumlah_rp` tidak aman, akhiriLease gagal; R3: LAINNYA & external_id beda → galat, TIDAK_AKTIF berulang → alert, KUNCI_SIBUK, alert evaluasi grup, pemegang + id job, anggaran sebelum cek, mode agregat |
 | Unit worker (3) | `apps/worker/src/ttl/jobs.test.ts` | Opsi antrean (stately, 5×, 30 dtk, 120 dtk), jadwal tiap menit, singletonKey `ttl:{id}`, data rusak, env CUTOFF_TERTAHAN (bawaan/sah/rusak) |
-| Adapter Xendit (R1) | `packages/adapters/src/pembayaran/xendit.test.ts` | Pencarian 404 → `pasti: false`; pencarian sah daftar kosong → `pasti: true`; GET per ref 404 → `pasti: false`; R2: daftar 200 berisi tagihan lain / `has_more: true` → `pasti: false` |
+| Adapter Xendit (R1) | `packages/adapters/src/pembayaran/xendit.test.ts` | Pencarian 404 → `pasti: false`; pencarian sah daftar kosong → `pasti: true`; GET per ref 404 → `pasti: false`; R2: daftar 200 berisi tagihan lain / `has_more: true` → `pasti: false`; R3: > 1 item → tidak dipilih, `pasti: false` |
 | Rekonsiliasi (R1) | `apps/worker/src/pembayaran/pembayaran.int.test.ts` | Outbox tutup tanpa ref: pencarian tak tersedia → diulang (`TIDAK_DIKETAHUI`); tersedia → PR ditutup, TERKIRIM |
-| Integrasi PG16 (18) | `apps/worker/src/ttl/ttl.int.test.ts` | Trigger 0010 aktif; kedaluwarsa dasar + rerun tanpa efek + trigger tetap menolak reservasi mundur / baris baru pada invoice final; **grup BATAL lunas < 3 lewat fungsi T-023** (refund = dana lunas, SALDO_BALIK = saldo terpakai, Σ tepat, J-05 sesudahnya DILEWATI); konfigurasi kosong / teks; belum waktunya; GET gagal (alert sekali, lease dilepas); PAID dalam TTL; PAID setelah TTL (total = tagihan); tutup gagal → outbox; NOMINAL_TIDAK_COCOK & PERLU_ULANG; **paralel 2 worker + 8 transaksi untuk 2 tagihan satu grup → efek sekali**; lease worker mati → diambil alih setelah habis; **race webhook PAID vs J-01** (10 putaran: 2 urutan pasti + 8 serentak, kedua hasil wajib muncul, uang tidak ganda); J-01 lalu PAID pada grup BATAL; alert CUTOFF_TERTAHAN (dua worker serentak, jendela berikutnya, grup belum lewat ambang tidak di-alert); **R1:** ref NULL + gateway "tidak dikenal" tidak pasti → tidak kedaluwarsa, sapuan mengirim ulang, satu alert `TTL_XENDIT`, jawaban pasti → kedaluwarsa + outbox tanpa ref; hal yang sama dengan adapter Xendit sungguhan (mock HTTP); urutan sapuan; **R2:** daftar pencarian berisi tagihan lain / `has_more` lewat adapter sungguhan → tidak kedaluwarsa; `jumlah_rp` > 2^53 → tagihan tidak disentuh, satu alert. Semua diakhiri `cariSelisihSaldo` = kosong |
+| Integrasi PG16 (21) | `apps/worker/src/ttl/ttl.int.test.ts` | Trigger 0010 aktif; kedaluwarsa dasar + rerun tanpa efek + trigger tetap menolak reservasi mundur / baris baru pada invoice final; **grup BATAL lunas < 3 lewat fungsi T-023** (refund = dana lunas, SALDO_BALIK = saldo terpakai, Σ tepat, J-05 sesudahnya DILEWATI); konfigurasi kosong / teks; belum waktunya; GET gagal (alert sekali, lease dilepas); PAID dalam TTL; PAID setelah TTL (total = tagihan); tutup gagal → outbox; NOMINAL_TIDAK_COCOK & PERLU_ULANG; **paralel 2 worker + 8 transaksi untuk 2 tagihan satu grup → efek sekali**; lease worker mati → diambil alih setelah habis; **race webhook PAID vs J-01** (10 putaran: 2 urutan pasti + 8 serentak, kedua hasil wajib muncul, uang tidak ganda); J-01 lalu PAID pada grup BATAL; alert CUTOFF_TERTAHAN (dua worker serentak, jendela berikutnya, grup belum lewat ambang tidak di-alert); **R1:** ref NULL + gateway "tidak dikenal" tidak pasti → tidak kedaluwarsa, sapuan mengirim ulang, satu alert `TTL_XENDIT`, jawaban pasti → kedaluwarsa + outbox tanpa ref; hal yang sama dengan adapter Xendit sungguhan (mock HTTP); urutan sapuan; **R2:** daftar pencarian berisi tagihan lain / `has_more` lewat adapter sungguhan → tidak kedaluwarsa; `jumlah_rp` > 2^53 → tagihan tidak disentuh, satu alert; **R3:** 25 tagihan gagal → 1 alert error agregat; `lock_timeout` → KUNCI_SIBUK lalu berhasil; LAINNYA → tidak ditutup/kedaluwarsa; CUTOFF_TERTAHAN agregat. Semua diakhiri `cariSelisihSaldo` = kosong |
 
 Trigger T-023 yang dilalui jalur J-01 dengan kode sungguhan: `reservasi_stok_invoice_final` (AKTIF → DILEPAS pada invoice KEDALUWARSA), `grup_status_maju` (TAGIHAN_TERBIT → BATAL), `peserta_grup_tidak_mundur_setelah_kunci`, `invoice_peserta_tetap`, `baris_invoice_snapshot_tetap`. Tidak ada yang menolak.
 

@@ -145,14 +145,18 @@ await daftarkanJobCutoff(boss, async () => {
 
 // T-033a: alert CUTOFF_TERTAHAN (log terstruktur level error = alert operasional, N-08) sekali per grup
 // per jendela. Hanya kode & ID (tanpa nominal/PII).
-const repoTtl = buatRepoTtl(db);
+const repoTtl = buatRepoTtl(db, { lockTimeoutMs: konfigurasi.ttlLockTimeoutMs });
 const pencatatAlert = buatPencatatAlert(db);
 const alertOperasional = (kode: string, ref: string, sumber: string) => {
   console.error(JSON.stringify({ alert: true, kode, ref, sumber }));
 };
 const alertTtl = async (a: Parameters<typeof pencatatAlert>[0]) => {
   const baru = await pencatatAlert(a);
-  if (baru) alertOperasional(a.kode, a.ref, "ttl");
+  // R3: mode agregat → satu baris error per kode per jam (ref global); rincian per ref cukup warn.
+  if (baru) alertOperasional(a.kode, a.jendelaAgregat === undefined ? a.ref : "global", "ttl");
+  else if (a.jendelaAgregat !== undefined) {
+    console.warn(JSON.stringify({ alertRinci: true, kode: a.kode, ref: a.ref, sumber: "ttl" }));
+  }
   return baru;
 };
 await daftarkanJobAlertTertahan(boss, () =>
@@ -209,7 +213,7 @@ if (gatewayBayar) {
   });
   const kirimTtl = pengirimTtl(boss);
   await daftarkanJobTtl(boss, {
-    proses: (id) => ttl.proses(id),
+    proses: (id, idJob) => ttl.proses(id, idJob),
     sapu: () => ttl.sapu(kirimTtl),
   });
   console.info(`[worker] job pembayaran aktif (gateway ${gw.nama}, mode ${gw.mode})`);

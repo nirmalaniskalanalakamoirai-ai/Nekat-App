@@ -169,6 +169,8 @@ export type HasilKedaluwarsakan =
   | { readonly jenis: "TINJAUAN_NOMINAL" }
   /** Ada pembayaran MENUNGGU yang belum diperiksa (dibuat setelah GET): ulangi. */
   | { readonly jenis: "PERLU_ULANG" }
+  /** R3: `lock_timeout` habis (baris dipegang transaksi lain): diulang run berikutnya, bukan galat data. */
+  | { readonly jenis: "KUNCI_SIBUK" }
   | {
       readonly jenis: "KEDALUWARSA";
       readonly grupId: string;
@@ -228,7 +230,11 @@ export interface RepoTtl {
 // ---- Alert (T-010 §4.3) ----
 
 export type KodeAlertTtl =
-  "TTL_XENDIT" | "TTL_KONFIGURASI" | "TTL_DATA_TIDAK_KONSISTEN" | "CUTOFF_TERTAHAN";
+  | "TTL_XENDIT"
+  | "TTL_KONFIGURASI"
+  | "TTL_DATA_TIDAK_KONSISTEN"
+  | "TTL_EVALUASI_GRUP_GAGAL"
+  | "CUTOFF_TERTAHAN";
 
 export interface PermintaanAlert {
   readonly kode: KodeAlertTtl;
@@ -236,6 +242,12 @@ export interface PermintaanAlert {
   readonly ref: string;
   /** Identitas jendela dedup (mis. jam WIB atau `w{n}`); satu alert per (kode, ref, jendela). */
   readonly jendela: string;
+  /**
+   * R3 (badai alert): bila diisi, (kode, ref, jendela) hanya dicatat sebagai RINCIAN; `true` dikembalikan
+   * hanya untuk alert AGREGAT pertama per (kode, jendelaAgregat) dengan ref global + jumlah ref. Rincian
+   * per ref cukup level warn di log.
+   */
+  readonly jendelaAgregat?: string;
   /** Data tanpa PII/nominal (status, alasan, hitungan). */
   readonly data?: Readonly<Record<string, string | number | boolean | null>>;
 }
@@ -287,7 +299,9 @@ export interface PeristiwaTtl {
     | "TTL_HASIL"
     | "TTL_KONFIGURASI_KOSONG"
     | "TTL_LEASE_GAGAL"
-    | "TTL_DATA_TIDAK_KONSISTEN";
+    | "TTL_DATA_TIDAK_KONSISTEN"
+    | "TTL_EVALUASI_GRUP_GAGAL"
+    | "TTL_KUNCI_SIBUK";
   readonly invoiceId?: string;
   readonly pembayaranId?: string;
   readonly keterangan?: string;
@@ -364,12 +378,14 @@ export class LayananTtl {
    * J-01 untuk satu tagihan. Galat gateway pada GET dilempar (pg-boss mengulang dengan backoff); tagihan
    * TIDAK pernah dikedaluwarsakan tanpa jawaban gateway untuk setiap pembayaran MENUNGGU.
    */
-  async proses(invoiceIdMentah: string): Promise<HasilTtl> {
+  async proses(invoiceIdMentah: string, idJob?: string): Promise<HasilTtl> {
     const invoiceId = uuid(invoiceIdMentah);
     const k = await this.konfigurasi();
     if (k === null) return { hasil: "KONFIGURASI_KOSONG" };
     const kunci = kunciJobTtl(invoiceId);
-    const lease = await this.#d.repo.ambilLease(kunci, this.#d.pemegang, this.#jam(), LEASE_TTL_MS);
+    // R3: pemegang lease = proses + id job pg-boss (dua job paralel di satu proses tidak berbagi lease).
+    const pemegang = idJob ? `${this.#d.pemegang}:${idJob.slice(0, 64)}` : this.#d.pemegang;
+    const lease = await this.#d.repo.ambilLease(kunci, pemegang, this.#jam(), LEASE_TTL_MS);
     if (lease === null) return { hasil: "LEASE_TIDAK_DIDAPAT" };
     let akhir: "SELESAI" | "LEPAS" = "LEPAS";
     try {
@@ -381,15 +397,13 @@ export class LayananTtl {
       return h;
     } finally {
       // Galat mengakhiri lease tidak boleh menutupi hasil/galat utama: lease habis sendiri (120 dtk).
-      await this.#d.repo
-        .akhiriLease(kunci, this.#d.pemegang, this.#jam(), akhir)
-        .catch((e: unknown) => {
-          this.#catat({
-            kode: "TTL_LEASE_GAGAL",
-            invoiceId,
-            keterangan: e instanceof Error ? e.name : "GalatLain",
-          });
+      await this.#d.repo.akhiriLease(kunci, pemegang, this.#jam(), akhir).catch((e: unknown) => {
+        this.#catat({
+          kode: "TTL_LEASE_GAGAL",
+          invoiceId,
+          keterangan: e instanceof Error ? e.name : "GalatLain",
         });
+      });
     }
   }
 
@@ -397,8 +411,12 @@ export class LayananTtl {
     const waktuHabis = this.#anggaran();
     /** Jalur konfirmasi T-030 sudah dijalankan J-01 ini (label LUNAS_LEWAT_GET hanya bila benar, R2). */
     let konfirmasiDijalankan = false;
+    /** R3: tutup gateway menjawab TIDAK_AKTIF tetapi GET tetap menunggu (loop senyap). */
+    let tidakAktif = 0;
+    let terakhir: RingkasanTtl | null = null;
     for (let putaran = 0; putaran < MAKS_PUTARAN_PERIKSA; putaran++) {
       const r = await this.#d.repo.ringkasan(invoiceId);
+      terakhir = r;
       const pra = putuskanPraTtl(r, this.#jam(), k);
       switch (pra.jenis) {
         case "DILEWATI":
@@ -416,6 +434,7 @@ export class LayananTtl {
             ref: invoiceId,
             // Sekali per tagihan (bukan per jam): data rusak tidak membaik sendiri.
             jendela: "sekali",
+            jendelaAgregat: jamWibAlert(this.#jam()),
             data: { alasan: "JUMLAH_RP_TIDAK_AMAN" },
           });
           this.#catat({ kode: "TTL_DATA_TIDAK_KONSISTEN", invoiceId, alert: baru });
@@ -427,6 +446,7 @@ export class LayananTtl {
       if (r === null) return { hasil: "DILEWATI", status: "TIDAK_ADA" };
       const periksa = await this.#periksaGateway(r, pra.menunggu, k, waktuHabis);
       if (periksa === "BACA_ULANG_KONFIRMASI") konfirmasiDijalankan = true;
+      if (periksa === "BACA_ULANG") tidakAktif++;
       if (periksa === "BACA_ULANG" || periksa === "BACA_ULANG_KONFIRMASI") continue;
       if (periksa === "WAKTU_HABIS") return { hasil: "PERLU_ULANG" };
       const h = await this.#d.repo.kedaluwarsakan({
@@ -439,12 +459,32 @@ export class LayananTtl {
       switch (h.jenis) {
         case "PERLU_ULANG":
           continue;
+        case "KUNCI_SIBUK":
+          this.#catat({ kode: "TTL_KUNCI_SIBUK", invoiceId });
+          return { hasil: "PERLU_ULANG" };
         case "DILEWATI":
           return { hasil: "DILEWATI", status: h.status };
         case "BELUM_WAKTUNYA":
         case "TINJAUAN_NOMINAL":
           return { hasil: h.jenis };
         case "KEDALUWARSA":
+          if (h.grup.jenis === "GAGAL") {
+            // R3: kedaluwarsa tetap berlaku, tetapi evaluasi grup (K-12) gagal → alert, bukan hanya log_audit.
+            const baru = await this.#d.alert({
+              kode: "TTL_EVALUASI_GRUP_GAGAL",
+              refJenis: "grup",
+              ref: h.grupId,
+              jendela: jamWibAlert(this.#jam()),
+              jendelaAgregat: jamWibAlert(this.#jam()),
+              data: { kelas: h.grup.kelas },
+            });
+            this.#catat({
+              kode: "TTL_EVALUASI_GRUP_GAGAL",
+              invoiceId,
+              keterangan: h.grup.kelas,
+              alert: baru,
+            });
+          }
           return {
             hasil: "KEDALUWARSA",
             grupId: h.grupId,
@@ -454,6 +494,10 @@ export class LayananTtl {
             grup: h.grup,
           };
       }
+    }
+    if (tidakAktif > 0 && terakhir !== null) {
+      // R3: tutup terus TIDAK_AKTIF padahal GET menunggu → alert bila sudah lewat ambang (bukan loop senyap).
+      await this.#alertGetGagal(terakhir, "", "TIDAK_AKTIF_BERULANG", k);
     }
     return { hasil: "PERLU_ULANG" };
   }
@@ -488,6 +532,14 @@ export class LayananTtl {
             "status pembayaran di gateway tidak diketahui (tidak ditemukan, tidak pasti)",
           );
         }
+        if (h.ditemukan && h.externalId !== p.id) {
+          // R3: jawaban untuk pembayaran lain → tidak bisa dipakai untuk memutuskan.
+          throw new GalatGateway("RESPONS_TIDAK_VALID", "external_id gateway tidak cocok");
+        }
+        if (h.ditemukan && h.statusNormal === "LAINNYA") {
+          // R3: AUTHORIZED/PENDING dsb. bukan "masih menunggu dibayar": jangan tutup & kedaluwarsakan.
+          throw new GalatGateway("RESPONS_TIDAK_VALID", "status gateway belum final (LAINNYA)");
+        }
       } catch (e) {
         if (e instanceof GalatGateway) await this.#alertGetGagal(r, p.id, e.kode, k);
         throw e;
@@ -510,8 +562,13 @@ export class LayananTtl {
           pembayaranId: p.id,
           keterangan: konf.status,
         });
+        if (waktuHabis()) return "WAKTU_HABIS";
         await this.#d.konfirmasi.cek(p.id);
         return "BACA_ULANG_KONFIRMASI";
+      }
+      // Hanya MENUNGGU yang lanjut ke tutup & kedaluwarsa (R3; LAINNYA sudah ditolak di atas).
+      if (konf.status !== "MENUNGGU") {
+        throw new GalatGateway("RESPONS_TIDAK_VALID", "status gateway tidak dikenal");
       }
       // Masih menunggu di gateway → tutup QR/VA (§7 langkah 4).
       const ref = p.xenditRef ?? (h.ditemukan ? h.xenditRef : null);
@@ -560,6 +617,7 @@ export class LayananTtl {
         refJenis: "invoice",
         ref: r.invoiceId,
         jendela: jamWibAlert(sekarang),
+        jendelaAgregat: jamWibAlert(sekarang),
         data: { kodeGalat: kode },
       }));
     this.#catat({
@@ -641,6 +699,7 @@ export async function alertCutoffTertahan(d: {
       refJenis: "grup",
       ref: g.grupId,
       jendela,
+      jendelaAgregat: jamWibAlert(sekarang),
       data: { status: g.status, alasan: g.alasan },
     });
     if (baru) {

@@ -148,6 +148,19 @@ describe("XenditGateway (mock lokal)", () => {
         ditemukan: false,
         pasti: false,
       });
+      // R3: lebih dari satu item untuk reference_id yang sama → ambigu: tidak dipilih, tidak pasti.
+      const ganda = idBaru();
+      mock.timpaCari({
+        data: [
+          { ...prLain, reference_id: ganda },
+          { ...prLain, reference_id: ganda },
+        ],
+        has_more: false,
+      });
+      expect(await gw.cekStatus({ pembayaranId: ganda, xenditRef: null })).toEqual({
+        ditemukan: false,
+        pasti: false,
+      });
       mock.timpaCari({ data: [], has_more: false });
       expect(await gw.cekStatus({ pembayaranId: idBaru(), xenditRef: null })).toEqual({
         ditemukan: false,

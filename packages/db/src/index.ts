@@ -169,4 +169,4 @@ export {
   buatRepoCutoff,
 } from "./repo/cutoff-grup.js";
 // T-033a: job TTL tagihan J-01 + alert CUTOFF_TERTAHAN.
-export { buatPencatatAlert, buatRepoTtl } from "./repo/ttl-tagihan.js";
+export { buatPencatatAlert, buatRepoTtl, type OpsiRepoTtl } from "./repo/ttl-tagihan.js";

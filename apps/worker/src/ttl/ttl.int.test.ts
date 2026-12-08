@@ -787,7 +787,12 @@ describe.skipIf(!URL_ADMIN)("T-033a J-01 TTL tagihan (PostgreSQL nyata)", () => 
         [x.invoiceId],
       ),
     ).toBe(1);
-    expect(alertTerkirim).toContain(`TTL_XENDIT:${x.invoiceId}`);
+    // R3: rincian per tagihan dicatat (log warn); alert error agregat per jam (ref global).
+    expect(
+      await angka(
+        `SELECT count(*)::int AS v FROM log_audit WHERE jenis = 'ALERT_TTL_XENDIT' AND ref_jenis = 'global'`,
+      ),
+    ).toBeGreaterThanOrEqual(1);
     // Lease dilepas → worker lain bisa langsung lanjut.
     expect((await layanan(T0, "w3").proses(x.invoiceId)).hasil).toBe("KEDALUWARSA");
   });
@@ -1034,7 +1039,7 @@ describe.skipIf(!URL_ADMIN)("T-033a J-01 TTL tagihan (PostgreSQL nyata)", () => 
     expect((await cariSelisihSaldo(db)).length).toBe(0);
   });
 
-  it("alert CUTOFF_TERTAHAN: grup MENUNGGU_TAGIHAN/DITAHAN lewat batas → sekali per grup per jendela", async () => {
+  it("alert CUTOFF_TERTAHAN: rincian sekali per grup per jendela; alert error agregat sekali per jam (R3)", async () => {
     const lewat = new Date(T0.getTime() - 30 * MENIT);
     const a = await buatGrup([{}, {}, {}, { status: "MENUNGGU" }], lewat);
     const b = await buatGrup([{}, {}, {}], lewat);
@@ -1059,19 +1064,118 @@ describe.skipIf(!URL_ADMIN)("T-033a J-01 TTL tagihan (PostgreSQL nyata)", () => 
     // Dua worker serentak di menit yang sama.
     await Promise.all([jalan(T0), jalan(T0)]);
     await jalan(new Date(T0.getTime() + 30 * MENIT));
-    expect(kirim).toContain(`${a.grupId}:MENUNGGU_TAGIHAN`);
-    expect(kirim).toContain(`${b.grupId}:DITAHAN`);
-    expect(kirim.filter((k) => k.startsWith(a.grupId))).toHaveLength(1);
-    expect(kirim.filter((k) => k.startsWith(b.grupId))).toHaveLength(1);
-    expect(kirim.some((k) => k.startsWith(c.grupId))).toBe(false);
-    // Jendela berikutnya → sekali lagi.
+    const rinci = (g: string) =>
+      angka(
+        `SELECT count(*)::int AS v FROM log_audit WHERE jenis = 'ALERT_CUTOFF_TERTAHAN' AND ref_id = $1`,
+        [g],
+      );
+    expect(await rinci(a.grupId)).toBe(1);
+    expect(await rinci(b.grupId)).toBe(1);
+    expect(await rinci(c.grupId)).toBe(0);
+    // Satu alert error agregat untuk jam ini (bukan satu per grup).
+    expect(kirim).toHaveLength(1);
+    const [glob] = await q(
+      `SELECT data FROM log_audit WHERE jenis = 'ALERT_CUTOFF_TERTAHAN' AND ref_jenis = 'global'`,
+    );
+    expect((glob?.["data"] as Record<string, unknown>)["jumlahRef"]).toBeGreaterThanOrEqual(1);
+    // Jendela & jam berikutnya → rincian lagi + satu alert agregat baru.
     await jalan(new Date(T0.getTime() + 61 * MENIT));
-    expect(kirim.filter((k) => k.startsWith(a.grupId))).toHaveLength(2);
+    expect(await rinci(a.grupId)).toBe(2);
+    expect(await rinci(b.grupId)).toBe(2);
+    expect(kirim).toHaveLength(2);
+  });
+  it("R3 badai alert: 25 tagihan GET gagal dalam satu jam → 1 alert error agregat (ref global, jumlah 25)", async () => {
+    const jam = new Date("2031-01-01T03:10:00Z"); // jam WIB tersendiri untuk tes ini
+    const tagihan: string[] = [];
+    for (let i = 0; i < 25; i++) {
+      const { anggota } = await buatGrup([{ status: "MENUNGGU", bayar: true }]);
+      tagihan.push(anggota[0]?.invoiceId ?? "");
+    }
+    const error: string[] = [];
+    const warn: string[] = [];
+    const pencatat = buatPencatatAlert(db);
+    gw.gagalGet = "GATEWAY_5XX";
+    try {
+      for (const id of tagihan) {
+        const l = new LayananTtl({
+          repo,
+          gateway: gw,
+          konfirmasi,
+          alert: async (a) => {
+            const baru = await pencatat(a);
+            (baru ? error : warn).push(a.ref);
+            return baru;
+          },
+          pemegang: "badai",
+          jam: () => jam,
+        });
+        await expect(l.proses(id)).rejects.toThrow(GalatGateway);
+      }
+    } finally {
+      gw.gagalGet = null;
+    }
+    expect(error).toHaveLength(1);
+    expect(warn).toHaveLength(24);
+    const [g] = await q(
+      `SELECT data FROM log_audit WHERE jenis = 'ALERT_TTL_XENDIT' AND ref_jenis = 'global'
+          AND data->>'jendela' = '2031-01-01T10+07'`,
+    );
+    expect(g?.["data"]).toMatchObject({ kode: "TTL_XENDIT" });
     expect(
       await angka(
-        `SELECT count(*)::int AS v FROM log_audit WHERE jenis = 'ALERT_CUTOFF_TERTAHAN' AND ref_id = $1`,
-        [a.grupId],
+        `SELECT count(DISTINCT ref_id)::int AS v FROM log_audit WHERE jenis = 'ALERT_TTL_XENDIT'
+          AND ref_jenis = 'invoice' AND data->>'jendelaAgregat' = '2031-01-01T10+07'`,
       ),
-    ).toBe(2);
+    ).toBe(25);
+    for (const id of tagihan) expect(await status("invoice", id)).toBe("DITERBITKAN");
+  });
+
+  it("R3 lock_timeout: baris grup dipegang transaksi lain → KUNCI_SIBUK (diulang), bukan galat; lalu berhasil", async () => {
+    const { grupId, anggota } = await buatGrup([{}, {}, {}, { status: "MENUNGGU", bayar: true }]);
+    const x = anggota[3];
+    if (!x?.pembayaranId) throw new Error("fixture");
+    const repoCepat = buatRepoTtl(db, { lockTimeoutMs: 200 });
+    const klien = await db.$client.connect();
+    try {
+      await klien.query("BEGIN");
+      await klien.query("SELECT id FROM grup WHERE id = $1 FOR UPDATE", [grupId]);
+      expect(
+        await repoCepat.kedaluwarsakan({
+          invoiceId: x.invoiceId,
+          sekarang: T0,
+          tenggangDetik: 30,
+          diperiksa: [x.pembayaranId],
+          gagalDitutup: [],
+        }),
+      ).toEqual({ jenis: "KUNCI_SIBUK" });
+    } finally {
+      await klien.query("ROLLBACK");
+      klien.release();
+    }
+    expect(await status("invoice", x.invoiceId)).toBe("DITERBITKAN");
+    expect(
+      (
+        await repoCepat.kedaluwarsakan({
+          invoiceId: x.invoiceId,
+          sekarang: T0,
+          tenggangDetik: 30,
+          diperiksa: [x.pembayaranId],
+          gagalDitutup: [],
+        })
+      ).jenis,
+    ).toBe("KEDALUWARSA");
+  });
+
+  it("R3: status gateway LAINNYA (AUTHORIZED/PENDING) → tidak ditutup & tidak kedaluwarsa", async () => {
+    const { anggota } = await buatGrup([{}, {}, {}, { status: "MENUNGGU", bayar: true }]);
+    const x = anggota[3];
+    if (!x?.pembayaranId) throw new Error("fixture");
+    const st = gw.status.get(x.pembayaranId);
+    if (!st) throw new Error("fixture");
+    st.status = "LAINNYA";
+    await expect(layanan(T0).proses(x.invoiceId)).rejects.toThrow(GalatGateway);
+    expect(gw.ditutup).not.toContain(x.pembayaranId);
+    expect(await status("invoice", x.invoiceId)).toBe("DITERBITKAN");
+    expect(await status("pembayaran", x.pembayaranId)).toBe("MENUNGGU");
   });
 });

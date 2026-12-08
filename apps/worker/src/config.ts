@@ -29,6 +29,14 @@ const skemaKonfigurasi = z.object({
   // pengulangan alert per grup (DEFAULT 60). Nilai teknis, bukan angka bisnis.
   CUTOFF_TERTAHAN_MENIT: menitEnv(5),
   CUTOFF_TERTAHAN_JENDELA_MENIT: menitEnv(60),
+  // T-033a R3: lock_timeout transaksi kedaluwarsa J-01 (ms, 100–60000). DEFAULT 5000. Nilai teknis.
+  TTL_LOCK_TIMEOUT_MS: z
+    .string()
+    .optional()
+    .transform((v) => (v === undefined || v.trim() === "" ? "5000" : v.trim()))
+    .pipe(z.string().regex(/^\d{1,5}$/))
+    .transform(Number)
+    .pipe(z.number().int().min(100).max(60_000)),
 });
 
 export interface KonfigurasiWorker {
@@ -42,6 +50,8 @@ export interface KonfigurasiWorker {
   readonly pembayaran: KonfigPembayaran;
   /** Alert CUTOFF_TERTAHAN (T-033a). */
   readonly cutoffTertahan: { readonly batasMenit: number; readonly jendelaMenit: number };
+  /** `lock_timeout` transaksi kedaluwarsa J-01 (T-033a R3). */
+  readonly ttlLockTimeoutMs: number;
 }
 
 /**
@@ -77,5 +87,6 @@ export function bacaKonfigurasi(env: NodeJS.ProcessEnv): KonfigurasiWorker {
       batasMenit: hasil.data.CUTOFF_TERTAHAN_MENIT,
       jendelaMenit: hasil.data.CUTOFF_TERTAHAN_JENDELA_MENIT,
     },
+    ttlLockTimeoutMs: hasil.data.TTL_LOCK_TIMEOUT_MS,
   };
 }
