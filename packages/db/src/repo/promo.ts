@@ -2,7 +2,8 @@
 // dan kuota (reservasi aman race untuk penerbitan tagihan T-033 / job J-01).
 //
 // - Setiap perubahan admin + `log_admin` (sebelum/sesudah, alasan, ip_hmac) + `log_audit` dalam SATU
-//   transaksi, baris dikunci FOR UPDATE, kunci optimistik `versi` (= diubah_pada mikrodetik, tahan ABA).
+//   transaksi, baris dikunci FOR UPDATE, kunci optimistik `versi` (kolom bigint yang
+//   dinaikkan trigger 0013 `jaga_aturan_promo` di setiap perubahan admin; tidak berubah karena kuota).
 // - TIDAK ada angka bawaan. Field kosong = NULL. `terpakai` tidak pernah ditulis panel admin.
 // - Kuota: baris aturan dikunci FOR UPDATE → semua reservasi satu aturan berurutan; CHECK
 //   `terpakai <= kuota` menjadi lantai terakhir. `terpakai` HANYA ditulis trigger pemakaian (0013).
@@ -47,8 +48,8 @@ export const KUNCI_KONFIG_PROMO = {
 
 const mikro = (kolom: unknown) =>
   sql<string>`(extract(epoch from ${kolom}) * 1000000)::bigint::text`;
-const versiDiskon = mikro(aturanDiskon.diubahPada);
-const versiGratis = mikro(aturanGratisOngkir.diubahPada);
+const versiDiskon = sql<string>`${aturanDiskon.versi}::text`;
+const versiGratis = sql<string>`${aturanGratisOngkir.versi}::text`;
 
 export interface AturanDiskonTersimpan extends AturanDiskon {
   readonly versi: string;
@@ -145,7 +146,9 @@ const kolomDiskon = {
   diubahPada: aturanDiskon.diubahPada,
   versi: versiDiskon,
 };
-type BarisDiskon = Omit<typeof aturanDiskon.$inferSelect, "caraHitung"> & { versi: string };
+type BarisDiskon = Omit<typeof aturanDiskon.$inferSelect, "caraHitung" | "versi"> & {
+  versi: string;
+};
 
 function keDiskon(b: BarisDiskon): AturanDiskonTersimpan {
   return {
@@ -490,7 +493,7 @@ export function buatRepoAdminPromo(db: Db): RepoAdminPromo {
           await cekBetaUntukAktif(tx, d.aktif);
           const [b] = await tx
             .insert(aturanDiskon)
-            .values({ ...nilaiDiskonDb(d), diubahPada: sql`clock_timestamp()` })
+            .values(nilaiDiskonDb(d))
             .returning({ id: aturanDiskon.id });
           if (!b) throw new Error("insert aturan_diskon tanpa id");
           await tulisLog(tx, log, "aturan_diskon", b.id, null, snapDiskon(d));
@@ -515,10 +518,7 @@ export function buatRepoAdminPromo(db: Db): RepoAdminPromo {
           }
           await cekRujukanDiskon(tx, d);
           await cekBetaUntukAktif(tx, d.aktif);
-          await tx
-            .update(aturanDiskon)
-            .set({ ...nilaiDiskonDb(d), diubahPada: sql`clock_timestamp()` })
-            .where(eq(aturanDiskon.id, id));
+          await tx.update(aturanDiskon).set(nilaiDiskonDb(d)).where(eq(aturanDiskon.id, id));
           await tulisLog(tx, log, "aturan_diskon", id, sebelum, sesudah);
         }),
       );
@@ -530,7 +530,7 @@ export function buatRepoAdminPromo(db: Db): RepoAdminPromo {
           await cekBetaUntukAktif(tx, d.aktif);
           const [b] = await tx
             .insert(aturanGratisOngkir)
-            .values({ ...d, diubahPada: sql`clock_timestamp()` })
+            .values(d)
             .returning({ id: aturanGratisOngkir.id });
           if (!b) throw new Error("insert aturan_gratis_ongkir tanpa id");
           await tulisLog(tx, log, "aturan_gratis_ongkir", b.id, null, snapGratis(d));
@@ -554,10 +554,7 @@ export function buatRepoAdminPromo(db: Db): RepoAdminPromo {
             );
           }
           await cekBetaUntukAktif(tx, d.aktif);
-          await tx
-            .update(aturanGratisOngkir)
-            .set({ ...d, diubahPada: sql`clock_timestamp()` })
-            .where(eq(aturanGratisOngkir.id, id));
+          await tx.update(aturanGratisOngkir).set(d).where(eq(aturanGratisOngkir.id, id));
           await tulisLog(tx, log, "aturan_gratis_ongkir", id, sebelum, sesudah);
         }),
       );
@@ -601,10 +598,6 @@ async function baris(ex: EksekutorPromo, q: ReturnType<typeof sql>): Promise<Bar
   return r.rows;
 }
 
-/**
- * Port kuota promo (PortKuotaPromo) untuk PostgreSQL. Urutan kunci (bebas deadlock dengan trigger
- * pelepasan 0013): tagihan (FOR SHARE) → aturan (FOR UPDATE) → pemakaian.
- */
 async function reservasiDalam(
   ex: EksekutorPromo,
   p: PerintahReservasiPromo,
@@ -640,8 +633,13 @@ async function reservasiDalam(
       sql`SELECT status FROM pemakaian_promo
            WHERE ${kolom} = ${p.aturanId}::uuid AND invoice_id = ${p.invoiceId}::uuid`,
     );
-    if (persis && persis["status"] !== "DIRESERVASI" && persis["status"] !== "TERPAKAI") {
-      return { ok: false, alasan: "SUDAH_DILEPAS" };
+    if (persis?.["status"] === "DILEPAS") return { ok: false, alasan: "SUDAH_DILEPAS" };
+    if (persis?.["status"] === "TIDAK_MEMENUHI")
+      return { ok: false, alasan: "TIDAK_MEMENUHI_SYARAT" };
+    // Aturan wajib masih berlaku, juga untuk jalur idempoten (reservasi rantai lama yang aturannya sudah
+    // berakhir tidak dipakai ulang: T-033 melepasnya dengan `lepasPemakaian`).
+    if (a["aktif"] !== true || a["dalam_periode"] !== true) {
+      return { ok: false, alasan: "ATURAN_TIDAK_BERLAKU" };
     }
 
     // K-37: reservasi hidup di tagihan yang DIGANTIKAN tagihan ini (transitif) dianggap milik tagihan
@@ -657,10 +655,6 @@ async function reservasiDalam(
     // P-15: satu promo per jenis per akun di rantai, dan satu per tagihan (UK DB).
     if (hidup.some((x) => x["akun_id"] === p.akunId || x["invoice_id"] === p.invoiceId)) {
       return { ok: false, alasan: "SUDAH_ADA_PROMO_LAIN" };
-    }
-
-    if (a["aktif"] !== true || a["dalam_periode"] !== true) {
-      return { ok: false, alasan: "ATURAN_TIDAK_BERLAKU" };
     }
     const kuota = a["kuota"] === null ? null : Number(a["kuota"]);
     if (kuota !== null && Number(a["terpakai"]) >= kuota) {
@@ -689,6 +683,18 @@ async function reservasiDalam(
   });
 }
 
+/**
+ * Port kuota promo (PortKuotaPromo) untuk PostgreSQL.
+ *
+ * URUTAN KUNCI (keputusan lintas branch, pembayaran.md §3 butir 5, ADR §3.2): aturan promo
+ * (`aturan_diskon`/`aturan_gratis_ongkir`, lalu `pemakaian_promo`) dikunci SETELAH invoice/pembayaran dan
+ * SEBELUM `akun` (FOR SHARE) / `akun_saldo`. Di sini: invoice (FOR SHARE) → aturan (FOR UPDATE) →
+ * pemakaian. Trigger 0013 saat status tagihan berubah: invoice → pemakaian → aturan (aturan yang sama
+ * setelah invoice yang sama). Pemanggil yang memegang `akun`/`akun_saldo` TIDAK boleh lalu memanggil
+ * reservasi (T-033: reservasi promo SEBELUM debit saldo; J-01: UPDATE status invoice sebelum
+ * `kunciLedgerBatch`). Urutan ini menghindari siklus kunci, bukan menjamin bebas deadlock untuk pemanggil
+ * yang melanggarnya.
+ */
 export function buatKuotaPromo(): PortKuotaPromo<EksekutorPromo> {
   return {
     async reservasi(ex, p: PerintahReservasiPromo): Promise<HasilReservasiPromo> {
@@ -705,18 +711,23 @@ export function buatKuotaPromo(): PortKuotaPromo<EksekutorPromo> {
       }
     },
 
-    async lepas(ex, invoiceId) {
+    async lepasPemakaian(ex, invoiceId, pemakaianId) {
       return ex.transaction(async (tx) => {
-        await tx.execute(sql`SELECT 1 FROM invoice WHERE id = ${invoiceId}::uuid FOR UPDATE`);
-        // Sama dengan trigger 0013: seluruh rantai tagihan (K-37); `terpakai` diurus trigger pemakaian.
-        const dilepas = await baris(
+        // Sempit: hanya reservasi DIRESERVASI di rantai tagihan AKTIF yang sedang diterbitkan/digabung.
+        // Tagihan kedaluwarsa/batal dilepas trigger 0013, bukan lewat sini.
+        const [inv] = await baris(
+          tx,
+          sql`SELECT status FROM invoice WHERE id = ${invoiceId}::uuid FOR SHARE`,
+        );
+        if (inv?.["status"] !== "DITERBITKAN") return false;
+        const r = await baris(
           tx,
           sql`UPDATE pemakaian_promo SET status = 'DILEPAS', diubah_pada = now()
-               WHERE status = 'DIRESERVASI'
+               WHERE id = ${pemakaianId}::uuid AND status = 'DIRESERVASI'
                  AND invoice_id IN (SELECT id FROM rantai_invoice(${invoiceId}::uuid))
            RETURNING id`,
         );
-        return dilepas.length;
+        return r.length === 1;
       });
     },
 

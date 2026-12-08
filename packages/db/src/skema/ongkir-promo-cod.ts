@@ -156,6 +156,7 @@ export const aturanDiskon = pgTable(
     terpakai: integer("terpakai").notNull().default(0),
     maksPerAkun: integer("maks_per_akun"), // cegah penimbunan (CWE-770)
     aktif: boolean("aktif").notNull().default(false),
+    versi: bigint("versi", { mode: "number" }).notNull().default(1), // T-032 0013: dinaikkan trigger
     ...kolomAudit,
   },
   () => [
@@ -201,6 +202,7 @@ export const aturanGratisOngkir = pgTable(
     terpakai: integer("terpakai").notNull().default(0),
     maksPerAkun: integer("maks_per_akun"),
     aktif: boolean("aktif").notNull().default(false),
+    versi: bigint("versi", { mode: "number" }).notNull().default(1), // T-032 0013: dinaikkan trigger
     ...kolomAudit,
   },
   () => [

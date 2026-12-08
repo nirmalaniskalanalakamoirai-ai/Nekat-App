@@ -6,6 +6,9 @@
 --   3. Kuota: tagihan KEDALUWARSA/DIBATALKAN → reservasi DIRESERVASI dilepas; LUNAS → TERPAKAI, untuk
 --      SELURUH rantai tagihan yang digantikan (K-37, `rantai_invoice`, transitif). `terpakai` dihitung
 --      HANYA oleh trigger `pemakaian_promo` (satu sumber kebenaran); versi aturan tidak berubah karena kuota.
+--   5. K-37: `invoice_penggantian` + validasi `menggantikan_invoice_ids` (grup sama, sudah DIGANTI, sekali,
+--      tidak bisa diubah) + tagihan DIGANTI wajib punya pengganti saat COMMIT.
+--   6. Kolom `versi` bigint pada aturan (kunci optimistik panel, selalu naik).
 --   4. Jaring pengaman: status `pemakaian_promo` hanya maju (DIRESERVASI → TERPAKAI | DILEPAS), kunci
 --      (aturan, tagihan, akun) tetap, baris tidak bisa dihapus; aturan promo tidak bisa dihapus
 --      (nonaktifkan saja; riwayat pemakaian menunjuk ke aturan).
@@ -18,6 +21,12 @@
 ALTER TABLE "aturan_diskon" ADD COLUMN "label_tampil" text;
 --> statement-breakpoint
 ALTER TABLE "aturan_diskon" ADD COLUMN "minimal_belanja_rp" bigint;
+--> statement-breakpoint
+-- Versi aturan untuk kunci optimistik panel: bigint yang SELALU naik per perubahan admin (trigger
+-- `jaga_aturan_promo`), tidak berubah karena kuota. Menggantikan `diubah_pada` (now() = awal transaksi).
+ALTER TABLE "aturan_diskon" ADD COLUMN "versi" bigint DEFAULT 1 NOT NULL;
+--> statement-breakpoint
+ALTER TABLE "aturan_gratis_ongkir" ADD COLUMN "versi" bigint DEFAULT 1 NOT NULL;
 --> statement-breakpoint
 ALTER TABLE "aturan_diskon" ADD CONSTRAINT "diskon_label_tampil"
   CHECK (label_tampil IS NULL OR char_length(btrim(label_tampil)) BETWEEN 1 AND 40);
@@ -33,14 +42,103 @@ INSERT INTO "peran_izin" ("peran_kode", "izin_kode")
   SELECT p.kode, 'promo.ubah' FROM "peran" p WHERE p.kode IN ('owner', 'admin')
   ON CONFLICT DO NOTHING;
 --> statement-breakpoint
--- Rantai tagihan: tagihan itu sendiri + semua yang digantikannya, TRANSITIF (K-37; gabungan yang
--- diganti lagi). UNION (bukan UNION ALL) → berhenti walau ada siklus data rusak.
+-- K-37: satu baris per tagihan yang DIGANTIKAN. PK `lama_id` → satu tagihan hanya bisa digantikan
+-- SEKALI (audit P6). Diisi trigger saat tagihan gabungan disisipkan; tidak pernah diubah.
+CREATE TABLE "invoice_penggantian" (
+  "lama_id" uuid PRIMARY KEY REFERENCES "invoice"("id") ON DELETE RESTRICT,
+  "baru_id" uuid NOT NULL REFERENCES "invoice"("id") ON DELETE RESTRICT,
+  "grup_id" uuid NOT NULL REFERENCES "grup"("id") ON DELETE RESTRICT,
+  "dibuat_pada" timestamp with time zone DEFAULT now() NOT NULL,
+  CONSTRAINT "penggantian_bukan_diri_sendiri" CHECK (lama_id <> baru_id)
+);
+--> statement-breakpoint
+CREATE INDEX "invoice_penggantian_baru_idx" ON "invoice_penggantian" ("baru_id");
+--> statement-breakpoint
+CREATE TRIGGER "invoice_penggantian_append_only" BEFORE UPDATE OR DELETE ON "invoice_penggantian"
+  FOR EACH ROW EXECUTE FUNCTION tolak_ubah_append_only();
+--> statement-breakpoint
+-- Validasi `menggantikan_invoice_ids` (audit P5, P6, P7): tidak boleh berubah setelah insert; setiap id
+-- wajib ada, grup sama, sudah DIGANTI (dikunci FOR UPDATE), dan belum digantikan tagihan lain.
+CREATE OR REPLACE FUNCTION cek_penggantian_invoice() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+  x uuid;
+  r record;
+BEGIN
+  IF TG_OP = 'UPDATE' THEN
+    IF NEW.menggantikan_invoice_ids IS DISTINCT FROM OLD.menggantikan_invoice_ids THEN
+      RAISE EXCEPTION 'invoice_penggantian: menggantikan_invoice_ids tidak bisa diubah'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+  END IF;
+  IF cardinality(NEW.menggantikan_invoice_ids) <> (SELECT count(DISTINCT u) FROM unnest(NEW.menggantikan_invoice_ids) u) THEN
+    RAISE EXCEPTION 'invoice_penggantian: id ganda' USING ERRCODE = 'check_violation';
+  END IF;
+  FOREACH x IN ARRAY NEW.menggantikan_invoice_ids LOOP
+    SELECT id, grup_id, status INTO r FROM invoice WHERE id = x FOR UPDATE;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'invoice_penggantian: tagihan % tidak ada', x USING ERRCODE = 'foreign_key_violation';
+    END IF;
+    IF r.grup_id <> NEW.grup_id THEN
+      RAISE EXCEPTION 'invoice_penggantian: tagihan % beda grup', x USING ERRCODE = 'check_violation';
+    END IF;
+    IF r.status <> 'DIGANTI' THEN
+      RAISE EXCEPTION 'invoice_penggantian: tagihan % belum DIGANTI (status %)', x, r.status
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF EXISTS (SELECT 1 FROM invoice_penggantian WHERE lama_id = x) THEN
+      RAISE EXCEPTION 'invoice_penggantian: tagihan % sudah digantikan', x USING ERRCODE = 'unique_violation';
+    END IF;
+  END LOOP;
+  RETURN NEW;
+END;
+$$;
+--> statement-breakpoint
+CREATE TRIGGER "invoice_cek_penggantian" BEFORE INSERT OR UPDATE OF menggantikan_invoice_ids ON "invoice"
+  FOR EACH ROW EXECUTE FUNCTION cek_penggantian_invoice();
+--> statement-breakpoint
+CREATE OR REPLACE FUNCTION catat_penggantian_invoice() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO invoice_penggantian (lama_id, baru_id, grup_id)
+    SELECT u, NEW.id, NEW.grup_id FROM unnest(NEW.menggantikan_invoice_ids) u;
+  RETURN NULL;
+END;
+$$;
+--> statement-breakpoint
+CREATE TRIGGER "invoice_catat_penggantian" AFTER INSERT ON "invoice"
+  FOR EACH ROW WHEN (cardinality(NEW.menggantikan_invoice_ids) > 0)
+  EXECUTE FUNCTION catat_penggantian_invoice();
+--> statement-breakpoint
+-- Tagihan yang menjadi DIGANTI wajib sudah digantikan tagihan gabungan saat COMMIT (reservasinya
+-- tidak boleh menggantung tanpa pemilik).
+CREATE OR REPLACE FUNCTION cek_digantikan_saat_commit() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.status = 'DIGANTI' AND NOT EXISTS (SELECT 1 FROM invoice_penggantian WHERE lama_id = NEW.id) THEN
+    RAISE EXCEPTION 'invoice_penggantian: tagihan % DIGANTI tanpa tagihan pengganti', NEW.id
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NULL;
+END;
+$$;
+--> statement-breakpoint
+CREATE CONSTRAINT TRIGGER "invoice_digantikan_saat_commit" AFTER UPDATE OF status ON "invoice"
+  DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW WHEN (NEW.status = 'DIGANTI' AND OLD.status IS DISTINCT FROM NEW.status)
+  EXECUTE FUNCTION cek_digantikan_saat_commit();
+--> statement-breakpoint
+-- Rantai tagihan: tagihan itu + semua yang digantikannya secara TRANSITIF, hanya lewat
+-- `invoice_penggantian` dan hanya tagihan berstatus DIGANTI. UNION → berhenti walau ada siklus.
 CREATE OR REPLACE FUNCTION rantai_invoice(p_invoice uuid) RETURNS TABLE (id uuid)
 LANGUAGE sql STABLE AS $$
   WITH RECURSIVE r(id) AS (
     SELECT p_invoice
     UNION
-    SELECT g.x FROM r JOIN invoice i ON i.id = r.id CROSS JOIN LATERAL unnest(i.menggantikan_invoice_ids) AS g(x)
+    SELECT p.lama_id FROM r
+      JOIN invoice_penggantian p ON p.baru_id = r.id
+      JOIN invoice i ON i.id = p.lama_id AND i.status = 'DIGANTI'
   )
   SELECT id FROM r;
 $$;
@@ -99,23 +197,40 @@ $$;
 CREATE TRIGGER "pemakaian_promo_hitung_terpakai" AFTER INSERT OR UPDATE OF status ON "pemakaian_promo"
   FOR EACH ROW EXECUTE FUNCTION hitung_terpakai_promo();
 --> statement-breakpoint
--- Versi aturan (kunci optimistik panel = `diubah_pada`) tidak berubah bila yang berubah HANYA
--- `terpakai` (reservasi/pelepasan kuota), agar admin dengan versi yang sama tidak mendapat KONFLIK palsu.
-CREATE OR REPLACE FUNCTION pertahankan_versi_aturan_promo() RETURNS trigger
+-- Jaga aturan promo:
+--  - `terpakai` HANYA boleh ditulis trigger `hitung_terpakai_promo` (pg_trigger_depth() > 1); INSERT
+--    wajib 0. UPDATE langsung ditolak (satu sumber kebenaran kuota).
+--  - Perubahan yang HANYA menyentuh `terpakai` tidak mengubah `diubah_pada` & `versi` (tidak ada
+--    KONFLIK palsu di panel); perubahan lain menaikkan `versi` +1 (selalu naik, tahan ABA).
+--  Nama trigger berawalan "zz_" agar berjalan SETELAH `<tabel>_diubah_pada` (0002, urut abjad).
+CREATE OR REPLACE FUNCTION jaga_aturan_promo() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
-  IF (to_jsonb(NEW) - 'terpakai' - 'diubah_pada') = (to_jsonb(OLD) - 'terpakai' - 'diubah_pada') THEN
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.terpakai <> 0 THEN
+      RAISE EXCEPTION '%: terpakai hanya diisi trigger kuota', TG_TABLE_NAME USING ERRCODE = 'check_violation';
+    END IF;
+    NEW.versi := 1;
+    RETURN NEW;
+  END IF;
+  IF NEW.terpakai IS DISTINCT FROM OLD.terpakai AND pg_trigger_depth() <= 1 THEN
+    RAISE EXCEPTION '%: terpakai hanya diubah trigger kuota', TG_TABLE_NAME USING ERRCODE = 'check_violation';
+  END IF;
+  IF (to_jsonb(NEW) - 'terpakai' - 'diubah_pada' - 'versi') = (to_jsonb(OLD) - 'terpakai' - 'diubah_pada' - 'versi') THEN
     NEW.diubah_pada := OLD.diubah_pada;
+    NEW.versi := OLD.versi;
+  ELSE
+    NEW.versi := OLD.versi + 1;
   END IF;
   RETURN NEW;
 END;
 $$;
 --> statement-breakpoint
-CREATE TRIGGER "aturan_diskon_versi_tetap" BEFORE UPDATE ON "aturan_diskon"
-  FOR EACH ROW EXECUTE FUNCTION pertahankan_versi_aturan_promo();
+CREATE TRIGGER "zz_aturan_diskon_jaga" BEFORE INSERT OR UPDATE ON "aturan_diskon"
+  FOR EACH ROW EXECUTE FUNCTION jaga_aturan_promo();
 --> statement-breakpoint
-CREATE TRIGGER "aturan_gratis_ongkir_versi_tetap" BEFORE UPDATE ON "aturan_gratis_ongkir"
-  FOR EACH ROW EXECUTE FUNCTION pertahankan_versi_aturan_promo();
+CREATE TRIGGER "zz_aturan_gratis_ongkir_jaga" BEFORE INSERT OR UPDATE ON "aturan_gratis_ongkir"
+  FOR EACH ROW EXECUTE FUNCTION jaga_aturan_promo();
 --> statement-breakpoint
 CREATE OR REPLACE FUNCTION cek_pemakaian_promo_maju() RETURNS trigger
 LANGUAGE plpgsql AS $$

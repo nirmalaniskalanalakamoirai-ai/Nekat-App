@@ -23,6 +23,7 @@ import {
   LABEL_LEVEL_MEMBER,
   LABEL_STATUS_DAMPAK,
   persenKeBp,
+  persenKeBpBatas,
   wibKeIso,
 } from "./promo";
 
@@ -140,15 +141,6 @@ function KartuBatas({ d, boleh }: { d: DataPromo; boleh: boolean }) {
       )}
     </article>
   );
-}
-
-/** Batas bawah boleh 0 (hanya ≥ modal) s.d. batas teknis server. */
-function persenKeBpBatas(teks: string) {
-  const t = teks.trim();
-  if (t === "0") return { ok: true as const, nilai: 0 };
-  const m = /^(\d{1,4})(?:[.,](\d{1,2}))?$/.exec(t);
-  if (!m) return { ok: false as const, pesan: "Isi persen (maks. 2 angka desimal)." };
-  return { ok: true as const, nilai: Number(m[1]) * 100 + Number((m[2] ?? "").padEnd(2, "0")) };
 }
 
 function TampilDampak({ d }: { d: DampakPromo }) {

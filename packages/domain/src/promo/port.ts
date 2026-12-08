@@ -12,7 +12,9 @@
 //   reservasi hidup di tagihan lama dianggap milik tagihan gabungan (tidak memakan kuota dua kali).
 // - URUTAN WAJIB (K-37): ubah status tagihan lama ke DIGANTI dan terbitkan gabungan (dengan
 //   `menggantikan_invoice_ids`) DULU, baru panggil `reservasi` untuk tagihan gabungan.
-// - `lepas` manual hanya untuk tagihan yang tidak lewat status itu (mis. kompensasi T-033).
+// - Reservasi rantai lama yang TIDAK dipakai tagihan gabungan WAJIB dilepas T-033 (`lepasPemakaian`).
+// - Urutan kunci: promo dikunci setelah invoice/pembayaran dan sebelum akun/akun_saldo → reservasi
+//   promo SEBELUM debit saldo.
 
 export type JenisAturanPromo = "DISKON" | "GRATIS_ONGKIR";
 
@@ -32,7 +34,9 @@ export type AlasanReservasiGagal =
   /** akunId bukan pembayar tagihan dan bukan peserta aktif `invoice_peserta`. */
   | "AKUN_BUKAN_PESERTA"
   | "SUDAH_ADA_PROMO_LAIN"
-  | "SUDAH_DILEPAS";
+  | "SUDAH_DILEPAS"
+  /** Pasangan (aturan, tagihan) sudah dicatat tidak memenuhi syarat (P-27). */
+  | "TIDAK_MEMENUHI_SYARAT";
 
 export type HasilReservasiPromo =
   | { readonly ok: true; readonly pemakaianId: string; readonly baru: boolean }
@@ -41,8 +45,12 @@ export type HasilReservasiPromo =
 /** `E` = eksekutor transaksi milik implementasi (mis. transaksi Drizzle). */
 export interface PortKuotaPromo<E> {
   reservasi(ex: E, p: PerintahReservasiPromo): Promise<HasilReservasiPromo>;
-  /** Lepas semua reservasi DIRESERVASI milik tagihan; mengembalikan jumlah yang dilepas. */
-  lepas(ex: E, invoiceId: string): Promise<number>;
+  /**
+   * Lepas SATU reservasi DIRESERVASI di rantai tagihan `invoiceId` (wajib DITERBITKAN), mis. reservasi
+   * tagihan lama yang tidak dipakai tagihan gabungan (K-37). true = dilepas. Tagihan kedaluwarsa/batal
+   * dilepas otomatis oleh trigger DB, bukan lewat fungsi ini.
+   */
+  lepasPemakaian(ex: E, invoiceId: string, pemakaianId: string): Promise<boolean>;
   /** Reservasi hidup akun per aturan (untuk `KonteksPromo.pemakaianAkun`). */
   pemakaianAkun(ex: E, akunId: string, jenis: JenisAturanPromo): Promise<Map<string, number>>;
 }

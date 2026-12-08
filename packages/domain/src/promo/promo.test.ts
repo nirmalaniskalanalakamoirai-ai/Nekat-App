@@ -620,6 +620,16 @@ describe("properti", () => {
         expect(lolosPagarPromo(b, p, 0)).toBe(true);
         // … dan bila ada promo, ≥ modal × (1 + β).
         if (p > 0n) expect(lolosPagarPromo(b, p, beta)).toBe(true);
+        // Oracle INDEPENDEN (aritmetika rasional ditulis ulang di tes, bukan fungsi modul):
+        // harga bersih tanpa PPN = (D·q − p)·φd/φn ; batas = M·q·(1 + β/10000).
+        const bersih = BigInt(b.hargaRp) * BigInt(b.qty) - p;
+        const kiri = bersih * BigInt(b.phi.penyebut) * 10_000n;
+        const modalQ = BigInt(b.modalRp) * BigInt(b.qty) * BigInt(b.phi.pembilang);
+        expect(kiri >= modalQ * 10_000n).toBe(true);
+        if (p > 0n) expect(kiri >= modalQ * (10_000n + BigInt(beta))).toBe(true);
+        // Baris yang SEBELUM promo sudah di bawah batas β tidak pernah mendapat promo.
+        const kiriAwal = BigInt(b.hargaRp) * BigInt(b.qty) * BigInt(b.phi.penyebut) * 10_000n;
+        if (kiriAwal < modalQ * (10_000n + BigInt(beta))) expect(p).toBe(0n);
       });
     }
   });

@@ -17,6 +17,20 @@ export function persenKeBp(teks: string): HasilIsian {
   return { ok: true, nilai: bp };
 }
 
+/**
+ * Batas bawah margin promo β (K-16) dalam persen → basis poin. BOLEH 0 (= cukup ≥ modal). "" → null
+ * (belum diatur). Maks. 2 desimal; batas atas teknis 10.000 % (server memvalidasi ulang).
+ */
+export function persenKeBpBatas(teks: string): HasilIsian {
+  const t = teks.trim();
+  if (t === "") return { ok: true, nilai: null };
+  const m = /^(\d{1,5})(?:[.,](\d{1,2}))?$/.exec(t);
+  if (!m) return { ok: false, pesan: "Isi persen (maks. 2 angka desimal), atau kosongkan." };
+  const bp = Number(m[1]) * 100 + Number((m[2] ?? "").padEnd(2, "0"));
+  if (bp > 1_000_000) return { ok: false, pesan: "Persen terlalu besar." };
+  return { ok: true, nilai: bp };
+}
+
 /** Basis poin → teks persen Indonesia ("12,5"). */
 export function bpKeTeks(bp: number | null): string {
   if (bp === null) return "";

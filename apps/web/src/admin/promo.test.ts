@@ -7,6 +7,7 @@ import {
   bpKeTeks,
   isoKeWib,
   persenKeBp,
+  persenKeBpBatas,
   wibKeIso,
 } from "./promo";
 
@@ -42,5 +43,15 @@ describe("form promo", () => {
     expect(wibKeIso("")).toBeNull();
     expect(isoKeWib("2026-12-01T01:30:00.000Z")).toBe("2026-12-01T08:30");
     expect(bacaDaftarId(" A, b\nA ")).toEqual(["a", "b"]);
+  });
+
+  it("batas bawah β: 0 boleh, kosong = null, desimal maks 2", () => {
+    expect(persenKeBpBatas("0")).toEqual({ ok: true, nilai: 0 });
+    expect(persenKeBpBatas("0,00")).toEqual({ ok: true, nilai: 0 });
+    expect(persenKeBpBatas("5")).toEqual({ ok: true, nilai: 500 });
+    expect(persenKeBpBatas("5,25")).toEqual({ ok: true, nilai: 525 });
+    expect(persenKeBpBatas("")).toEqual({ ok: true, nilai: null });
+    for (const salah of ["-1", "5,255", "abc", "10001"])
+      expect(persenKeBpBatas(salah).ok).toBe(false);
   });
 });
