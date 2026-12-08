@@ -722,18 +722,124 @@ describe.skipIf(!URL_ADMIN)("promo T-032 (PostgreSQL nyata)", () => {
     const kuota = buatKuotaPromo();
     const d = await repo.buatDiskon(diskon({ aktif: true, nilaiBp: 100 }), log);
     const a = await buatTagihan();
-    await kuota.reservasi(db, {
+    const r0 = await kuota.reservasi(db, {
       jenis: "DISKON",
       aturanId: d,
       invoiceId: a.invoice,
       akunId: a.akun,
     });
+    if (!r0.ok) throw new Error("reservasi awal gagal");
     const g = await gabungkan(a.grup, a.akun, [a.invoice]);
     const x = await repo.ambilDiskon(d);
     await repo.ubahDiskon(d, diskon({ aktif: false, nilaiBp: 100 }), x?.versi ?? "", log);
+    // Gagal, tetapi id reservasi rantai dikembalikan agar pemanggil bisa melepasnya.
     expect(
       await kuota.reservasi(db, { jenis: "DISKON", aturanId: d, invoiceId: g, akunId: a.akun }),
+    ).toEqual({ ok: false, alasan: "ATURAN_TIDAK_BERLAKU", pemakaianIdRantai: r0.pemakaianId });
+    expect(await kuota.lepasPemakaian(db, g, r0.pemakaianId)).toBe(true);
+    expect((await q(`SELECT terpakai FROM aturan_diskon WHERE id = '${d}'`))[0]?.["terpakai"]).toBe(
+      0,
+    );
+    // Tanpa reservasi rantai → tanpa id.
+    const b = await buatTagihan();
+    expect(
+      await kuota.reservasi(db, {
+        jenis: "DISKON",
+        aturanId: d,
+        invoiceId: b.invoice,
+        akunId: b.akun,
+      }),
     ).toEqual({ ok: false, alasan: "ATURAN_TIDAK_BERLAKU" });
+  });
+
+  it("jaring DB putaran 3: invoice_penggantian hanya dari trigger; status lahir tagihan pengganti", async () => {
+    const t = await buatTagihan();
+    const lain = await buatTagihan();
+    const g = await gabungkan(t.grup, t.akun, [t.invoice]);
+    // INSERT langsung (termasuk ke grup lain) ditolak.
+    expect(
+      await kodePg(
+        q(`INSERT INTO invoice_penggantian (lama_id, baru_id, grup_id)
+          VALUES ('${lain.invoice}', '${g}', '${lain.grup}')`),
+      ),
+    ).toBe("42501");
+    expect(
+      await kodePg(
+        q(`INSERT INTO invoice_penggantian (lama_id, baru_id, grup_id)
+          VALUES ('${lain.invoice}', '${g}', '${t.grup}')`),
+      ),
+    ).toBe("42501");
+    // Tagihan pengganti wajib lahir DITERBITKAN; tagihan baru tidak boleh lahir DIGANTI.
+    const t2 = await buatTagihan();
+    const c = await db.$client.connect();
+    const cobaSisip = async (status: string, ids: string[], gabungan: boolean) => {
+      try {
+        await c.query("BEGIN");
+        for (const x of ids) {
+          await c.query(`UPDATE invoice_peserta SET aktif = false WHERE invoice_id = '${x}'`);
+          await c.query(`UPDATE invoice SET status = 'DIGANTI' WHERE id = '${x}'`);
+        }
+        await c.query(`INSERT INTO invoice (nomor, grup_id, pembayar_akun_id, gabungan, status, diterbitkan_pada,
+            ttl_menit, kedaluwarsa_pada, menggantikan_invoice_ids, subtotal_barang_rp, total_rp, saldo_dipakai_rp,
+            sisa_bayar_rp, lunas_pada)
+          VALUES ('INV-${randomBytes(4).toString("hex")}', '${t2.grup}', '${t2.akun}', ${String(gabungan)}, '${status}',
+            now(), 60, now() + interval '60 minutes', ARRAY[${ids.map((x) => `'${x}'`).join(",")}]::uuid[],
+            1000, 1000, 0, 1000, now())`);
+        await c.query("COMMIT");
+        return "TIDAK_GAGAL";
+      } catch (e) {
+        await c.query("ROLLBACK");
+        return (e as { code?: string }).code ?? "?";
+      }
+    };
+    try {
+      expect(await cobaSisip("DIBATALKAN", [t2.invoice], true)).toBe("23514");
+      expect(await cobaSisip("LUNAS", [t2.invoice], true)).toBe("23514");
+      expect(await cobaSisip("DIGANTI", [], false)).toBe("23514");
+    } finally {
+      c.release();
+    }
+    expect((await q(`SELECT status FROM invoice WHERE id = '${t2.invoice}'`))[0]?.["status"]).toBe(
+      "DITERBITKAN",
+    );
+  });
+
+  it("jaring DB putaran 3: INSERT pemakaian dijaga; status hanya lewat trigger/lepasPemakaian", async () => {
+    const repo = buatRepoAdminPromo(db);
+    const d = await repo.buatDiskon(diskon({ aktif: true, nilaiBp: 100, maksPerAkun: 1 }), log);
+    const t = await buatTagihan();
+    const sisipPemakaian = (inv: string, akun: string, status = "DIRESERVASI") =>
+      kodePg(
+        q(`INSERT INTO pemakaian_promo (aturan_diskon_id, invoice_id, akun_id, status)
+          VALUES ('${d}', '${inv}', '${akun}', '${status}')`),
+      );
+    // akun bukan peserta, status awal TERPAKAI, tagihan tidak aktif → ditolak.
+    expect(await sisipPemakaian(t.invoice, await buatAkun())).toBe("23514");
+    expect(await sisipPemakaian(t.invoice, t.akun, "TERPAKAI")).toBe("23514");
+    const mati = await buatTagihan(t.akun);
+    await q(`UPDATE invoice SET status = 'KEDALUWARSA' WHERE id = '${mati.invoice}'`);
+    expect(await sisipPemakaian(mati.invoice, t.akun)).toBe("23514");
+    // Sah lewat SQL langsung (jaring = syarat bisnis, bukan jalur repo) lalu maks per akun.
+    expect(await sisipPemakaian(t.invoice, t.akun)).toBe("TIDAK_GAGAL");
+    expect((await q(`SELECT terpakai FROM aturan_diskon WHERE id = '${d}'`))[0]?.["terpakai"]).toBe(
+      1,
+    );
+    const t3 = await buatTagihan(t.akun);
+    expect(await sisipPemakaian(t3.invoice, t.akun)).toBe("23514");
+    // Status tidak bisa diubah langsung (DILEPAS/TERPAKAI) tanpa trigger / lepasPemakaian.
+    const [pm] = await q(`SELECT id FROM pemakaian_promo WHERE invoice_id = '${t.invoice}'`);
+    const pid = String(pm?.["id"]);
+    expect(
+      await kodePg(q(`UPDATE pemakaian_promo SET status = 'DILEPAS' WHERE id = '${pid}'`)),
+    ).toBe("23514");
+    expect(
+      await kodePg(q(`UPDATE pemakaian_promo SET status = 'TERPAKAI' WHERE id = '${pid}'`)),
+    ).toBe("23514");
+    const kuota = buatKuotaPromo();
+    expect(await kuota.lepasPemakaian(db, t.invoice, pid)).toBe(true);
+    expect((await q(`SELECT terpakai FROM aturan_diskon WHERE id = '${d}'`))[0]?.["terpakai"]).toBe(
+      0,
+    );
   });
 
   it("validasi K-37 di DB: P5 belum DIGANTI, P6 digantikan dua kali, P7 lintas grup, tidak bisa diubah", async () => {

@@ -636,12 +636,6 @@ async function reservasiDalam(
     if (persis?.["status"] === "DILEPAS") return { ok: false, alasan: "SUDAH_DILEPAS" };
     if (persis?.["status"] === "TIDAK_MEMENUHI")
       return { ok: false, alasan: "TIDAK_MEMENUHI_SYARAT" };
-    // Aturan wajib masih berlaku, juga untuk jalur idempoten (reservasi rantai lama yang aturannya sudah
-    // berakhir tidak dipakai ulang: T-033 melepasnya dengan `lepasPemakaian`).
-    if (a["aktif"] !== true || a["dalam_periode"] !== true) {
-      return { ok: false, alasan: "ATURAN_TIDAK_BERLAKU" };
-    }
-
     // K-37: reservasi hidup di tagihan yang DIGANTIKAN tagihan ini (transitif) dianggap milik tagihan
     // ini — untuk idempotensi maupun P-15 — sehingga penggabungan tidak memakan kuota dua kali.
     const hidup = await baris(
@@ -651,6 +645,13 @@ async function reservasiDalam(
              AND ${kolom} IS NOT NULL AND status IN ('DIRESERVASI', 'TERPAKAI')`,
     );
     const sama = hidup.find((x) => x["aturan"] === p.aturanId && x["akun_id"] === p.akunId);
+    // Aturan wajib masih berlaku, juga untuk jalur idempoten. Reservasi rantai lama yang aturannya sudah
+    // berakhir tidak dipakai ulang; id-nya dikembalikan agar pemanggil bisa `lepasPemakaian` (§5a).
+    if (a["aktif"] !== true || a["dalam_periode"] !== true) {
+      return sama
+        ? { ok: false, alasan: "ATURAN_TIDAK_BERLAKU", pemakaianIdRantai: String(sama["id"]) }
+        : { ok: false, alasan: "ATURAN_TIDAK_BERLAKU" };
+    }
     if (sama) return { ok: true, pemakaianId: String(sama["id"]), baru: false };
     // P-15: satu promo per jenis per akun di rantai, dan satu per tagihan (UK DB).
     if (hidup.some((x) => x["akun_id"] === p.akunId || x["invoice_id"] === p.invoiceId)) {
@@ -720,6 +721,8 @@ export function buatKuotaPromo(): PortKuotaPromo<EksekutorPromo> {
           sql`SELECT status FROM invoice WHERE id = ${invoiceId}::uuid FOR SHARE`,
         );
         if (inv?.["status"] !== "DITERBITKAN") return false;
+        // Penanda jalur sah untuk jaring DB `cek_pemakaian_promo_maju` (SET LOCAL, dimatikan lagi segera).
+        await tx.execute(sql`SELECT set_config('nekat.lepas_pemakaian', 'on', true)`);
         const r = await baris(
           tx,
           sql`UPDATE pemakaian_promo SET status = 'DILEPAS', diubah_pada = now()
@@ -727,6 +730,7 @@ export function buatKuotaPromo(): PortKuotaPromo<EksekutorPromo> {
                  AND invoice_id IN (SELECT id FROM rantai_invoice(${invoiceId}::uuid))
            RETURNING id`,
         );
+        await tx.execute(sql`SELECT set_config('nekat.lepas_pemakaian', 'off', true)`);
         return r.length === 1;
       });
     },

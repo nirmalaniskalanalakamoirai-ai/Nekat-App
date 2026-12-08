@@ -57,6 +57,27 @@ CREATE INDEX "invoice_penggantian_baru_idx" ON "invoice_penggantian" ("baru_id")
 CREATE TRIGGER "invoice_penggantian_append_only" BEFORE UPDATE OR DELETE ON "invoice_penggantian"
   FOR EACH ROW EXECUTE FUNCTION tolak_ubah_append_only();
 --> statement-breakpoint
+-- INSERT hanya dari trigger `catat_penggantian_invoice` (pg_trigger_depth() >= 2), dan isinya wajib
+-- konsisten dengan tagihan pengganti (grup sama, lama_id ada di menggantikan_invoice_ids).
+CREATE OR REPLACE FUNCTION cek_tulis_penggantian() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF pg_trigger_depth() < 2 THEN
+    RAISE EXCEPTION 'invoice_penggantian: hanya diisi trigger tagihan pengganti' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM invoice b
+     WHERE b.id = NEW.baru_id AND b.grup_id = NEW.grup_id AND NEW.lama_id = ANY (b.menggantikan_invoice_ids)
+  ) OR NOT EXISTS (SELECT 1 FROM invoice l WHERE l.id = NEW.lama_id AND l.grup_id = NEW.grup_id) THEN
+    RAISE EXCEPTION 'invoice_penggantian: baris tidak konsisten dengan tagihan pengganti' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+--> statement-breakpoint
+CREATE TRIGGER "invoice_penggantian_hanya_trigger" BEFORE INSERT ON "invoice_penggantian"
+  FOR EACH ROW EXECUTE FUNCTION cek_tulis_penggantian();
+--> statement-breakpoint
 -- Validasi `menggantikan_invoice_ids` (audit P5, P6, P7): tidak boleh berubah setelah insert; setiap id
 -- wajib ada, grup sama, sudah DIGANTI (dikunci FOR UPDATE), dan belum digantikan tagihan lain.
 CREATE OR REPLACE FUNCTION cek_penggantian_invoice() RETURNS trigger
@@ -71,6 +92,14 @@ BEGIN
         USING ERRCODE = 'check_violation';
     END IF;
     RETURN NEW;
+  END IF;
+  -- Tagihan baru tidak pernah lahir DIGANTI; tagihan pengganti wajib lahir DITERBITKAN.
+  IF NEW.status = 'DIGANTI' THEN
+    RAISE EXCEPTION 'invoice_penggantian: tagihan baru tidak boleh berstatus DIGANTI' USING ERRCODE = 'check_violation';
+  END IF;
+  IF cardinality(NEW.menggantikan_invoice_ids) > 0 AND NEW.status <> 'DITERBITKAN' THEN
+    RAISE EXCEPTION 'invoice_penggantian: tagihan pengganti wajib disisipkan DITERBITKAN (status %)', NEW.status
+      USING ERRCODE = 'check_violation';
   END IF;
   IF cardinality(NEW.menggantikan_invoice_ids) <> (SELECT count(DISTINCT u) FROM unnest(NEW.menggantikan_invoice_ids) u) THEN
     RAISE EXCEPTION 'invoice_penggantian: id ganda' USING ERRCODE = 'check_violation';
@@ -232,12 +261,57 @@ CREATE TRIGGER "zz_aturan_diskon_jaga" BEFORE INSERT OR UPDATE ON "aturan_diskon
 CREATE TRIGGER "zz_aturan_gratis_ongkir_jaga" BEFORE INSERT OR UPDATE ON "aturan_gratis_ongkir"
   FOR EACH ROW EXECUTE FUNCTION jaga_aturan_promo();
 --> statement-breakpoint
+-- Jaring `pemakaian_promo`:
+--  INSERT: status DIRESERVASI / TIDAK_MEMENUHI saja; tagihan DITERBITKAN (FOR SHARE); akun = pembayar
+--          atau peserta aktif; reservasi hidup akun < maks_per_akun (aturan dikunci FOR UPDATE, urutan
+--          kunci sama dengan repo: invoice → aturan → pemakaian).
+--  UPDATE: aturan/tagihan/akun tetap; status hanya maju DIRESERVASI → TERPAKAI | DILEPAS, dan hanya lewat
+--          trigger status tagihan (pg_trigger_depth() >= 2) atau `lepasPemakaian` (penanda SET LOCAL
+--          `nekat.lepas_pemakaian`, hanya → DILEPAS). Penanda ini mencegah salah pakai kode aplikasi,
+--          BUKAN batas keamanan terhadap sesi DB yang sama (ia bisa men-set penanda sendiri).
+--  DELETE: ditolak.
 CREATE OR REPLACE FUNCTION cek_pemakaian_promo_maju() RETURNS trigger
 LANGUAGE plpgsql AS $$
+DECLARE
+  inv record;
+  maks integer;
+  n integer;
 BEGIN
   IF TG_OP = 'DELETE' THEN
     RAISE EXCEPTION 'pemakaian_promo: baris tidak bisa dihapus'
       USING ERRCODE = 'check_violation';
+  END IF;
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.status NOT IN ('DIRESERVASI', 'TIDAK_MEMENUHI') THEN
+      RAISE EXCEPTION 'pemakaian_promo: status awal % tidak diizinkan', NEW.status USING ERRCODE = 'check_violation';
+    END IF;
+    SELECT status, pembayar_akun_id INTO inv FROM invoice WHERE id = NEW.invoice_id FOR SHARE;
+    IF NOT FOUND OR inv.status <> 'DITERBITKAN' THEN
+      RAISE EXCEPTION 'pemakaian_promo: tagihan tidak aktif' USING ERRCODE = 'check_violation';
+    END IF;
+    IF inv.pembayar_akun_id <> NEW.akun_id AND NOT EXISTS (
+      SELECT 1 FROM invoice_peserta ip JOIN peserta_grup pg ON pg.id = ip.peserta_id
+       WHERE ip.invoice_id = NEW.invoice_id AND ip.aktif AND pg.akun_id = NEW.akun_id
+    ) THEN
+      RAISE EXCEPTION 'pemakaian_promo: akun bukan pembayar/peserta tagihan' USING ERRCODE = 'check_violation';
+    END IF;
+    IF NEW.status = 'DIRESERVASI' THEN
+      IF NEW.aturan_diskon_id IS NOT NULL THEN
+        SELECT maks_per_akun INTO maks FROM aturan_diskon WHERE id = NEW.aturan_diskon_id FOR UPDATE;
+        SELECT count(*) INTO n FROM pemakaian_promo
+         WHERE aturan_diskon_id = NEW.aturan_diskon_id AND akun_id = NEW.akun_id
+           AND status IN ('DIRESERVASI', 'TERPAKAI');
+      ELSE
+        SELECT maks_per_akun INTO maks FROM aturan_gratis_ongkir WHERE id = NEW.aturan_gratis_ongkir_id FOR UPDATE;
+        SELECT count(*) INTO n FROM pemakaian_promo
+         WHERE aturan_gratis_ongkir_id = NEW.aturan_gratis_ongkir_id AND akun_id = NEW.akun_id
+           AND status IN ('DIRESERVASI', 'TERPAKAI');
+      END IF;
+      IF maks IS NOT NULL AND n >= maks THEN
+        RAISE EXCEPTION 'pemakaian_promo: batas per akun tercapai' USING ERRCODE = 'check_violation';
+      END IF;
+    END IF;
+    RETURN NEW;
   END IF;
   IF NEW.aturan_diskon_id IS DISTINCT FROM OLD.aturan_diskon_id
      OR NEW.aturan_gratis_ongkir_id IS DISTINCT FROM OLD.aturan_gratis_ongkir_id
@@ -246,16 +320,22 @@ BEGIN
     RAISE EXCEPTION 'pemakaian_promo: aturan, tagihan, dan akun tidak bisa diubah'
       USING ERRCODE = 'check_violation';
   END IF;
-  IF NEW.status <> OLD.status
-     AND NOT (OLD.status = 'DIRESERVASI' AND NEW.status IN ('TERPAKAI', 'DILEPAS')) THEN
-    RAISE EXCEPTION 'pemakaian_promo: status % tidak bisa berubah ke %', OLD.status, NEW.status
-      USING ERRCODE = 'check_violation';
+  IF NEW.status <> OLD.status THEN
+    IF NOT (OLD.status = 'DIRESERVASI' AND NEW.status IN ('TERPAKAI', 'DILEPAS')) THEN
+      RAISE EXCEPTION 'pemakaian_promo: status % tidak bisa berubah ke %', OLD.status, NEW.status
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF pg_trigger_depth() < 2
+       AND NOT (NEW.status = 'DILEPAS' AND coalesce(current_setting('nekat.lepas_pemakaian', true), '') = 'on') THEN
+      RAISE EXCEPTION 'pemakaian_promo: status hanya diubah trigger tagihan atau lepasPemakaian'
+        USING ERRCODE = 'check_violation';
+    END IF;
   END IF;
   RETURN NEW;
 END;
 $$;
 --> statement-breakpoint
-CREATE TRIGGER "pemakaian_promo_maju" BEFORE UPDATE OR DELETE ON "pemakaian_promo"
+CREATE TRIGGER "pemakaian_promo_maju" BEFORE INSERT OR UPDATE OR DELETE ON "pemakaian_promo"
   FOR EACH ROW EXECUTE FUNCTION cek_pemakaian_promo_maju();
 --> statement-breakpoint
 CREATE TRIGGER "aturan_diskon_tanpa_hapus" BEFORE DELETE ON "aturan_diskon"

@@ -40,7 +40,15 @@ export type AlasanReservasiGagal =
 
 export type HasilReservasiPromo =
   | { readonly ok: true; readonly pemakaianId: string; readonly baru: boolean }
-  | { readonly ok: false; readonly alasan: AlasanReservasiGagal };
+  | {
+      readonly ok: false;
+      readonly alasan: AlasanReservasiGagal;
+      /**
+       * Hanya untuk `ATURAN_TIDAK_BERLAKU`: reservasi hidup (aturan & akun sama) di rantai tagihan yang
+       * tidak bisa dipakai ulang karena aturan berakhir/nonaktif. Pemanggil WAJIB `lepasPemakaian`.
+       */
+      readonly pemakaianIdRantai?: string;
+    };
 
 /** `E` = eksekutor transaksi milik implementasi (mis. transaksi Drizzle). */
 export interface PortKuotaPromo<E> {
