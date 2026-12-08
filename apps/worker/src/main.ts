@@ -200,8 +200,11 @@ if (gatewayBayar) {
         pembayaranId: p.pembayaranId,
         keterangan: p.keterangan,
       });
+      // `alert` = pencatat menyatakan BARU (dedup per jendela, R1); pengulangan cukup level warn.
       if (p.alert) console.error(`[worker] tagihan-ttl ALERT ${isi}`);
-      else console.info(`[worker] tagihan-ttl ${isi}`);
+      else if (p.kode === "TTL_HASIL" || p.kode === "TTL_GET_FINAL") {
+        console.info(`[worker] tagihan-ttl ${isi}`);
+      } else console.warn(`[worker] tagihan-ttl ${isi}`);
     },
   });
   const kirimTtl = pengirimTtl(boss);

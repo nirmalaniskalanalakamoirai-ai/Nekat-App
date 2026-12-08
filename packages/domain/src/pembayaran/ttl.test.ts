@@ -290,12 +290,77 @@ describe("LayananTtl.proses", () => {
     expect(s.repo.akhir).toEqual(["SELESAI"]);
   });
 
-  it("GET tidak menemukan pembayaran → aman dikedaluwarsakan tanpa tutup", async () => {
+  it('GET "tidak ada" PASTI → aman dikedaluwarsakan tanpa tutup, tetap outbox tutup berbasis reference_id', async () => {
     const s = siapkan();
-    s.gw.status = { ditemukan: false };
+    s.gw.status = { ditemukan: false, pasti: true };
     expect((await s.layanan.proses(INV)).hasil).toBe("KEDALUWARSA");
     expect(s.gw.ditutup).toEqual([]);
     expect(s.repo.masukan[0]?.diperiksa).toEqual([P1]);
+    expect(s.repo.masukan[0]?.gagalDitutup).toEqual([{ pembayaranId: P1, xenditRef: null }]);
+  });
+
+  it('GET "tidak ada" TIDAK pasti (404 / pencarian tak tersedia) → galat sementara, tanpa transaksi, alert bila lama (R1 P6a)', async () => {
+    const baru = siapkan(new Date(KEDALUWARSA.getTime() + 60_000));
+    baru.gw.status = { ditemukan: false, pasti: false };
+    await expect(baru.layanan.proses(INV)).rejects.toThrow(GalatGateway);
+    expect(baru.repo.masukan).toEqual([]);
+    expect(baru.repo.akhir).toEqual(["LEPAS"]);
+    expect(baru.alert).toEqual([]);
+    const lama = siapkan(new Date(KEDALUWARSA.getTime() + 30_000 + 5 * 60_000));
+    lama.gw.status = { ditemukan: false, pasti: false };
+    await expect(lama.layanan.proses(INV)).rejects.toThrow(GalatGateway);
+    expect(lama.repo.masukan).toEqual([]);
+    expect(lama.alert).toMatchObject([{ kode: "TTL_XENDIT", ref: INV }]);
+  });
+
+  it("anggaran waktu gateway habis → berhenti sebelum panggilan berikutnya (PERLU_ULANG), tanpa transaksi", async () => {
+    const repo = new RepoPalsu();
+    const gw = new GatewayPalsu();
+    let ms = 0;
+    const layanan = new LayananTtl({
+      repo,
+      gateway: {
+        cekStatus: () => {
+          ms += 70_000;
+          return gw.cekStatus();
+        },
+        kedaluwarsakan: (r) => gw.kedaluwarsakan(r),
+      },
+      konfirmasi: { cek: () => Promise.resolve({ hasil: "TIDAK_ADA" }) },
+      alert: () => Promise.resolve(true),
+      pemegang: "uji",
+      jam: () => SEKARANG,
+      jamMs: () => ms,
+      anggaranMs: 60_000,
+    });
+    expect(await layanan.proses(INV)).toEqual({ hasil: "PERLU_ULANG" });
+    expect(gw.ditutup).toEqual([]);
+    expect(repo.masukan).toEqual([]);
+    expect(repo.akhir).toEqual(["LEPAS"]);
+  });
+
+  it("log level alert hanya bila pencatat menyatakan baru: 10 sapuan konfigurasi kosong → 1 alert", async () => {
+    const repo = new RepoPalsu();
+    repo.konf = { ttlMenit: null, tenggangDetik: 30 };
+    const sudah = new Set<string>();
+    const log: { alert: boolean | undefined }[] = [];
+    const layanan = new LayananTtl({
+      repo,
+      gateway: new GatewayPalsu(),
+      konfirmasi: { cek: () => Promise.resolve({ hasil: "TIDAK_ADA" }) },
+      alert: (a) => {
+        const k = `${a.kode}|${a.ref}|${a.jendela}`;
+        const baru = !sudah.has(k);
+        sudah.add(k);
+        return Promise.resolve(baru);
+      },
+      pemegang: "uji",
+      jam: () => SEKARANG,
+      catat: (p) => log.push({ alert: p.alert }),
+    });
+    for (let i = 0; i < 10; i++) await layanan.sapu(() => Promise.resolve());
+    expect(log).toHaveLength(10);
+    expect(log.filter((p) => p.alert === true)).toHaveLength(1);
   });
 
   it("tutup gagal sementara → lanjut + outbox; TIDAK_AKTIF → baca ulang (tanpa transaksi bila tetap begitu)", async () => {

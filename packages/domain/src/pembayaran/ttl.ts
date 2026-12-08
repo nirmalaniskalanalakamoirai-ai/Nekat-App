@@ -131,7 +131,8 @@ export function putuskanPraTtl(r: RingkasanTtl | null, sekarang: Date, k: Konfig
 
 export interface TagihanGagalDitutup {
   readonly pembayaranId: string;
-  readonly xenditRef: string;
+  /** null = tutup berbasis reference_id (pembayaran tanpa xendit_ref, gateway menjawab "tidak ada"). */
+  readonly xenditRef: string | null;
 }
 
 export interface MasukanKedaluwarsakan {
@@ -294,28 +295,46 @@ export interface DepLayananTtl {
   readonly pemegang: string;
   readonly jam?: () => Date;
   readonly catat?: (p: PeristiwaTtl) => void;
+  /** Jam monoton untuk anggaran waktu (bawaan `performance.now`-setara `Date.now`). */
+  readonly jamMs?: () => number;
+  /** Anggaran total panggilan gateway per eksekusi, di bawah `expireInSeconds` 120 antrean. */
+  readonly anggaranMs?: number;
 }
+
+/** Anggaran bawaan panggilan gateway per eksekusi J-01 (batas job 120 dtk, sisakan ruang transaksi). */
+export const ANGGARAN_GATEWAY_TTL_MS = 80_000;
 
 export class LayananTtl {
   readonly #d: DepLayananTtl;
   readonly #jam: () => Date;
 
+  readonly #jamMs: () => number;
+
   constructor(d: DepLayananTtl) {
     this.#d = d;
     this.#jam = d.jam ?? (() => new Date());
+    this.#jamMs = d.jamMs ?? (() => Date.now());
+  }
+
+  /** Penanda anggaran per eksekusi: true = habis, hentikan sebelum panggilan gateway berikutnya. */
+  #anggaran(): () => boolean {
+    const mulai = this.#jamMs();
+    const batas = this.#d.anggaranMs ?? ANGGARAN_GATEWAY_TTL_MS;
+    return () => this.#jamMs() - mulai > batas;
   }
 
   /** Konfigurasi sah atau null (+ alert sekali per jam). */
   async konfigurasi(): Promise<KonfigurasiTtl | null> {
     const k = bacaKonfigurasiTtl(await this.#d.repo.konfigurasi());
     if (k === null) {
-      this.#catat({ kode: "TTL_KONFIGURASI_KOSONG", alert: true });
-      await this.#d.alert({
+      // Level alert hanya bila pencatat menyatakan BARU (dedup per jam), selain itu cukup peringatan (R1).
+      const baru = await this.#d.alert({
         kode: "TTL_KONFIGURASI",
         refJenis: "konfigurasi",
         ref: `${KUNCI_KONFIG_TTL.ttlMenit}|${KUNCI_KONFIG_TTL.tenggangDetik}`,
         jendela: jamWibAlert(this.#jam()),
       });
+      this.#catat({ kode: "TTL_KONFIGURASI_KOSONG", alert: baru });
     }
     return k;
   }
@@ -354,6 +373,7 @@ export class LayananTtl {
   }
 
   async #prosesDalamLease(invoiceId: string, k: KonfigurasiTtl): Promise<HasilTtl> {
+    const waktuHabis = this.#anggaran();
     for (let putaran = 0; putaran < MAKS_PUTARAN_PERIKSA; putaran++) {
       const r = await this.#d.repo.ringkasan(invoiceId);
       const pra = putuskanPraTtl(r, this.#jam(), k);
@@ -370,8 +390,9 @@ export class LayananTtl {
           break;
       }
       if (r === null) return { hasil: "DILEWATI", status: "TIDAK_ADA" };
-      const periksa = await this.#periksaGateway(r, pra.menunggu, k);
+      const periksa = await this.#periksaGateway(r, pra.menunggu, k, waktuHabis);
       if (periksa === "BACA_ULANG") continue;
+      if (periksa === "WAKTU_HABIS") return { hasil: "PERLU_ULANG" };
       const h = await this.#d.repo.kedaluwarsakan({
         invoiceId,
         sekarang: this.#jam(),
@@ -409,24 +430,38 @@ export class LayananTtl {
     r: RingkasanTtl,
     menunggu: readonly PembayaranTtl[],
     k: KonfigurasiTtl,
+    waktuHabis: () => boolean,
   ): Promise<
-    "BACA_ULANG" | { readonly diperiksa: string[]; readonly gagalDitutup: TagihanGagalDitutup[] }
+    | "BACA_ULANG"
+    | "WAKTU_HABIS"
+    | { readonly diperiksa: string[]; readonly gagalDitutup: TagihanGagalDitutup[] }
   > {
     const diperiksa: string[] = [];
     const gagalDitutup: TagihanGagalDitutup[] = [];
     for (const p of menunggu) {
+      if (waktuHabis()) return "WAKTU_HABIS";
       let h;
       try {
         h = await this.#d.gateway.cekStatus({ pembayaranId: p.id, xenditRef: p.xenditRef });
+        if (!h.ditemukan && !h.pasti) {
+          // R1 (probe P6a): 404 GET per ref / pencarian tidak tersedia = TIDAK TAHU, bukan "tidak ada".
+          // Pembeli bisa saja sudah membayar tepat waktu → galat sementara, job diulang + alert TTL_XENDIT.
+          throw new GalatGateway(
+            "RESPONS_TIDAK_VALID",
+            "status pembayaran di gateway tidak diketahui (tidak ditemukan, tidak pasti)",
+          );
+        }
       } catch (e) {
         if (e instanceof GalatGateway) await this.#alertGetGagal(r, p.id, e.kode, k);
         throw e;
       }
       const konf = nilaiHasilCek({ ...p, invoiceId: r.invoiceId }, h);
       if (konf === null) {
-        // Gateway tidak mengenal pembayaran ini (buat sempat timeout dan tidak pernah tercipta): tidak ada
-        // yang bisa dibayar → aman dikedaluwarsakan.
+        // Jawaban "tidak ada" yang PASTI (pencarian reference_id sah, daftar kosong): tidak ada tagihan
+        // gateway yang bisa dibayar → aman dikedaluwarsakan. Tetap catat permintaan tutup berbasis
+        // reference_id (outbox) agar rekonsiliasi memeriksa ulang bila tagihan muncul belakangan.
         diperiksa.push(p.id);
+        gagalDitutup.push({ pembayaranId: p.id, xenditRef: null });
         continue;
       }
       if (statusFinal(konf.status)) {
@@ -444,6 +479,7 @@ export class LayananTtl {
       // Masih menunggu di gateway → tutup QR/VA (§7 langkah 4).
       const ref = p.xenditRef ?? (h.ditemukan ? h.xenditRef : null);
       if (ref !== null) {
+        if (waktuHabis()) return "WAKTU_HABIS";
         try {
           await this.#d.gateway.kedaluwarsakan({ pembayaranId: p.id, xenditRef: ref });
         } catch (e) {
@@ -480,23 +516,22 @@ export class LayananTtl {
   ): Promise<void> {
     const sekarang = this.#jam();
     const lewat = sekarang.getTime() - batasTtl(r.kedaluwarsaPada, k.tenggangDetik).getTime();
-    const alert = lewat >= AMBANG_ALERT_TTL_XENDIT_MS;
-    this.#catat({
-      kode: "TTL_GET_GAGAL",
-      invoiceId: r.invoiceId,
-      pembayaranId,
-      keterangan: kode,
-      alert,
-    });
-    if (alert) {
-      await this.#d.alert({
+    const baru =
+      lewat >= AMBANG_ALERT_TTL_XENDIT_MS &&
+      (await this.#d.alert({
         kode: "TTL_XENDIT",
         refJenis: "invoice",
         ref: r.invoiceId,
         jendela: jamWibAlert(sekarang),
         data: { kodeGalat: kode },
-      });
-    }
+      }));
+    this.#catat({
+      kode: "TTL_GET_GAGAL",
+      invoiceId: r.invoiceId,
+      pembayaranId,
+      keterangan: kode,
+      alert: baru,
+    });
   }
 
   #catat(p: PeristiwaTtl): void {

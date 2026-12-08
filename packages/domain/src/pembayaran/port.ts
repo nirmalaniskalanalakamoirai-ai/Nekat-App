@@ -93,7 +93,12 @@ export interface StatusGateway {
   readonly instruksi: InstruksiGateway | null;
 }
 
-export type HasilCekStatus = StatusGateway | { readonly ditemukan: false };
+/**
+ * Tidak ditemukan. `pasti` = gateway memberi jawaban "tidak ada" yang sah (pencarian `reference_id` berhasil
+ * dengan daftar tanpa pembayaran ini). `pasti: false` = tidak tahu (404 GET per ID, endpoint pencarian tidak
+ * tersedia): pemanggil yang mengubah uang/status (J-01) WAJIB menganggapnya galat sementara (T-033a R1).
+ */
+export type HasilCekStatus = StatusGateway | { readonly ditemukan: false; readonly pasti: boolean };
 
 export interface RujukanPembayaran {
   readonly pembayaranId: string;

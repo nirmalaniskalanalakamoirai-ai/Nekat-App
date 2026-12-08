@@ -254,8 +254,14 @@ function kedaluwarsakanTx(
         .insert(outbox)
         .values({
           jenis: "BATAL_PEMBAYARAN_XENDIT",
-          kunciIdempotensi: kunciBatalXendit(t.pembayaranId, t.xenditRef),
-          payload: { pembayaranId: t.pembayaranId, xenditRef: t.xenditRef, alasan: "TTL" },
+          // xenditRef null (R1): gateway menjawab "tidak ada" secara pasti; rekonsiliasi mencari ulang
+          // berdasarkan reference_id (= pembayaran.id) dan menutup bila tagihan muncul belakangan.
+          kunciIdempotensi: kunciBatalXendit(t.pembayaranId, t.xenditRef ?? "tanpa-ref"),
+          payload: {
+            pembayaranId: t.pembayaranId,
+            xenditRef: t.xenditRef,
+            alasan: t.xenditRef === null ? "TTL_TANPA_REF" : "TTL",
+          },
           kirimSetelah: m.sekarang,
         })
         .onConflictDoNothing({ target: outbox.kunciIdempotensi });
@@ -367,10 +373,13 @@ export function buatRepoTtl(db: Db, opsi: OpsiRepoTtl = {}): RepoTtl {
       const batasWaktu = new Date(sekarang.getTime() - tenggangDetik * 1_000);
       const r = await db.execute<{ id: string; kedaluwarsa_pada: Date | string }>(sql`
         SELECT i.id, i.kedaluwarsa_pada FROM invoice i
+          LEFT JOIN job_run j ON j.kunci = 'ttl:' || i.id::text
          WHERE i.status = 'DITERBITKAN' AND i.kedaluwarsa_pada <= ${batasWaktu}
            AND NOT EXISTS (SELECT 1 FROM pembayaran p
                             WHERE p.invoice_id = i.id AND p.status = 'NOMINAL_TIDAK_COCOK')
-         ORDER BY i.kedaluwarsa_pada, i.id LIMIT ${batas}`);
+         -- R1: belum pernah dicoba lebih dulu, lalu percobaan terakhir paling lama (pola kursor T-023):
+         -- tagihan yang GET-nya terus gagal tidak memenuhi batas sapuan dan memblokir yang lain.
+         ORDER BY j.diubah_pada ASC NULLS FIRST, i.kedaluwarsa_pada, i.id LIMIT ${batas}`);
       return r.rows.map((x) => ({
         invoiceId: x.id,
         kedaluwarsaPada: waktu(x.kedaluwarsa_pada) ?? sekarang,

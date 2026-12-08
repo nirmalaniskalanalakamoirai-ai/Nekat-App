@@ -184,6 +184,8 @@ export class XenditGateway implements PaymentGateway {
 
   async cekStatus(r: RujukanPembayaran): Promise<HasilCekStatus> {
     let pr: PaymentRequestXendit | null;
+    // "Tidak ada" hanya PASTI bila pencarian reference_id menjawab 2xx dengan daftar sah (T-033a R1).
+    let pasti = false;
     if (r.xenditRef !== null) {
       if (!POLA_ID_PR.test(r.xenditRef))
         throw new GalatGateway("DITOLAK", "xendit_ref tidak valid");
@@ -209,9 +211,10 @@ export class XenditGateway implements PaymentGateway {
         if (!d.success)
           throw new GalatGateway("RESPONS_TIDAK_VALID", "respons daftar Xendit tidak valid");
         pr = d.data.data.find((x) => x.reference_id === r.pembayaranId) ?? null;
+        pasti = true;
       }
     }
-    if (pr === null) return { ditemukan: false };
+    if (pr === null) return { ditemukan: false, pasti };
     if (pr.reference_id !== r.pembayaranId) {
       throw new GalatGateway("RESPONS_TIDAK_VALID", "reference_id Xendit tidak cocok");
     }

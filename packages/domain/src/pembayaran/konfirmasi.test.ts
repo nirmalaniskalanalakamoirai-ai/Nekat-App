@@ -146,7 +146,7 @@ describe("W5 / W5b / rekonsiliasi", () => {
     ]) {
       expect(nilaiHasilCek(p, s(o))?.cocok).toBe(false);
     }
-    expect(nilaiHasilCek(p, { ditemukan: false })).toBeNull();
+    expect(nilaiHasilCek(p, { ditemukan: false, pasti: true })).toBeNull();
   });
 
   it("statusSama: payload LAINNYA setara GET menunggu", () => {
@@ -307,7 +307,7 @@ describe("LayananKonfirmasi", () => {
       hasil: "GATEWAY_GAGAL",
     });
     expect(repo.cek).toEqual([ID, ID]);
-    h = () => Promise.resolve({ ditemukan: false });
+    h = () => Promise.resolve({ ditemukan: false, pasti: true });
     expect((await l.prosesWebhook(ev(), new Date())).http).toBe(503);
     h = () => Promise.resolve(st({ paidAt: null }));
     expect(await l.prosesWebhook(ev(), new Date())).toEqual({ http: 503, hasil: "GATEWAY_GAGAL" });

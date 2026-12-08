@@ -129,7 +129,8 @@ export class GatewayPalsu implements PaymentGateway {
       throw new GalatGateway(perilaku.galat, "simulasi gateway palsu");
     }
     const t = this.#cari(r.pembayaranId, r.xenditRef);
-    if (!t) return { ditemukan: false };
+    // Penyimpan palsu adalah sumber kebenaran: "tidak ada" selalu pasti.
+    if (!t) return { ditemukan: false, pasti: true };
     this.#kedaluwarsakanBilaLewat(t);
     return {
       ditemukan: true,

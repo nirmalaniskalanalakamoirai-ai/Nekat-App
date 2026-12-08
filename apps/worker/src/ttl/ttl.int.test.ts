@@ -29,7 +29,12 @@ import {
   type RepoTtl,
   type StatusNormal,
 } from "@nekat/domain";
+import { XenditGateway } from "@nekat/adapters";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+  mulaiMockXendit,
+  type MockXendit,
+} from "../../../../packages/adapters/src/pembayaran/mock-xendit.test-util.js";
 
 const URL_ADMIN = process.env["DATABASE_URL_TEST"];
 const hex = (n = 4) => randomBytes(n).toString("hex");
@@ -62,6 +67,8 @@ class GatewayUji implements PaymentGateway {
   readonly ditutup: string[] = [];
   gagalGet: KodeGalatGateway | null = null;
   gagalTutup: KodeGalatGateway | null = null;
+  /** Jawaban untuk pembayaran yang tidak dikenal: "tidak ada" pasti atau tidak (R1). */
+  tidakAdaPasti = true;
   jumlahGet = 0;
 
   buatPembayaran(): never {
@@ -74,7 +81,7 @@ class GatewayUji implements PaymentGateway {
     this.jumlahGet++;
     if (this.gagalGet) return Promise.reject(new GalatGateway(this.gagalGet, "uji"));
     const s = this.status.get(r.pembayaranId);
-    if (!s) return Promise.resolve({ ditemukan: false });
+    if (!s) return Promise.resolve({ ditemukan: false, pasti: this.tidakAdaPasti });
     return Promise.resolve({
       ditemukan: true,
       statusNormal: s.status,
@@ -203,6 +210,8 @@ describe.skipIf(!URL_ADMIN)("T-033a J-01 TTL tagihan (PostgreSQL nyata)", () => 
     saldo?: number;
     /** Buat baris pembayaran MENUNGGU + status gateway `MENUNGGU` (MENUNGGU saja). */
     bayar?: boolean;
+    /** Pembayaran tanpa xendit_ref dan tidak terdaftar di gateway uji (buat sempat timeout, FP-01). */
+    tanpaRef?: boolean;
   }
 
   interface Anggota {
@@ -306,7 +315,14 @@ describe.skipIf(!URL_ADMIN)("T-033a J-01 TTL tagihan (PostgreSQL nyata)", () => 
             if (!r.ok) throw new Error(r.kode);
           });
         }
-        if (s.bayar) {
+        if (s.tanpaRef) {
+          pembayaranId = await satu(
+            `INSERT INTO pembayaran (invoice_id, metode, kanal, jumlah_rp, status, kedaluwarsa_pada, kunci_idempotensi)
+             SELECT id, 'QRIS', NULL, sisa_bayar_rp, 'MENUNGGU', kedaluwarsa_pada, 'bayar:' || id || ':1'
+               FROM invoice WHERE id = $1 RETURNING id`,
+            [invoiceId],
+          );
+        } else if (s.bayar) {
           pembayaranId = await satu(
             `INSERT INTO pembayaran (invoice_id, metode, kanal, jumlah_rp, status, kedaluwarsa_pada, kunci_idempotensi, xendit_ref)
              SELECT id, 'QRIS', NULL, sisa_bayar_rp, 'MENUNGGU', kedaluwarsa_pada, 'bayar:' || id || ':1', $2
@@ -613,6 +629,102 @@ describe.skipIf(!URL_ADMIN)("T-033a J-01 TTL tagihan (PostgreSQL nyata)", () => 
       return Promise.resolve();
     });
     expect(dikirim).toContain(x.invoiceId);
+  });
+
+  it('R1 P6a: xendit_ref NULL + gateway "tidak dikenal" tidak pasti → tidak kedaluwarsa, job diulang, alert TTL_XENDIT; jawaban pasti → kedaluwarsa + outbox tanpa ref', async () => {
+    const { anggota } = await buatGrup([{}, {}, {}, { status: "MENUNGGU", tanpaRef: true }]);
+    const x = anggota[3];
+    if (!x?.pembayaranId) throw new Error("fixture");
+    const lama = new Date(KEDALUWARSA.getTime() + 30_000 + 10 * MENIT);
+    gw.tidakAdaPasti = false;
+    try {
+      await expect(layanan(lama, "p6-1").proses(x.invoiceId)).rejects.toThrow(GalatGateway);
+      await expect(layanan(lama, "p6-2").proses(x.invoiceId)).rejects.toThrow(GalatGateway);
+    } finally {
+      gw.tidakAdaPasti = true;
+    }
+    expect(await status("invoice", x.invoiceId)).toBe("DITERBITKAN");
+    expect(await status("pembayaran", x.pembayaranId)).toBe("MENUNGGU");
+    expect(await status("peserta_grup", x.pesertaId)).toBe("MENUNGGU_BAYAR");
+    expect(
+      await angka(
+        `SELECT count(*)::int AS v FROM log_audit WHERE jenis = 'ALERT_TTL_XENDIT' AND ref_id = $1`,
+        [x.invoiceId],
+      ),
+    ).toBe(1);
+    // Lease dilepas → sapuan berikutnya mengirim ulang tagihan ini.
+    expect((await repo.sapuJatuhTempo(lama, 30, 10_000)).map((t) => t.invoiceId)).toContain(
+      x.invoiceId,
+    );
+    // Jawaban "tidak ada" yang pasti (pencarian sah, daftar kosong) → aman dikedaluwarsakan.
+    expect((await layanan(lama, "p6-3").proses(x.invoiceId)).hasil).toBe("KEDALUWARSA");
+    const o = await q(
+      `SELECT payload FROM outbox WHERE kunci_idempotensi = $1 AND jenis = 'BATAL_PEMBAYARAN_XENDIT'`,
+      [`batal-xendit:${x.pembayaranId}:tanpa-ref`],
+    );
+    expect(o[0]?.["payload"]).toEqual({
+      pembayaranId: x.pembayaranId,
+      xenditRef: null,
+      alasan: "TTL_TANPA_REF",
+    });
+  });
+
+  it("R1 P6a dengan adapter Xendit sungguhan (mock HTTP): pencarian reference_id tidak tersedia → tidak kedaluwarsa; daftar kosong → kedaluwarsa", async () => {
+    const mock: MockXendit = await mulaiMockXendit();
+    try {
+      const xendit = new XenditGateway({
+        mode: "test",
+        ambilKunci: () => mock.kunci,
+        kanalVa: ["BNI"],
+        baseUrlUntukTes: mock.url,
+        timeoutMs: { buat: 400, cek: 400, batal: 400 },
+      });
+      const lx = (pemegang: string) =>
+        new LayananTtl({
+          repo,
+          gateway: xendit,
+          konfirmasi: new LayananKonfirmasi({
+            repo: buatRepoKonfirmasi(db),
+            gateway: xendit,
+            jam: () => T0,
+          }),
+          alert: buatPencatatAlert(db),
+          pemegang,
+          jam: () => T0,
+        });
+      const { anggota } = await buatGrup([{}, {}, {}, { status: "MENUNGGU", tanpaRef: true }]);
+      const x = anggota[3];
+      if (!x) throw new Error("fixture");
+      mock.tanpaPencarian(true);
+      try {
+        await expect(lx("xa").proses(x.invoiceId)).rejects.toThrow(GalatGateway);
+      } finally {
+        mock.tanpaPencarian(false);
+      }
+      expect(await status("invoice", x.invoiceId)).toBe("DITERBITKAN");
+      expect(
+        await angka(
+          `SELECT count(*)::int AS v FROM log_audit WHERE jenis = 'ALERT_TTL_XENDIT' AND ref_id = $1`,
+          [x.invoiceId],
+        ),
+      ).toBe(1);
+      expect((await lx("xb").proses(x.invoiceId)).hasil).toBe("KEDALUWARSA");
+    } finally {
+      await mock.tutup();
+    }
+  });
+
+  it("sapuan: tagihan yang belum pernah dicoba didahulukan dari yang baru saja gagal (tidak memblokir antrean)", async () => {
+    const a = await buatGrup([{}, {}, {}, { status: "MENUNGGU", bayar: true }]);
+    const b = await buatGrup([{}, {}, {}, { status: "MENUNGGU", bayar: true }]);
+    const xa = a.anggota[3];
+    const xb = b.anggota[3];
+    if (!xa || !xb) throw new Error("fixture");
+    await repo.ambilLease(`ttl:${xa.invoiceId}`, "gagal", T0, 120_000);
+    await repo.akhiriLease(`ttl:${xa.invoiceId}`, "gagal", T0, "LEPAS");
+    const urut = (await repo.sapuJatuhTempo(T0, 30, 10_000)).map((t) => t.invoiceId);
+    expect(urut.indexOf(xb.invoiceId)).toBeGreaterThanOrEqual(0);
+    expect(urut.indexOf(xb.invoiceId)).toBeLessThan(urut.indexOf(xa.invoiceId));
   });
 
   it("GET gagal → tidak dikedaluwarsakan, lease dilepas, alert TTL_XENDIT sekali per jam", async () => {

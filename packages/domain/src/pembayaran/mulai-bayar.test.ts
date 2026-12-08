@@ -145,7 +145,7 @@ function gatewayTiruan(
     },
     async cekStatus() {
       hitung.cek++;
-      return o.cek ? o.cek() : { ditemukan: false };
+      return o.cek ? o.cek() : { ditemukan: false, pasti: true };
     },
     batalkan(r) {
       hitung.batal++;
