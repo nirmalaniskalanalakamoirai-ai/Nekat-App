@@ -154,3 +154,67 @@ describe("apiGrup", () => {
     await expect(apiGrup.baca("AB2CDE")).rejects.toMatchObject({ status: 0, kode: "JARINGAN" });
   });
 });
+
+describe("apiGrup.saya (T-027)", () => {
+  const entri = {
+    kode: "QW7RTY",
+    pathLink: "/g/QW7RTY",
+    status: "DIBUKA",
+    tagihanTerbit: false,
+    peranSaya: "HOST",
+    slot: {
+      id: "s",
+      tanggal: "2030-01-10",
+      mulai: "09:00:00",
+      selesai: "12:00:00",
+      cutOffPada: "2030-01-09T13:00:00.000Z",
+    },
+    syarat: {
+      akunBerbarang: 2,
+      minAkun: 3,
+      kurangAkun: 1,
+      totalGrup: 4444,
+      totalJenuh: false,
+      minTotal: 5000,
+      kurangRupiah: 556,
+      terpenuhi: false,
+    },
+  };
+
+  it("GET /api/grup/saya tanpa CSRF; entri valid diteruskan, entri rusak dibuang", async () => {
+    pasangFetch(() =>
+      json(200, {
+        grup: [
+          entri,
+          { ...entri, kode: "ZZZZZZ", syarat: { ...entri.syarat, minAkun: 0 } },
+          { ...entri, kode: "YYYYYY", peranSaya: "ADMIN" },
+          { ...entri, kode: "XXXXXX", syarat: { ...entri.syarat, totalGrup: 1.5 } },
+          "bukan objek",
+        ],
+      }),
+    );
+    const hasil = await apiGrup.saya();
+    expect(panggilan).toEqual([{ url: "/api/grup/saya", method: "GET", csrf: null, body: null }]);
+    expect(hasil).toEqual([entri]);
+  });
+
+  it("field tambahan dari server tidak ikut (bentuk eksplisit)", async () => {
+    pasangFetch(() => json(200, { grup: [{ ...entri, anggota: [{ samaran: "S***" }] }] }));
+    const hasil = await apiGrup.saya();
+    expect(JSON.stringify(hasil)).not.toContain("samaran");
+  });
+
+  it("401 belum masuk / 403 akun tidak aktif → null (tampilan netral)", async () => {
+    pasangFetch(() => json(401, { kode: "BELUM_MASUK", pesan: "x" }));
+    expect(await apiGrup.saya()).toBeNull();
+    pasangFetch(() => json(403, { kode: "AKUN_DIBEKUKAN", pesan: "x" }));
+    expect(await apiGrup.saya()).toBeNull();
+  });
+
+  it("galat lain diteruskan; bentuk respons salah → RESPONS_TIDAK_VALID", async () => {
+    pasangFetch(() => json(503, { kode: "GRUP_BELUM_SIAP", pesan: "x" }));
+    await expect(apiGrup.saya()).rejects.toMatchObject({ status: 503 });
+    pasangFetch(() => json(200, { daftar: [] }));
+    await expect(apiGrup.saya()).rejects.toMatchObject({ kode: "RESPONS_TIDAK_VALID" });
+  });
+});

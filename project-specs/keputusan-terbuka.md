@@ -327,6 +327,24 @@ DEFAULT SEMENTARA = rekomendasi. Detail: `docs/spec/T-010-notifikasi-job.md` §9
 | GR-04 | Host pengganti bila semua anggota sisa akunnya dibekukan | Randy | belum — DEFAULT kini: tetap anggota paling awal. Rekomendasi: grup BATAL bila tidak ada akun AKTIF |
 | GR-05 | Status peserta `KELUAR` terpisah dari BATAL | Joseph | belum — rekomendasi: tambah lewat migrasi di T-022b agar laporan membedakan keluar sukarela dan grup batal |
 
+## Dari T-023 (cut-off grup, branch `task/T-023-cutoff-grup`) — 2 Des
+
+Rincian di `docs/spec/T-023-cutoff-grup.md`. Semua DEFAULT dipilih yang paling aman: gagal tertutup, uang tidak hilang, tidak ada harga di bawah modal.
+
+| # | Keputusan | Pemilik | Status |
+|---|---|---|---|
+| CO-01 | Grup yang belum menerbitkan tagihan saat cut-off: pilihan K-11 "lanjut harga satuan" butuh tagihan baru setelah cut-off, padahal A-04 melarangnya | Randy | belum — DEFAULT: BATAL `TAGIHAN_TIDAK_TERBIT`, tanpa dana, WA-08b. Rekomendasi: tawarkan pilihan K-11 sebelum batas terbit (J-04/T-033), bukan saat cut-off |
+| CO-02 | Status skema berbeda dengan flow: `TERKONFIRMASI` tidak ada; `CUT_OFF`, `GAGAL`, `LANJUT_SATUAN` tidak dipakai cut-off | Joseph | belum — DEFAULT: `TAGIHAN_TERBIT` → `HARGA_TERKUNCI`/`DITAHAN`/`BATAL` dalam satu transaksi. Rekomendasi: perbarui T-004 §4.1 & group-order §3 di sinkron dokumen berikutnya |
+| CO-03 | (terkait AD-02) Arti "tier lebih murah tercapai" setelah K-09/K-14/K-22: anggota & barang terkunci saat tagihan terbit, jadi harga cut-off hanya bisa turun bila harga/modal berubah | Efan + Randy | belum — DEFAULT: `F = min(D, harga cut-off level sama)`, tidak pernah naik (P-19). Selisih masuk saldo dan dibatasi pagar modal (P-23). Alternatif: F = D selalu (selisih hanya dari stok) |
+| CO-04 | A8 (semua barang peserta tidak teralokasi): biaya admin ikut kembali? K-26 hanya mengatur grup batal | Randy + Efan | belum — DEFAULT: barang + ongkir bersih kembali ke saldo; biaya admin tidak otomatis dikembalikan, tetapi dicatat di `log_audit` (`biayaAdminA8`). Rekomendasi: kembalikan juga, dengan kunci ledger baru `refund:{peserta}:BIAYA_ADMIN_A8:{grup}` |
+| CO-05 | Akun peserta lunas atau pembayar dibekukan saat cut-off, sementara akun aktif lain ≥ 3 (F-10: dana ditahan, barang dikirim) | Randy + Joseph | belum — DEFAULT: seluruh grup DITAHAN `AKUN_TIDAK_AKTIF` untuk keputusan admin. Rekomendasi: kunci harga per peserta; peserta beku `dana_ditahan` dengan kredit tertahan |
+| CO-06 | Stok cut-off = konfirmasi InventorySource − klaim grup lain (reservasi AKTIF + teralokasi HARGA_TERKUNCI yang belum dipicking) | Joseph + Efan (Operations) | belum — DEFAULT: konservatif; lebih baik refund daripada menjual stok ganda. Grup sejalan yang bersaing bisa sama-sama ter-refund sebagian. Rekomendasi: alokasi FIFO lintas grup per slot |
+| CO-07 | Kontrak `konfirmasiStok` T-009 hanya punya satu segmen grup di kunci idempotensi, padahal grup campur produk (G-01) | Joseph (+ tim Gudang, I-01) | belum — DEFAULT: `konfirmasi:{grup}:v{putaran×1000+n}` (n = urutan SKU terurut, putaran = menit sejak cut-off, sehingga tiap putaran mengonfirmasi ulang); `dataPada` lebih tua dari P-10 ditolak; konflik → DITAHAN. Rekomendasi: kunci per SKU (dengan versi percobaan) atau konfirmasi batch per grup |
+| CO-08 | Pemuatan snapshot katalog untuk harga cut-off menduplikasi `LayananKatalog` (risiko PG-6 menyimpang) | Joseph | belum — rekomendasi: pindahkan ke modul bersama di T-023b |
+| CO-09 | Grup DITAHAN tidak punya jalan keluar otomatis (F-13 batas tahan → BATAL + refund, J-10; aksi admin G7/G8) | Randy + Joseph | belum — DEFAULT: tetap DITAHAN + tinjauan `GRUP_DITAHAN` sampai T-039/T-023b; tidak ada uang yang bergerak |
+| CO-10 | Refund grup batal ketika Σ nilai baris aktif peserta ≠ dana invoice yang tersisa (mis. baris K-29 berpotongan) | Joseph + Randy | belum — DEFAULT: DITAHAN `DATA_TIDAK_KONSISTEN` (tidak menebak pembagian). Rekomendasi: T-033/K-29 menjaga Σ baris aktif = total − yang sudah kembali |
+| CO-11 | Galat berulang & stok sementara saat cut-off: berapa percobaan sebelum grup DITAHAN | Joseph | belum — DEFAULT: 5 percobaan BERTURUT-TURUT lintas putaran (≈ 5 menit, sama dengan T-009 §4), direset saat ada kemajuan; galat balapan/beban DB & jaringan tidak dihitung; galat nominal langsung DITAHAN |
+
 ## Dari T-016c (login ke rute saldo & tagihan) — 30 Nov
 
 | # | Keputusan | Pemilik | Status |
@@ -362,6 +380,18 @@ Rincian di `docs/spec/T-024-link-grup.md` §7.
 | LG-04 | Nama grup di pesan WhatsApp & kepala H-05 (API belum punya nama grup) | Randy | belum — DEFAULT sementara tanpa nama ("Belanja Bareng di NEKAT"); tambah nama terfilter (maks 30 huruf) di T-022b bila diinginkan |
 | LG-05 | Deferred deep link Android | Joseph | belum — rekomendasi: Play Install Referrer saja (tanpa SDK atribusi pihak ketiga, tanpa fingerprinting/clipboard); iOS tetap ditunda (H11) |
 | LG-06 | Ajakan "Tambah ke layar utama" untuk anggota tampil setiap buka H-05 (selama tidak ditutup 7 hari), bukan hanya tepat setelah ikut | Randy | belum — DEFAULT seperti sekarang; tinjau dengan UX Researcher |
+
+## Dari T-027 (kartu produk + progres grup, branch `task/T-027-kartu-produk-grup`) — 7 Des
+
+Rincian di `docs/spec/T-027-kartu-produk.md`.
+
+| # | Keputusan | Pemilik | Status |
+|---|---|---|---|
+| KP-01 | Harga di kartu & detail saat pengguna punya grup yang syaratnya terpenuhi: tetap harga satuan + chip "Harga Belanja Bareng Rp…" (konteks KATALOG), atau harga grup aktif + coret harga satuan (T-008 §1.5)? Katalog publik belum mengirim `keteranganHarga` per sesi dan "+" kartu masih masuk keranjang sementara, bukan grup (U-03) | Randy (+ Joseph untuk API) | belum — DEFAULT: konteks KATALOG di kartu & detail (sama persis, PG-6); progres grup hanya lewat pita & chip netral. Chip kartu "✓ Harga Belanja Bareng berlaku" **disembunyikan** selama default ini berlaku, karena kartu masih menampilkan harga satuan dan chip itu menyesatkan (review T-027 putaran 1); pita tetap memberi tahu syarat terpenuhi. Rekomendasi: ubah setelah U-03 diputuskan, lewat field server `keteranganHarga`/`hargaCoret` per sesi di katalog **dan** detail sekaligus (komponen `Harga` sudah mendukung) |
+| KP-02 | Chip progres di kartu untuk satuan tanpa Harga Belanja Bareng (K-27) atau stok habis/sedang dicek | Randy | belum — DEFAULT: tidak tampil (chip "Kurang 1 orang" di barang yang tidak dapat harga grup menyesatkan) |
+| KP-03 | Pengguna punya > 1 grup berjalan (F-16): chip kartu milik grup mana? | Randy | belum — DEFAULT: chip kartu tidak tampil; pita menampilkan semua grup (maks 5) dengan jadwal kirim sebagai pembeda. Ikuti U-03 bila diputuskan |
+| KP-05 | Teks pita grup terpenuhi: T-008 §1.6 "Harga Belanja Bareng berlaku untuk semua barang" bertentangan dengan K-27 (satuan tanpa harga Mitra Grosir tetap harga satuan) | Randy (PM) | belum — DEFAULT: "Grupmu terbuka · Harga Belanja Bareng berlaku untuk barang bertanda Harga Belanja Bareng". Mohon persetujuan PM + penyelarasan T-008 §1.6 |
+| KP-04 | Katalog memanggil `GET /api/grup/saya` juga untuk tamu → 401 tercatat di konsol browser & log akses setiap buka katalog | Joseph | belum — DEFAULT: dibiarkan (tampilan netral, tanpa galat UI). Rekomendasi: penanda sesi non-rahasia (mis. cookie `nekat_masuk=1` non-HttpOnly tanpa isi) agar klien tidak memanggil saat jelas belum masuk |
 
 ## Dari T-031 (kalkulator ongkir & armada, branch `task/T-031-kalkulator-ongkir`) — 7 Des
 

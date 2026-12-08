@@ -2,6 +2,7 @@
 // Data & status SELALU dari server (GET /api/grup/:kode). Bukan anggota hanya melihat slot, status,
 // dan jumlah akun (K-32: tanpa nama/isi barang anggota). Anggota melihat keranjang sendiri + nama samaran.
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { segarkanGrupSaya } from "./sesi";
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Link, Navigate, useParams } from "react-router";
 import { baseUrlLinkGrup } from "../konfig";
@@ -126,6 +127,7 @@ function IsiHalamanGrup({ kode }: { kode: string | null }) {
     mutationFn: (tujuan: TujuanKirim) => apiGrup.gabung(kode ?? "", tujuan),
     onSuccess: (k) => {
       qc.setQueryData<BacaGrup>(kunci, { ...k, jenis: "ANGGOTA" });
+      void segarkanGrupSaya(qc);
       setPesanAksi(null);
       setInfo("Kamu sudah ikut grup. Belum bayar sekarang — tagihan terbit nanti.");
     },
@@ -143,6 +145,7 @@ function IsiHalamanGrup({ kode }: { kode: string | null }) {
       setPesanAksi(null);
       setInfo(teksSetelahKeluar(h));
       void qc.invalidateQueries({ queryKey: kunci });
+      void segarkanGrupSaya(qc);
     },
     onError: (e) => {
       setKonfirmasiKeluar(false);
