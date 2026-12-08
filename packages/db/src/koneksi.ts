@@ -35,6 +35,24 @@ export function buatDb(databaseUrl: string, opsi: OpsiDb = {}): Db {
       JSON.stringify({ level: "warn", msg: "db: koneksi idle error", type: err.name, code: kode }),
     );
   });
+  // T-033a R2 (audit): koneksi yang SEDANG dipinjam (transaksi aktif) lalu diputus server
+  // (pg_terminate_backend, restart, jaringan) memancarkan `error` di objek klien itu sendiri. pg-pool hanya
+  // memasang listener selama klien idle, jadi tanpa ini galat `read ECONNRESET` / "Connection terminated"
+  // menjadi uncaughtException dan proses worker jatuh. Query yang sedang berjalan tetap gagal ke pemanggil
+  // (transaksi rollback, job diulang); di sini cukup dicatat.
+  pool.on("connect", (klien) => {
+    klien.on("error", (err: Error & { code?: unknown }) => {
+      const kode = typeof err.code === "string" ? err.code : undefined;
+      console.warn(
+        JSON.stringify({
+          level: "warn",
+          msg: "db: koneksi aktif error",
+          type: err.name,
+          code: kode,
+        }),
+      );
+    });
+  });
   return drizzle(pool, { schema: skema, casing: "snake_case" });
 }
 

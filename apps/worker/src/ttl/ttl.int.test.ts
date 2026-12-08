@@ -708,6 +708,29 @@ describe.skipIf(!URL_ADMIN)("T-033a J-01 TTL tagihan (PostgreSQL nyata)", () => 
           [x.invoiceId],
         ),
       ).toBe(1);
+      // R2 (audit): daftar 200 berisi tagihan lain / has_more → tetap "tidak tahu", tidak kedaluwarsa.
+      const lain = await xendit.buatPembayaran({
+        pembayaranId: crypto.randomUUID(),
+        invoiceId: x.invoiceId,
+        jumlahRp: 1_000 as never,
+        metode: "QRIS",
+        kanal: null,
+        kedaluwarsaPada: new Date(Date.now() + 3_600_000),
+        keterangan: "uji",
+        namaVa: "PT Uji Merchant",
+      });
+      for (const isi of [
+        { data: [mock.tagihan.get(lain.xenditRef)], has_more: false },
+        { data: [], has_more: true },
+      ]) {
+        mock.timpaCari(isi);
+        try {
+          await expect(lx("xc").proses(x.invoiceId)).rejects.toThrow(GalatGateway);
+        } finally {
+          mock.timpaCari(null);
+        }
+        expect(await status("invoice", x.invoiceId)).toBe("DITERBITKAN");
+      }
       expect((await lx("xb").proses(x.invoiceId)).hasil).toBe("KEDALUWARSA");
     } finally {
       await mock.tutup();
@@ -725,6 +748,24 @@ describe.skipIf(!URL_ADMIN)("T-033a J-01 TTL tagihan (PostgreSQL nyata)", () => 
     const urut = (await repo.sapuJatuhTempo(T0, 30, 10_000)).map((t) => t.invoiceId);
     expect(urut.indexOf(xb.invoiceId)).toBeGreaterThanOrEqual(0);
     expect(urut.indexOf(xb.invoiceId)).toBeLessThan(urut.indexOf(xa.invoiceId));
+  });
+
+  it("R2: jumlah_rp pembayaran > 2^53 → tagihan tidak disentuh, alert TTL_DATA_TIDAK_KONSISTEN sekali", async () => {
+    const { anggota } = await buatGrup([{}, {}, {}, { status: "MENUNGGU", bayar: true }]);
+    const x = anggota[3];
+    if (!x?.pembayaranId) throw new Error("fixture");
+    await q(`UPDATE pembayaran SET jumlah_rp = 9007199254740993 WHERE id = $1`, [x.pembayaranId]);
+    const sebelum = gw.jumlahGet;
+    expect((await layanan(T0, "d1").proses(x.invoiceId)).hasil).toBe("DATA_TIDAK_KONSISTEN");
+    expect((await layanan(T0, "d2").proses(x.invoiceId)).hasil).toBe("DATA_TIDAK_KONSISTEN");
+    expect(gw.jumlahGet).toBe(sebelum);
+    expect(await status("invoice", x.invoiceId)).toBe("DITERBITKAN");
+    expect(
+      await angka(
+        `SELECT count(*)::int AS v FROM log_audit WHERE jenis = 'ALERT_TTL_DATA_TIDAK_KONSISTEN' AND ref_id = $1`,
+        [x.invoiceId],
+      ),
+    ).toBe(1);
   });
 
   it("GET gagal → tidak dikedaluwarsakan, lease dilepas, alert TTL_XENDIT sekali per jam", async () => {

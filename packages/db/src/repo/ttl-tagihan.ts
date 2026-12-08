@@ -4,7 +4,10 @@
 // URUTAN KUNCI `kedaluwarsakan` (pembayaran.md §3.5 butir 5, sama arah dengan J-05 & webhook T-030):
 //   grup FOR UPDATE → reservasi_stok grup (posisi "stok SKU", urut id) → peserta_grup FOR UPDATE (urut id)
 //   → semua invoice grup FOR UPDATE (urut id) → pembayaran invoice FOR UPDATE (urut id)
-//   → kunciLedgerBatch: akun FOR SHARE → akun_saldo FOR UPDATE (urut id).
+//   → UPDATE status pembayaran & invoice → KEDALUWARSA (R2: SEBELUM akun/akun_saldo; keputusan lintas
+//     branch: aturan/kuota promo yang dipicu perubahan status invoice — trigger 0013 T-032 — dikunci
+//     setelah invoice/pembayaran dan sebelum akun FOR SHARE / akun_saldo)
+//   → kunciLedgerBatch: akun FOR SHARE → akun_saldo FOR UPDATE (urut id; invoice dikunci ulang = no-op).
 // `slot_kirim` tidak dikunci (transaksi ini tidak mengubah slot; dibaca tanpa kunci untuk masa basi WA).
 // Webhook PAID (T-030 `terapkan`) juga mulai dari kunci grup → keduanya berserial per grup: yang datang
 // belakangan melihat status terbaru (invoice LUNAS → J-01 DILEWATI; pembayaran KEDALUWARSA → LUNAS_TERLAMBAT).
@@ -44,24 +47,20 @@ const daftar = (xs: readonly string[]) =>
 const waktu = (v: unknown): Date | null =>
   v instanceof Date ? v : typeof v === "string" ? new Date(v) : null;
 
-/** Teks bigint PG → number; di luar batas aman → galat (tidak pernah dipotong diam-diam). */
+/**
+ * Teks bigint PG → number; rusak / di luar batas aman → NaN (tidak pernah dipotong diam-diam). Domain
+ * menolak NaN: tagihan tidak disentuh + alert `TTL_DATA_TIDAK_KONSISTEN` sekali per tagihan (R2).
+ */
 function angkaAman(v: unknown): number {
   const s = typeof v === "string" ? v : typeof v === "number" ? String(v) : "";
-  if (!/^-?\d+$/.test(s)) throw new Error("nominal tidak valid");
+  if (!/^-?\d+$/.test(s)) return Number.NaN;
   const b = BigInt(s);
-  if (b > BigInt(Number.MAX_SAFE_INTEGER) || b < BigInt(Number.MIN_SAFE_INTEGER)) {
-    throw new Error("nominal di luar batas aman");
-  }
+  if (b > BigInt(Number.MAX_SAFE_INTEGER) || b < BigInt(Number.MIN_SAFE_INTEGER)) return Number.NaN;
   return Number(b);
 }
 
-export interface OpsiRepoTtl {
-  /**
-   * PORT T-032 (reservasi kuota diskon, branch terpisah): lepas kuota diskon tagihan yang kedaluwarsa, di
-   * dalam transaksi yang sama (sesudah kunci invoice). TODO(T-032): sambungkan saat tabel kuota ada.
-   */
-  readonly lepasKuotaDiskon?: (tx: Tx, invoiceId: string) => Promise<void>;
-}
+// Kuota promo TIDAK lewat port: kuota promo dilepas trigger 0013 (T-032) di transaksi yang sama saat
+// status invoice → KEDALUWARSA. Port `lepasKuotaDiskon` (`OpsiRepoTtl`) putaran awal dihapus (R2).
 
 interface PenerimaWa {
   readonly akunId: string;
@@ -131,7 +130,6 @@ async function tulisWaKedaluwarsa(
 function kedaluwarsakanTx(
   db: Db,
   m: Parameters<RepoTtl["kedaluwarsakan"]>[0],
-  opsi: OpsiRepoTtl,
 ): Promise<HasilKedaluwarsakan> {
   return db.transaction(async (tx): Promise<HasilKedaluwarsakan> => {
     // grup_id invoice tidak pernah berubah: aman dibaca sebelum mengunci.
@@ -170,11 +168,6 @@ function kedaluwarsakanTx(
     const bayar = await tx.execute<{ id: string; status: string; xendit_ref: string | null }>(sql`
       SELECT id, status, xendit_ref FROM pembayaran
        WHERE invoice_id = ${m.invoiceId} ORDER BY id FOR UPDATE`);
-    // 6. akun FOR SHARE → akun_saldo (sekaligus, urut id; invoice dikunci ulang = no-op)
-    await kunciLedgerBatch(tx, {
-      invoiceIds: invs.rows.map((i) => i.id),
-      akunIds: [...ps.rows.map((p) => p.akun_id), ...invs.rows.map((i) => i.pembayar_akun_id)],
-    });
 
     // Keputusan dari baris DI DALAM kunci.
     const inv = invs.rows.find((i) => i.id === m.invoiceId);
@@ -210,6 +203,14 @@ function kedaluwarsakanTx(
       UPDATE invoice SET status = 'KEDALUWARSA'
        WHERE id = ${m.invoiceId} AND status = 'DITERBITKAN'`);
     if (ri.rowCount !== 1) throw new Error("invoice tidak DITERBITKAN di dalam kunci");
+    // Kuota promo tagihan ini dilepas trigger 0013 (T-032) oleh UPDATE di atas, transaksi yang sama.
+
+    // 6. akun FOR SHARE → akun_saldo (sekaligus, urut id; invoice dikunci ulang = no-op). Sesudah
+    // perubahan status invoice/pembayaran (urutan R2), sebelum ledger.
+    await kunciLedgerBatch(tx, {
+      invoiceIds: invs.rows.map((i) => i.id),
+      akunIds: [...ps.rows.map((p) => p.akun_id), ...invs.rows.map((i) => i.pembayar_akun_id)],
+    });
 
     // SALDO_BALIK (T-021): nominal & akun dari entri debit:{invoice_id}, kunci saldo-balik:{invoice_id}.
     const sb = await kembalikanSaldoInvoice(tx, { invoiceId: m.invoiceId });
@@ -236,8 +237,6 @@ function kedaluwarsakanTx(
       UPDATE reservasi_stok SET status = 'DILEPAS', selesai_pada = ${m.sekarang}
        WHERE status = 'AKTIF'
          AND baris_invoice_id IN (SELECT id FROM baris_invoice WHERE invoice_id = ${m.invoiceId})`);
-    // TODO(T-032): reservasi kuota diskon tagihan ini dilepas lewat port.
-    if (opsi.lepasKuotaDiskon) await opsi.lepasKuotaDiskon(tx, m.invoiceId);
 
     // Peserta tagihan ini (invoice_peserta aktif) MENUNGGU_BAYAR → DIKELUARKAN (K-12).
     const keluar = await tx.execute<{ id: string; akun_id: string }>(sql`
@@ -350,7 +349,7 @@ function kedaluwarsakanTx(
   });
 }
 
-export function buatRepoTtl(db: Db, opsi: OpsiRepoTtl = {}): RepoTtl {
+export function buatRepoTtl(db: Db): RepoTtl {
   return {
     async konfigurasi() {
       // Dibaca sebagai teks lalu JSON.parse sekali: kolom jsonb Drizzle mem-parse ulang string, sehingga
@@ -437,7 +436,7 @@ export function buatRepoTtl(db: Db, opsi: OpsiRepoTtl = {}): RepoTtl {
       }
     },
 
-    kedaluwarsakan: (m) => kedaluwarsakanTx(db, m, opsi),
+    kedaluwarsakan: (m) => kedaluwarsakanTx(db, m),
 
     async grupTertahan(sekarang, tenggangDetik, batasMenit, batas) {
       const ambang = new Date(sekarang.getTime() - tenggangDetik * 1_000 - batasMenit * 60_000);

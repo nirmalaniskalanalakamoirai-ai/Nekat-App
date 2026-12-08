@@ -133,6 +133,31 @@ describe("XenditGateway (mock lokal)", () => {
     });
   });
 
+  it("pencarian 200 berisi tagihan lain dan/atau has_more → TIDAK pasti (audit R2)", async () => {
+    const lain = idBaru();
+    const h = await gw.buatPembayaran(permintaan({ pembayaranId: lain }));
+    const prLain = mock.tagihan.get(h.xenditRef);
+    try {
+      mock.timpaCari({ data: [prLain], has_more: false });
+      expect(await gw.cekStatus({ pembayaranId: idBaru(), xenditRef: null })).toEqual({
+        ditemukan: false,
+        pasti: false,
+      });
+      mock.timpaCari({ data: [], has_more: true });
+      expect(await gw.cekStatus({ pembayaranId: idBaru(), xenditRef: null })).toEqual({
+        ditemukan: false,
+        pasti: false,
+      });
+      mock.timpaCari({ data: [], has_more: false });
+      expect(await gw.cekStatus({ pembayaranId: idBaru(), xenditRef: null })).toEqual({
+        ditemukan: false,
+        pasti: true,
+      });
+    } finally {
+      mock.timpaCari(null);
+    }
+  });
+
   it("GET per xendit_ref 404 → tidak ditemukan, TIDAK pasti", async () => {
     expect(
       await gw.cekStatus({ pembayaranId: idBaru(), xenditRef: `pr-${crypto.randomUUID()}` }),

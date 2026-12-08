@@ -73,7 +73,7 @@ const skemaPr = z.object({
   channel_properties: z.record(z.string(), z.unknown()).optional(),
 });
 type PaymentRequestXendit = z.infer<typeof skemaPr>;
-const skemaDaftar = z.object({ data: z.array(skemaPr) });
+const skemaDaftar = z.object({ data: z.array(skemaPr), has_more: z.boolean().optional() });
 const skemaGalat = z.object({ error_code: z.string().optional(), message: z.string().optional() });
 
 export function channelCode(metode: string, kanal: string | null): string {
@@ -211,7 +211,10 @@ export class XenditGateway implements PaymentGateway {
         if (!d.success)
           throw new GalatGateway("RESPONS_TIDAK_VALID", "respons daftar Xendit tidak valid");
         pr = d.data.data.find((x) => x.reference_id === r.pembayaranId) ?? null;
-        pasti = true;
+        // "Tidak ada" PASTI hanya bila daftar lengkap (has_more bukan true) dan SETIAP item memang milik
+        // reference_id ini (filter dihormati). Item lain / halaman lanjutan = tidak tahu (audit R2).
+        pasti =
+          d.data.has_more !== true && d.data.data.every((x) => x.reference_id === r.pembayaranId);
       }
     }
     if (pr === null) return { ditemukan: false, pasti };

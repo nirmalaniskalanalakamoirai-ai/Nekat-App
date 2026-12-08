@@ -114,6 +114,8 @@ export type PraTtl =
   | { readonly jenis: "BELUM_WAKTUNYA"; readonly batas: Date }
   /** Pembayaran NOMINAL_TIDAK_COCOK: tagihan tetap DITERBITKAN sampai admin memutuskan (§7 langkah 3, K-58). */
   | { readonly jenis: "TINJAUAN_NOMINAL" }
+  /** `jumlah_rp` pembayaran rusak / di atas 2^53 (R2): tagihan tidak disentuh, alert sekali per tagihan. */
+  | { readonly jenis: "DATA_TIDAK_KONSISTEN" }
   | { readonly jenis: "PERIKSA"; readonly menunggu: readonly PembayaranTtl[] };
 
 export function putuskanPraTtl(r: RingkasanTtl | null, sekarang: Date, k: KonfigurasiTtl): PraTtl {
@@ -123,6 +125,9 @@ export function putuskanPraTtl(r: RingkasanTtl | null, sekarang: Date, k: Konfig
   if (sekarang.getTime() < batas.getTime()) return { jenis: "BELUM_WAKTUNYA", batas };
   if (r.pembayaran.some((p) => p.status === "NOMINAL_TIDAK_COCOK")) {
     return { jenis: "TINJAUAN_NOMINAL" };
+  }
+  if (r.pembayaran.some((p) => !Number.isSafeInteger(p.jumlahRp) || p.jumlahRp < 0)) {
+    return { jenis: "DATA_TIDAK_KONSISTEN" };
   }
   return { jenis: "PERIKSA", menunggu: r.pembayaran.filter((p) => p.status === "MENUNGGU") };
 }
@@ -222,7 +227,8 @@ export interface RepoTtl {
 
 // ---- Alert (T-010 §4.3) ----
 
-export type KodeAlertTtl = "TTL_XENDIT" | "TTL_KONFIGURASI" | "CUTOFF_TERTAHAN";
+export type KodeAlertTtl =
+  "TTL_XENDIT" | "TTL_KONFIGURASI" | "TTL_DATA_TIDAK_KONSISTEN" | "CUTOFF_TERTAHAN";
 
 export interface PermintaanAlert {
   readonly kode: KodeAlertTtl;
@@ -264,7 +270,7 @@ const MAKS_PUTARAN_PERIKSA = 3;
 export type HasilTtl =
   | { readonly hasil: "KONFIGURASI_KOSONG" | "LEASE_TIDAK_DIDAPAT" | "BELUM_WAKTUNYA" }
   | { readonly hasil: "DILEWATI"; readonly status: string }
-  | { readonly hasil: "TINJAUAN_NOMINAL" | "PERLU_ULANG" }
+  | { readonly hasil: "TINJAUAN_NOMINAL" | "PERLU_ULANG" | "DATA_TIDAK_KONSISTEN" }
   /** GET menemukan PAID / status final → jalur T-030; tagihan tidak lagi DITERBITKAN. */
   | { readonly hasil: "LUNAS_LEWAT_GET"; readonly status: string }
   | ({ readonly hasil: "KEDALUWARSA" } & Omit<
@@ -275,7 +281,13 @@ export type HasilTtl =
 /** Peristiwa log terstruktur: hanya kode & ID (tanpa nominal/PII). */
 export interface PeristiwaTtl {
   readonly kode:
-    "TTL_GET_GAGAL" | "TTL_GET_FINAL" | "TTL_TUTUP_GAGAL" | "TTL_HASIL" | "TTL_KONFIGURASI_KOSONG";
+    | "TTL_GET_GAGAL"
+    | "TTL_GET_FINAL"
+    | "TTL_TUTUP_GAGAL"
+    | "TTL_HASIL"
+    | "TTL_KONFIGURASI_KOSONG"
+    | "TTL_LEASE_GAGAL"
+    | "TTL_DATA_TIDAK_KONSISTEN";
   readonly invoiceId?: string;
   readonly pembayaranId?: string;
   readonly keterangan?: string;
@@ -368,30 +380,54 @@ export class LayananTtl {
       this.#catat({ kode: "TTL_HASIL", invoiceId, keterangan: h.hasil });
       return h;
     } finally {
-      await this.#d.repo.akhiriLease(kunci, this.#d.pemegang, this.#jam(), akhir);
+      // Galat mengakhiri lease tidak boleh menutupi hasil/galat utama: lease habis sendiri (120 dtk).
+      await this.#d.repo
+        .akhiriLease(kunci, this.#d.pemegang, this.#jam(), akhir)
+        .catch((e: unknown) => {
+          this.#catat({
+            kode: "TTL_LEASE_GAGAL",
+            invoiceId,
+            keterangan: e instanceof Error ? e.name : "GalatLain",
+          });
+        });
     }
   }
 
   async #prosesDalamLease(invoiceId: string, k: KonfigurasiTtl): Promise<HasilTtl> {
     const waktuHabis = this.#anggaran();
+    /** Jalur konfirmasi T-030 sudah dijalankan J-01 ini (label LUNAS_LEWAT_GET hanya bila benar, R2). */
+    let konfirmasiDijalankan = false;
     for (let putaran = 0; putaran < MAKS_PUTARAN_PERIKSA; putaran++) {
       const r = await this.#d.repo.ringkasan(invoiceId);
       const pra = putuskanPraTtl(r, this.#jam(), k);
       switch (pra.jenis) {
         case "DILEWATI":
-          return putaran === 0
-            ? { hasil: "DILEWATI", status: pra.status }
-            : { hasil: "LUNAS_LEWAT_GET", status: pra.status };
+          return konfirmasiDijalankan && pra.status === "LUNAS"
+            ? { hasil: "LUNAS_LEWAT_GET", status: pra.status }
+            : { hasil: "DILEWATI", status: pra.status };
         case "BELUM_WAKTUNYA":
           return { hasil: "BELUM_WAKTUNYA" };
         case "TINJAUAN_NOMINAL":
           return { hasil: "TINJAUAN_NOMINAL" };
+        case "DATA_TIDAK_KONSISTEN": {
+          const baru = await this.#d.alert({
+            kode: "TTL_DATA_TIDAK_KONSISTEN",
+            refJenis: "invoice",
+            ref: invoiceId,
+            // Sekali per tagihan (bukan per jam): data rusak tidak membaik sendiri.
+            jendela: "sekali",
+            data: { alasan: "JUMLAH_RP_TIDAK_AMAN" },
+          });
+          this.#catat({ kode: "TTL_DATA_TIDAK_KONSISTEN", invoiceId, alert: baru });
+          return { hasil: "DATA_TIDAK_KONSISTEN" };
+        }
         case "PERIKSA":
           break;
       }
       if (r === null) return { hasil: "DILEWATI", status: "TIDAK_ADA" };
       const periksa = await this.#periksaGateway(r, pra.menunggu, k, waktuHabis);
-      if (periksa === "BACA_ULANG") continue;
+      if (periksa === "BACA_ULANG_KONFIRMASI") konfirmasiDijalankan = true;
+      if (periksa === "BACA_ULANG" || periksa === "BACA_ULANG_KONFIRMASI") continue;
       if (periksa === "WAKTU_HABIS") return { hasil: "PERLU_ULANG" };
       const h = await this.#d.repo.kedaluwarsakan({
         invoiceId,
@@ -433,6 +469,7 @@ export class LayananTtl {
     waktuHabis: () => boolean,
   ): Promise<
     | "BACA_ULANG"
+    | "BACA_ULANG_KONFIRMASI"
     | "WAKTU_HABIS"
     | { readonly diperiksa: string[]; readonly gagalDitutup: TagihanGagalDitutup[] }
   > {
@@ -474,7 +511,7 @@ export class LayananTtl {
           keterangan: konf.status,
         });
         await this.#d.konfirmasi.cek(p.id);
-        return "BACA_ULANG";
+        return "BACA_ULANG_KONFIRMASI";
       }
       // Masih menunggu di gateway → tutup QR/VA (§7 langkah 4).
       const ref = p.xenditRef ?? (h.ditemukan ? h.xenditRef : null);

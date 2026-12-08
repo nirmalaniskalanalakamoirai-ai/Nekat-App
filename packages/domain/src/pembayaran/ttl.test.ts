@@ -405,6 +405,50 @@ describe("LayananTtl.proses", () => {
     expect(c.repo.akhir).toEqual(["SELESAI"]);
   });
 
+  it("R2: tagihan menjadi LUNAS oleh jalur lain (bukan konfirmasi J-01) → label DILEWATI, bukan LUNAS_LEWAT_GET", async () => {
+    const s = siapkan();
+    s.repo.hasilTx = [{ jenis: "PERLU_ULANG" }];
+    const asli = s.repo.ringkasan.bind(s.repo);
+    let n = 0;
+    s.repo.ringkasan = () => {
+      n++;
+      if (n > 1) s.repo.r = ringkasan({ status: "LUNAS" });
+      return asli();
+    };
+    expect(await s.layanan.proses(INV)).toEqual({ hasil: "DILEWATI", status: "LUNAS" });
+    expect(s.dicek).toEqual([]);
+  });
+
+  it("R2: jumlah_rp di luar batas aman → tanpa GET/transaksi, alert TTL_DATA_TIDAK_KONSISTEN sekali per tagihan", async () => {
+    const s = siapkan();
+    s.repo.r = ringkasan({ pembayaran: [bayar({ jumlahRp: Number.NaN })] });
+    expect(await s.layanan.proses(INV)).toEqual({ hasil: "DATA_TIDAK_KONSISTEN" });
+    expect(s.gw.ditutup).toEqual([]);
+    expect(s.repo.masukan).toEqual([]);
+    expect(s.repo.akhir).toEqual(["LEPAS"]);
+    expect(s.alert).toMatchObject([
+      { kode: "TTL_DATA_TIDAK_KONSISTEN", refJenis: "invoice", ref: INV, jendela: "sekali" },
+    ]);
+  });
+
+  it("R2: akhiriLease gagal tidak menutupi hasil; dicatat TTL_LEASE_GAGAL", async () => {
+    const s = siapkan();
+    const log: string[] = [];
+    const layanan = new LayananTtl({
+      repo: Object.assign(s.repo, {
+        akhiriLease: () => Promise.reject(new Error("putus")),
+      }),
+      gateway: s.gw,
+      konfirmasi: { cek: () => Promise.resolve({ hasil: "TIDAK_ADA" }) },
+      alert: () => Promise.resolve(true),
+      pemegang: "uji",
+      jam: () => SEKARANG,
+      catat: (p) => log.push(p.kode),
+    });
+    expect((await layanan.proses(INV)).hasil).toBe("KEDALUWARSA");
+    expect(log).toContain("TTL_LEASE_GAGAL");
+  });
+
   it("sapu mengirim tagihan jatuh tempo", async () => {
     const s = siapkan();
     const kirim: string[] = [];
