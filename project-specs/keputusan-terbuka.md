@@ -393,6 +393,22 @@ Rincian di `docs/spec/T-027-kartu-produk.md`.
 | KP-05 | Teks pita grup terpenuhi: T-008 §1.6 "Harga Belanja Bareng berlaku untuk semua barang" bertentangan dengan K-27 (satuan tanpa harga Mitra Grosir tetap harga satuan) | Randy (PM) | belum — DEFAULT: "Grupmu terbuka · Harga Belanja Bareng berlaku untuk barang bertanda Harga Belanja Bareng". Mohon persetujuan PM + penyelarasan T-008 §1.6 |
 | KP-04 | Katalog memanggil `GET /api/grup/saya` juga untuk tamu → 401 tercatat di konsol browser & log akses setiap buka katalog | Joseph | belum — DEFAULT: dibiarkan (tampilan netral, tanpa galat UI). Rekomendasi: penanda sesi non-rahasia (mis. cookie `nekat_masuk=1` non-HttpOnly tanpa isi) agar klien tidak memanggil saat jelas belum masuk |
 
+## Dari T-031 (kalkulator ongkir & armada, branch `task/T-031-kalkulator-ongkir`) — 7 Des
+
+Rincian di `docs/spec/T-031-kalkulator-ongkir.md`. Agen tidak mengisi angka tarif/kapasitas; semua field kosong bawaan.
+
+| # | Keputusan | Pemilik | Status |
+|---|---|---|---|
+| ONG-01 | K-05/#4: angka tarif dari aplikasi eksternal, tetapi adapternya belum ada. Selama itu satu-satunya sumber = tarif panel admin (`sumber_adapter = 'ADMIN'`, flow §3.3 sumber #3). Boleh pilot berjalan dengan tarif panel admin saja? | Efan (+ Joseph) | belum — DEFAULT kini: tarif ADMIN dipakai, kosong → antar rumah tidak tersedia (drop point tetap). Rekomendasi: boleh untuk pilot, adapter eksternal disambung di port `SumberKonfigArmada` tanpa ubah domain |
+| ONG-02 | Sumber jarak (O-02): belum ada jarak rute. Sementara jarak **garis lurus** (haversine) gudang penerima zona → titik alamat, dibulatkan ke meter terdekat. Jarak jalan nyata lebih panjang → ongkir cenderung di bawah biaya nyata | Efan (+ Operations) | belum — DEFAULT kini: garis lurus (port `SumberJarak`). Rekomendasi: jarak rute dari aplikasi eksternal (#4); selama garis lurus, selisih biaya dicatat sebagai penanggungan (O-13) |
+| ONG-03 | Armada AKTIF dengan kapasitas/tarif kosong: flow §4.1 melewatinya (pakai armada lain), T-031 menolak seluruh antar rumah (503 `ONGKIR_TIDAK_TERSEDIA`) agar ongkir tidak diam-diam pindah ke armada lebih besar/mahal. Panel juga mencegah keadaan itu (aktif wajib lengkap) | Joseph | belum — DEFAULT kini: tolak (gagal tertutup). Rekomendasi: tetap |
+| ONG-04 | `POST /api/ongkir/pratinjau` menghitung per keranjang satu akun ke satu alamat (label "perkiraan"); ongkir per grup (O-03) + pembagian K-25/K-44 baru dihitung T-033 saat tagihan terbit, sehingga angka akhir bisa beda dari perkiraan | Randy + Efan | belum — rekomendasi: tampilkan "perkiraan" + catatan "ongkir final di tagihan"; T-033 memakai `bagiOngkir` |
+| ONG-05 | Batas TEKNIS isian panel (bukan angka bisnis): kapasitas 1–100.000.000 gram per unit; tarif 0–Rp1.000.000.000 per komponen | Joseph | belum — DEFAULT seperti tertulis (konstanta `BATAS_TEKNIS_ONGKIR`) |
+| ONG-06 | Berat > armada terbesar dipecah tanpa batas jumlah unit (flow §4.3). Domain mengelompokkan unit (aman memori), tetapi `kuotasi_ongkir` (T-033) satu baris per unit | Joseph (+ Operations) | belum — rekomendasi: T-033 menolak kuotasi > N unit (N di konfigurasi, kosong bawaan → tanpa batas) atau menambah kolom `jumlah_unit` (migrasi expand) |
+| ONG-07 | Flag O-05 `hargaMitraDropPoint` = kunci `konfigurasi` `ongkir.harga_mitra_drop_point`; hanya jsonb boolean `true` menyalakan, bawaan tidak ada = mati. T-031 hanya membaca & meneruskan (respons pratinjau drop point); engine harga belum memakainya | Efan | belum — menunggu O-05; flag tetap mati |
+| ONG-08 | Izin baca panel ongkir memakai `ongkir.ubah` (tidak ada `ongkir.lihat`), sejalan A-03 | Joseph | belum — DEFAULT seperti sekarang; tambah izin baca saat ada peran CS |
+| ONG-09 | Tarif bisa ditebak dari respons pratinjau: pembeli yang memvariasikan qty/alamat dapat menurunkan tarif dasar, tarif/kg, tarif/km dari `ongkirRp` (temuan Security Auditor T-031). Apakah tarif ongkir dianggap rahasia dagang? | Efan (+ Joseph) | belum — DEFAULT kini: tidak dianggap rahasia (ongkir memang ditampilkan ke pembeli; batas laju 60/akun/menit membatasi pengumpulan). Bila rahasia: perlu pembulatan tampilan atau ongkir jadi dari adapter (bertentangan H6 → butuh keputusan) |
+
 ## Dari T-033a (job TTL tagihan J-01, branch `task/T-033a-ttl-tagihan`) — 7 Des
 
 Rincian di `docs/spec/T-033a-ttl-tagihan.md`. Tidak ada angka bisnis yang diisi agen.

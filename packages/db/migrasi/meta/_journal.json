@@ -85,6 +85,13 @@
       "when": 1796148371509,
       "tag": "0011_cutoff_cursor_t023",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1796200000000,
+      "tag": "0012_tarif_append_only_t031",
+      "breakpoints": true
     }
   ]
 }

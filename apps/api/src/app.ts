@@ -14,6 +14,7 @@ import { ruteSaldo, type OpsiRuteSaldo } from "./saldo/rute.js";
 import { ruteLegal, type OpsiRuteLegal } from "./legal/rute.js";
 import { keZonaLayanan, type KonfigLokasi } from "./lokasi.js";
 import { ruteMasuk, type OpsiRuteMasuk } from "./masuk/rute.js";
+import { ruteOngkir, type OpsiRuteOngkir } from "./ongkir/rute.js";
 import { ruteTagihan, type OpsiRuteTagihan } from "./tagihan/rute.js";
 import { ruteWebhookXendit, type OpsiRuteWebhookXendit } from "./webhook/xendit.js";
 
@@ -100,6 +101,11 @@ export interface OpsiApp {
    * Tanpa layanan: 503 setelah lolos autentikasi.
    */
   readonly grup?: OpsiRuteGrup | null;
+  /**
+   * Pratinjau ongkir (T-031). Tanpa `autentikasi` (hook login pembeli T-016) rute selalu 401.
+   * Tanpa layanan: 503 setelah lolos autentikasi.
+   */
+  readonly ongkir?: OpsiRuteOngkir | null;
 }
 
 const skemaGalat = z.object({ kode: z.string(), pesan: z.string() });
@@ -285,6 +291,9 @@ export function buatApp(opsi: OpsiApp = {}) {
 
   // T-022a grup & keranjang grup. Ditolak 401 sampai login pembeli (T-016).
   void app.register(ruteGrup, opsi.grup ?? { layanan: null });
+
+  // T-031 pratinjau ongkir (antar rumah / drop point). Ditolak 401 sampai login pembeli (T-016).
+  void app.register(ruteOngkir, opsi.ongkir ?? { layanan: null });
 
   return app;
 }
