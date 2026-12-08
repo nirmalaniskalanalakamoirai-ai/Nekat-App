@@ -162,3 +162,5 @@ export {
   type TujuanPratinjauMasukan,
   type UbahArmada,
 } from "./repo/ongkir.js";
+// T-023: cut-off grup (job J-05): lease job_run, evaluasi & transaksi kunci harga / batal / ditahan.
+export { buatRepoCutoff } from "./repo/cutoff-grup.js";

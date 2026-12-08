@@ -141,6 +141,8 @@ describe.skipIf(!URL_ADMIN)("ledger saldo T-021 (PostgreSQL nyata)", () => {
   /** Invoice LUNAS tanpa saldo (dibayar penuh lewat kanal). */
   const invoiceLunas = async (pembayar: string, total: number) => {
     const inv = await buatInvoice(pembayar, total);
+    // T-023 putaran 3: SELISIH wajib punya baris BARANG peserta; baris ditulis SEBELUM lunas (trigger 0010).
+    await baris(inv, total);
     await lunaskan(inv.invoiceId);
     return inv;
   };
@@ -315,8 +317,9 @@ describe.skipIf(!URL_ADMIN)("ledger saldo T-021 (PostgreSQL nyata)", () => {
 
     it("event yang sama datang bersamaan (paralel) → tepat satu entri", async () => {
       const a = await buatAkun();
-      const inv = await invoiceLunas(a, 9_000);
+      const inv = await buatInvoice(a, 9_000);
       const b1 = await baris(inv, 2_500);
+      await lunaskan(inv.invoiceId); // baris dibuat SEBELUM lunas (trigger 0010 menolak baris baru setelah lunas)
       const hasil = await Promise.all(
         Array.from({ length: 8 }, () =>
           trx((tx) =>
@@ -380,8 +383,9 @@ describe.skipIf(!URL_ADMIN)("ledger saldo T-021 (PostgreSQL nyata)", () => {
 
     it("jobCutoffId dikanonikkan: penulisan huruf besar → kunci sama → satu entri", async () => {
       const a = await buatAkun();
-      const inv = await invoiceLunas(a, 5_000);
+      const inv = await buatInvoice(a, 5_000);
       const b1 = await baris(inv, 1_000);
+      await lunaskan(inv.invoiceId); // baris dibuat SEBELUM lunas (trigger 0010)
       const slot = id["slot"] ?? "";
       const s = (c: string): SumberKredit => ({
         jenis: "REFUND",
