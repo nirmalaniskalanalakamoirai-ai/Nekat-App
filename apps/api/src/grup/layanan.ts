@@ -51,6 +51,9 @@ export type HasilBaca =
       readonly bisaGabung: boolean;
     };
 
+/** T-027: batas jumlah grup berjalan yang dibaca untuk pita katalog (F-16: bisa > 1, beda slot). */
+export const MAKS_GRUP_SAYA = 5;
+
 export class LayananGrup {
   readonly #o: OpsiLayananGrup;
   readonly #sekarang: () => Date;
@@ -173,6 +176,17 @@ export class LayananGrup {
       };
     }
     return { jenis: "ANGGOTA", konteks: this.#konteks(k, satuan, konfig) };
+  }
+
+  /**
+   * T-027: grup tahap pengumpulan milik akun sesi (peserta hidup, DIBUKA/AKTIF, tagihan belum terbit),
+   * urut cut-off terdekat. Dibaca paralel (urutan hasil = urutan kode).
+   * Grup yang ditinggalkan di antara dua baca (balapan keluar) dilewati.
+   */
+  async grupSaya(akunId: string): Promise<KonteksGrup[]> {
+    const kode = await this.#o.repo.daftarKodeGrupSaya({ akunId, batas: MAKS_GRUP_SAYA });
+    const hasil = await Promise.all(kode.map((k) => this.baca(akunId, k)));
+    return hasil.flatMap((h) => (h?.jenis === "ANGGOTA" ? [h.konteks] : []));
   }
 }
 

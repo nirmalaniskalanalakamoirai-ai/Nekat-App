@@ -91,6 +91,90 @@ export interface GrupBukanAnggota {
 
 export type BacaGrup = GrupAnggota | GrupBukanAnggota;
 
+/** Satu entri `GET /api/grup/saya` (T-027). K-32: tanpa keranjang/anggota. */
+export interface GrupSaya {
+  readonly kode: string;
+  readonly pathLink: string;
+  readonly status: string;
+  readonly tagihanTerbit: boolean;
+  readonly peranSaya: "HOST" | "ANGGOTA";
+  readonly slot: SlotGrup;
+  readonly syarat: SyaratGrup;
+}
+
+type Obj = Record<string, unknown>;
+const isObj = (x: unknown): x is Obj => typeof x === "object" && x !== null && !Array.isArray(x);
+const isStr = (x: unknown): x is string => typeof x === "string";
+const isNat = (x: unknown): x is number => Number.isSafeInteger(x) && (x as number) >= 0;
+const isNatAtauNull = (x: unknown): x is number | null => x === null || isNat(x);
+
+function keSlotGrup(x: unknown): SlotGrup | null {
+  if (!isObj(x)) return null;
+  const { id, tanggal, mulai, selesai, cutOffPada } = x;
+  return isStr(id) && isStr(tanggal) && isStr(mulai) && isStr(selesai) && isStr(cutOffPada)
+    ? { id, tanggal, mulai, selesai, cutOffPada }
+    : null;
+}
+
+function keSyaratGrup(x: unknown): SyaratGrup | null {
+  if (!isObj(x)) return null;
+  const s = x;
+  if (
+    !isNat(s["akunBerbarang"]) ||
+    !isNat(s["minAkun"]) ||
+    s["minAkun"] < 1 ||
+    !isNat(s["kurangAkun"]) ||
+    !isNat(s["totalGrup"]) ||
+    typeof s["totalJenuh"] !== "boolean" ||
+    !isNatAtauNull(s["minTotal"]) ||
+    !isNatAtauNull(s["kurangRupiah"]) ||
+    typeof s["terpenuhi"] !== "boolean"
+  )
+    return null;
+  return {
+    akunBerbarang: s["akunBerbarang"],
+    minAkun: s["minAkun"],
+    kurangAkun: s["kurangAkun"],
+    totalGrup: s["totalGrup"],
+    totalJenuh: s["totalJenuh"],
+    minTotal: s["minTotal"],
+    kurangRupiah: s["kurangRupiah"],
+    terpenuhi: s["terpenuhi"],
+  };
+}
+
+/** Validasi ringan respons `GET /api/grup/saya`; entri tidak valid dibuang (tanpa log PII). */
+export function keDaftarGrupSaya(x: unknown): GrupSaya[] {
+  if (!isObj(x) || !Array.isArray(x["grup"])) throw new GalatGrup(502, "RESPONS_TIDAK_VALID", "");
+  const hasil: GrupSaya[] = [];
+  for (const g of x["grup"] as unknown[]) {
+    if (!isObj(g)) continue;
+    const slot = keSlotGrup(g["slot"]);
+    const syarat = keSyaratGrup(g["syarat"]);
+    const peran = g["peranSaya"];
+    if (
+      !isStr(g["kode"]) ||
+      !isStr(g["pathLink"]) ||
+      !isStr(g["status"]) ||
+      typeof g["tagihanTerbit"] !== "boolean" ||
+      (peran !== "HOST" && peran !== "ANGGOTA") ||
+      slot === null ||
+      syarat === null
+    )
+      continue;
+    hasil.push({
+      kode: g["kode"],
+      pathLink: g["pathLink"],
+      status: g["status"],
+      tagihanTerbit: g["tagihanTerbit"],
+      peranSaya: peran,
+      slot,
+      syarat,
+    });
+  }
+  return hasil;
+}
+
 /** `tujuan` gabung (T-022a §4). Sumber id untuk web belum ada: lihat LG-01 di docs/spec/T-024-link-grup.md. */
 export type TujuanKirim =
   { jenis: "DROP_POINT"; dropPointId: string } | { jenis: "ALAMAT"; alamatId: string };
@@ -178,7 +262,21 @@ async function minta<T>(method: "GET" | "POST", path: string, body?: unknown): P
   }
 }
 
+/**
+ * T-027: grup berjalan milik akun sesi untuk pita/kartu katalog. `null` = belum masuk (401) atau akun
+ * tidak boleh ikut grup (403) → katalog tampil netral. Galat lain diteruskan (katalog juga netral).
+ */
+async function grupSaya(): Promise<GrupSaya[] | null> {
+  try {
+    return keDaftarGrupSaya(await minta<unknown>("GET", "/api/grup/saya"));
+  } catch (e) {
+    if (e instanceof GalatGrup && (e.status === 401 || e.status === 403)) return null;
+    throw e;
+  }
+}
+
 export const apiGrup = {
+  saya: grupSaya,
   baca: (kode: string) => minta<BacaGrup>("GET", pathApiGrup(kode)),
   gabung: (kode: string, tujuan: TujuanKirim) =>
     minta<Omit<GrupAnggota, "jenis">>("POST", pathApiGrup(kode, "/gabung"), { tujuan }),
