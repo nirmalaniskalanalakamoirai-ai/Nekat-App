@@ -1,5 +1,14 @@
 # Progress
 
+**Update 12 Des WIB:**
+- Manusia: #49 (T-023), #50 (T-031), #51 (T-027) di-merge → 33/50 task done (~66% per task).
+- **T-032 diskon & gratis ongkir → PR #52**: 3 putaran; Code Reviewer + Security Auditor LULUS (kuota race, promo ganda lewat pengganti, 5.000 keranjang acak tidak di bawah modal). Migrasi 0013. DS-01–DS-11 (β K-16 belum diisi → promo gagal tertutup).
+- **T-033a job J-01 TTL tagihan → PR #53** (syarat rilis T-023): 3 putaran; Code Reviewer + Security Auditor LULUS (J-01 vs cut-off vs webhook PAID, tanpa dana ganda/hilang). TT-01–TT-09 (`invoice.ttl_menit` belum diisi → gagal tertutup).
+- #52 dan #53 bebas urutan (konflik hanya keputusan-terbuka.md, pertahankan keduanya).
+- Tindak lanjut kecil: alert agregat `jumlahRef` lintas jam (T-033a), tes gabungan J-01 + kuota promo, urutan kunci aturan di trigger 0013, CHECK lantai harga DB diperketat di T-033.
+- Butuh manusia: merge #52, #53; LG-01, SK-04, GR-02, ONG-01, U-03/KP-01, X-01, CO-05, nilai β (K-16) dan `invoice.ttl_menit`.
+- Berikutnya: **T-033 checkout** (tagihan terbit, ongkir grup, diskon, saldo, Xendit) dan T-028 detail produk.
+
 **Update 7 Des WIB (mode kebut):**
 - Manusia: #45 (T-016c), #46 (T-017), #47 (T-024 link grup) di-merge. 30/50 task done (~60% per task, ~55% per bobot).
 - **T-023 cut-off grup → PR #49**: 3 putaran perbaikan (maks CLAUDE.md). Code Reviewer + Security Auditor LULUS. Probe PG16: job paralel/lease/crash → efek sekali, fuzz 20.000 kasus harga, pagar DB status/snapshot/invoice LUNAS, K-29. Migrasi 0010, 0011. 1224 tes. CO-01–CO-10. **Syarat rilis: J-01 + alert CUTOFF_TERTAHAN.**
