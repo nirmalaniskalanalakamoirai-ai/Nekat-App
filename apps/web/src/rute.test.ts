@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { NAVIGASI_BAWAH, RUTE_PEMBELI, atributTema, tampilkanNavigasiBawah } from "./rute";
+import {
+  NAVIGASI_BAWAH,
+  RUTE_PEMBELI,
+  atributTema,
+  denganBilahCta,
+  tampilkanNavigasiBawah,
+} from "./rute";
 
 describe("tampilkanNavigasiBawah", () => {
   it.each([
@@ -53,5 +59,14 @@ describe("atributTema", () => {
     expect(atributTema("terang")).toBe("light");
     expect(atributTema("gelap")).toBe("dark");
     expect(atributTema("ikuti-hp")).toBeNull();
+  });
+});
+
+describe("denganBilahCta (T-028)", () => {
+  it("detail produk punya bilah CTA di atas navigasi", () => {
+    expect(denganBilahCta("/p/0b9c3a52-1111-4222-8333-444455556666")).toBe(true);
+  });
+  it.each(["/", "/p", "/p/", "/p/a/b", "/keranjang", "/g/AB12CD"])("tidak di %s", (p) => {
+    expect(denganBilahCta(p)).toBe(false);
   });
 });

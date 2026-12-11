@@ -3,6 +3,7 @@ import { lazy, StrictMode, Suspense, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import { createBrowserRouter, RouterProvider, type RouteObject } from "react-router";
 import { HalamanGrup } from "./grup/HalamanGrup";
+import { DetailProduk } from "./halaman/DetailProduk";
 import { Katalog } from "./halaman/Katalog";
 import { Keranjang } from "./halaman/Keranjang";
 import { PilihZona } from "./halaman/PilihZona";
@@ -50,6 +51,8 @@ if (!akar) {
 
 // Halaman yang sudah dibuat; sisanya "sedang disiapkan".
 const HALAMAN_JADI: Record<string, ReactElement> = {
+  // T-028: H-03 detail produk (slug = id produk).
+  "/p/:slug": <DetailProduk />,
   "/zona": <PilihZona />,
   "/keranjang": <Keranjang />,
   "/masuk": <HalamanMasuk />,

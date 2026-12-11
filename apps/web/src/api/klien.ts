@@ -8,6 +8,8 @@ export class GalatApi extends Error {
     pesan: string,
     /** Status HTTP; 0 = permintaan tidak sampai ke server (jaringan putus). */
     readonly status = 0,
+    /** T-028: `Retry-After` (detik, 1–600) untuk 429/503; null bila tidak ada / tidak sah. */
+    readonly tungguDetik: number | null = null,
   ) {
     super(pesan);
     this.name = "GalatApi";
@@ -15,6 +17,13 @@ export class GalatApi extends Error {
 }
 
 export const PESAN_GAGAL_MUAT = "Gagal memuat. Periksa sinyal lalu coba lagi.";
+
+/** `Retry-After` dalam detik (bentuk angka saja) → 1–600; selain itu null. */
+export function bacaTunggu(nilai: string | null): number | null {
+  if (nilai === null || !/^\d{1,4}$/.test(nilai.trim())) return null;
+  const n = Number(nilai.trim());
+  return n >= 1 ? Math.min(n, 600) : null;
+}
 
 export async function minta<T>(url: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
@@ -34,6 +43,7 @@ export async function minta<T>(url: string, init?: RequestInit): Promise<T> {
       typeof isi?.kode === "string" ? isi.kode : `HTTP_${String(r.status)}`,
       typeof isi?.pesan === "string" ? isi.pesan : "Terjadi gangguan. Coba lagi.",
       r.status,
+      r.status === 429 || r.status === 503 ? bacaTunggu(r.headers.get("retry-after")) : null,
     );
   }
   return (await r.json()) as T;

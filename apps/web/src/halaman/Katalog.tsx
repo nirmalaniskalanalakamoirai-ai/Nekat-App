@@ -21,6 +21,7 @@ import {
   type KartuProdukApi,
   type SaringanProduk,
 } from "../katalog/api";
+import { pathDetail } from "../katalog/detail";
 import {
   aksiCari,
   bacaMode,
@@ -235,13 +236,15 @@ export function Katalog() {
       return;
     }
     snack.umumkan(TEKS.ditambahkanLive(p.nama, qty));
-    // Aksi "Ganti satuan" (T-008 §1.7) baru ditampilkan setelah halaman detail ada (T-028).
-    snack.tampilkan({
-      pesan:
-        p.jumlahPilihanSatuan > 1
-          ? TEKS.ditambahkan(satuanPendek(p.satuan.kode))
-          : TEKS.ditambahkanKeranjang,
-    });
+    // T-008 §1.7: > 1 satuan → "Ditambahkan 1 {satuan} · Ganti satuan" (tautan ke detail, T-028).
+    snack.tampilkan(
+      p.jumlahPilihanSatuan > 1
+        ? {
+            pesan: TEKS.ditambahkan(satuanPendek(p.satuan.kode)),
+            aksi: { label: TEKS.gantiSatuan, ke: pathDetail(p.id) },
+          }
+        : { pesan: TEKS.ditambahkanKeranjang },
+    );
   };
 
   const onUbahQty = (p: KartuProdukApi, qty: number) => {

@@ -1,0 +1,112 @@
+/* PemilihSatuan (T-008 §2). Hanya membaca token dari styles/tokens.css. */
+
+.pilih-satuan {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+.pilih-satuan__legend {
+  padding: 0;
+  margin-bottom: var(--space-2);
+  font-weight: var(--weight-semibold);
+}
+
+.pilih-satuan__tunggal {
+  margin: 0;
+  color: var(--color-text-muted);
+}
+
+.pilih-satuan__daftar {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: var(--space-2);
+}
+
+@media (min-width: 600px) {
+  .pilih-satuan__daftar {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+.opsi {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-height: 56px;
+  min-width: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  cursor: pointer;
+}
+
+/* Radio asli disembunyikan secara visual (tetap fokusable & terbaca). */
+.opsi__radio {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  pointer-events: none;
+}
+
+.opsi:has(.opsi__radio:focus-visible) {
+  outline: var(--focus-width) solid var(--color-focus);
+  outline-offset: var(--focus-offset);
+}
+
+.opsi--dipilih {
+  border: 2px solid var(--color-primary);
+  padding: calc(var(--space-3) - 1px);
+  background: var(--color-primary-soft);
+}
+
+/* Kontras opsi nonaktif lewat warna teks muted, bukan opacity (T-008 §2.7). */
+.opsi--nonaktif {
+  cursor: not-allowed;
+  background: var(--color-surface-2);
+  border-color: var(--color-border);
+  color: var(--color-text-muted);
+}
+
+.opsi__isi {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.opsi__nama {
+  font-weight: var(--weight-semibold);
+}
+
+.opsi__stok {
+  font-size: var(--text-sm);
+  color: var(--color-text-muted);
+}
+
+/* Tanda pilihan: lingkaran + titik (tidak hanya warna). */
+.opsi__tanda {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  margin-top: 2px;
+  border: 2px solid var(--color-border-strong);
+  border-radius: var(--radius-full);
+  background: var(--color-surface);
+}
+
+.opsi--dipilih .opsi__tanda {
+  border-color: var(--color-primary);
+  background: radial-gradient(circle, var(--color-primary) 45%, var(--color-surface) 50%);
+}
+
+.opsi--nonaktif .opsi__tanda {
+  border-color: var(--color-border);
+  background: var(--color-surface-2);
+}

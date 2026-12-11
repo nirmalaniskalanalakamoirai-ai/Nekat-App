@@ -5,8 +5,21 @@ describe("tujuanSetelahZona", () => {
   it("kembali ke link grup yang valid", () => {
     expect(tujuanSetelahZona("/g/AB12CD")).toBe("/g/AB12CD");
   });
+  it("kembali ke detail produk /p/{uuid} (T-028)", () => {
+    const p = "/p/0b9c3a52-1111-4222-8333-444455556666";
+    expect(tujuanSetelahZona(p)).toBe(p);
+  });
   it("menolak tujuan lain (cegah open redirect)", () => {
-    for (const t of ["https://jahat.example", "//jahat.example", "/akun", "/g/../akun", null]) {
+    for (const t of [
+      "https://jahat.example",
+      "//jahat.example",
+      "/akun",
+      "/g/../akun",
+      "/p/../akun",
+      "/p/bukan-uuid",
+      "/p/0b9c3a52-1111-4222-8333-444455556666/../../akun",
+      null,
+    ]) {
       expect(tujuanSetelahZona(t)).toBe("/");
     }
   });

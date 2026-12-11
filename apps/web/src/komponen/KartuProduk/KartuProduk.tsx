@@ -17,6 +17,7 @@ import { Link } from "react-router";
 import type { ChipProgres as DataChip } from "../../grup/progres";
 import { labelSatuan, satuanPendek } from "../../harga/format";
 import { tampilanSatuan, type KartuProdukApi } from "../../katalog/api";
+import { pathDetail } from "../../katalog/detail";
 import { Ikon } from "../../layout/Ikon";
 import { QTY_MAKS } from "../../keranjang/keranjang";
 import { TEKS } from "../../teks/id";
@@ -103,7 +104,7 @@ export function KartuProduk({
 
   return (
     <article className="kartu" aria-labelledby={idNama}>
-      <Link to={`/p/${encodeURIComponent(data.id)}`} className="kartu__tautan">
+      <Link to={pathDetail(data.id)} className="kartu__tautan">
         <figure className={t.fotoAbu ? "kartu__foto kartu__foto--habis" : "kartu__foto"}>
           {data.gambarUrl ? (
             <img

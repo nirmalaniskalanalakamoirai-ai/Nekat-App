@@ -134,6 +134,15 @@ export function tampilkanNavigasiBawah(pathname: string): boolean {
   return !AWALAN_FOKUS.some((a) => pathname === a || pathname.startsWith(`${a}/`));
 }
 
+/**
+ * Halaman ber-CTA lengket yang tetap punya navigasi bawah (T-007 §3.3: H-03, H-04, H-05): isi diberi
+ * ruang bawah setinggi navigasi + bilah CTA (`.l-app--with-cta`). Kini hanya H-03 (T-028) yang
+ * memakai bilah CTA lengket.
+ */
+export function denganBilahCta(pathname: string): boolean {
+  return /^\/p\/[^/]+\/?$/.test(pathname);
+}
+
 export interface ItemNavigasi {
   ke: string;
   label: string;
