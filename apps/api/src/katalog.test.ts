@@ -8,12 +8,14 @@ import {
   type DataKatalog,
   type PembacaSnapshotInventori,
   type RepoKatalog,
+  type AturanDiskon,
   type SatuanDitahan,
 } from "@nekat/domain";
 import { LABEL_STOK_HABIS, LABEL_STOK_TIDAK_DIKETAHUI } from "@nekat/shared";
 import { describe, expect, it } from "vitest";
 import { buatApp } from "./app.js";
 import { LayananKatalog } from "./katalog/layanan.js";
+import { LayananPromoKatalog } from "./katalog/promo.js";
 import { bacaKonfigLokasi } from "./lokasi.js";
 
 const lokasi = bacaKonfigLokasi(
@@ -523,5 +525,111 @@ describe("API katalog (T-025)", () => {
     ]);
     expect(repoKatalog.jumlahMuat).toBe(1);
     await app.close();
+  });
+});
+
+// ---- T-032: promo kartu & detail (U-09: label saja + tanggal, tanpa nominal) ----
+describe("API katalog: promo (T-032)", () => {
+  const ATURAN_ID = "0190f1a2-0000-7000-8000-00000000d032";
+  const aturan = (ubah: Partial<AturanDiskon> = {}): AturanDiskon => ({
+    id: ATURAN_ID,
+    nama: "Nama internal admin",
+    labelTampil: "Hemat Susu",
+    jenis: "PERSEN",
+    nilaiBp: 1_234, // fiktif, dicari di body (tidak boleh tampil)
+    nilaiRp: null,
+    cakupanJenis: "KATEGORI",
+    cakupanIds: [uid(4)],
+    level: null,
+    minimalBelanjaRp: null,
+    berlakuMulai: new Date("2026-11-01T00:00:00Z"),
+    berlakuSampai: new Date("2026-12-31T00:00:00Z"),
+    kuota: null,
+    terpakai: 0,
+    maksPerAkun: null,
+    aktif: true,
+    ...ubah,
+  });
+  function siapkanPromo(
+    o: { aturan?: AturanDiskon[]; beta?: number | null; gagal?: boolean } = {},
+  ) {
+    const { repoKatalog, repoInventori } = buatData(SATUAN, NAMA, STOK);
+    const katalog = new LayananKatalog({
+      repo: repoKatalog,
+      snapshot: repoInventori,
+      sumber: "local",
+      sekarang: () => WAKTU,
+      konfigurasiHarga: KONFIGURASI_HARGA_BAWAAN,
+      maksUmurDataMenit: 15,
+      cacheMs: 0,
+    });
+    const promoKatalog = new LayananPromoKatalog({
+      repo: {
+        aturanDiskonAktif: () =>
+          o.gagal ? Promise.reject(new Error("db mati")) : Promise.resolve(o.aturan ?? [aturan()]),
+        konfigurasi: () =>
+          Promise.resolve({
+            batasBawahBp: o.beta === undefined ? 500 : o.beta,
+            rusak: false,
+            versi: "1",
+          }),
+        idZona: () => Promise.resolve(null),
+      },
+      konfigurasiHarga: KONFIGURASI_HARGA_BAWAAN,
+      cacheMs: 0,
+      sekarang: () => WAKTU,
+    });
+    return buatApp({ logger: false, lokasi, katalog, promoKatalog });
+  }
+  const promoPer = async (app: ReturnType<typeof buatApp>) => {
+    const d = (await app.inject({ method: "GET", url: "/api/katalog/produk" })).json<{
+      produk: { id: string; nama: string; promo: unknown; satuan: { harga: unknown } }[];
+    }>();
+    return d.produk;
+  };
+
+  it("chip promo terpisah: label + tanggal saja; kartu = detail; harga tidak berubah", async () => {
+    const app = siapkanPromo();
+    const tanpa = await promoPer(siapkanPromo({ aturan: [] }));
+    const daftar = await promoPer(app);
+    const susu = daftar.find((p) => p.nama === "Susu Uji");
+    const beras = daftar.find((p) => p.nama === "Beras Uji Wangi");
+    expect(susu?.promo).toEqual({ label: "Hemat Susu", berlakuSampai: "2026-12-31T00:00:00.000Z" });
+    expect(beras?.promo).toBeNull(); // di luar cakupan kategori
+    for (const k of daftar) {
+      expect(k.satuan.harga).toEqual(tanpa.find((x) => x.id === k.id)?.satuan.harga);
+      const det = (await app.inject({ method: "GET", url: `/api/katalog/produk/${k.id}` })).json<{
+        promo: unknown;
+      }>();
+      expect(det.promo).toEqual(k.promo);
+    }
+    const body = (await app.inject({ method: "GET", url: "/api/katalog/produk" })).body;
+    for (const rahasia of ["1234", "12,34", ATURAN_ID, "Nama internal admin"]) {
+      expect(body).not.toContain(rahasia);
+    }
+    await app.close();
+  });
+
+  it("aturan semua produk: produk yang semua satuannya terblokir pagar tidak diberi chip", async () => {
+    // β fiktif 12 %: semua satuan Beras (margin fiktif ≤ 10 %) terblokir → tanpa chip; Susu tetap.
+    const app = siapkanPromo({
+      aturan: [aturan({ cakupanJenis: "SEMUA", cakupanIds: [], labelTampil: null })],
+      beta: 1_200,
+    });
+    const daftar = await promoPer(app);
+    expect(daftar.find((p) => p.nama === "Beras Uji Wangi")?.promo).toBeNull();
+    expect(daftar.find((p) => p.nama === "Susu Uji")?.promo).toMatchObject({ label: "Promo" });
+    await app.close();
+  });
+
+  it("β belum diatur → tanpa chip; promo gagal dimuat → katalog tetap 200 dengan promo null", async () => {
+    for (const app of [siapkanPromo({ beta: null }), siapkanPromo({ gagal: true })]) {
+      const r = await app.inject({ method: "GET", url: "/api/katalog/produk" });
+      expect(r.statusCode).toBe(200);
+      expect(r.json<{ produk: { promo: unknown }[] }>().produk.every((p) => p.promo === null)).toBe(
+        true,
+      );
+      await app.close();
+    }
   });
 });

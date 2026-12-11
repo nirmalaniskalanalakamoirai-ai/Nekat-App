@@ -9,6 +9,7 @@ import {
   GalatRepoAdmin,
   type RepoAdminKatalog,
   type RepoAdminOngkir,
+  type RepoAdminPromo,
   type SesiAdminAktif,
 } from "@nekat/db";
 import {
@@ -40,6 +41,7 @@ import {
 import { samaConstantTime } from "./kripto.js";
 import type { LayananAuthAdmin } from "./layanan-auth.js";
 import { daftarRuteOngkirAdmin } from "./rute-ongkir.js";
+import { daftarRutePromoAdmin, type SatuanDampakBernama } from "./rute-promo.js";
 
 declare module "fastify" {
   interface FastifyContextConfig {
@@ -58,6 +60,10 @@ export interface OpsiRuteAdmin {
   readonly katalog: RepoAdminKatalog | null;
   /** Armada & tarif ongkir (T-031); null/undefined = rute /ongkir menjawab 503. */
   readonly ongkir?: RepoAdminOngkir | null;
+  /** Aturan diskon & gratis ongkir (T-032); null/undefined = rute /promo menjawab 503. */
+  readonly promo?: RepoAdminPromo | null;
+  /** Satuan tayang untuk pratinjau dampak promo (T-032); null = aktivasi diskon 503. */
+  readonly dampakPromo?: (() => Promise<readonly SatuanDampakBernama[]>) | null;
   readonly sumberInventori: NamaSumberInventory;
   readonly originDiizinkan: readonly string[];
   /** Batas laju (untuk tes). */
@@ -741,6 +747,14 @@ export const ruteAdmin: FastifyPluginCallbackZod<OpsiRuteAdmin> = (r, opsi, sele
 
   daftarRuteOngkirAdmin(r, { ongkir: opsi.ongkir ?? null, konteks });
 
+  // ---------- Diskon & gratis ongkir (T-032) ----------
+
+  daftarRutePromoAdmin(r, {
+    promo: opsi.promo ?? null,
+    dampak: opsi.dampakPromo ?? null,
+    konteks,
+  });
+
   // ---------- Log perubahan ----------
   // Semua admin bersesi penuh boleh membaca (izin baca khusus menunggu keputusan, lihat laporan).
 
@@ -750,7 +764,17 @@ export const ruteAdmin: FastifyPluginCallbackZod<OpsiRuteAdmin> = (r, opsi, sele
       schema: {
         querystring: z.object({
           entitasJenis: z
-            .enum(["produk", "sku", "satuan_jual", "stok_lokasi", "armada", "tarif_armada"])
+            .enum([
+              "produk",
+              "sku",
+              "satuan_jual",
+              "stok_lokasi",
+              "armada",
+              "tarif_armada",
+              "aturan_diskon",
+              "aturan_gratis_ongkir",
+              "konfigurasi",
+            ])
             .optional(),
           entitasId: z.string().max(80).optional(),
           sebelumId: z.coerce.number().int().positive().optional(),

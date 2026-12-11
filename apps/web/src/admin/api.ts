@@ -170,6 +170,69 @@ export interface ArmadaOngkir {
   siapDipakai: boolean;
 }
 
+/** Aturan diskon (T-032, selaras apps/api/src/admin/rute-promo.ts). */
+export interface AturanDiskonAdmin {
+  id: string;
+  nama: string;
+  labelTampil: string | null;
+  jenis: "PERSEN" | "NOMINAL";
+  nilaiBp: number | null;
+  nilaiRp: number | null;
+  cakupanJenis: "SEMUA" | "PRODUK" | "KATEGORI" | "LEVEL" | "ZONA";
+  cakupanIds: string[];
+  level: "SATUAN" | "MITRA_GROSIR" | "FRANCHISE" | null;
+  minimalBelanjaRp: number | null;
+  berlakuMulai: string;
+  berlakuSampai: string;
+  kuota: number | null;
+  terpakai: number;
+  maksPerAkun: number | null;
+  aktif: boolean;
+  versi: string;
+}
+
+export interface AturanGratisOngkirAdmin {
+  id: string;
+  nama: string;
+  minimalBelanjaRp: number | null;
+  zonaId: string | null;
+  level: "SATUAN" | "MITRA_GROSIR" | "FRANCHISE" | null;
+  berlakuMulai: string;
+  berlakuSampai: string;
+  subsidiJenis: "PENUH" | "MAKS";
+  subsidiMaksRp: number | null;
+  kuota: number | null;
+  terpakai: number;
+  maksPerAkun: number | null;
+  aktif: boolean;
+  versi: string;
+}
+
+export interface DampakPromo {
+  batasBawahDiatur: boolean;
+  jumlahTerdampak: number;
+  aman: number;
+  dibatasi: number;
+  terblokir: number;
+  tolak: boolean;
+  peringatan: {
+    idSatuanJual: string;
+    idProduk: string;
+    namaProduk: string;
+    labelSatuan: string;
+    level: string;
+    status: "AMAN" | "DIBATASI" | "TERBLOKIR";
+  }[];
+  peringatanTerpotong: boolean;
+}
+
+export interface DataPromo {
+  konfigurasi: { batasBawahBp: number | null; rusak: boolean; versi: string | null };
+  diskon: AturanDiskonAdmin[];
+  gratisOngkir: AturanGratisOngkirAdmin[];
+  batas: { nominalRpMaks: number; kuotaMaks: number; batasBawahBpMaks: number };
+}
+
 // ---------- Panggilan ----------
 
 export const apiAdmin = {
@@ -255,6 +318,27 @@ export const apiAdmin = {
     },
   ) => minta<{ id: string }>("POST", `/ongkir/armada/${encodeURIComponent(kode)}/tarif`, data),
 
+  promo: () => minta<DataPromo>("GET", "/promo"),
+  aturBatasPromo: (data: {
+    batasBawahBp: number | null;
+    versiSebelum: string | null;
+    alasan: string;
+  }) => minta<undefined>("PUT", "/promo/konfigurasi", data),
+  pratinjauDiskon: (data: Record<string, unknown>) =>
+    minta<DampakPromo>("POST", "/promo/diskon/pratinjau", data),
+  buatDiskon: (data: Record<string, unknown>) =>
+    minta<{ id: string; dampak: DampakPromo | null }>("POST", "/promo/diskon", data),
+  ubahDiskon: (id: string, data: Record<string, unknown>) =>
+    minta<{ dampak: DampakPromo | null }>("PUT", `/promo/diskon/${id}`, data),
+  statusDiskon: (id: string, data: { aktif: boolean; versiSebelum: string; alasan: string }) =>
+    minta<{ dampak: DampakPromo | null }>("PATCH", `/promo/diskon/${id}/status`, data),
+  buatGratisOngkir: (data: Record<string, unknown>) =>
+    minta<{ id: string }>("POST", "/promo/gratis-ongkir", data),
+  statusGratisOngkir: (
+    id: string,
+    data: { aktif: boolean; versiSebelum: string; alasan: string },
+  ) => minta<undefined>("PATCH", `/promo/gratis-ongkir/${id}/status`, data),
+
   log: (sebelumId?: number) =>
     minta<{ log: BarisLog[]; berikutnya: number | null }>(
       "GET",
@@ -277,4 +361,7 @@ export const LABEL_ENTITAS: Record<string, string> = {
   stok_lokasi: "Stok",
   armada: "Armada",
   tarif_armada: "Tarif ongkir",
+  aturan_diskon: "Aturan diskon",
+  aturan_gratis_ongkir: "Aturan gratis ongkir",
+  konfigurasi: "Konfigurasi",
 };

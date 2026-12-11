@@ -37,8 +37,15 @@ interface SesiPalsu {
 }
 
 export const IZIN_PERAN: Record<string, string[]> = {
-  owner: ["produk.ubah", "stok.ubah", "ongkir.ubah", "admin.kelola"],
-  admin: ["produk.ubah", "stok.ubah", "ongkir.ubah"],
+  owner: [
+    "produk.ubah",
+    "stok.ubah",
+    "ongkir.ubah",
+    "promo.ubah",
+    "konfigurasi.ubah",
+    "admin.kelola",
+  ],
+  admin: ["produk.ubah", "stok.ubah", "ongkir.ubah", "promo.ubah"],
   // Peran uji tanpa izin stok (RBAC).
   cs_uji: ["produk.ubah"],
 };
