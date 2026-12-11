@@ -268,4 +268,44 @@ describe.skipIf(!URL_ADMIN)("job pembayaran worker (PostgreSQL nyata + mock Xend
     );
     expect(tj?.["data"]).toMatchObject({ pembayaranId: pid, refDb: null });
   });
+  it("outbox tutup tanpa xendit_ref (T-033a R1): cari reference_id → tutup; pencarian tak tersedia → diulang", async () => {
+    const t = await fx.buatTagihan();
+    const pid = await fx.buatPembayaran(t);
+    // Tagihan Xendit tercipta (mis. respons buat hilang) tetapi ref tidak tercatat di baris.
+    const h = await gateway.buatPembayaran({
+      pembayaranId: pid,
+      invoiceId: t.invoiceId,
+      jumlahRp: t.sisaBayarRp as never,
+      metode: "QRIS",
+      kanal: null,
+      kedaluwarsaPada: new Date(Date.now() + 3_600_000),
+      keterangan: "uji",
+      namaVa: "PT Uji Merchant",
+    });
+    const kunci = `batal-xendit:${pid}:tanpa-ref`;
+    const tulis = () =>
+      fx.q(`INSERT INTO outbox (jenis, kunci_idempotensi, payload, kirim_setelah)
+            VALUES ('BATAL_PEMBAYARAN_XENDIT', '${kunci}',
+                    '{"pembayaranId":"${pid}","xenditRef":null,"alasan":"TTL_TANPA_REF"}',
+                    now() - interval '1 second')
+            ON CONFLICT (kunci_idempotensi) DO UPDATE
+               SET status = 'MENUNGGU', kirim_setelah = EXCLUDED.kirim_setelah`);
+    await tulis();
+    mock.tanpaPencarian(true);
+    try {
+      await rekon(() => new Date(Date.now() + 6 * 86_400_000));
+    } finally {
+      mock.tanpaPencarian(false);
+    }
+    const [o1] = await fx.q(
+      `SELECT status, galat_terakhir FROM outbox WHERE kunci_idempotensi = '${kunci}'`,
+    );
+    expect(o1).toMatchObject({ status: "MENUNGGU", galat_terakhir: "TIDAK_DIKETAHUI" });
+    expect(mock.tagihan.get(h.xenditRef)?.status).not.toBe("CANCELED");
+    await tulis();
+    await rekon(() => new Date(Date.now() + 7 * 86_400_000));
+    expect(mock.tagihan.get(h.xenditRef)?.status).toBe("CANCELED");
+    const [o2] = await fx.q(`SELECT status FROM outbox WHERE kunci_idempotensi = '${kunci}'`);
+    expect(o2?.["status"]).toBe("TERKIRIM");
+  });
 });
