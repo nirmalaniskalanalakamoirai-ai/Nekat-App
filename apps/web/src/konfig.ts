@@ -6,5 +6,7 @@ import { baseUrlPublik } from "./grup/link";
  * Kosong / tidak sah → origin halaman yang sedang dibuka.
  */
 export function baseUrlLinkGrup(): string {
-  return baseUrlPublik(import.meta.env.VITE_BASE_URL_PUBLIK, window.location.origin);
+  // `window` tidak ada saat render statis di tes (node) → origin kosong (link relatif).
+  const asal = typeof window === "undefined" ? "" : window.location.origin;
+  return baseUrlPublik(import.meta.env.VITE_BASE_URL_PUBLIK, asal);
 }

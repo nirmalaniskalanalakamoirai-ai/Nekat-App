@@ -63,7 +63,14 @@ export function useZonaTerpilih(): ZonaTerpilih | null {
   return useSyncExternalStore(langgananZona, bacaZonaStabil, () => null);
 }
 
-/** Tujuan setelah memilih zona: kembali ke link grup bila datang dari sana, selain itu ke Belanja. */
+/**
+ * Tujuan setelah memilih zona: kembali ke link grup atau detail produk (T-028: `/p/{uuid}`) bila
+ * datang dari sana, selain itu ke Belanja. Pola ketat (cegah open redirect).
+ */
 export function tujuanSetelahZona(kembali: string | null): string {
-  return kembali && /^\/g\/[A-Za-z0-9]{4,12}$/.test(kembali) ? kembali : "/";
+  if (!kembali) return "/";
+  return /^\/g\/[A-Za-z0-9]{4,12}$/.test(kembali) ||
+    /^\/p\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(kembali)
+    ? kembali
+    : "/";
 }

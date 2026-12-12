@@ -3,7 +3,7 @@ import { Link, NavLink, Outlet, useLocation, useMatches } from "react-router";
 import { ID_PITA_OFFLINE, useOnline } from "../jaringan/online";
 import { jumlahBaris } from "../keranjang/keranjang";
 import { useKeranjang } from "../keranjang/simpanan";
-import { NAVIGASI_BAWAH, tampilkanNavigasiBawah } from "../rute";
+import { NAVIGASI_BAWAH, denganBilahCta, tampilkanNavigasiBawah } from "../rute";
 import { TEKS } from "../teks/id";
 import { useZonaTerpilih } from "../zona/simpanan";
 import { Ikon } from "./Ikon";
@@ -33,7 +33,15 @@ export function AppShell() {
   }, [judul]);
 
   return (
-    <div className={denganNavigasi ? "l-app" : "l-app l-app--cta-only"}>
+    <div
+      className={
+        denganNavigasi
+          ? denganBilahCta(pathname)
+            ? "l-app l-app--with-cta"
+            : "l-app"
+          : "l-app l-app--cta-only"
+      }
+    >
       <a className="skip-link btn btn--primary" href="#isi">
         Lewati ke isi
       </a>

@@ -1,0 +1,146 @@
+/* H-03 Detail produk (T-007 H-03, T-028). Hanya membaca token dari styles/tokens.css. */
+
+.detail {
+  padding-block: var(--space-4);
+}
+
+.detail__foto {
+  position: relative;
+  margin: 0;
+  width: 100%;
+  max-width: 24rem;
+  margin-inline: auto;
+  aspect-ratio: 1 / 1;
+  overflow: hidden;
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-2);
+}
+
+.detail__foto img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* K-20: hanya gambar yang diabukan; teks tetap kontras penuh. */
+.detail__foto--habis img,
+.detail__foto--habis .detail__foto-kosong {
+  filter: grayscale(1);
+}
+
+.detail__foto-kosong {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  color: var(--color-text-subtle);
+}
+
+.detail__kategori {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--tap-min);
+  font-size: var(--text-sm);
+  color: var(--color-info);
+}
+
+.detail__nama {
+  margin: 0;
+  font-size: var(--text-xl);
+  line-height: var(--leading-tight);
+  overflow-wrap: anywhere;
+}
+
+.detail__stok {
+  align-self: flex-start;
+}
+
+.detail__harga {
+  align-items: flex-start;
+}
+
+.detail__promo {
+  align-self: flex-start;
+}
+
+.detail__subjudul {
+  margin: 0;
+  font-size: var(--text-lg);
+}
+
+.detail__catatan,
+.detail__alasan {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--color-text-muted);
+}
+
+.detail__deskripsi {
+  margin: 0;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.detail__galat {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--color-danger);
+}
+
+.detail__daftar-grup {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.detail__grup-nama {
+  margin: 0;
+  font-weight: var(--weight-semibold);
+}
+
+.detail__grup .pita-grup {
+  margin: 0;
+}
+
+/* Bilah CTA di atas navigasi bawah (T-007 §3.3). Isi dibatasi lebar kolom PWA. */
+.detail__cta-isi {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  max-width: calc(var(--container-shop) - 2 * var(--gutter));
+  margin-inline: auto;
+}
+
+.detail__tombol {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: var(--tap-comfort);
+  padding-inline: var(--space-2);
+  /* 320 px: label boleh dua baris di dalam tombol 48 px (tidak terpotong / meluber). */
+  white-space: normal;
+  line-height: var(--leading-tight);
+  text-align: center;
+}
+
+.detail__cta-isi .stepper {
+  flex: 1 1 0;
+}
+
+/* Snackbar di atas bilah CTA (bukan menutupinya). */
+.detail .snackbar {
+  bottom: calc(var(--bottomnav-h) + var(--cta-bar-h) + var(--safe-bottom) + var(--space-3));
+}
+
+.detail__garis {
+  height: 1.25rem;
+  border-radius: var(--radius-sm);
+}
+
+.detail__garis--pendek {
+  width: 60%;
+}

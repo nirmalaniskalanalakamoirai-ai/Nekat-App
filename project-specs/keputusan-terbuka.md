@@ -409,6 +409,19 @@ Rincian di `docs/spec/T-031-kalkulator-ongkir.md`. Agen tidak mengisi angka tari
 | ONG-08 | Izin baca panel ongkir memakai `ongkir.ubah` (tidak ada `ongkir.lihat`), sejalan A-03 | Joseph | belum — DEFAULT seperti sekarang; tambah izin baca saat ada peran CS |
 | ONG-09 | Tarif bisa ditebak dari respons pratinjau: pembeli yang memvariasikan qty/alamat dapat menurunkan tarif dasar, tarif/kg, tarif/km dari `ongkirRp` (temuan Security Auditor T-031). Apakah tarif ongkir dianggap rahasia dagang? | Efan (+ Joseph) | belum — DEFAULT kini: tidak dianggap rahasia (ongkir memang ditampilkan ke pembeli; batas laju 60/akun/menit membatasi pengumpulan). Bila rahasia: perlu pembulatan tampilan atau ongkir jadi dari adapter (bertentangan H6 → butuh keputusan) |
 
+## Dari T-028 (detail produk H-03, branch `task/T-028-detail-produk`) — 12 Des
+
+Rincian di `docs/spec/T-028-detail-produk.md`.
+
+| # | Keputusan | Pemilik | Status |
+|---|---|---|---|
+| DP-01 | Slug rute `/p/:slug` = id produk (UUID): API katalog (T-025) belum punya slug, kartu sudah menautkan `/p/{id}`. Link produk yang dibagikan jadi tidak terbaca manusia | Joseph (+ Randy) | belum — DEFAULT: id. Rekomendasi: kolom `slug` unik di produk + API menerima slug atau id; web cukup ganti `idProdukDariSlug`/`pathDetail` |
+| DP-02 | Backlog T-028 "pilih satuan jual (1 pcs, grup 6+, grup 12+)" bertentangan dengan G-01 (tanpa tangga kuantitas per produk); diikuti T-007 H-03 / T-008 §2 (satuan P-03 + progres grup milik pengguna) | Randy (PM) | belum — mohon judul backlog diselaraskan (lanjutan U-02) |
+| DP-03 | Satuan bawaan detail: T-008 §2.3 "satuan terkecil yang tidak HABIS" bisa berbeda dari satuan kartu (`satuanUtamaId` server) → harga pertama di detail beda dengan kartu. Dipilih satuan kartu (CLAUDE.md: harga kartu = detail) | Randy | belum — DEFAULT: `satuanUtamaId`; cadangan satuan terkecil tersedia. Mohon T-008 §2.3 diselaraskan |
+| DP-04 | Tombol "Belanja Bareng" di detail belum memasukkan barang ke keranjang grup (PUT `/api/grup/:kode/keranjang/:satuanJualId` ada, tetapi target grup bergantung U-03 dan harga grup di detail bergantung KP-01); kini hanya gerbang masuk → S&K → lembar "grupmu / tempel link". "Buat grup baru" nonaktif (LG-01, H-04 mode grup) | Randy + Joseph | belum — rekomendasi: setelah U-03 & LG-01 diputuskan, 1 grup → PUT langsung + snackbar "Masuk ke Grupmu"; > 1 → lembar "Masukkan ke mana?" |
+| DP-05 | "Ajak tetangga lewat WhatsApp" di detail hanya tampil bila pengguna punya **tepat satu** grup berjalan; > 1 grup → ajak dari H-05 (sejalan KP-03). Tanpa grup tombol tidak tampil (T-008 §4.4 meminta tetap tampil → alur Buat Grup, yang belum ada) | Randy | belum — DEFAULT seperti tertulis; ikuti U-03 |
+| DP-06 | `GET /api/grup/saya` menjawab 403 untuk akun dibekukan/dihapus; web menyamakannya dengan "belum masuk" (null) sehingga "Belanja Bareng" mengarah ke layar masuk, bukan pesan akun tidak aktif | Joseph | belum — rekomendasi: `apiGrup.saya` membedakan 401 dan 403 (mis. `{ status: "TIDAK_AKTIF" }`) agar detail & katalog bisa menampilkan pesan T-016c |
+
 ## Dari T-032 (aturan diskon & gratis ongkir, branch `task/T-032-diskon-gratis-ongkir`) — 7 Des
 
 Rincian di `docs/spec/T-032-diskon-gratis-ongkir.md`. Agen tidak mengisi aturan, nilai diskon, kuota, minimal belanja, subsidi, maupun β (batas bawah K-16); semua kosong bawaan. **Merge setelah #49 (T-023) dan #50 (T-031)** (migrasi 0013).
