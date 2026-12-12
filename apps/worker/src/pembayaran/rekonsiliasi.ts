@@ -258,8 +258,10 @@ async function tutupTagihanYatim(
 ): Promise<HasilTutup> {
   const p = k.payload as Record<string, unknown> | null;
   const pid = typeof p?.["pembayaranId"] === "string" ? p["pembayaranId"].toLowerCase() : "";
+  // xenditRef null (T-033a R1, J-01 "tidak ada" pasti): tutup berbasis reference_id = pembayaran.id.
+  const tanpaRef = p !== null && p["xenditRef"] === null;
   const ref = typeof p?.["xenditRef"] === "string" ? p["xenditRef"] : "";
-  if (!POLA_UUID.test(pid) || !POLA_REF.test(ref)) {
+  if (!POLA_UUID.test(pid) || (!tanpaRef && !POLA_REF.test(ref))) {
     await d.repo.selesaiOutbox(k, "GAGAL", jam(), "PAYLOAD_RUSAK");
     return "RUSAK";
   }
@@ -274,7 +276,9 @@ async function tutupTagihanYatim(
     return "DIULANG";
   };
   try {
-    const h = await d.gateway.cekStatus({ pembayaranId: pid, xenditRef: ref });
+    const h = await d.gateway.cekStatus({ pembayaranId: pid, xenditRef: tanpaRef ? null : ref });
+    // Tanpa ref: "tidak ada" yang tidak pasti (pencarian tidak tersedia) → coba lagi, bukan selesai.
+    if (tanpaRef && !h.ditemukan && !h.pasti) return await ulang("TIDAK_DIKETAHUI");
     if (!h.ditemukan || h.statusNormal === "EXPIRED" || h.statusNormal === "FAILED") {
       await d.repo.selesaiOutbox(k, "TERKIRIM", jam());
       return "SUDAH_TIDAK_AKTIF";
@@ -286,7 +290,7 @@ async function tutupTagihanYatim(
       const refDb = await d.repo.bacaXenditRef(pid);
       // Termasuk refDb NULL (baris tanpa ref: GET J-13 lewat pencarian reference_id belum tentu
       // menemukan tagihan ini, X-05) dan baris yang tidak ada.
-      if (refDb !== ref) {
+      if (!tanpaRef && refDb !== ref) {
         await d.repo.tinjauanYatimTerbayar(pid, ref, {
           refDb: refDb ?? null,
           alasan: "TAGIHAN_YATIM_TERBAYAR",
@@ -297,7 +301,7 @@ async function tutupTagihanYatim(
       return "TERBAYAR";
     }
     if (h.statusNormal !== "MENUNGGU") return await ulang("STATUS_LAIN");
-    await d.gateway.batalkan({ pembayaranId: pid, xenditRef: ref });
+    await d.gateway.batalkan({ pembayaranId: pid, xenditRef: tanpaRef ? h.xenditRef : ref });
     await d.repo.selesaiOutbox(k, "TERKIRIM", jam());
     return "DITUTUP";
   } catch (e) {

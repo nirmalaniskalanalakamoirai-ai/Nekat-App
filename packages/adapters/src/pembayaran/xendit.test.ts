@@ -117,11 +117,64 @@ describe("XenditGateway (mock lokal)", () => {
     expect(mock.permintaan.at(-1)?.url).toContain(`reference_id=${id}`);
   });
 
-  it("pencarian reference_id tidak tersedia (404) → tidak ditemukan, bukan galat", async () => {
+  it("pencarian reference_id tidak tersedia (404) → tidak ditemukan, TIDAK pasti (T-033a R1)", async () => {
     mock.tanpaPencarian(true);
     expect(await gw.cekStatus({ pembayaranId: idBaru(), xenditRef: null })).toEqual({
       ditemukan: false,
+      pasti: false,
     });
+  });
+
+  it("pencarian reference_id sah dengan daftar kosong → tidak ditemukan secara PASTI", async () => {
+    mock.tanpaPencarian(false);
+    expect(await gw.cekStatus({ pembayaranId: idBaru(), xenditRef: null })).toEqual({
+      ditemukan: false,
+      pasti: true,
+    });
+  });
+
+  it("pencarian 200 berisi tagihan lain dan/atau has_more → TIDAK pasti (audit R2)", async () => {
+    const lain = idBaru();
+    const h = await gw.buatPembayaran(permintaan({ pembayaranId: lain }));
+    const prLain = mock.tagihan.get(h.xenditRef);
+    try {
+      mock.timpaCari({ data: [prLain], has_more: false });
+      expect(await gw.cekStatus({ pembayaranId: idBaru(), xenditRef: null })).toEqual({
+        ditemukan: false,
+        pasti: false,
+      });
+      mock.timpaCari({ data: [], has_more: true });
+      expect(await gw.cekStatus({ pembayaranId: idBaru(), xenditRef: null })).toEqual({
+        ditemukan: false,
+        pasti: false,
+      });
+      // R3: lebih dari satu item untuk reference_id yang sama → ambigu: tidak dipilih, tidak pasti.
+      const ganda = idBaru();
+      mock.timpaCari({
+        data: [
+          { ...prLain, reference_id: ganda },
+          { ...prLain, reference_id: ganda },
+        ],
+        has_more: false,
+      });
+      expect(await gw.cekStatus({ pembayaranId: ganda, xenditRef: null })).toEqual({
+        ditemukan: false,
+        pasti: false,
+      });
+      mock.timpaCari({ data: [], has_more: false });
+      expect(await gw.cekStatus({ pembayaranId: idBaru(), xenditRef: null })).toEqual({
+        ditemukan: false,
+        pasti: true,
+      });
+    } finally {
+      mock.timpaCari(null);
+    }
+  });
+
+  it("GET per xendit_ref 404 → tidak ditemukan, TIDAK pasti", async () => {
+    expect(
+      await gw.cekStatus({ pembayaranId: idBaru(), xenditRef: `pr-${crypto.randomUUID()}` }),
+    ).toEqual({ ditemukan: false, pasti: false });
   });
 
   it("cekStatus: SUCCEEDED → PAID dengan paid_at; nominal dari Xendit apa adanya (W5 di pemanggil)", async () => {
