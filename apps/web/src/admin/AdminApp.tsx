@@ -1,5 +1,5 @@
 // H-14 Panel admin (T-036, T-007 §6): login + TOTP wajib (H9), produk/SKU/satuan, stok,
-// ongkir & armada (T-031), log.
+// ongkir & armada (T-031), diskon & gratis ongkir (T-032), log.
 // Dimuat lazy dari main.tsx agar tidak menambah bundle pembeli.
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
@@ -10,6 +10,7 @@ import { akhiriSesi, KUNCI_SAYA, mulaiSesi } from "./sesi";
 import { Masuk } from "./Masuk";
 import { HalamanOngkir } from "./Ongkir";
 import { DaftarProduk, FormProduk } from "./Produk";
+import { HalamanPromo } from "./Promo";
 import { HalamanStok } from "./Stok";
 import "./admin.css";
 
@@ -17,6 +18,7 @@ const MENU = [
   { ke: "/admin/produk", label: "Produk", izin: "produk.ubah" },
   { ke: "/admin/stok", label: "Stok & Gudang", izin: "stok.ubah" },
   { ke: "/admin/ongkir", label: "Ongkir & Armada", izin: "ongkir.ubah" },
+  { ke: "/admin/promo", label: "Diskon & Gratis Ongkir", izin: "promo.ubah" },
   { ke: "/admin/log", label: "Log perubahan", izin: null },
 ] as const;
 
@@ -206,6 +208,14 @@ export function AdminApp() {
               element={
                 <Jaga ok={boleh("ongkir.ubah")}>
                   <HalamanOngkir />
+                </Jaga>
+              }
+            />
+            <Route
+              path="promo"
+              element={
+                <Jaga ok={boleh("promo.ubah")}>
+                  <HalamanPromo bolehUbahBatas={boleh("konfigurasi.ubah")} />
                 </Jaga>
               }
             />

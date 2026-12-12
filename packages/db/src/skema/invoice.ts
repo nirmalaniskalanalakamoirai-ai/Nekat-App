@@ -139,6 +139,30 @@ export const invoice = pgTable(
   ],
 );
 
+/**
+ * K-37 (T-032, migrasi 0013): satu baris per tagihan yang DIGANTIKAN tagihan gabungan. Diisi trigger
+ * `invoice_catat_penggantian`; PK `lama_id` → sekali digantikan. Append-only.
+ */
+export const invoicePenggantian = pgTable(
+  "invoice_penggantian",
+  {
+    lamaId: uuid("lama_id")
+      .primaryKey()
+      .references(() => invoice.id, { onDelete: "restrict" }),
+    baruId: uuid("baru_id")
+      .notNull()
+      .references(() => invoice.id, { onDelete: "restrict" }),
+    grupId: uuid("grup_id")
+      .notNull()
+      .references(() => grup.id, { onDelete: "restrict" }),
+    ...kolomDibuat,
+  },
+  (t) => [
+    check("penggantian_bukan_diri_sendiri", sql`lama_id <> baru_id`),
+    index("invoice_penggantian_baru_idx").on(t.baruId),
+  ],
+);
+
 /** Peserta yang ditagih di invoice. Satu invoice aktif per peserta. */
 export const invoicePeserta = pgTable(
   "invoice_peserta",

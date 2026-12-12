@@ -7,6 +7,10 @@ export const IZIN = {
   STOK_UBAH: "stok.ubah",
   /** T-031: armada & tarif ongkir fallback panel admin. */
   ONGKIR_UBAH: "ongkir.ubah",
+  /** T-032: aturan diskon & gratis ongkir. */
+  PROMO_UBAH: "promo.ubah",
+  /** T-032: konfigurasi β batas bawah margin promo (K-16); seed: hanya owner. */
+  KONFIGURASI_UBAH: "konfigurasi.ubah",
   ADMIN_KELOLA: "admin.kelola",
 } as const;
 
