@@ -199,6 +199,10 @@ export interface InfoSatuanKatalog {
   readonly namaVarian: string | null;
   readonly satuan: SatuanTampil;
   readonly tabel: TabelHarga;
+  /** T-032: kategori produk + induknya (cakupan aturan KATEGORI). */
+  readonly kategoriIds: readonly string[];
+  /** T-032: G-04, untuk faktor PPN pagar promo (K-28). */
+  readonly bebasPpn: boolean;
 }
 
 export interface SnapshotKatalog {

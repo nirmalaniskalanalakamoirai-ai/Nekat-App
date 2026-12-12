@@ -7,6 +7,7 @@ import {
   potongHalaman,
   saringProduk,
   type ProdukTampil,
+  type PromoKartu,
   type SatuanTampil,
   type SnapshotKatalog,
 } from "@nekat/domain";
@@ -19,6 +20,7 @@ import {
 import { z } from "zod";
 import type { KonfigLokasi } from "../lokasi.js";
 import type { LayananKatalog } from "./layanan.js";
+import type { DataPromoKatalog, LayananPromoKatalog } from "./promo.js";
 
 /** Batas paginasi. */
 export const PER_HALAMAN_BAWAAN = 20;
@@ -70,6 +72,12 @@ const skemaSatuan = z.object({
   labelStok: z.string().nullable(),
 });
 
+const skemaPromo = z.object({
+  label: z.string(),
+  /** ISO 8601. */
+  berlakuSampai: z.string(),
+});
+
 const skemaKartu = z.object({
   id: z.string(),
   nama: z.string(),
@@ -82,8 +90,11 @@ const skemaKartu = z.object({
   tersedia: z.boolean(),
   statusStok: z.enum(STATUS_STOK_TAMPIL),
   labelStok: z.string().nullable(),
-  /** Promo terpisah dari harga (T-032). Belum ada aturan promo → null. */
-  promo: z.null(),
+  /**
+   * Promo terpisah dari harga (T-032, U-09 DEFAULT SEMENTARA): label saja + "s.d. tanggal", tanpa
+   * nominal & tanpa harga setelah promo. null = tidak ada promo yang berlaku.
+   */
+  promo: skemaPromo.nullable(),
 });
 
 const skemaDetail = z.object({
@@ -105,7 +116,7 @@ const skemaDetail = z.object({
       satuan: z.array(skemaSatuan),
     }),
   ),
-  promo: z.null(),
+  promo: skemaPromo.nullable(),
 });
 
 const skemaDaftar = z.object({
@@ -159,8 +170,16 @@ function keSatuan(s: SatuanTampil) {
   };
 }
 
+/** DTO promo: HANYA label & tanggal akhir (tanpa id aturan, nilai, atau harga setelah promo). */
+function kePromo(x: PromoKartu | null): z.infer<typeof skemaPromo> | null {
+  return x === null ? null : { label: x.label, berlakuSampai: x.berlakuSampai.toISOString() };
+}
+
 /** Kartu produk (daftar & pencarian). */
-export function keKartu(p: ProdukTampil): z.infer<typeof skemaKartu> {
+export function keKartu(
+  p: ProdukTampil,
+  promo: PromoKartu | null = null,
+): z.infer<typeof skemaKartu> {
   return {
     id: p.id,
     nama: p.nama,
@@ -172,12 +191,15 @@ export function keKartu(p: ProdukTampil): z.infer<typeof skemaKartu> {
     tersedia: p.stok.tersedia,
     statusStok: p.stok.status,
     labelStok: p.stok.label,
-    promo: null,
+    promo: kePromo(promo),
   };
 }
 
 /** Halaman detail produk. */
-export function keDetail(p: ProdukTampil): z.infer<typeof skemaDetail> {
+export function keDetail(
+  p: ProdukTampil,
+  promo: PromoKartu | null = null,
+): z.infer<typeof skemaDetail> {
   return {
     id: p.id,
     nama: p.nama,
@@ -195,13 +217,15 @@ export function keDetail(p: ProdukTampil): z.infer<typeof skemaDetail> {
       satuanDasar: v.satuanDasar,
       satuan: v.satuan.map(keSatuan),
     })),
-    promo: null,
+    promo: kePromo(promo),
   };
 }
 
 export interface OpsiRuteKatalog {
   readonly layanan: LayananKatalog | null;
   readonly lokasi: KonfigLokasi | null;
+  /** T-032: promo kartu/detail. null/undefined = semua `promo: null`. */
+  readonly promo?: LayananPromoKatalog | null;
 }
 
 type Hasil<T> =
@@ -210,6 +234,30 @@ type Hasil<T> =
 
 export const ruteKatalog: FastifyPluginCallbackZod<OpsiRuteKatalog> = (r, opsi, selesai) => {
   const { layanan, lokasi } = opsi;
+  const promo = opsi.promo ?? null;
+
+  /**
+   * Fungsi promo per produk untuk permintaan ini. Gagal memuat promo → semua null + log (katalog
+   * tetap jalan; harga tidak bergantung pada promo).
+   */
+  async function penentuPromo(
+    zona: string | undefined,
+    s: SnapshotKatalog,
+    log: FastifyBaseLogger,
+  ): Promise<(p: ProdukTampil) => PromoKartu | null> {
+    if (!promo) return () => null;
+    let d: DataPromoKatalog;
+    let zonaId: string | null = null;
+    try {
+      d = await promo.data();
+      if (zona !== undefined) zonaId = await promo.idZona(zona);
+    } catch (err) {
+      log.error({ err }, "katalog: gagal memuat promo (promo disembunyikan)");
+      return () => null;
+    }
+    if (d.aturan.length === 0) return () => null;
+    return (p) => promo.promo(p, s, d, zonaId);
+  }
 
   // Input tidak valid → 400 dengan bentuk galat seragam. Galat lain → 500 tanpa detail internal.
   r.setErrorHandler((err, req, reply) => {
@@ -283,8 +331,9 @@ export const ruteKatalog: FastifyPluginCallbackZod<OpsiRuteKatalog> = (r, opsi, 
         q.halaman,
         q.perHalaman,
       );
+      const promoDari = await penentuPromo(q.zona, s.nilai, req.log);
       return {
-        produk: hasil.isi.map(keKartu),
+        produk: hasil.isi.map((p) => keKartu(p, promoDari(p))),
         halaman: hasil.halaman,
         perHalaman: hasil.perHalaman,
         total: hasil.total,
@@ -308,7 +357,8 @@ export const ruteKatalog: FastifyPluginCallbackZod<OpsiRuteKatalog> = (r, opsi, 
       // Produk tidak tayang (tanpa harga, harga ditahan, nonaktif, terlarang) = tidak ada.
       const p = s.nilai.produkPerId.get(req.params.id.toLowerCase());
       if (!p) return reply.code(404).send(GALAT.PRODUK_TIDAK_ADA);
-      return keDetail(p);
+      const promoDari = await penentuPromo(req.query.zona, s.nilai, req.log);
+      return keDetail(p, promoDari(p));
     },
   );
   selesai();

@@ -221,6 +221,8 @@ export function susunKatalog(m: MasukanKatalog): SnapshotKatalog {
           namaVarian: s.namaVarian,
           satuan: tampil,
           tabel: t,
+          kategoriIds: pos.sub ? [pos.sub.id, pos.akar.id] : [pos.akar.id],
+          bebasPpn: p.bebasPpn,
         });
       }
       if (satuan.length > 0) {
