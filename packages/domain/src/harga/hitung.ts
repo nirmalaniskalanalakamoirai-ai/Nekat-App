@@ -666,6 +666,49 @@ function kanonik(nilai: unknown): string {
  * dan id versi tidak dikirim ke klien. Domain tidak boleh memakai `node:crypto`, jadi hashing
  * dilakukan di luar paket ini.
  */
+/**
+ * T-033b: JSON kanonik versi harga dari `TabelHarga` (hasil engine yang SAMA dengan kartu/detail) +
+ * konteks produk yang ikut memengaruhi harga. Dipakai penerbit tagihan untuk `baris_invoice.versi_harga`
+ * (K-15) karena snapshot katalog tidak membawa `InputProdukHarga` mentah.
+ *
+ * KEAMANAN sama dengan `kunciVersiHarga`: memuat modal & isian sel → WAJIB di-HMAC dengan kunci server
+ * (env) sebelum disimpan; string ini tidak pernah dikirim ke klien atau dicatat di log.
+ */
+export function kunciVersiHargaTabel(
+  t: TabelHarga,
+  produk: { readonly bebasPpn: boolean; readonly kategoriIds: readonly string[] },
+  k: KonfigurasiHarga,
+): string {
+  const sel: Record<string, unknown> = {};
+  for (const level of LEVEL_HARGA) {
+    const isi = t.sel[level].isi;
+    sel[level] =
+      isi === null
+        ? null
+        : { mode: isi.mode, nilai: isi.mode === "PERSEN" ? isi.markupBp : isi.hargaRp };
+  }
+  return kanonik({
+    idSatuanJual: t.idSatuanJual,
+    kode: t.kode,
+    isi: t.isi,
+    moqGrosir: t.moqGrosir,
+    bolehGrup: t.bolehGrup,
+    modal: t.modal,
+    kategoriIds: [...produk.kategoriIds].sort(),
+    bebasPpn: produk.bebasPpn,
+    sel,
+    konfigurasi: {
+      jenisIsiSelDiizinkan: [...k.jenisIsiSelDiizinkan].sort(),
+      levelAktif: [...k.levelAktif].sort(),
+      mitraWajibUntukTayang: k.mitraWajibUntukTayang,
+      ppnFaktor: k.ppnFaktor,
+      marginMinimumBp: k.marginMinimumBp,
+      batasAtasMarkupBp: k.batasAtasMarkupBp,
+      kategoriTerlarang: [...k.kategoriTerlarang].sort(),
+    },
+  });
+}
+
 export function kunciVersiHarga(
   p: InputProdukHarga,
   s: InputSatuanJual,

@@ -7,6 +7,7 @@ export {
   hitungHargaSel,
   KONFIGURASI_HARGA_BAWAAN,
   kunciVersiHarga,
+  kunciVersiHargaTabel,
   normalisasiKodeKategori,
   validasiKonfigurasi,
 } from "./hitung.js";
