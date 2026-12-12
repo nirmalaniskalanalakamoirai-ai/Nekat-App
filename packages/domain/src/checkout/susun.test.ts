@@ -14,8 +14,10 @@ import {
 import { susunKatalog } from "../katalog/susun.js";
 import type { AturanDiskon, AturanGratisOngkir } from "../promo/tipe.js";
 import {
+  bolehDebitSaldoAnggota,
   cekBolehTerbit,
   rangkumMuatanGrup,
+  sidikIsiCheckout,
   type MasukanCekTerbit,
   sidikCheckout,
   susunTagihanGrup,
@@ -62,6 +64,7 @@ const peserta = (n: number, baris: [number, number][], ubah: Partial<PesertaChec
     tujuanId: uid(7000 + n),
     siap: true,
     pakaiSaldo: false,
+    totalDisetujuiRp: null,
     baris: baris.map(([s, qty]) => ({ satuanJualId: sj(s), qty })),
     ...ubah,
   }) satisfies PesertaCheckout;
@@ -443,6 +446,38 @@ describe("cekBolehTerbit (K-22, A-04)", () => {
   });
 });
 
+describe("CK-11: persetujuan Siap vs nominal", () => {
+  it("saldo hanya didebit bila memilih & total terbit ≤ total disetujui", () => {
+    const p = (u: Partial<PesertaCheckout>) => peserta(2, [[2, 1]], u);
+    expect(bolehDebitSaldoAnggota(p({ pakaiSaldo: true, totalDisetujuiRp: 1_100 }), 1_100)).toBe(
+      true,
+    );
+    expect(bolehDebitSaldoAnggota(p({ pakaiSaldo: true, totalDisetujuiRp: 1_100 }), 1_200)).toBe(
+      false,
+    );
+    expect(bolehDebitSaldoAnggota(p({ pakaiSaldo: true, totalDisetujuiRp: null }), 1)).toBe(false);
+    expect(bolehDebitSaldoAnggota(p({ pakaiSaldo: false, totalDisetujuiRp: 9_999 }), 1)).toBe(
+      false,
+    );
+  });
+
+  it("sidik isi tidak terpengaruh Siap/saldo/total disetujui, tetapi terpengaruh qty & tujuan", () => {
+    const a = sidikIsiCheckout(tigaPeserta());
+    const ganti = (u: Partial<PesertaCheckout>) =>
+      sidikIsiCheckout([
+        peserta(1, [[1, 2]]),
+        peserta(2, [[2, 1]], u),
+        peserta(3, [
+          [3, 3],
+          [4, 1],
+        ]),
+      ]);
+    expect(ganti({ siap: false, pakaiSaldo: true, totalDisetujuiRp: 5 })).toBe(a);
+    expect(ganti({ tujuanId: uid(1) })).not.toBe(a);
+    expect(ganti({ baris: [{ satuanJualId: sj(2), qty: 3 }] })).not.toBe(a);
+  });
+});
+
 describe("sidikCheckout & rangkumMuatanGrup", () => {
   it("sidik berubah bila qty/tujuan/siap/saldo berubah; urutan masukan tidak berpengaruh", () => {
     const a = sidikCheckout(tigaPeserta());
@@ -463,6 +498,7 @@ describe("sidikCheckout & rangkumMuatanGrup", () => {
       { siap: false },
       { pakaiSaldo: true },
       { caraKirim: "ANTAR_RUMAH" as const },
+      { totalDisetujuiRp: 1 },
     ]) {
       expect(ubah(u)).not.toBe(a);
     }

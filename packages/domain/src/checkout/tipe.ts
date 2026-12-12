@@ -41,6 +41,11 @@ export interface PesertaCheckout {
   readonly siap: boolean;
   /** CK-03: pilihan "Pakai Poin NEKAT" anggota saat menekan Siap (mode SENDIRI). */
   readonly pakaiSaldo: boolean;
+  /**
+   * CK-11 (probe P11): total tagihan perkiraan yang DISETUJUI anggota saat menekan Siap. Saldo anggota hanya
+   * didebit saat terbit bila total tagihannya ≤ nilai ini. null = belum siap / tidak bisa dihitung.
+   */
+  readonly totalDisetujuiRp: number | null;
   readonly baris: readonly { readonly satuanJualId: string; readonly qty: number }[];
 }
 

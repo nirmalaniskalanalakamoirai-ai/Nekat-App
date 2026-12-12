@@ -221,6 +221,18 @@ export async function selesaikanTujuan(
   return { zonaId: z?.aktif ? zonaId : null, kolom };
 }
 
+/**
+ * K-22 + CK-11 (T-033b putaran 1, probe P11): perubahan yang bisa mengubah tagihan anggota LAIN (isi keranjang
+ * siapa pun, gabung/keluar, tujuan) mencabut "Siap" SEMUA anggota grup beserta pilihan pakai saldo dan total
+ * yang disetujui. Dipanggil di dalam kunci grup.
+ */
+export async function cabutSiapSemua(tx: Tx, grupId: string, sekarang: Date): Promise<void> {
+  await tx
+    .update(keranjang)
+    .set({ siapPada: null, pakaiSaldo: false, siapTotalRp: null, diubahPada: sekarang })
+    .where(and(eq(keranjang.grupId, grupId), sql`${keranjang.siapPada} IS NOT NULL`));
+}
+
 /** Status akun di bawah FOR SHARE (menahan pembekuan sampai commit, pola T-021). */
 async function statusAkun(tx: Tx, akunId: string): Promise<string> {
   const [a] = await tx
@@ -472,6 +484,7 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
           sekarang: m.sekarang,
         });
         await wajibAkunBolehIkut(tx, m.akunId, m.sekarang);
+        await cabutSiapSemua(tx, g.id, m.sekarang);
         // Anggota baru belum berbarang: syarat tidak berubah, tetapi cache disegarkan (harga terkini).
         const { status } = await perbaruiSyarat(tx, g, m.satuan, m.konfig, m.sekarang);
         return wajibAnggota(await bacaKeadaan(tx, { ...g, status }, m.akunId));
@@ -531,11 +544,9 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
               qty: m.qty,
             });
           }
-          // K-22 (T-033b): isi keranjang berubah → tanda "Siap" anggota ini dicabut (wajib tekan ulang).
-          await tx
-            .update(keranjang)
-            .set({ siapPada: null, diubahPada: m.sekarang })
-            .where(eq(keranjang.id, p.keranjangId));
+          // K-22/CK-11 (T-033b): isi keranjang berubah → "Siap" SEMUA anggota dicabut (syarat & harga
+          // grup, ongkir, dan total anggota lain bisa ikut berubah).
+          await cabutSiapSemua(tx, g.id, m.sekarang);
         }
         const { status, syarat } = await perbaruiSyarat(tx, g, m.satuan, m.konfig, m.sekarang);
         const k = wajibAnggota(await bacaKeadaan(tx, { ...g, status }, m.akunId));
@@ -566,8 +577,15 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
           .where(and(eq(pesertaGrup.id, p.id), eq(pesertaGrup.status, "AKTIF")));
         await tx
           .update(keranjang)
-          .set({ status: "DITINGGALKAN", siapPada: null, diubahPada: m.sekarang })
+          .set({
+            status: "DITINGGALKAN",
+            siapPada: null,
+            pakaiSaldo: false,
+            siapTotalRp: null,
+            diubahPada: m.sekarang,
+          })
           .where(eq(keranjang.id, p.keranjangId));
+        await cabutSiapSemua(tx, g.id, m.sekarang);
 
         if (p.peran !== "HOST") {
           await perbaruiSyarat(tx, g, m.satuan, m.konfig, m.sekarang);

@@ -9,10 +9,12 @@
 import { createHmac } from "node:crypto";
 import {
   GalatCheckout,
+  galatGrup,
   hitungOngkir,
   kunciTerbitBawaan,
   rangkumMuatanGrup,
   sidikCheckout,
+  sidikIsiCheckout,
   susunTagihanGrup,
   type CaraBayar,
   type HasilSusunTagihan,
@@ -42,7 +44,8 @@ export class GalatKatalogCheckout extends Error {
 
 export interface OpsiLayananCheckout {
   readonly repo: RepoCheckout;
-  readonly katalog: Pick<LayananKatalog, "snapshot">;
+  /** `snapshot` (cache) untuk pratinjau & Siap; `snapshotSegar` (tanpa cache) WAJIB untuk penerbitan. */
+  readonly katalog: Pick<LayananKatalog, "snapshot" | "snapshotSegar">;
   /** Konfigurasi engine harga yang SAMA dengan katalog (φ PPN, versi harga). */
   readonly konfigurasiHarga: KonfigurasiHarga;
   readonly lokasi: KonfigLokasi;
@@ -100,9 +103,10 @@ export class LayananCheckout {
   #versi = (kanonik: string): string =>
     `hv1:${createHmac("sha256", this.#o.kunciVersiHarga).update(kanonik).digest("hex").slice(0, 16)}`;
 
-  async #satuan(gudangId: string): Promise<SatuanPerId> {
+  async #satuan(gudangId: string, segar = false): Promise<SatuanPerId> {
     try {
-      return (await this.#o.katalog.snapshot(gudangId)).satuanPerId;
+      const k = this.#o.katalog;
+      return (await (segar ? k.snapshotSegar(gudangId) : k.snapshot(gudangId))).satuanPerId;
     } catch (err) {
       throw new GalatKatalogCheckout({ cause: err });
     }
@@ -236,8 +240,54 @@ export class LayananCheckout {
     await this.#o.repo.ubahTujuan({ akunId, kode, tujuan, sekarang: this.#sekarang() });
   }
 
+  /**
+   * K-22 + CK-11: menekan Siap menyimpan total perkiraan tagihan akun ini (yang ia lihat di pratinjau). Saat
+   * terbit saldonya hanya didebit bila totalnya tidak melebihi nilai ini. Isi grup berubah di antara hitung &
+   * simpan → diulang; tetap berubah → CHECKOUT_BERUBAH.
+   */
   async ubahSiap(akunId: string, kode: string, siap: boolean, pakaiSaldo: boolean): Promise<void> {
-    await this.#o.repo.ubahSiap({ akunId, kode, siap, pakaiSaldo, sekarang: this.#sekarang() });
+    if (!siap) {
+      await this.#o.repo.ubahSiap({
+        akunId,
+        kode,
+        siap,
+        pakaiSaldo: false,
+        totalDisetujuiRp: null,
+        sidikIsi: null,
+        sekarang: this.#sekarang(),
+      });
+      return;
+    }
+    for (let i = 0; i < PERCOBAAN_MAKS; i++) {
+      const data = await this.#o.repo.baca(kode, akunId);
+      if (data?.tujuanSaya == null) throw galatGrup("GRUP_TIDAK_DITEMUKAN");
+      let total: number | null = null;
+      try {
+        const satuan = await this.#satuan(data.grup.gudangId);
+        const ongkir = await this.ongkirGrup(data);
+        const h = await this.#susun(data, satuan, ongkir.ongkirRp, new Set());
+        if (h.susun.ok) {
+          total = h.susun.rencana.peserta.find((p) => p.akunId === akunId)?.totalRp ?? null;
+        }
+      } catch (e) {
+        if (!(e instanceof GalatCheckout)) throw e;
+      }
+      try {
+        await this.#o.repo.ubahSiap({
+          akunId,
+          kode,
+          siap,
+          pakaiSaldo,
+          totalDisetujuiRp: total,
+          sidikIsi: sidikIsiCheckout(data.peserta),
+          sekarang: this.#sekarang(),
+        });
+        return;
+      } catch (e) {
+        if (!(e instanceof RencanaBasi)) throw e;
+      }
+    }
+    throw new GalatCheckout("CHECKOUT_BERUBAH");
   }
 
   /** Terbitkan tagihan (host saja). `null` = kode tidak ada / bukan peserta (404). */
@@ -268,7 +318,8 @@ export class LayananCheckout {
         // Galat bisnis yang pasti (bukan host, belum siap, …) diperiksa ulang di dalam kunci; di sini
         // hanya pemeriksaan murah agar ongkir/katalog tidak dihitung untuk permintaan bukan host.
         if (data.grup.hostAkunId !== akunId) throw new GalatCheckout("BUKAN_HOST");
-        const satuan = await this.#satuan(data.grup.gudangId);
+        // Penerbitan: snapshot segar (tanpa cache); modal dicek ulang lagi di dalam transaksi.
+        const satuan = await this.#satuan(data.grup.gudangId, true);
         const ongkir = await this.ongkirGrup(data);
         auditOngkir = ongkir.audit;
         const h = await this.#susun(data, satuan, ongkir.ongkirRp, dikecualikan);

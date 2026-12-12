@@ -28,13 +28,13 @@ Tidak ada angka bisnis di kode, seed, maupun dokumen ini. Harga & modal dari eng
 
 | Metode & path | Body | Sukses | Galat utama |
 |---|---|---|---|
-| `GET /api/grup/:kode/checkout` | — | 200 pratinjau | 404 (kode tidak ada / bukan peserta) |
+| `GET /api/grup/:kode/checkout[?mode=HOST]` | — | 200 pratinjau | 404 (kode tidak ada / bukan peserta) |
 | `PUT /api/grup/:kode/tujuan` | `{ tujuan }`: `{jenis:"ALAMAT",alamatId}` \| `{jenis:"DROP_POINT",dropPointId}` \| `{jenis:"DROP_POINT",dropPointKode}` | 204 | 403 `ZONA_BERBEDA`/`LUAR_ZONA`, 422 `TUJUAN_TIDAK_VALID`, 409 `GRUP_TUTUP`/`SLOT_DITUTUP` |
 | `PUT /api/grup/:kode/siap` | `{ siap, pakaiSaldo? }` | 204 | idem |
 | `POST /api/grup/:kode/tagihan` | `{ caraBayar: SENDIRI\|HOST, pakaiSaldo, kunciIdempotensi? }` | 201 baru / 200 ulang | 403 `BUKAN_HOST`, 409 `KURANG_AKUN`/`ANGGOTA_BELUM_SIAP`/`TUJUAN_BELUM_DIPILIH`/`MELEWATI_BATAS_TERBIT`/`TAGIHAN_SUDAH_TERBIT`/`CHECKOUT_BERUBAH`, 422 `PRODUK_TIDAK_TAYANG`/`STOK_KURANG` (+`satuanJualIds`)/`NOMINAL_TIDAK_VALID`/`DI_BAWAH_MODAL`, 503 `STOK_SEDANG_DICEK`/`ONGKIR_TIDAK_TERSEDIA` (+`kodeOngkir`)/`KONFIGURASI_BELUM_SIAP`/`GRUP_SIBUK` |
 
 - **Body ketat**: harga, berat, ongkir, nominal, `akunId` dari klien → 400 (dites). `akunId` hanya dari sesi.
-- **Pratinjau**: tagihan akun sesi (baris: nama, qty, harga, jenis harga, subtotal; total potongan, biaya admin, ongkir dengan `ongkirPerkiraan: true` (ONG-04), subsidi, status PPN, gratis ongkir P-27 dengan alasan & jalan keluar, perkiraan saldo), jumlah anggota belum Siap (tanpa nama), dan untuk host ringkasan **bayar semua** dengan nama samaran per anggota (K-32). Tanpa modal, versi harga, potongan per baris (DS-11b), alamat, koordinat, HP.
+- **Pratinjau**: tagihan akun sesi (baris: nama, qty, harga, jenis harga, subtotal; total potongan, biaya admin, ongkir dengan `ongkirPerkiraan: true` (ONG-04), subsidi, status PPN, gratis ongkir P-27 dengan alasan & jalan keluar, perkiraan saldo), jumlah anggota belum Siap (tanpa nama), total yang disetujui akun sesi saat Siap (CK-11), dan — hanya bila host meminta eksplisit `?mode=HOST` (R-1) — ringkasan **bayar semua** dengan nama samaran & total per anggota (K-32). Rincian masalah untuk anggota non-host hanya memuat id satuan jual miliknya sendiri. Tanpa modal, versi harga, potongan per baris (DS-11b), alamat, koordinat, HP.
 - `Cache-Control: no-store`; batas laju per akun (60/menit umum, 10/menit POST tagihan; teknis).
 - Env baru `VERSI_HARGA_KUNCI` (≥ 32 karakter, rahasia): HMAC `baris_invoice.versi_harga`. Kosong → rute 503.
 
@@ -55,22 +55,30 @@ Uang BigInt; hasil di luar bilangan bulat aman → `NOMINAL_TIDAK_VALID` (tidak 
 
 **PPN (CK-06)**: φ dari konfigurasi engine harga (sama dengan katalog). Baris bebas PPN: `ppn_baris_rp = 0`; tagihan seluruhnya bebas PPN: `ppn_rp = 0`. Baris kena PPN: rincian `ppn_baris_rp`/`ppn_rp` NULL, status `MENUNGGU_KONSULTAN` (cara hitung sub-rupiah ikut konsultan pajak, K-28). φ per baris disnapshot (0014).
 
+## 3a. Persetujuan "Siap" (K-22) vs nominal — CK-11 (putaran 1, probe P11)
+
+- **Cabut Siap semua anggota** (beserta pilihan pakai saldo & total disetujui) setiap ada perubahan yang bisa mengubah tagihan orang lain: isi keranjang siapa pun (`ubahItem` dengan qty berbeda), anggota gabung, anggota keluar, dan ganti tujuan (antar ↔ drop point / alamat). Dilakukan di dalam kunci grup (`cabutSiapSemua`).
+- Saat menekan Siap, server menghitung total perkiraan tagihan akun itu (sama dengan pratinjau) dan menyimpannya di `keranjang.siap_total_rp` (0014). Isi grup wajib masih sama di dalam kunci (`sidikIsiCheckout`); berubah → hitung ulang, tetap berubah → 409 `CHECKOUT_BERUBAH`.
+- Saat terbit (mode SENDIRI, di dalam kunci): saldo anggota hanya didebit bila ia memilih pakai saldo **dan** total tagihannya ≤ total yang disetujui (`bolehDebitSaldoAnggota`). Selain itu tagihan tetap terbit **tanpa saldo** (anggota membayar sendiri lewat QRIS/VA atau membiarkan kedaluwarsa); dicatat di `log_audit.data.saldoTidakDipakai`. Tidak ada uang anggota yang berpindah melebihi persetujuannya. Dites: konfigurasi minimum dinaikkan setelah Siap → GRUP → SATUAN → saldo tidak terdebit.
+- Host memakai saldo lewat tombol Terbitkan (permintaan sinkron, tanpa total disetujui terpisah; lihat CK-11).
+
 ## 4. Transaksi penerbitan (urutan kunci global, `pembayaran.md` §3.5)
 
-Di luar transaksi: baca data grup, snapshot katalog, ongkir grup (jarak & tarif), aturan promo, susun rencana.
+Di luar transaksi: baca data grup, snapshot katalog **segar tanpa cache** (`LayananKatalog.snapshotSegar`; pratinjau & Siap boleh memakai cache), ongkir grup (jarak & tarif), aturan promo, susun rencana.
 
 Satu transaksi (`SET LOCAL lock_timeout`, bawaan 5 dtk):
 
 1. `grup` FOR UPDATE → `slot_kirim` FOR SHARE. Grup sudah bertagihan → jalur **ulang** (§6).
 2. Baca ulang peserta; `cekBolehTerbit` (host saja; DIBUKA/AKTIF; slot DIBUKA; TTL wajib; A-04 `sekarang + TTL ≤ cut-off`; semua anggota berbarang selain host sudah Siap, K-22). Sidik data ≠ sidik rencana → `RencanaBasi` (diulang dari awal).
 3. **Stok SKU** (T-019, A-07): `stok_lokasi` gudang grup FOR UPDATE urut `sku_id`, `tersedia − Σ reservasi AKTIF ≥ Σ qty × isi`. Kurang → `STOK_KURANG`; data basi (mode gudang) → `STOK_SEDANG_DICEK` (CK-04).
+3b. **Modal terkini** (putaran 1): `modal_satuan_jual` dan timpaan aktif (P-25) FOR SHARE urut satuan jual; modal efektif ≠ modal snapshot rencana → `RencanaBasi` (ulang; tetap berbeda → 409 `CHECKOUT_BERUBAH`). Tagihan tidak pernah memakai modal basi (dites: cache katalog terisi, modal naik → snapshot segar dipakai; snapshot penerbitan sengaja basi → 409 tanpa efek).
 4. `peserta_grup` FOR UPDATE urut id.
 5. Insert invoice → `invoice_peserta` → `baris_invoice` (BARANG + DISKON/BIAYA_ADMIN/ONGKIR/SUBSIDI_ONGKIR per peserta, Σ nilai = total; T-023 §8 CO-10) → `reservasi_stok` per baris BARANG. Semua ditulis selagi invoice DITERBITKAN dan sudah terkunci oleh transaksi ini (T-023 §8 R1).
 6. **Reservasi kuota promo** (T-032 §5a): DISKON lalu GRATIS_ONGKIR, urut `aturanId`, lalu tagihan. Gagal → `UlangiTanpaPromo` → rollback, hitung ulang tanpa pasangan (akun, aturan) itu (maks 4 percobaan). Tidak pernah ada potongan tanpa reservasi.
 7. HOST (§7).
 8. Peserta berbarang AKTIF → MENUNGGU_BAYAR; `alamat_snapshot` diisi untuk antar rumah (F-25). Grup → TAGIHAN_TERBIT + `tagihan_diterbitkan_pada`, `cara_bayar`, `harga_grup_berlaku`, cache (trigger 0004/0010 mengunci keranjang & anggota).
 9. **Saldo SETELAH promo**: `kunciLedgerBatch` (invoice → akun FOR SHARE → akun_saldo) → `debitCheckout` per tagihan yang memilih pakai saldo (host lewat tombol Terbitkan, anggota lewat Siap, CK-03). Sisa 0 → **I2**: invoice LUNAS (`lunas_pada` = waktu debit), peserta → LUNAS, `akun_lunas` dihitung ulang. Trigger 0013 LUNAS → TERPAKAI hanya mengubah baris `pemakaian_promo` milik transaksi ini (tidak mengunci aturan), jadi aman setelah `akun_saldo`.
-10. Outbox WA-04 `tagihan_terbit` per tagihan DITERBITKAN (pembayar); mode HOST: WA-04b `tagihan_dibayar_host` ke anggota non-host. Kunci T-010 §2.1.
+10. Outbox WA-04 `tagihan_terbit` per tagihan DITERBITKAN (pembayar); mode HOST: WA-04b `tagihan_dibayar_host` ke anggota non-host, **juga bila tagihan gabungan langsung LUNAS lewat saldo** (T-010 §2.1 "non-host bila HOST"; R-2). Kunci T-010 §2.1.
 11. `log_audit CHECKOUT_TAGIHAN_TERBIT` (kunci idempotensi, cara bayar, id tagihan, rincian ongkir tanpa koordinat: armada, unit, sisa pecahan O-01, peringatan promo tanpa angka modal).
 
 Deadlock 40P01/40001 → ulang; 55P03/57014 → 503 `GRUP_SIBUK`.
@@ -103,8 +111,9 @@ Sesuai kontrak T-032 §5a.1/3f (UK satu promo per tagihan):
 
 ## 8. Migrasi 0014 (expand-only)
 
-- `keranjang.pakai_saldo boolean NOT NULL DEFAULT false` (CK-03).
+- `keranjang.pakai_saldo boolean NOT NULL DEFAULT false` (CK-03) dan `keranjang.siap_total_rp bigint` (CK-11; CHECK ≥ 0 dan hanya bila `siap_pada` terisi).
 - `baris_invoice.ppn_faktor_pembilang`, `ppn_faktor_penyebut`, `promo_batas_bawah_bp` (nullable, sekali tulis — trigger `baris_invoice_snapshot_pagar_tetap`).
+- **Putaran 1 (logika tiga nilai)**: setiap CHECK dibungkus `COALESCE(…, false)` sehingga tidak pernah NULL saat φ terisi; `num_nonnulls(φpemb, φpen) IN (0, 2)` (φ sebagian ditolak); `bebas_ppn ⇒ φ = 1`, kena PPN ⇒ `φpemb > φpen`; β wajib bersama φ. Semua ditambahkan `NOT VALID` lalu `VALIDATE` (R-5).
 - **Rekomendasi auditor (lantai harga DB dengan φ dan β)**: CHECK baru `baris_phi_konsisten`, `baris_batas_bawah_valid`, `baris_harga_tanpa_ppn_di_atas_modal`, `baris_bersih_tanpa_ppn_tidak_di_bawah_modal`, `baris_promo_di_atas_batas_bawah` (aritmetika numeric). Berlaku bila φ terisi; penerbit T-033b selalu mengisinya. CHECK lama `baris_bersih_tidak_di_bawah_modal` tetap. Baris lama/fixture tanpa φ hanya dijaga CHECK lama; menjadikan φ NOT NULL untuk BARANG = migrasi kontrak berikutnya (CK-07). Dites: 1.105 dengan φ 111/100 dan modal 1.000 ditolak (lolos CHECK lama); potongan tanpa β / melewati β ditolak.
 
 ## 9. Kontrak yang dipenuhi
@@ -124,7 +133,7 @@ Sesuai kontrak T-032 §5a.1/3f (UK satu promo per tagihan):
 | Unit + properti domain (30) | `packages/domain/src/checkout/susun.test.ts` | snapshot GRUP/SATUAN/MOQ/K-27, KURANG_AKUN, tidak tayang (daftar lengkap), tujuan belum dipilih, PPN φ, P-10, overflow; ongkir dibagi + sisa host / O-04; biaya admin; diskon dibatasi β, β kosong, pengecualian per akun, level tak dikenal, gratis ongkir BERLAKU/P-27; `cekBolehTerbit`; sidik; muatan grup. **Properti 1.500 kasus**: total = Σ baris − diskon + admin + ongkir − subsidi; tidak ada baris di bawah modal (tanpa PPN) dan di bawah β bila berpromo; Σ ongkir = ongkir grup; gabungan = Σ |
 | Rute (palsu, 7) | `apps/api/src/checkout/rute.test.ts` | 401/403/503, body ketat (harga, berat, ongkir, total, akunId, kunci rusak), 201 + no-store + akun dari sesi, LG-01 kode, pemetaan galat, 429 |
 | Rute grup LG-01 | `apps/api/src/grup/rute.test.ts` | `dropPointKode` diteruskan; kode tidak sah / campuran → 400 |
-| Integrasi PG16 (13) | `apps/api/src/checkout/checkout.int.test.ts` | LG-01 buat/gabung via kode (zona lain 403, tak dikenal 422); pilih tujuan; pratinjau tanpa PII/modal; terbit SENDIRI + invarian DB + ulang/409 + keranjang terkunci; Siap dicabut; **race 10×**; **stok** paralel; **kuota promo** paralel; CHECK 0014; **HOST** gabungan + promo rantai + I2 saldo; **alur penuh** terbit → bayar QRIS (mock Xendit) → webhook PAID → cut-off (harga turun) → selisih ke saldo; **alur TTL** terbit → tidak bayar → J-01 → SALDO_BALIK. Semua diakhiri `cariSelisihSaldo` kosong |
+| Integrasi PG16 (19) | `apps/api/src/checkout/checkout.int.test.ts` | putaran 1: modal basi (snapshot segar; snapshot basi → 409), CK-11/P11 (saldo tidak terdebit melebihi persetujuan; total sama → terdebit), cabut Siap saat gabung/ganti tujuan, CHECK φ sebagian / kena PPN φ 1/1 / β tanpa φ, R-1 `?mode=HOST`, R-2 WA-04b + I2, R-3 HOST → webhook → cut-off (kredit ke host) dan HOST → J-01 (SALDO_BALIK ke host, rantai promo dilepas). Putaran awal: LG-01 buat/gabung via kode (zona lain 403, tak dikenal 422); pilih tujuan; pratinjau tanpa PII/modal; terbit SENDIRI + invarian DB + ulang/409 + keranjang terkunci; Siap dicabut; **race 10×**; **stok** paralel; **kuota promo** paralel; CHECK 0014; **HOST** gabungan + promo rantai + I2 saldo; **alur penuh** terbit → bayar QRIS (mock Xendit) → webhook PAID → cut-off (harga turun) → selisih ke saldo; **alur TTL** terbit → tidak bayar → J-01 → SALDO_BALIK. Semua diakhiri `cariSelisihSaldo` kosong |
 
 ## 11. Ditunda
 

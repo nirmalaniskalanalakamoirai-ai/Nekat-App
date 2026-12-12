@@ -61,6 +61,12 @@ describe.skipIf(!URL_ADMIN)("checkout T-033b (PostgreSQL nyata)", () => {
   let nomorHp = 81700000000;
   let nEvent = 0;
   let nomorKode = 0;
+  let lokasiUji: KonfigLokasi;
+  // Pengganti sesi T-016 HANYA untuk tes.
+  const autentikasiUji = (req: { headers: Record<string, unknown> }) => {
+    const h = req.headers["x-uji-akun"];
+    return Promise.resolve(typeof h === "string" ? { akunId: h } : null);
+  };
 
   const q = async (s: string, p: unknown[] = []) =>
     (await db.$client.query<Record<string, unknown>>(s, p)).rows;
@@ -214,6 +220,9 @@ describe.skipIf(!URL_ADMIN)("checkout T-033b (PostgreSQL nyata)", () => {
           ).status,
         ).toBe(204);
       }
+    }
+    // Siap SETELAH semua isi & tujuan (perubahan apa pun mencabut Siap semua anggota, CK-11).
+    for (const [i, a] of akun.entries()) {
       if (i > 0 && o.siap !== false) {
         expect(
           (
@@ -293,6 +302,86 @@ describe.skipIf(!URL_ADMIN)("checkout T-033b (PostgreSQL nyata)", () => {
     expect(await cariSelisihSaldo(db)).toEqual([]);
   };
 
+  /** Bayar tagihan lewat QRIS (T-029 → mock Xendit) lalu webhook PAID (T-030). */
+  const bayarLunas = async (akun: string, invoiceId: string) => {
+    const b = await minta(akun, "POST", `/api/tagihan/${invoiceId}/bayar`, { metode: "QRIS" });
+    expect(b.status).toBe(200);
+    const [p] = await q(`SELECT id, xendit_ref, jumlah_rp FROM pembayaran WHERE invoice_id = $1`, [
+      invoiceId,
+    ]);
+    const pid = String(p?.["id"]);
+    mock.bayar(pid);
+    const wh = await app.inject({
+      method: "POST",
+      url: "/api/webhook/xendit",
+      headers: {
+        "content-type": "application/json",
+        "x-callback-token": TOKEN,
+        "webhook-id": `wh-co-${String(++nEvent)}`,
+      },
+      payload: JSON.stringify({
+        event: "payment.capture",
+        business_id: "bisnis-uji",
+        created: new Date().toISOString(),
+        data: {
+          payment_id: `py-co-${String(nEvent)}`,
+          payment_request_id: p?.["xendit_ref"],
+          reference_id: pid,
+          status: "SUCCEEDED",
+          request_amount: Number(p?.["jumlah_rp"]),
+          currency: "IDR",
+          channel_code: "QRIS",
+        },
+      }),
+    });
+    expect(wh.statusCode).toBe(200);
+  };
+
+  /** Cut-off T-023 lewat repo: slot lewat waktu, harga Belanja Bareng cut-off = `mitra` (fiktif). */
+  const cutoffGrup = async (grupId: string, slot: string, mitra: number) => {
+    await q(`UPDATE slot_kirim SET cut_off_pada = now() - interval '1 minute' WHERE id = $1`, [
+      v(slot),
+    ]);
+    const repo = buatRepoCutoff(db);
+    const ev = await repo.evaluasi(grupId, new Date());
+    expect(ev.jenis).toBe("BUTUH_EKSTERNAL");
+    if (ev.jenis !== "BUTUH_EKSTERNAL") throw new Error("evaluasi");
+    return repo.terapkan({
+      grupId,
+      sekarang: new Date(),
+      eksternal: {
+        stok: new Map(ev.kebutuhanStok.map((k) => [k.skuId, k.qtySatuanDasar])),
+        harga: new Map(
+          ev.satuanJualIds.map((x) => [
+            x,
+            { modalRp: 1_000, hargaPerLevel: { SATUAN: 1_200, MITRA_GROSIR: mitra } },
+          ]),
+        ),
+        ppnFaktor: null,
+      },
+    });
+  };
+
+  /** App checkout saja dengan katalog pilihan (uji cache / snapshot basi). */
+  const appCheckout = (katalog: ConstructorParameters<typeof LayananCheckout>[0]["katalog"]) =>
+    buatApp({
+      logger: false,
+      checkout: {
+        layanan: new LayananCheckout({
+          repo: buatRepoCheckout(db, { sumberStok: "local", maksUmurDataMenit: 15 }),
+          katalog,
+          konfigurasiHarga: KONFIGURASI_HARGA_BAWAAN,
+          lokasi: lokasiUji,
+          jarak: sumberJarakGarisLurus,
+          kunciVersiHarga: KUNCI_VERSI,
+          batasUsiaModalMenit: null,
+          jedaUlangMs: 0,
+        }),
+        autentikasi: autentikasiUji,
+        batas: { permintaanPerAkunPerMenit: 10_000, terbitPerAkunPerMenit: 10_000 },
+      },
+    });
+
   beforeAll(async () => {
     await sqlAdmin(`CREATE DATABASE ${namaDb}`);
     const u = new URL(URL_ADMIN ?? "");
@@ -330,6 +419,7 @@ describe.skipIf(!URL_ADMIN)("checkout T-033b (PostgreSQL nyata)", () => {
       ["slotAlur", "10:00"],
       ["slotTtl", "11:00"],
       ["slotDonor", "12:00"],
+      ["slotHost", "13:00"],
     ] as const) {
       id[k] = await slot(mulai);
     }
@@ -339,6 +429,7 @@ describe.skipIf(!URL_ADMIN)("checkout T-033b (PostgreSQL nyata)", () => {
       ["sj1", 100_000],
       ["sj2", 100_000],
       ["sjTerbatas", 10],
+      ["sjModal", 100_000],
     ] as const) {
       const p = await satu(
         `INSERT INTO produk (kategori_id, nama, bebas_ppn) SELECT id, $1, true FROM kategori WHERE kode = 'gula' RETURNING id`,
@@ -398,6 +489,7 @@ describe.skipIf(!URL_ADMIN)("checkout T-033b (PostgreSQL nyata)", () => {
       gudang: [{ kode: "g-co", nama: "Pusat Uji", jenis: "PUSAT", lat: -6.2, lng: 106.8 }],
       zona: [],
     } as unknown as KonfigLokasi;
+    lokasiUji = lokasi;
     mock = await mulaiMockXendit();
     gateway = new XenditGateway({
       mode: "test",
@@ -558,7 +650,14 @@ describe.skipIf(!URL_ADMIN)("checkout T-033b (PostgreSQL nyata)", () => {
     expect(Number(t["ongkirRp"])).toBeGreaterThan(0);
     expect(r.json["bayarSemua"]).toBeNull();
     expect(r.teks).not.toMatch(/modal|versi|hv1:|lat|lng|Jalan Palsu/i);
-    const h = await minta(host, "GET", `/api/grup/${kode}/checkout`);
+    // R-1 (K-32): tanpa permintaan eksplisit host, rincian per anggota tidak dikirim.
+    expect((await minta(host, "GET", `/api/grup/${kode}/checkout`)).json["bayarSemua"]).toBeNull();
+    expect(
+      (await minta(akun[1] ?? "", "GET", `/api/grup/${kode}/checkout?mode=HOST`)).json[
+        "bayarSemua"
+      ],
+    ).toBeNull();
+    const h = await minta(host, "GET", `/api/grup/${kode}/checkout?mode=HOST`);
     const bs = h.json["bayarSemua"] as { anggota: { samaran: string }[]; totalRp: number };
     expect(bs.anggota.map((a) => a.samaran).sort()).toEqual(["A***", "A***", "A***"]);
     const total = (h.json["tagihanSaya"] as { totalRp: number }).totalRp;
@@ -749,14 +848,26 @@ describe.skipIf(!URL_ADMIN)("checkout T-033b (PostgreSQL nyata)", () => {
       modal: number,
       pot: number,
       beta: number | null,
-      phi = [111, 100],
+      phi: (number | null)[] = [111, 100],
+      bebas = false,
     ) =>
       q(
         `INSERT INTO baris_invoice (invoice_id, peserta_id, jenis, satuan_jual_id, nama_snapshot, qty, level_harga,
            harga_dibayar_rp, modal_snapshot_rp, versi_harga, bebas_ppn, nilai_rp, potongan_baris_rp,
            ppn_faktor_pembilang, ppn_faktor_penyebut, promo_batas_bawah_bp)
-         VALUES ($1, $2, 'BARANG', $3, 'Uji', 1, 'SATUAN', $4, $5, 'hv1:uji', false, $4, $6, $7, $8, $9)`,
-        [b?.["invoice_id"], b?.["peserta_id"], v("sj2"), harga, modal, pot, phi[0], phi[1], beta],
+         VALUES ($1, $2, 'BARANG', $3, 'Uji', 1, 'SATUAN', $4, $5, 'hv1:uji', $10, $4, $6, $7, $8, $9)`,
+        [
+          b?.["invoice_id"],
+          b?.["peserta_id"],
+          v("sj2"),
+          harga,
+          modal,
+          pot,
+          phi[0],
+          phi[1],
+          beta,
+          bebas,
+        ],
       );
     // 1.100 / 1,11 < 1.000 → PG-1 tanpa PPN gagal walau harga termasuk PPN > modal (φ uji 111/100).
     await expect(sisip(1_100, 1_000, 0, null)).rejects.toThrow(
@@ -765,13 +876,35 @@ describe.skipIf(!URL_ADMIN)("checkout T-033b (PostgreSQL nyata)", () => {
     // CHECK lama (harga termasuk PPN) tidak akan menangkap baris ini: 1.100 > 1.000.
     await expect(sisip(1_105, 1_000, 0, null)).rejects.toThrow(/tanpa_ppn/);
     // Potongan tanpa β → ditolak.
-    await expect(sisip(1_200, 1_000, 10, null, [1, 1])).rejects.toThrow(
+    await expect(sisip(1_200, 1_000, 10, null, [1, 1], true)).rejects.toThrow(
       /baris_promo_di_atas_batas_bawah/,
     );
     // Potongan melewati β (1.200 − 150 = 1.050 < 1.000 × 1,1).
-    await expect(sisip(1_200, 1_000, 150, 1_000, [1, 1])).rejects.toThrow(
+    await expect(sisip(1_200, 1_000, 150, 1_000, [1, 1], true)).rejects.toThrow(
       /baris_promo_di_atas_batas_bawah/,
     );
+    // Putaran 1 (logika tiga nilai): φ terisi sebagian → ditolak (dulu lolos karena CHECK bernilai NULL).
+    await expect(sisip(1_200, 1_000, 0, null, [111, null])).rejects.toThrow(
+      /baris_phi_konsisten|baris_harga_tanpa_ppn_di_atas_modal|baris_bersih_tanpa_ppn_tidak_di_bawah_modal/,
+    );
+    await expect(sisip(1_200, 1_000, 0, null, [null, 100])).rejects.toThrow(
+      /baris_phi_konsisten|baris_harga_tanpa_ppn_di_atas_modal|baris_bersih_tanpa_ppn_tidak_di_bawah_modal/,
+    );
+    // Produk kena PPN (bebas_ppn = false) wajib φ > 1: φ 1/1 → ditolak.
+    await expect(sisip(1_200, 1_000, 0, null, [1, 1], false)).rejects.toThrow(
+      /baris_phi_konsisten/,
+    );
+    // β tanpa φ → ditolak.
+    await expect(
+      q(
+        `INSERT INTO baris_invoice (invoice_id, peserta_id, jenis, satuan_jual_id, nama_snapshot, qty, level_harga,
+           harga_dibayar_rp, modal_snapshot_rp, versi_harga, bebas_ppn, nilai_rp, promo_batas_bawah_bp)
+         VALUES ($1, $2, 'BARANG', $3, 'Uji', 1, 'SATUAN', 1200, 1000, 'hv1:uji', true, 1200, 0)`,
+        [b?.["invoice_id"], b?.["peserta_id"], v("sj2")],
+      ),
+    ).rejects.toThrow(/baris_batas_bawah_valid/);
+    // Baris sah lengkap tetap diterima.
+    await expect(sisip(1_200, 1_000, 0, null, [111, 100], false)).resolves.toBeDefined();
     // φ bebas PPN harus 1/1.
     await expect(
       q(`UPDATE baris_invoice SET ppn_faktor_pembilang = 2 WHERE id = $1`, [b?.["id"]]),
@@ -849,10 +982,13 @@ describe.skipIf(!URL_ADMIN)("checkout T-033b (PostgreSQL nyata)", () => {
       expect(await angka(`SELECT saldo_rp AS v FROM akun_saldo WHERE akun_id = $1`, [host])).toBe(
         saldoAwal - Number(g?.["total"]),
       );
-      // WA: tidak ada WA-04 untuk tagihan yang sudah LUNAS.
+      // WA: tidak ada WA-04 untuk tagihan yang sudah LUNAS; WA-04b tetap ke 2 anggota non-host (R-2).
       expect(
-        await angka(`SELECT count(*)::int AS v FROM outbox WHERE grup_id = $1`, [grupId]),
-      ).toBe(0);
+        await q(
+          `SELECT payload->>'template' AS t, count(*)::int AS n FROM outbox WHERE grup_id = $1 GROUP BY 1`,
+          [grupId],
+        ),
+      ).toEqual([{ t: "tagihan_dibayar_host", n: 2 }]);
       await periksaInvarian(grupId);
       expect(akun).toHaveLength(3);
     } finally {
@@ -1015,5 +1151,260 @@ describe.skipIf(!URL_ADMIN)("checkout T-033b (PostgreSQL nyata)", () => {
       ]),
     ).toBe(1);
     expect(await cariSelisihSaldo(db)).toEqual([]);
+  });
+
+  it("modal basi (putaran 1): cache katalog terisi lalu modal naik → terbit memakai snapshot segar; tagihan tidak pernah di bawah modal terkini", async () => {
+    const katalogCache = new LayananKatalog({
+      repo: buatRepoKatalog(db),
+      snapshot: buatPembacaSnapshotInventori(db),
+      sumber: "local",
+      konfigurasiHarga: KONFIGURASI_HARGA_BAWAAN,
+      maksUmurDataMenit: 15,
+      cacheMs: 600_000,
+    });
+    const a = appCheckout(katalogCache);
+    try {
+      const { kode, grupId, host } = await grupSiap({ sj: "sjModal" });
+      const pr = await a.inject({
+        method: "GET",
+        url: `/api/grup/${kode}/checkout`,
+        headers: { "x-uji-akun": host },
+      });
+      expect(pr.json<{ jenisHarga: string }>().jenisHarga).toBe("GRUP");
+      // Modal naik di atas Harga Belanja Bareng (fiktif 1.150 > 1.100): sel Mitra tidak sah lagi.
+      await q(`UPDATE modal_satuan_jual SET modal_rp = 1150 WHERE satuan_jual_id = $1`, [
+        v("sjModal"),
+      ]);
+      const r = await a.inject({
+        method: "POST",
+        url: `/api/grup/${kode}/tagihan`,
+        headers: { "x-uji-akun": host },
+        payload: { caraBayar: "SENDIRI", pakaiSaldo: false },
+      });
+      expect(r.statusCode).toBe(201);
+      const baris = await q(
+        `SELECT DISTINCT b.harga_dibayar_rp AS d, b.modal_snapshot_rp AS m FROM baris_invoice b
+           JOIN invoice i ON i.id = b.invoice_id WHERE i.grup_id = $1 AND b.jenis = 'BARANG'`,
+        [grupId],
+      );
+      expect(baris).toEqual([{ d: "1200", m: "1150" }]);
+      await periksaInvarian(grupId);
+    } finally {
+      await a.close();
+      await q(`UPDATE modal_satuan_jual SET modal_rp = 1000 WHERE satuan_jual_id = $1`, [
+        v("sjModal"),
+      ]);
+    }
+  });
+
+  it("modal basi di dalam transaksi: snapshot penerbitan basi → modal dibaca ulang berbeda → 409 CHECKOUT_BERUBAH tanpa efek", async () => {
+    const dasar = new LayananKatalog({
+      repo: buatRepoKatalog(db),
+      snapshot: buatPembacaSnapshotInventori(db),
+      sumber: "local",
+      konfigurasiHarga: KONFIGURASI_HARGA_BAWAAN,
+      maksUmurDataMenit: 15,
+      cacheMs: 600_000,
+    });
+    // Katalog rusak sengaja: "segar" juga dari cache (mensimulasikan perubahan modal setelah snapshot).
+    const a = appCheckout({
+      snapshot: (g) => dasar.snapshot(g),
+      snapshotSegar: (g) => dasar.snapshot(g),
+    });
+    try {
+      const { kode, grupId, host } = await grupSiap({ sj: "sjModal" });
+      await dasar.snapshot(v("g"));
+      await q(`UPDATE modal_satuan_jual SET modal_rp = 1050 WHERE satuan_jual_id = $1`, [
+        v("sjModal"),
+      ]);
+      const r = await a.inject({
+        method: "POST",
+        url: `/api/grup/${kode}/tagihan`,
+        headers: { "x-uji-akun": host },
+        payload: { caraBayar: "SENDIRI", pakaiSaldo: false },
+      });
+      expect(r.statusCode).toBe(409);
+      expect(r.json()).toMatchObject({ kode: "CHECKOUT_BERUBAH" });
+      expect(
+        await angka(`SELECT count(*)::int AS v FROM invoice WHERE grup_id = $1`, [grupId]),
+      ).toBe(0);
+      expect(await q(`SELECT status FROM grup WHERE id = $1`, [grupId])).toEqual([
+        { status: "AKTIF" },
+      ]);
+    } finally {
+      await a.close();
+      await q(`UPDATE modal_satuan_jual SET modal_rp = 1000 WHERE satuan_jual_id = $1`, [
+        v("sjModal"),
+      ]);
+    }
+  });
+
+  it("CK-11/P11: harga GRUP → SATUAN setelah Siap → saldo anggota tidak didebit melebihi total yang disetujui", async () => {
+    const { kode, grupId, akun, host } = await grupSiap({ pakaiSaldo: [1, 2] });
+    const a1 = akun[1] ?? "";
+    const a2 = akun[2] ?? "";
+    await isiSaldo(a1, 100_000);
+    await isiSaldo(a2, 100_000);
+    const p = await minta(a1, "GET", `/api/grup/${kode}/checkout`);
+    const siap = p.json["siap"] as { saya: boolean; pakaiSaldo: boolean; totalDisetujuiRp: number };
+    expect(siap).toMatchObject({ saya: true, pakaiSaldo: true, totalDisetujuiRp: 2_200 });
+    // Konfigurasi minimum belanja naik setelah anggota Siap → syarat total tidak terpenuhi → harga satuan.
+    await q(`UPDATE konfigurasi SET nilai = '100000000' WHERE kunci = 'grup.minimum_belanja_rp'`);
+    try {
+      expect((await terbit(host, kode)).status).toBe(201);
+    } finally {
+      await q(`UPDATE konfigurasi SET nilai = '5000' WHERE kunci = 'grup.minimum_belanja_rp'`);
+    }
+    for (const a of [a1, a2]) {
+      const [inv] = await q(
+        `SELECT total_rp::bigint AS t, saldo_dipakai_rp::bigint AS s, status FROM invoice
+          WHERE grup_id = $1 AND pembayar_akun_id = $2`,
+        [grupId, a],
+      );
+      expect(inv).toMatchObject({ t: "2400", s: "0", status: "DITERBITKAN" });
+      expect(await angka(`SELECT saldo_rp AS v FROM akun_saldo WHERE akun_id = $1`, [a])).toBe(
+        100_000,
+      );
+    }
+    const [audit] = await q(
+      `SELECT data->'saldoTidakDipakai' AS x FROM log_audit WHERE jenis = 'CHECKOUT_TAGIHAN_TERBIT' AND ref_id = $1`,
+      [grupId],
+    );
+    expect((audit?.["x"] as string[]).length).toBe(2);
+  });
+
+  it("CK-11: total sama dengan yang disetujui → saldo didebit; gabung anggota baru & ganti tujuan mencabut Siap semua", async () => {
+    const g1 = await grupSiap({ pakaiSaldo: [1] });
+    await isiSaldo(g1.akun[1] ?? "", 500);
+    expect((await terbit(g1.host, g1.kode)).status).toBe(201);
+    expect(
+      await angka(
+        `SELECT saldo_dipakai_rp AS v FROM invoice WHERE grup_id = $1 AND pembayar_akun_id = $2`,
+        [g1.grupId, g1.akun[1]],
+      ),
+    ).toBe(500);
+
+    const g2 = await grupSiap();
+    const baru = await buatAkun();
+    expect(
+      (await minta(baru, "POST", `/api/grup/${g2.kode}/gabung`, { tujuan: tujuanDp() })).status,
+    ).toBe(200);
+    const r = await terbit(g2.host, g2.kode);
+    expect(r.json).toMatchObject({ kode: "ANGGOTA_BELUM_SIAP", rincian: { jumlah: 2 } });
+    for (const a of g2.akun.slice(1)) {
+      expect(
+        (await minta(a, "PUT", `/api/grup/${g2.kode}/siap`, { siap: true, pakaiSaldo: true }))
+          .status,
+      ).toBe(204);
+    }
+    const al = await alamatUntuk(g2.akun[2] ?? "");
+    expect(
+      (
+        await minta(g2.akun[2] ?? "", "PUT", `/api/grup/${g2.kode}/tujuan`, {
+          tujuan: { jenis: "ALAMAT", alamatId: al },
+        })
+      ).status,
+    ).toBe(204);
+    expect(
+      await q(
+        `SELECT siap_pada, pakai_saldo, siap_total_rp FROM keranjang WHERE grup_id = $1 AND siap_pada IS NOT NULL`,
+        [g2.grupId],
+      ),
+    ).toEqual([]);
+    expect((await terbit(g2.host, g2.kode)).json["kode"]).toBe("ANGGOTA_BELUM_SIAP");
+  });
+
+  it("R-3: HOST tanpa saldo → bayar gabungan (webhook PAID) → cut-off → selisih ke host", async () => {
+    const { kode, grupId, akun, host } = await grupSiap({ slot: "slotHost" });
+    expect((await terbit(host, kode, { caraBayar: "HOST" })).status).toBe(201);
+    const [g] = await q(`SELECT id FROM invoice WHERE grup_id = $1 AND gabungan`, [grupId]);
+    await bayarLunas(host, String(g?.["id"]));
+    expect(
+      await angka(
+        `SELECT count(*)::int AS v FROM peserta_grup WHERE grup_id = $1 AND status = 'LUNAS'`,
+        [grupId],
+      ),
+    ).toBe(3);
+    const h = await cutoffGrup(grupId, "slotHost", 1_050);
+    expect(h).toMatchObject({ jenis: "HARGA_TERKUNCI", selisihRp: 3 * 2 * 50 });
+    // G-06b: semua kredit ke akun pembayar (host); anggota tidak menerima apa pun.
+    expect(
+      await angka(
+        `SELECT COALESCE(SUM(jumlah_rp), 0)::bigint AS v FROM ledger_saldo WHERE akun_id = $1 AND jenis = 'SELISIH_HARGA'`,
+        [host],
+      ),
+    ).toBe(300);
+    for (const a of akun.slice(1)) {
+      expect(
+        await angka(`SELECT count(*)::int AS v FROM ledger_saldo WHERE akun_id = $1`, [a]),
+      ).toBe(0);
+    }
+    expect(await cariSelisihSaldo(db)).toEqual([]);
+  });
+
+  it("R-3: HOST + saldo sebagian → J-01 → gabungan KEDALUWARSA, SALDO_BALIK ke host, reservasi promo seluruh rantai DILEPAS", async () => {
+    await q(`INSERT INTO konfigurasi (kunci, nilai) VALUES ('promo.batas_bawah_bp', '0')
+             ON CONFLICT (kunci) DO UPDATE SET nilai = EXCLUDED.nilai`);
+    const aturan =
+      await satu(`INSERT INTO aturan_diskon (nama, jenis, nilai_persen, cakupan_jenis, berlaku_mulai,
+        berlaku_sampai, aktif) VALUES ('Uji host ttl', 'PERSEN', 5, 'SEMUA', now() - interval '1 day',
+        now() + interval '1 day', true) RETURNING id`);
+    try {
+      const { kode, grupId, host } = await grupSiap({ slot: "slotTtl" });
+      await isiSaldo(host, 700);
+      expect((await terbit(host, kode, { caraBayar: "HOST", pakaiSaldo: true })).status).toBe(201);
+      const [g] = await q(
+        `SELECT id, saldo_dipakai_rp::bigint AS s, kedaluwarsa_pada FROM invoice WHERE grup_id = $1 AND gabungan`,
+        [grupId],
+      );
+      expect(g?.["s"]).toBe("700");
+      expect(await angka(`SELECT terpakai AS v FROM aturan_diskon WHERE id = $1`, [aturan])).toBe(
+        3,
+      );
+      const lewat = new Date(new Date(String(g?.["kedaluwarsa_pada"])).getTime() + 1_000);
+      const ttl = new LayananTtl({
+        repo: buatRepoTtl(db),
+        gateway,
+        konfirmasi: new LayananKonfirmasi({
+          repo: buatRepoKonfirmasi(db),
+          gateway,
+          jam: () => lewat,
+        }),
+        alert: buatPencatatAlert(db),
+        pemegang: `uji-${randomBytes(3).toString("hex")}`,
+        jam: () => lewat,
+      });
+      await ttl.proses(String(g?.["id"]));
+      expect(await q(`SELECT status FROM invoice WHERE id = $1`, [g?.["id"]])).toEqual([
+        { status: "KEDALUWARSA" },
+      ]);
+      expect(
+        await angka(
+          `SELECT COALESCE(SUM(jumlah_rp), 0)::bigint AS v FROM ledger_saldo WHERE invoice_id = $1 AND jenis = 'SALDO_BALIK' AND akun_id = $2`,
+          [g?.["id"], host],
+        ),
+      ).toBe(700);
+      expect(await angka(`SELECT saldo_rp AS v FROM akun_saldo WHERE akun_id = $1`, [host])).toBe(
+        700,
+      );
+      expect(
+        await q(
+          `SELECT status, count(*)::int AS n FROM pemakaian_promo WHERE aturan_diskon_id = $1 GROUP BY status`,
+          [aturan],
+        ),
+      ).toEqual([{ status: "DILEPAS", n: 3 }]);
+      expect(await angka(`SELECT terpakai AS v FROM aturan_diskon WHERE id = $1`, [aturan])).toBe(
+        0,
+      );
+      expect(
+        await angka(
+          `SELECT count(*)::int AS v FROM peserta_grup WHERE grup_id = $1 AND status = 'DIKELUARKAN'`,
+          [grupId],
+        ),
+      ).toBe(3);
+      expect(await cariSelisihSaldo(db)).toEqual([]);
+    } finally {
+      await q(`UPDATE aturan_diskon SET aktif = false WHERE id = $1`, [aturan]);
+    }
   });
 });

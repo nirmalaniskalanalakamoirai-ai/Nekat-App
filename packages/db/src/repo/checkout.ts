@@ -24,6 +24,8 @@ import {
   levelDariJenisPelanggan,
   namaSamaran,
   sidikCheckout,
+  sidikIsiCheckout,
+  bolehDebitSaldoAnggota,
   type AturanDiskon,
   type AturanGratisOngkir,
   type CaraBayar,
@@ -51,7 +53,7 @@ import {
   reservasiStok,
   STATUS_PESERTA_NONAKTIF,
 } from "../skema/index.js";
-import { KUNCI_KONFIG_GRUP, selesaikanTujuan } from "./grup.js";
+import { cabutSiapSemua, KUNCI_KONFIG_GRUP, selesaikanTujuan } from "./grup.js";
 import { debitCheckout, kunciLedgerBatch, type Tx } from "./ledger-saldo.js";
 import { bacaKonfigArmada } from "./ongkir.js";
 import {
@@ -233,6 +235,10 @@ export interface RepoCheckout {
     readonly kode: string;
     readonly siap: boolean;
     readonly pakaiSaldo: boolean;
+    /** CK-11: total perkiraan tagihan akun ini yang disetujui (null = tidak bisa dihitung). */
+    readonly totalDisetujuiRp: number | null;
+    /** `sidikIsiCheckout` data yang dipakai menghitung total; wajib sama di dalam kunci (siap = true). */
+    readonly sidikIsi: string | null;
     readonly sekarang: Date;
   }): Promise<void>;
   /** `null` = kode tidak ada / bukan peserta (404). */
@@ -333,6 +339,7 @@ interface BarisPesertaMentah extends Record<string, unknown> {
   nama_panggilan: string | null;
   siap: boolean;
   pakai_saldo: boolean;
+  siap_total_rp: string | null;
 }
 
 async function bacaPeserta(
@@ -341,7 +348,8 @@ async function bacaPeserta(
 ): Promise<{ peserta: PesertaCheckout[]; samaran: Map<string, string> }> {
   const ps = await tx.execute<BarisPesertaMentah>(sql`
     SELECT p.id, p.akun_id, p.peran, p.bergabung_pada, p.cara_kirim, p.alamat_id, p.drop_point_id,
-           a.jenis_pelanggan, a.nama_panggilan, k.siap_pada IS NOT NULL AS siap, k.pakai_saldo
+           a.jenis_pelanggan, a.nama_panggilan, k.siap_pada IS NOT NULL AS siap, k.pakai_saldo,
+           k.siap_total_rp::text AS siap_total_rp
       FROM peserta_grup p
       JOIN akun a ON a.id = p.akun_id
       JOIN keranjang k ON k.id = p.keranjang_id
@@ -378,6 +386,7 @@ async function bacaPeserta(
       tujuanId: p.alamat_id ?? p.drop_point_id,
       siap: p.siap,
       pakaiSaldo: p.pakai_saldo,
+      totalDisetujuiRp: p.siap_total_rp === null ? null : angka(p.siap_total_rp),
       baris: baris.get(p.id) ?? [],
     };
   });
@@ -793,6 +802,11 @@ async function terbitkanDalam(tx: Tx, m: PerintahTerbit, o: OpsiRepoCheckout) {
   // 3. stok SKU (A-07: reservasi saat tagihan terbit, P-08).
   await kunciDanCekStok(tx, g.gudangId, rencana, o, m.sekarang);
 
+  // 3b. K-15/P-10 (putaran 1): modal TERKINI dibaca ulang di dalam transaksi (posisi stok SKU). Rencana
+  // disusun dari snapshot katalog di luar transaksi; modal yang berbeda → RencanaBasi (ulang dari awal),
+  // sehingga tagihan tidak pernah memakai modal basi.
+  await cekModalTerkini(tx, rencana);
+
   // 4. peserta FOR UPDATE (urut id).
   await tx
     .select({ id: pesertaGrup.id })
@@ -812,7 +826,7 @@ async function terbitkanDalam(tx: Tx, m: PerintahTerbit, o: OpsiRepoCheckout) {
   if (m.caraBayar === "SENDIRI") {
     // 5. Satu tagihan per akun berbarang (pembayar = akun itu sendiri).
     const perPeserta = new Map<string, string>();
-    const pakaiSaldo = new Map(peserta.map((p) => [p.pesertaId, p.pakaiSaldo]));
+    const pesertaPerId = new Map(peserta.map((p) => [p.pesertaId, p]));
     for (const r of rencana.peserta) {
       const t = await sisipkanTagihan(tx, {
         grupId: g.id,
@@ -838,9 +852,12 @@ async function terbitkanDalam(tx: Tx, m: PerintahTerbit, o: OpsiRepoCheckout) {
         id: t.id,
         pembayar: r.akunId,
         kedaluwarsaPada: t.kedaluwarsaPada,
-        // Host memilih lewat tombol Terbitkan; anggota lewat Siap (CK-03).
+        // Host memilih lewat tombol Terbitkan; anggota lewat Siap (CK-03), dan hanya bila total saat ini
+        // ≤ total yang ia setujui (CK-11, probe P11). Selain itu tagihan terbit tanpa saldo.
         pakaiSaldo:
-          r.akunId === g.hostAkunId ? m.pakaiSaldo : (pakaiSaldo.get(r.pesertaId) ?? false),
+          r.akunId === g.hostAkunId
+            ? m.pakaiSaldo
+            : bolehDebitSaldoSiap(pesertaPerId.get(r.pesertaId), r.totalRp),
       });
     }
     // 6. Kuota promo (setelah baris, sebelum saldo).
@@ -981,16 +998,8 @@ async function terbitkanDalam(tx: Tx, m: PerintahTerbit, o: OpsiRepoCheckout) {
     );
   const hidup = new Set(status.filter((s) => s.status === "DITERBITKAN").map((s) => s.id));
   for (const t of tagihanBaru) {
-    if (!hidup.has(t.id)) continue;
-    await tulisOutboxWa(tx, {
-      template: "tagihan_terbit",
-      kunci: kunciWaTagihanTerbit(t.id, t.pembayar),
-      grupId: g.id,
-      invoiceId: t.id,
-      akunId: t.pembayar,
-      sekarang: m.sekarang,
-      kedaluwarsaPada: t.kedaluwarsaPada,
-    });
+    // WA-04b (T-010 §2.1: "non-host bila HOST"): anggota diberi tahu host yang membayar, juga bila
+    // tagihan gabungan langsung LUNAS lewat saldo (I2). WA-04 hanya untuk tagihan yang masih harus dibayar.
     if (m.caraBayar === "HOST") {
       for (const r of rencana.peserta) {
         if (r.akunId === g.hostAkunId) continue;
@@ -1005,6 +1014,16 @@ async function terbitkanDalam(tx: Tx, m: PerintahTerbit, o: OpsiRepoCheckout) {
         });
       }
     }
+    if (!hidup.has(t.id)) continue;
+    await tulisOutboxWa(tx, {
+      template: "tagihan_terbit",
+      kunci: kunciWaTagihanTerbit(t.id, t.pembayar),
+      grupId: g.id,
+      invoiceId: t.id,
+      akunId: t.pembayar,
+      sekarang: m.sekarang,
+      kedaluwarsaPada: t.kedaluwarsaPada,
+    });
   }
 
   // 11. Audit (append-only) + kunci idempotensi. Tanpa modal/margin/PII.
@@ -1019,6 +1038,17 @@ async function terbitkanDalam(tx: Tx, m: PerintahTerbit, o: OpsiRepoCheckout) {
       caraBayar: m.caraBayar,
       jenisHargaGrup: rencana.jenisHargaGrup,
       tagihanIds: tagihanBaru.map((t) => t.id),
+      // CK-11: anggota yang memilih pakai saldo tetapi totalnya melebihi yang disetujui (saldo tidak dipakai).
+      saldoTidakDipakai:
+        m.caraBayar === "SENDIRI"
+          ? peserta
+              .filter((p) => p.akunId !== g.hostAkunId && p.pakaiSaldo)
+              .filter((p) => {
+                const r = rencana.peserta.find((x) => x.pesertaId === p.pesertaId);
+                return r !== undefined && !bolehDebitSaldoAnggota(p, r.totalRp);
+              })
+              .map((p) => p.pesertaId)
+          : [],
       jumlahPeserta: rencana.peserta.length,
       ongkir: { grupRp: rencana.ongkir.grupRp, ...m.auditOngkir },
       peringatanPromo: rencana.peserta.flatMap((p) =>
@@ -1038,6 +1068,35 @@ async function terbitkanDalam(tx: Tx, m: PerintahTerbit, o: OpsiRepoCheckout) {
     tagihanSaya: await bacaTagihanSaya(tx, g.id, m.akunId),
     jumlahTagihan: tagihanBaru.length,
   };
+}
+
+const bolehDebitSaldoSiap = (p: PesertaCheckout | undefined, total: number) =>
+  p !== undefined && bolehDebitSaldoAnggota(p, total);
+
+/** Modal efektif (timpaan aktif P-25 ?? modal satuan) dikunci FOR SHARE, urut satuan; wajib = snapshot rencana. */
+async function cekModalTerkini(tx: Tx, rencana: RencanaTagihan): Promise<void> {
+  const ids = [
+    ...new Set(rencana.peserta.flatMap((p) => p.baris.map((b) => b.satuanJualId))),
+  ].sort();
+  if (ids.length === 0) return;
+  const daftar = sql.join(
+    ids.map((x) => sql`${x}::uuid`),
+    sql`, `,
+  );
+  const m = await tx.execute<{ id: string; modal: string | null }>(sql`
+    SELECT satuan_jual_id AS id, modal_rp::text AS modal FROM modal_satuan_jual
+     WHERE satuan_jual_id IN (${daftar}) ORDER BY satuan_jual_id FOR SHARE`);
+  const t = await tx.execute<{ id: string; modal: string }>(sql`
+    SELECT satuan_jual_id AS id, modal_rp::text AS modal FROM modal_timpaan
+     WHERE satuan_jual_id IN (${daftar}) AND dicabut_pada IS NULL ORDER BY satuan_jual_id FOR SHARE`);
+  const efektif = new Map<string, number>();
+  for (const r of m.rows) if (r.modal !== null) efektif.set(r.id, angka(r.modal));
+  for (const r of t.rows) efektif.set(r.id, angka(r.modal));
+  for (const p of rencana.peserta) {
+    for (const b of p.baris) {
+      if (efektif.get(b.satuanJualId) !== b.modalRp) throw new RencanaBasi();
+    }
+  }
 }
 
 async function kunciPesertaSaya(tx: Tx, kode: string, akunId: string, sekarang: Date) {
@@ -1185,16 +1244,25 @@ export function buatRepoCheckout(db: Db, o: OpsiRepoCheckout): RepoCheckout {
           .update(pesertaGrup)
           .set({ ...t.kolom, diubahPada: m.sekarang })
           .where(eq(pesertaGrup.id, p.id));
+        // CK-11: tujuan mengubah ongkir grup & pembagiannya → Siap semua anggota dicabut.
+        await cabutSiapSemua(tx, g.id, m.sekarang);
       }),
 
     ubahSiap: (m) =>
       db.transaction(async (tx) => {
-        const { p } = await kunciPesertaSaya(tx, m.kode, m.akunId, m.sekarang);
+        const { g, p } = await kunciPesertaSaya(tx, m.kode, m.akunId, m.sekarang);
+        if (m.siap) {
+          // Total yang disetujui wajib dihitung dari isi grup yang masih sama (di bawah kunci grup).
+          const { peserta } = await bacaPeserta(tx, g.id);
+          if (m.sidikIsi === null || sidikIsiCheckout(peserta) !== m.sidikIsi)
+            throw new RencanaBasi();
+        }
         await tx
           .update(keranjang)
           .set({
             siapPada: m.siap ? m.sekarang : null,
-            pakaiSaldo: m.pakaiSaldo,
+            pakaiSaldo: m.siap && m.pakaiSaldo,
+            siapTotalRp: m.siap ? m.totalDisetujuiRp : null,
             diubahPada: m.sekarang,
           })
           .where(eq(keranjang.id, p.keranjangId));

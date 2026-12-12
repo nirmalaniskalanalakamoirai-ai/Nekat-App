@@ -89,6 +89,14 @@ export class LayananKatalog {
     return janji;
   }
 
+  /**
+   * T-033b (putaran 1): snapshot TANPA cache untuk penerbitan tagihan (K-15/P-10). Pratinjau & kartu boleh
+   * memakai cache; penerbitan tidak boleh memakai harga/modal yang lebih tua dari data DB saat ini.
+   */
+  snapshotSegar(gudangId: string): Promise<SnapshotKatalog> {
+    return this.#susun(gudangId);
+  }
+
   async #susun(gudangId: string): Promise<SnapshotKatalog> {
     const data = await this.#o.repo.muatData();
     const skuIds = data.sku.map((s) => s.id);

@@ -346,10 +346,15 @@ export function cekBolehTerbit(m: MasukanCekTerbit): void {
   if (belum > 0) throw new GalatCheckout("ANGGOTA_BELUM_SIAP", { jumlah: belum });
 }
 
+const barisSidik = (p: PesertaCheckout) =>
+  [...barisBerbarang(p)]
+    .sort((a, b) => banding(a.satuanJualId, b.satuanJualId))
+    .map((b) => [b.satuanJualId, b.qty]);
+
 /**
- * Sidik data yang memengaruhi tagihan (peserta, tujuan, isi keranjang, level, Siap, pakai saldo). Pratinjau
- * & ongkir dihitung di luar transaksi; di dalam kunci sidik dihitung ulang dan harus sama, selain itu
- * transaksi diulang dari awal (data berubah di antara dua langkah).
+ * Sidik data yang memengaruhi tagihan (peserta, tujuan, isi keranjang, level, Siap, pakai saldo, total
+ * disetujui). Pratinjau & ongkir dihitung di luar transaksi; di dalam kunci sidik dihitung ulang dan harus
+ * sama, selain itu transaksi diulang dari awal (data berubah di antara dua langkah).
  */
 export function sidikCheckout(peserta: readonly PesertaCheckout[]): string {
   return JSON.stringify(
@@ -364,11 +369,38 @@ export function sidikCheckout(peserta: readonly PesertaCheckout[]): string {
         p.tujuanId,
         p.siap,
         p.pakaiSaldo,
-        [...barisBerbarang(p)]
-          .sort((a, b) => banding(a.satuanJualId, b.satuanJualId))
-          .map((b) => [b.satuanJualId, b.qty]),
+        p.totalDisetujuiRp,
+        barisSidik(p),
       ]),
   );
+}
+
+/**
+ * Sidik ISI grup tanpa status persetujuan (Siap / pakai saldo / total disetujui): dipakai saat anggota menekan
+ * Siap — total yang ia setujui dihitung dari isi ini dan wajib masih sama di dalam kunci (CK-11).
+ */
+export function sidikIsiCheckout(peserta: readonly PesertaCheckout[]): string {
+  return JSON.stringify(
+    [...peserta]
+      .sort((a, b) => banding(a.pesertaId, b.pesertaId))
+      .map((p) => [
+        p.pesertaId,
+        p.akunId,
+        p.peran,
+        p.levelAkun,
+        p.caraKirim,
+        p.tujuanId,
+        barisSidik(p),
+      ]),
+  );
+}
+
+/**
+ * CK-11: saldo anggota hanya dipakai bila ia memilih pakai saldo DAN total tagihannya saat terbit tidak melebihi
+ * total yang ia setujui saat menekan Siap. Selain itu tagihan terbit tanpa saldo (anggota membayar sendiri).
+ */
+export function bolehDebitSaldoAnggota(p: PesertaCheckout, totalTerbitRp: number): boolean {
+  return p.pakaiSaldo && p.totalDisetujuiRp !== null && totalTerbitRp <= p.totalDisetujuiRp;
 }
 
 /** Pola kunci idempotensi dari klien (teknis): 8–100 karakter aman. */

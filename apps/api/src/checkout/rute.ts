@@ -87,6 +87,8 @@ export const STATUS_GALAT_CHECKOUT: Record<KodeGalatCheckout, 403 | 409 | 422 | 
 
 const skemaKode = z.string().min(6).max(6);
 const skemaParamKode = z.object({ kode: skemaKode });
+/** R-1 (K-32): rincian per anggota "bayar semua" hanya atas permintaan eksplisit host. */
+const skemaQueryPratinjau = z.strictObject({ mode: z.enum(["HOST"]).optional() });
 const skemaBodyTujuan = z.strictObject({ tujuan: skemaTujuan });
 const skemaBodySiap = z.strictObject({ siap: z.boolean(), pakaiSaldo: z.boolean().optional() });
 const skemaBodyTerbit = z.strictObject({
@@ -149,6 +151,8 @@ const skemaPratinjau = z.object({
     pakaiSaldo: z.boolean(),
     /** Jumlah anggota berbarang (selain host) yang belum menekan Siap — tanpa nama (K-32). */
     belumSiap: z.number().int().nonnegative(),
+    /** CK-11: total perkiraan yang disetujui akun sesi saat menekan Siap (null = belum / tidak terhitung). */
+    totalDisetujuiRp: rp.nullable(),
   }),
   jenisHarga: z.enum(["GRUP", "SATUAN"]).nullable(),
   syarat: z
@@ -284,6 +288,20 @@ function keTagihanSaya(r: RincianPeserta, saldo: number, pakaiSaldo: boolean) {
   };
 }
 
+/**
+ * K-32: anggota (bukan host) hanya melihat id satuan jual miliknya sendiri pada rincian masalah, agar isi
+ * keranjang anggota lain tidak bocor lewat pratinjau.
+ */
+function rincianAman(
+  r: GalatCheckout["rincian"],
+  host: boolean,
+  barisSaya: readonly { readonly satuanJualId: string }[],
+): GalatCheckout["rincian"] {
+  if (host || r.satuanJualIds === undefined) return r;
+  const milik = new Set(barisSaya.map((b) => b.satuanJualId));
+  return { ...r, satuanJualIds: r.satuanJualIds.filter((id) => milik.has(id)) };
+}
+
 export const ruteCheckout: FastifyPluginCallbackZod<OpsiRuteCheckout> = (r, opsi, selesai) => {
   const b: BatasCheckout = { ...BATAS_CHECKOUT_BAWAAN, ...opsi.batas };
   const MENIT = 60_000;
@@ -371,7 +389,13 @@ export const ruteCheckout: FastifyPluginCallbackZod<OpsiRuteCheckout> = (r, opsi
 
   r.get(
     "/api/grup/:kode/checkout",
-    { schema: { params: skemaParamKode, response: respons(skemaPratinjau) } },
+    {
+      schema: {
+        params: skemaParamKode,
+        querystring: skemaQueryPratinjau,
+        response: respons(skemaPratinjau),
+      },
+    },
     async (req, reply) => {
       const sesi = req.akunSesi;
       if (!sesi) return reply.code(401).send(GALAT_BELUM_MASUK_GRUP);
@@ -398,6 +422,7 @@ export const ruteCheckout: FastifyPluginCallbackZod<OpsiRuteCheckout> = (r, opsi
         siap: {
           saya: saya?.siap ?? false,
           pakaiSaldo: saya?.pakaiSaldo ?? false,
+          totalDisetujuiRp: saya?.totalDisetujuiRp ?? null,
           belumSiap: data.peserta.filter(
             (p) => p.akunId !== data.grup.hostAkunId && p.baris.length > 0 && !p.siap,
           ).length,
@@ -417,7 +442,7 @@ export const ruteCheckout: FastifyPluginCallbackZod<OpsiRuteCheckout> = (r, opsi
             ? keTagihanSaya(rincianSaya, saldoRp, saya?.pakaiSaldo ?? false)
             : null,
         bayarSemua:
-          susun.ok && host && !terbit
+          susun.ok && host && !terbit && req.query.mode === "HOST"
             ? {
                 ...uang(susun.rencana.gabungan),
                 anggota: susun.rencana.peserta.map((p) => ({
@@ -433,7 +458,11 @@ export const ruteCheckout: FastifyPluginCallbackZod<OpsiRuteCheckout> = (r, opsi
           : [],
         masalah:
           !susun.ok && !terbit
-            ? { kode: susun.galat.kode, pesan: susun.galat.message, rincian: susun.galat.rincian }
+            ? {
+                kode: susun.galat.kode,
+                pesan: susun.galat.message,
+                rincian: rincianAman(susun.galat.rincian, host, saya?.baris ?? []),
+              }
             : null,
       };
     },
