@@ -29,6 +29,7 @@ import { ID_PITA_OFFLINE, useOnline } from "../jaringan/online";
 import { ambilDetail, kunciDetail, tampilanSatuan, type DetailProdukApi } from "../katalog/api";
 import {
   alasanBeliNonaktif,
+  alasanStok,
   bolehUlang,
   idProdukDariSlug,
   kodeDariTempelan,
@@ -59,14 +60,11 @@ import { ChipProgres, PitaGrup } from "../komponen/ProgresGrup/ProgresGrup";
 import { Snackbar, useSnackbar } from "../komponen/Snackbar/Snackbar";
 import { Stepper } from "../komponen/Stepper/Stepper";
 import { Ikon } from "../layout/Ikon";
-import { apiLegal } from "../legal/api";
+import { ambilStatusPersetujuan, KUNCI_STATUS_PERSETUJUAN } from "../legal/api";
 import { TEKS } from "../teks/id";
 import { useZonaTerpilih } from "../zona/simpanan";
 import "../grup/grup.css";
 import "./detail-produk.css";
-
-/** Kunci cache status persetujuan; SAMA dengan layar H-08 (legal/HalamanPersetujuan.tsx). */
-const KUNCI_PERSETUJUAN = ["persetujuan"] as const;
 
 export function DetailProduk() {
   const { slug } = useParams();
@@ -82,12 +80,20 @@ export function DetailProduk() {
     retry: bolehUlang,
   });
 
+  // TanStack mengosongkan `error` (status kembali pending) saat "Coba lagi" pada query yang belum
+  // pernah berhasil. Galat terakhir dipertahankan selama memuat ulang agar layar galat & tombol
+  // "Coba lagi" (dan fokusnya) tidak diganti skeleton.
+  const [galatLama, setGalatLama] = useState<unknown>(null);
+  if (q.error !== null && q.error !== galatLama) setGalatLama(q.error);
+  if (q.data !== undefined && galatLama !== null) setGalatLama(null);
+  const error = q.error ?? (q.fetchStatus === "fetching" ? galatLama : null);
+
   const keadaan = putuskanKeadaan({
     idValid: id !== null,
     adaData: q.data !== undefined,
     isPending: q.isPending,
     fetchStatus: q.fetchStatus,
-    error: q.error,
+    error,
   });
 
   if (keadaan.jenis === "DATA" && q.data) {
@@ -96,8 +102,9 @@ export function DetailProduk() {
   return (
     <KeadaanDetail
       keadaan={keadaan}
-      // key: hitung mundur Retry-After dimulai ulang setiap galat baru.
-      key={q.errorUpdatedAt}
+      // Tanpa `key`: tombol "Coba lagi" tetap elemen yang sama setelah percobaan gagal (fokus tidak
+      // hilang); hitung mundur dimulai ulang lewat `galatPada`.
+      galatPada={q.errorUpdatedAt}
       sibuk={q.fetchStatus === "fetching"}
       cobaLagi={() => {
         void q.refetch();
@@ -108,10 +115,12 @@ export function DetailProduk() {
 
 function KeadaanDetail({
   keadaan,
+  galatPada,
   sibuk,
   cobaLagi,
 }: {
   keadaan: KeadaanHalaman;
+  galatPada: number;
   sibuk: boolean;
   cobaLagi: () => void;
 }) {
@@ -163,10 +172,14 @@ function KeadaanDetail({
   return (
     <section className="detail l-stack" aria-labelledby="judul-halaman">
       <h1 id="judul-halaman">{TEKS.detailJudul}</h1>
-      <div className="card l-stack" role={keadaan.jenis === "OFFLINE" ? "status" : "alert"}>
-        <p>{pesan}</p>
+      <div className="card l-stack">
+        <div role={keadaan.jenis === "OFFLINE" ? "status" : "alert"}>
+          <p>{pesan}</p>
+          {/* Diumumkan SEKALI bersama pesan galat; angka yang berjalan tidak di live region. */}
+          {detik !== null && <p className="sr-only">{TEKS.cobaLagiDalam(detik)}</p>}
+        </div>
         {keadaan.jenis !== "OFFLINE" && (
-          <TombolCobaLagi detik={detik} sibuk={sibuk} onKlik={cobaLagi} />
+          <TombolCobaLagi detik={detik} galatPada={galatPada} sibuk={sibuk} onKlik={cobaLagi} />
         )}
       </div>
       <Link to="/" className="btn btn--ghost btn--block">
@@ -176,17 +189,29 @@ function KeadaanDetail({
   );
 }
 
-/** "Coba lagi" nonaktif selama Retry-After (429/503). Reset lewat `key` induk (pola H-05). */
+/**
+ * "Coba lagi" yang menunggu Retry-After (429/503). Memakai `aria-disabled` (bukan `disabled`) agar
+ * fokus tetap di tombol selama menunggu / memuat ulang / setelah gagal lagi. Pembaca layar: awal
+ * hitungan diumumkan bersama pesan galat (induk), dan SEKALI lagi saat tombol aktif kembali.
+ */
 function TombolCobaLagi({
   detik,
+  galatPada,
   sibuk,
   onKlik,
 }: {
   detik: number | null;
+  galatPada: number;
   sibuk: boolean;
   onKlik: () => void;
 }) {
   const [sisa, setSisa] = useState(detik ?? 0);
+  const [acuan, setAcuan] = useState(galatPada);
+  if (acuan !== galatPada) {
+    // Galat baru → hitung mundur baru (penyesuaian state saat prop berubah, tanpa effect).
+    setAcuan(galatPada);
+    setSisa(detik ?? 0);
+  }
   useEffect(() => {
     if (sisa <= 0) return;
     const t = window.setTimeout(() => {
@@ -196,14 +221,24 @@ function TombolCobaLagi({
       window.clearTimeout(t);
     };
   }, [sisa]);
+  const nonaktif = sibuk || sisa > 0;
   return (
     <>
-      {sisa > 0 && <p aria-live="polite">{TEKS.cobaLagiDalam(sisa)}</p>}
+      {sisa > 0 && (
+        <p className="detail__catatan" aria-hidden="true">
+          {TEKS.cobaLagiDalam(sisa)}
+        </p>
+      )}
+      <p className="sr-only" aria-live="polite">
+        {detik !== null && sisa === 0 && !sibuk ? TEKS.bisaCobaLagi : ""}
+      </p>
       <button
         type="button"
         className="btn btn--secondary btn--block"
-        onClick={onKlik}
-        disabled={sibuk || sisa > 0}
+        aria-disabled={nonaktif ? true : undefined}
+        onClick={() => {
+          if (!nonaktif) onKlik();
+        }}
       >
         {sibuk ? TEKS.memuatLagi : TEKS.cobaLagi}
       </button>
@@ -257,8 +292,9 @@ function IsiDetail({ d }: { d: DetailProdukApi }) {
         ? "MASUK"
         : "BELUM_TAHU";
   const persetujuanQ = useQuery({
-    queryKey: KUNCI_PERSETUJUAN,
-    queryFn: apiLegal.status,
+    // Kunci & queryFn BERSAMA layar H-08 (bentuk cache sama, termasuk "BELUM_MASUK").
+    queryKey: KUNCI_STATUS_PERSETUJUAN,
+    queryFn: ambilStatusPersetujuan,
     enabled: masuk === "MASUK" && grupQ.data !== undefined,
     staleTime: 30_000,
     retry: false,
@@ -268,16 +304,20 @@ function IsiDetail({ d }: { d: DetailProdukApi }) {
 
   // ---- Aksi beli (keranjang sementara per zona, sama dengan kartu) ----
   const qty = s ? qtyDi(keranjang, s.id) : 0;
+  const labelStok = labelStokProduk(d);
+  // Paragraf alasan stok dirender dari status stok satuan (bukan dari alasan tombol beli), jadi
+  // `idAlasan` selalu ada bila dirujuk (tombol beli & Belanja Bareng nonaktif karena stok).
+  const stok = alasanStok(s);
+  const semuaHabis = opsi.length > 0 && opsi.every((o) => o.nonaktif);
   const alasan = alasanBeliNonaktif({ satuan: s, online, adaZona: zonaKode !== undefined });
   const idAlasanBeli =
     alasan === "OFFLINE"
       ? ID_PITA_OFFLINE
       : alasan === "ZONA"
         ? idCatatanZona
-        : alasan === null
+        : alasan === null || stok === null
           ? undefined
           : idAlasan;
-  const labelStok = labelStokProduk(d);
 
   const onTambah = () => {
     if (!s) return;
@@ -344,7 +384,12 @@ function IsiDetail({ d }: { d: DetailProdukApi }) {
       void navigate(langkah.ke);
       return;
     }
-    if (langkah.jenis === "LEMBAR") lembar.current?.showModal();
+    if (langkah.jenis === "LEMBAR") {
+      const dl = lembar.current;
+      dl?.showModal();
+      // Fokus ke judul lembar, bukan ke kolom tempel link (keyboard HP tidak langsung muncul).
+      dl?.querySelector<HTMLElement>("h2")?.focus();
+    }
   };
   const ketBb =
     langkah.jenis === "MASUK"
@@ -434,9 +479,9 @@ function IsiDetail({ d }: { d: DetailProdukApi }) {
           </Link>
         </div>
       )}
-      {(alasan === "HABIS" || alasan === "DICEK") && (
+      {stok !== null && (
         <p id={idAlasan} className="detail__alasan">
-          {alasan === "HABIS" ? TEKS.stokHabis : TEKS.stokDicek}
+          {stok === "HABIS" ? TEKS.stokHabis : TEKS.stokDicek}
         </p>
       )}
 
@@ -447,9 +492,11 @@ function IsiDetail({ d }: { d: DetailProdukApi }) {
         <p>{TEKS.belanjaBarengInfo}</p>
         {s && (
           <p className="detail__catatan">
-            {s.harga.hargaBelanjaBareng !== null
-              ? TEKS.belanjaBarengSatuanIni
-              : TEKS.belanjaBarengTidakDapat}
+            {semuaHabis
+              ? TEKS.belanjaBarengHabis
+              : s.harga.hargaBelanjaBareng !== null
+                ? TEKS.belanjaBarengSatuanIni
+                : TEKS.belanjaBarengTidakDapat}
           </p>
         )}
         {online && grupSaya.length > 0 && <PitaGrup grup={grupSaya} sekarangMs={sekarangMs} />}
@@ -471,6 +518,8 @@ function IsiDetail({ d }: { d: DetailProdukApi }) {
         </section>
       )}
 
+      {/* Ruang setinggi bilah CTA, hanya di halaman yang memang punya bilah CTA. */}
+      <div className="detail__ruang-cta" aria-hidden="true" />
       <div className="l-cta-bar l-cta-bar--above-nav detail__cta">
         <div className="detail__cta-isi">
           {qty > 0 && s ? (
@@ -505,7 +554,7 @@ function IsiDetail({ d }: { d: DetailProdukApi }) {
               langkah.jenis === "NONAKTIF"
                 ? langkah.alasan === "OFFLINE"
                   ? ID_PITA_OFFLINE
-                  : langkah.alasan === "HABIS"
+                  : langkah.alasan === "HABIS" && stok !== null
                     ? idAlasan
                     : undefined
                 : ketBb !== null
@@ -564,6 +613,11 @@ function LembarBelanjaBareng({
       ref={refDialog}
       className="lembar"
       aria-labelledby={idJudul}
+      onClose={() => {
+        // Isian tempel dikosongkan setiap lembar ditutup (Esc, latar, "Tutup", "Buka grup").
+        setTeks("");
+        setGalat(false);
+      }}
       onClick={(e) => {
         const dl = refDialog.current;
         if (!dl || e.target !== dl) return;
@@ -573,7 +627,9 @@ function LembarBelanjaBareng({
       }}
     >
       <div className="l-stack">
-        <h2 id={idJudul}>{TEKS.belanjaBarengJudul}</h2>
+        <h2 id={idJudul} tabIndex={-1}>
+          {TEKS.belanjaBarengJudul}
+        </h2>
         {grup.length > 0 ? (
           <>
             <ul className="detail__daftar-grup">

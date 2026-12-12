@@ -146,8 +146,9 @@ describe("DetailProduk: isi (T-028)", () => {
 
   it("pilih satuan: radiogroup urut kecil → besar, satuan kartu terpilih (DP-03)", () => {
     const html = render({ mentah: detailMentah(TIGA) });
-    expect(html).toContain('role="radiogroup"');
-    expect(html).toContain("<legend");
+    // fieldset + legend + radio native = satu grup radio (tanpa role="radiogroup" ganda).
+    expect(html).not.toContain('role="radiogroup"');
+    expect(html).toContain('<fieldset class="pilih-satuan"><legend class="pilih-satuan__legend">');
     const urutan = [...html.matchAll(/<span class="opsi__nama">([^<]+)<\/span>/g)].map((m) => m[1]);
     expect(urutan).toEqual(["1 pcs", "Lusin (isi 12)", "Dus (isi 24)"]);
     expect(html).toMatch(/<label class="opsi opsi--dipilih"><input [^>]*checked="" value="sj-dus"/);
@@ -173,7 +174,7 @@ describe("DetailProduk: isi (T-028)", () => {
   it("satu satuan → teks statis tanpa radiogroup (TC-UI-24)", () => {
     const html = render({ mentah: detailMentah([satuanApi("sj-1", "PCS_1", 2222, null)]) });
     expect(html).toContain("Dijual per 1 pcs");
-    expect(html).not.toContain('role="radiogroup"');
+    expect(html).not.toContain("<fieldset");
   });
 
   it("stok habis semua (K-20): label, fieldset nonaktif, kedua tombol nonaktif", () => {
@@ -244,6 +245,61 @@ describe("DetailProduk × grup (T-027 / T-024)", () => {
   });
 });
 
+describe("DetailProduk: aksesibilitas & gerbang S&K (putaran 1)", () => {
+  /** Setiap id di aria-describedby/aria-labelledby ada di dokumen (kecuali pita offline AppShell). */
+  function rujukanHilang(html: string): string[] {
+    const ids = new Set([...html.matchAll(/ id="([^"]+)"/g)].map((m) => m[1]));
+    return [...html.matchAll(/aria-(?:describedby|labelledby)="([^"]+)"/g)]
+      .flatMap((m) => (m[1] ?? "").split(" "))
+      .filter((x) => x !== "pita-offline" && !ids.has(x));
+  }
+
+  it.each([
+    [
+      "semua habis",
+      detailMentah([
+        satuanApi("a", "PCS_1", 1, null, "HABIS"),
+        satuanApi("b", "DUS", 2, null, "HABIS"),
+      ]),
+    ],
+    ["sedang dicek", detailMentah([satuanApi("a", "PCS_1", 1, null, "TIDAK_DIKETAHUI")])],
+    ["tersedia", detailMentah(TIGA)],
+  ])("%s: aria-describedby tidak menunjuk elemen yang tidak ada", (_n, mentah) => {
+    for (const grupSaya of [null, [grup()]]) {
+      expect(rujukanHilang(render({ mentah, grupSaya }))).toEqual([]);
+    }
+  });
+
+  it("semua habis: kartu Belanja Bareng menjelaskan produk habis", () => {
+    const html = render({
+      mentah: detailMentah([satuanApi("a", "PCS_1", 1, 1, "HABIS")]),
+    });
+    expect(html).toContain("Produk ini sedang habis, jadi belum bisa masuk grup.");
+    expect(html).not.toContain("Satuan ini dapat Harga Belanja Bareng");
+  });
+
+  it('cache ["persetujuan"] = "BELUM_MASUK" (dari H-08) → Belanja Bareng ke layar masuk, bukan lolos', () => {
+    const qc = siapkanQc({ mentah: detailMentah(TIGA), grupSaya: [] });
+    qc.setQueryData(["persetujuan"], "BELUM_MASUK");
+    const html = renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client: qc },
+        createElement(
+          MemoryRouter,
+          { initialEntries: [`/p/${ID}`] },
+          createElement(
+            Routes,
+            null,
+            createElement(Route, { path: "/p/:slug", element: createElement(DetailProduk) }),
+          ),
+        ),
+      ),
+    );
+    expect(html).toContain("Masuk untuk Belanja Bareng</span>");
+  });
+});
+
 describe("DetailProduk: keadaan", () => {
   it("slug bukan id → 'Produk ini sudah tidak tersedia' + ke katalog", () => {
     const html = render({ slug: "minyak-goreng" });
@@ -256,11 +312,20 @@ describe("DetailProduk: keadaan", () => {
     });
     expect(html).toContain("Produk ini sudah tidak tersedia");
   });
-  it("429 → pesan + hitung mundur Retry-After, Coba lagi nonaktif", () => {
+  it("429 → Retry-After diumumkan sekali bersama galat; angka berjalan di luar live region; tombol aria-disabled (fokus tetap)", () => {
     const html = render({ galat: new GalatApi("HTTP_429", "x", 429, 20) });
-    expect(html).toContain("Terlalu banyak permintaan");
-    expect(html).toContain("Coba lagi dalam 20 detik");
-    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Coba lagi<\/button>/);
+    const alert = /<div role="alert">([\s\S]*?)<\/div>/.exec(html)?.[1] ?? "";
+    expect(alert).toContain("Terlalu banyak permintaan");
+    expect(alert).toContain('<p class="sr-only">Coba lagi dalam 20 detik</p>');
+    expect(html).toContain(
+      '<p class="detail__catatan" aria-hidden="true">Coba lagi dalam 20 detik</p>',
+    );
+    // Live region kosong selama hitungan; diisi "Sekarang bisa coba lagi." saat tombol aktif.
+    expect(html).toContain('<p class="sr-only" aria-live="polite"></p>');
+    expect(html).toMatch(
+      /<button type="button" class="btn btn--secondary btn--block" aria-disabled="true">Coba lagi<\/button>/,
+    );
+    expect(html).not.toMatch(/<button[^>]*disabled=""[^>]*>Coba lagi/);
   });
   it("503 → pesan server katalog + Coba lagi aktif", () => {
     const html = render({
@@ -336,10 +401,22 @@ describe("PG-6 end-to-end: halaman katalog vs halaman detail dari respons API ya
       nama: "satuan pertama habis → utama = lusin",
       satuan: [satuanApi("h", "PCS_1", 1, 1, "HABIS"), satuanApi("u", "LUSIN", 25555, 24444)],
     },
+    {
+      // Server: tidak ada yang tersedia → utama = satuan pertama (HABIS); detail memakainya apa adanya.
+      nama: "[A: HABIS, B: TIDAK_DIKETAHUI] → utama = A",
+      satuan: [
+        satuanApi("a", "PCS_1", 3333, 3000, "HABIS"),
+        satuanApi("b", "DUS", 66666, null, "TIDAK_DIKETAHUI"),
+      ],
+    },
   ];
 
   it.each(kasus)("$nama: kalimat pembaca layar & teks harga identik", ({ satuan }) => {
-    for (const promo of [null, { label: "Promo FIKTIF", berlakuSampai: null }]) {
+    for (const promo of [
+      null,
+      { label: "Promo FIKTIF", berlakuSampai: null },
+      { label: "Promo FIKTIF", berlakuSampai: "2099-06-30T16:00:00Z" },
+    ]) {
       const d = detailMentah(satuan, { promo });
       const utama = satuan.find((s) => s.id === d["satuanUtamaId"]);
       // Kartu daftar memakai entri satuan utama yang SAMA (rute.ts keKartu: p.utama).
@@ -363,11 +440,22 @@ describe("PG-6 end-to-end: halaman katalog vs halaman detail dari respons API ya
       expect(detail.sr).toBe(kartu.sr);
       expect(detail.terlihat).toBe(kartu.terlihat);
       // Promo tampil di keduanya, terpisah dari blok harga.
+      const chipPromo = (html: string) =>
+        /<p class="chip chip--promo [^"]*">([\s\S]*?)<\/p>/.exec(html)?.[1] ?? null;
       if (promo) {
-        expect(htmlKatalog).toContain("Promo FIKTIF");
-        expect(htmlDetail).toContain("Promo FIKTIF");
+        expect(chipPromo(htmlKatalog)).toContain("Promo FIKTIF");
+        // Teks chip (termasuk "s.d. {tanggal}") sama di kartu & detail.
+        expect(chipPromo(htmlDetail)).toBe(chipPromo(htmlKatalog));
+        if (promo.berlakuSampai !== null)
+          expect(chipPromo(htmlDetail)).toContain("s.d. Selasa, 30 Jun");
         expect(kartu.terlihat).not.toContain("FIKTIF");
+      } else {
+        expect(chipPromo(htmlDetail)).toBeNull();
       }
+      // Satuan yang terpilih di detail = satuan kartu.
+      expect(htmlDetail).toMatch(
+        new RegExp(`<input [^>]*checked="" [^>]*value="${String(d["satuanUtamaId"])}"|Dijual per`),
+      );
     }
   });
 });

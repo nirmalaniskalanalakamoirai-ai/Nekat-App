@@ -1,6 +1,6 @@
 // Klien API dokumen & persetujuan legal (T-017). Memakai `minta` login pembeli (cookie sesi + CSRF).
 import type { JenisLegal, KanalPersetujuan, SlugLegal } from "@nekat/shared";
-import { minta } from "../masuk/api";
+import { apiMasuk, minta } from "../masuk/api";
 import type { DokumenDikirim } from "./keputusan";
 
 export interface DokumenLegal {
@@ -28,6 +28,24 @@ export interface StatusJenisLegal {
 export interface StatusPersetujuan {
   perluSetuju: boolean;
   dokumen: StatusJenisLegal[];
+}
+
+/**
+ * Kunci cache status persetujuan. SATU `queryFn` (`ambilStatusPersetujuan`) untuk semua pemakai
+ * (H-08, detail produk T-028), agar bentuk data di cache selalu sama.
+ */
+export const KUNCI_STATUS_PERSETUJUAN = ["persetujuan"] as const;
+
+/** "BELUM_MASUK" = tidak ada sesi pembeli (GET /api/saya → null). */
+export type HasilStatusPersetujuan = StatusPersetujuan | "BELUM_MASUK";
+
+/**
+ * Status persetujuan untuk akun sesi. GET /api/saya dulu: memastikan token CSRF ada di memori
+ * (muat ulang halaman) sebelum POST persetujuan, dan membedakan "belum masuk".
+ */
+export async function ambilStatusPersetujuan(): Promise<HasilStatusPersetujuan> {
+  if (!(await apiMasuk.saya())) return "BELUM_MASUK";
+  return apiLegal.status();
 }
 
 export const apiLegal = {

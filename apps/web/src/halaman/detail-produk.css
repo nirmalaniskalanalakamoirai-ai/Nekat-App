@@ -4,6 +4,20 @@
   padding-block: var(--space-4);
 }
 
+/* Jarak vertikal hanya dari gap .l-stack (tanpa margin bawaan p/h2). */
+:where(.detail) :where(p, h2) {
+  margin: 0;
+}
+
+/* Ruang bawah setinggi bilah CTA lengket (di atas ruang navigasi bawah dari .l-app). */
+.detail__ruang-cta {
+  height: var(--cta-bar-h);
+}
+
+.lembar h2:focus {
+  outline: none;
+}
+
 .detail__foto {
   position: relative;
   margin: 0;

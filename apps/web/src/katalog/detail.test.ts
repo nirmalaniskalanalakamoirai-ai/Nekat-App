@@ -4,6 +4,7 @@ import { bacaTunggu, GalatApi } from "../api/klien";
 import { keDetail, type DetailProdukApi, type SatuanKartu } from "./api";
 import {
   alasanBeliNonaktif,
+  alasanStok,
   bolehUlang,
   idProdukDariSlug,
   kodeDariTempelan,
@@ -92,15 +93,28 @@ describe("satuan bawaan & terpilih", () => {
   it("bawaan = satuan kartu (satuanUtamaId) agar harga sama dengan kartu (DP-03)", () => {
     expect(satuanAwal(o, "d")).toBe("d");
   });
-  it("tanpa utama / utama habis → satuan terkecil yang tidak habis (TC-UI-21)", () => {
+  it("utama HABIS tetap dipakai apa adanya (server sudah memilih; kartu = detail, PG-6)", () => {
+    expect(satuanAwal(o, "p")).toBe("p");
+  });
+  it("cadangan HANYA tanpa utama / utama tidak ada di daftar → terkecil tidak habis (TC-UI-21)", () => {
     expect(satuanAwal(o, null)).toBe("t");
-    expect(satuanAwal(o, "p")).toBe("t");
+    expect(satuanAwal(o, "tidak-ada")).toBe("t");
   });
   it("semua habis → utama tetap ditampilkan (harga terlihat, beli nonaktif)", () => {
     const habis = opsiSatuan(detail([sat("p", "PCS_1", "HABIS"), sat("d", "DUS", "HABIS")]));
     expect(satuanAwal(habis, "d")).toBe("d");
     expect(satuanAwal(habis, null)).toBe("p");
     expect(satuanAwal([], null)).toBeNull();
+  });
+  it("pilihan habis & bawaan juga habis → tanpa pesan 'diganti'", () => {
+    const habis = opsiSatuan(detail([sat("p", "PCS_1", "HABIS"), sat("d", "DUS", "HABIS")]));
+    expect(satuanTerpilih(habis, "d", "p")).toEqual({ id: "p", diganti: null });
+  });
+  it("alasanStok: HABIS / DICEK / null", () => {
+    expect(alasanStok(sat("a", "PCS_1", "HABIS"))).toBe("HABIS");
+    expect(alasanStok(sat("a", "PCS_1", "TIDAK_DIKETAHUI"))).toBe("DICEK");
+    expect(alasanStok(sat("a", "PCS_1"))).toBeNull();
+    expect(alasanStok(null)).toBe("HABIS");
   });
   it("pilihan pengguna dipakai; jadi habis → diganti ke bawaan + pesan", () => {
     expect(satuanTerpilih(o, "d", "t")).toEqual({ id: "d", diganti: null });
@@ -246,6 +260,12 @@ describe("langkahBelanjaBareng (Ikut grup + cek S&K)", () => {
       ),
     ).toEqual({ jenis: "LEMBAR" });
     expect(langkahBelanjaBareng(m({ persetujuan: null }))).toEqual({ jenis: "LEMBAR" });
+  });
+  it('status persetujuan "BELUM_MASUK" (cache bersama H-08) → layar masuk, gerbang S&K tidak terlewati', () => {
+    expect(langkahBelanjaBareng(m({ persetujuan: "BELUM_MASUK" }))).toEqual({
+      jenis: "MASUK",
+      ke: `/masuk?kembali=${encodeURIComponent(asal)}`,
+    });
   });
   it("sudah setuju → lembar", () => {
     expect(langkahBelanjaBareng(m({}))).toEqual({ jenis: "LEMBAR" });

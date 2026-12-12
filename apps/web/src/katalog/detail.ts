@@ -73,14 +73,16 @@ export function opsiSatuan(d: DetailProdukApi): OpsiSatuan[] {
 }
 
 /**
- * Satuan bawaan (DP-03): satuan KARTU (`satuanUtamaId`) agar harga pertama di detail = harga kartu
- * (PG-6). Server memilihnya sebagai satuan pertama yang tersedia. Tanpa `satuanUtamaId`: satuan
+ * Satuan bawaan (DP-03): satuan KARTU (`satuanUtamaId`) APA ADANYA, juga bila statusnya HABIS, agar
+ * harga & satuan pertama di detail = kartu (PG-6). Server sudah memilihnya: satuan pertama yang
+ * tersedia, atau satuan pertama bila tidak ada yang tersedia (domain `katalog/susun.ts`); klien tidak
+ * memilih ulang. Cadangan HANYA bila `satuanUtamaId` tidak dikirim / tidak ada di daftar: satuan
  * terkecil yang tidak habis (T-008 §2.3), lalu opsi pertama.
  */
 export function satuanAwal(opsi: readonly OpsiSatuan[], utamaId: string | null): string | null {
   const utama = opsi.find((o) => o.satuan.id === utamaId);
-  if (utama && !utama.nonaktif) return utama.satuan.id;
-  return (opsi.find((o) => !o.nonaktif) ?? utama ?? opsi[0])?.satuan.id ?? null;
+  if (utama) return utama.satuan.id;
+  return (opsi.find((o) => !o.nonaktif) ?? opsi[0])?.satuan.id ?? null;
 }
 
 export interface Terpilih {
@@ -102,7 +104,10 @@ export function satuanTerpilih(
   const ke = opsi.find((x) => x.satuan.id === bawaan);
   return {
     id: bawaan,
-    diganti: o && ke && ke.satuan.id !== o.satuan.id ? { dari: o.label, ke: ke.label } : null,
+    diganti:
+      o && ke && !ke.nonaktif && ke.satuan.id !== o.satuan.id
+        ? { dari: o.label, ke: ke.label }
+        : null,
   };
 }
 
@@ -169,13 +174,21 @@ export interface MasukanAksi {
 
 export type AlasanNonaktif = "OFFLINE" | "ZONA" | "HABIS" | "DICEK" | null;
 
+/**
+ * Alasan stok satuan terpilih tidak bisa dibeli (null = bisa). Paragraf alasan di halaman dirender
+ * dari nilai ini (bukan dari alasan tombol), sehingga setiap `aria-describedby` yang merujuknya selalu
+ * menunjuk elemen yang ada.
+ */
+export function alasanStok(satuan: SatuanKartu | null): "HABIS" | "DICEK" | null {
+  if (satuan === null || satuan.statusStok === "HABIS") return "HABIS";
+  return satuan.tersedia ? null : "DICEK";
+}
+
 /** Alasan tombol beli nonaktif, urut prioritas: offline → zona → stok (sama dengan kartu). */
 export function alasanBeliNonaktif(m: MasukanAksi): AlasanNonaktif {
   if (!m.online) return "OFFLINE";
   if (!m.adaZona) return "ZONA";
-  if (m.satuan === null || m.satuan.statusStok === "HABIS") return "HABIS";
-  if (!m.satuan.tersedia) return "DICEK";
-  return null;
+  return alasanStok(m.satuan);
 }
 
 /** Label stok produk (K-20 / IG-02) atau null bila tersedia. */
@@ -192,13 +205,17 @@ export interface MasukanBelanjaBareng {
   readonly bisaDibeli: boolean;
   readonly masuk: StatusMasuk;
   /**
-   * Status persetujuan S&K/Kebijakan Privasi (T-017) bila sudah masuk; null = belum dimuat / gagal
-   * dimuat (server tetap menolak gabung tanpa persetujuan, 403 BELUM_SETUJU_SK).
+   * Hasil `ambilStatusPersetujuan` (T-017): status, atau "BELUM_MASUK" bila sesi tidak ada (→ layar
+   * masuk, BUKAN lolos gerbang). null = belum dimuat / gagal dimuat (server tetap menolak gabung tanpa
+   * persetujuan, 403 BELUM_SETUJU_SK).
    */
-  readonly persetujuan: {
-    readonly perluSetuju: boolean;
-    readonly dokumen: readonly { readonly versiBerlaku: string | null }[];
-  } | null;
+  readonly persetujuan:
+    | {
+        readonly perluSetuju: boolean;
+        readonly dokumen: readonly { readonly versiBerlaku: string | null }[];
+      }
+    | "BELUM_MASUK"
+    | null;
   /** Status persetujuan sedang dimuat (tombol menunggu, agar gerbang S&K tidak terlewati). */
   readonly persetujuanMemuat: boolean;
   /** Asal untuk kembali setelah masuk / setuju (path halaman ini). */
@@ -220,7 +237,9 @@ export function langkahBelanjaBareng(m: MasukanBelanjaBareng): LangkahBelanjaBar
   if (!m.online) return { jenis: "NONAKTIF", alasan: "OFFLINE" };
   if (!m.bisaDibeli) return { jenis: "NONAKTIF", alasan: "HABIS" };
   if (m.masuk === "BELUM_TAHU") return { jenis: "NONAKTIF", alasan: "MEMUAT" };
-  if (m.masuk === "BELUM_MASUK") return { jenis: "MASUK", ke: linkMasuk(m.asal) };
+  if (m.masuk === "BELUM_MASUK" || m.persetujuan === "BELUM_MASUK") {
+    return { jenis: "MASUK", ke: linkMasuk(m.asal) };
+  }
   if (m.persetujuanMemuat) return { jenis: "NONAKTIF", alasan: "MEMUAT" };
   const p = m.persetujuan;
   if (p?.perluSetuju && p.dokumen.every((d) => d.versiBerlaku !== null)) {

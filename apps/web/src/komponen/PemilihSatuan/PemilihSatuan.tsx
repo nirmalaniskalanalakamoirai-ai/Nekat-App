@@ -21,7 +21,6 @@ export interface PemilihSatuanProps {
 
 export function PemilihSatuan({ opsi, terpilih, onPilih, online }: PemilihSatuanProps) {
   const nama = useId();
-  const idLegend = useId();
   const tunggal = opsi.length === 1 ? opsi[0] : undefined;
   if (opsi.length === 0) return null;
   if (tunggal) {
@@ -31,10 +30,9 @@ export function PemilihSatuan({ opsi, terpilih, onPilih, online }: PemilihSatuan
   const semuaHabis = opsi.every((o) => o.nonaktif);
   return (
     <fieldset className="pilih-satuan" disabled={semuaHabis}>
-      <legend id={idLegend} className="pilih-satuan__legend">
-        {TEKS.satuanLegend}
-      </legend>
-      <div className="pilih-satuan__daftar" role="radiogroup" aria-labelledby={idLegend}>
+      <legend className="pilih-satuan__legend">{TEKS.satuanLegend}</legend>
+      {/* fieldset + legend + radio native sudah satu grup radio; tanpa role="radiogroup" ganda. */}
+      <div className="pilih-satuan__daftar">
         {opsi.map((o) => {
           const s = o.satuan;
           const dipilih = s.id === terpilih;

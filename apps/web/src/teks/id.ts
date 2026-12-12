@@ -77,6 +77,7 @@ export const TEKS = {
   detailOffline: "Kamu sedang offline. Detail produk akan muncul saat tersambung.",
   terlaluSering: "Terlalu banyak permintaan. Tunggu sebentar lalu coba lagi.",
   cobaLagiDalam: (detik: number) => `Coba lagi dalam ${detik} detik`,
+  bisaCobaLagi: "Sekarang bisa coba lagi.",
   satuanLegend: "Pilih satuan",
   satuanTunggal: (label: string) => `Dijual per ${label}`,
   satuanHabis: "Stok habis",
@@ -89,6 +90,7 @@ export const TEKS = {
   belanjaBarengJudul: "Belanja Bareng",
   belanjaBarengInfo:
     "Satu keranjang bareng tetangga, boleh beda barang. Harga Belanja Bareng berlaku bila syarat grup terpenuhi.",
+  belanjaBarengHabis: "Produk ini sedang habis, jadi belum bisa masuk grup.",
   belanjaBarengSatuanIni: "Satuan ini dapat Harga Belanja Bareng di grup.",
   belanjaBarengTidakDapat:
     "Satuan ini tidak dapat Harga Belanja Bareng; di grup tetap harga satuan.",
