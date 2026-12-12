@@ -99,6 +99,13 @@
       "when": 1796300000000,
       "tag": "0013_promo_kuota_t032",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1796400000000,
+      "tag": "0014_checkout_tagihan_t033b",
+      "breakpoints": true
     }
   ]
 }

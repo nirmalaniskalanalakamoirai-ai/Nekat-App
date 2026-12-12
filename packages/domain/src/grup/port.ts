@@ -7,10 +7,15 @@
 import type { BarisKeranjangGrup, SatuanPerId } from "./keranjang.js";
 import type { KonfigurasiGrup } from "./tipe.js";
 
-/** Tujuan kirim akun sesi; zona diturunkan server dari sini (group-order §8.1). */
+/**
+ * Tujuan kirim akun sesi; zona diturunkan server dari sini (group-order §8.1).
+ * LG-01 (T-033b): drop point boleh lewat `dropPointKode` (`drop_point.kode_konfig` dari `GET /api/zona`);
+ * server memetakan kode → id di dalam transaksi dan tetap mewajibkan zona == zona grup.
+ */
 export type TujuanKirim =
   | { readonly jenis: "ALAMAT"; readonly alamatId: string }
-  | { readonly jenis: "DROP_POINT"; readonly dropPointId: string };
+  | { readonly jenis: "DROP_POINT"; readonly dropPointId: string }
+  | { readonly jenis: "DROP_POINT"; readonly dropPointKode: string };
 
 export interface GrupTersimpan {
   readonly id: string;

@@ -228,6 +228,11 @@ export const barisInvoice = pgTable(
     qtyTeralokasi: integer("qty_teralokasi"),
     dibatalkan: boolean("dibatalkan").notNull().default(false),
     dibatalkanAlasan: text("dibatalkan_alasan"), // mis. STOK_HABIS (K-29), DIGANTI (K-17)
+    // T-033b (0014): snapshot φ PPN & β (K-16) per baris BARANG, sekali tulis. CHECK pagar tanpa PPN & β
+    // berlaku bila terisi (migrasi 0014; tidak dimodelkan sebagai check Drizzle, sama seperti trigger).
+    ppnFaktorPembilang: integer("ppn_faktor_pembilang"),
+    ppnFaktorPenyebut: integer("ppn_faktor_penyebut"),
+    promoBatasBawahBp: integer("promo_batas_bawah_bp"),
     ...kolomAudit,
   },
   (t) => [

@@ -36,6 +36,8 @@ export const keranjang = pgTable(
     status: text("status").notNull().default("AKTIF"),
     // K-22: anggota menekan "Siap"; NULL = belum siap. Hanya untuk keranjang grup.
     siapPada: ts("siap_pada"),
+    // T-033b (0014, CK-03): pilihan "Pakai Poin NEKAT" saat menekan Siap (mode bayar SENDIRI).
+    pakaiSaldo: boolean("pakai_saldo").notNull().default(false),
     ...kolomAudit,
   },
   (t) => [

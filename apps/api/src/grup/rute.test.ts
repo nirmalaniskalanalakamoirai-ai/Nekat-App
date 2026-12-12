@@ -88,6 +88,43 @@ describe("rute grup (tanpa DB)", () => {
     }
   });
 
+  it("LG-01 (T-033b): gabung lewat dropPointKode diteruskan ke layanan; kode tidak sah / campuran → 400", async () => {
+    const diterima: unknown[] = [];
+    const app = buatApp({
+      logger: false,
+      grup: {
+        layanan: {
+          gabung: (_a: string, _k: string, t: unknown) => {
+            diterima.push(t);
+            return Promise.resolve(null);
+          },
+        } as unknown as LayananGrup,
+        autentikasi: () => Promise.resolve({ akunId: AKUN }),
+        batas: { enumerasiPerAkunPerMenit: 1_000, enumerasiPerIpPerMenit: 1_000 },
+      },
+    });
+    const ok = await app.inject({
+      method: "POST",
+      url: "/api/grup/ABCDEF/gabung",
+      payload: { tujuan: { jenis: "DROP_POINT", dropPointKode: "dp-pusat-1" } },
+    });
+    expect(ok.statusCode).toBe(404); // layanan palsu: kode tidak ada
+    expect(diterima).toEqual([{ jenis: "DROP_POINT", dropPointKode: "dp-pusat-1" }]);
+    for (const tujuan of [
+      { jenis: "DROP_POINT", dropPointKode: "DP PUSAT" },
+      { jenis: "DROP_POINT", dropPointKode: "dp-1", dropPointId: SJ },
+      { jenis: "ALAMAT", dropPointKode: "dp-1" },
+    ]) {
+      const r = await app.inject({
+        method: "POST",
+        url: "/api/grup/ABCDEF/gabung",
+        payload: { tujuan },
+      });
+      expect(r.statusCode, JSON.stringify(tujuan)).toBe(400);
+    }
+    expect(diterima).toHaveLength(1);
+  });
+
   it("401 memakai pesan khusus grup (bukan pesan tagihan)", async () => {
     const r = await buatApp({ logger: false }).inject({ method: "GET", url: "/api/grup/ABCDEF" });
     expect(r.json()).toEqual({

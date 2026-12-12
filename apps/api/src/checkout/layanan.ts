@@ -1,0 +1,312 @@
+// Use case checkout grup (T-033b): pratinjau tagihan, pilih tujuan (LG-01), tombol Siap (K-22), dan
+// penerbitan tagihan. Spesifikasi: docs/spec/T-033b-checkout-tagihan.md.
+//
+// Alur terbit: baca data grup (tanpa kunci) → snapshot katalog gudang grup (harga engine T-020, PG-6) →
+// ongkir grup O-03 (T-031, jarak & tarif di luar transaksi) → aturan promo T-032 → `susunTagihanGrup`
+// (domain murni) → `repo.terbitkan` (SATU transaksi berkunci; sidik data wajib sama). Diulang dari awal
+// bila data berubah (`RencanaBasi`), reservasi promo gagal (`UlangiTanpaPromo`, dihitung ulang tanpa
+// aturan itu), atau deadlock (40P01/40001). Klien tidak pernah mengirim harga, berat, ongkir, atau nominal.
+import { createHmac } from "node:crypto";
+import {
+  GalatCheckout,
+  hitungOngkir,
+  kunciTerbitBawaan,
+  rangkumMuatanGrup,
+  sidikCheckout,
+  susunTagihanGrup,
+  type CaraBayar,
+  type HasilSusunTagihan,
+  type KonfigurasiHarga,
+  type SatuanPerId,
+  type SumberJarak,
+  type TujuanKirim,
+} from "@nekat/domain";
+import {
+  RencanaBasi,
+  UlangiTanpaPromo,
+  type DataCheckout,
+  type HasilTerbit,
+  type RepoCheckout,
+} from "@nekat/db";
+import { keRupiah } from "@nekat/shared";
+import type { LayananKatalog } from "../katalog/layanan.js";
+import type { KonfigLokasi } from "../lokasi.js";
+
+/** Snapshot katalog gagal dimuat (H14) → 503. */
+export class GalatKatalogCheckout extends Error {
+  constructor(options?: { cause?: unknown }) {
+    super("katalog tidak tersedia", options);
+    this.name = "GalatKatalogCheckout";
+  }
+}
+
+export interface OpsiLayananCheckout {
+  readonly repo: RepoCheckout;
+  readonly katalog: Pick<LayananKatalog, "snapshot">;
+  /** Konfigurasi engine harga yang SAMA dengan katalog (φ PPN, versi harga). */
+  readonly konfigurasiHarga: KonfigurasiHarga;
+  readonly lokasi: KonfigLokasi;
+  /** P-10: batas umur data modal (menit) saat terbit; null = sumber local (tidak dicek). */
+  readonly batasUsiaModalMenit: number | null;
+  readonly jarak: SumberJarak;
+  /**
+   * Kunci HMAC `baris_invoice.versi_harga` (engine-harga §7: HMAC-SHA256 dengan kunci server dari env,
+   * env `VERSI_HARGA_KUNCI`). Wajib; tanpa kunci layanan tidak dibuat (rute 503).
+   */
+  readonly kunciVersiHarga: string;
+  readonly sekarang?: () => Date;
+  /** Jeda antar-percobaan ulang (ms); tes memakai 0. */
+  readonly jedaUlangMs?: number;
+}
+
+export interface OngkirGrup {
+  readonly ongkirRp: number;
+  readonly audit: Record<string, unknown>;
+}
+
+export type HasilPratinjau = {
+  readonly data: DataCheckout;
+  readonly susun: HasilSusunTagihan;
+  readonly saldoRp: number;
+  readonly akunId: string;
+} | null;
+
+/** Batas percobaan ulang satu permintaan terbit (teknis). */
+const PERCOBAAN_MAKS = 4;
+
+function kodePg(err: unknown): string | null {
+  let e: unknown = err;
+  for (let i = 0; i < 4 && typeof e === "object" && e !== null; i++) {
+    const kode = (e as { code?: unknown }).code;
+    if (typeof kode === "string" && /^[0-9A-Z]{5}$/.test(kode)) return kode;
+    e = (e as { cause?: unknown }).cause;
+  }
+  return null;
+}
+
+const tidur = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+export class LayananCheckout {
+  readonly #o: OpsiLayananCheckout;
+  readonly #sekarang: () => Date;
+
+  constructor(o: OpsiLayananCheckout) {
+    if (o.kunciVersiHarga.length < 32) throw new Error("VERSI_HARGA_KUNCI minimal 32 karakter");
+    this.#o = o;
+    this.#sekarang = o.sekarang ?? (() => new Date());
+  }
+
+  /** `hv1:` + 16 hex HMAC-SHA256 (tidak bisa ditebak ulang dari modal; tidak dikirim ke klien). */
+  #versi = (kanonik: string): string =>
+    `hv1:${createHmac("sha256", this.#o.kunciVersiHarga).update(kanonik).digest("hex").slice(0, 16)}`;
+
+  async #satuan(gudangId: string): Promise<SatuanPerId> {
+    try {
+      return (await this.#o.katalog.snapshot(gudangId)).satuanPerId;
+    } catch (err) {
+      throw new GalatKatalogCheckout({ cause: err });
+    }
+  }
+
+  /**
+   * O-03 + CK-02: ongkir satu kiriman untuk semua peserta antar rumah berbarang (berat Σ, jarak terjauh
+   * dari gudang penerima grup). 0 bila tidak ada peserta antar. Koordinat tidak pernah dicatat.
+   */
+  async ongkirGrup(data: DataCheckout): Promise<OngkirGrup> {
+    const antar = new Set(
+      data.peserta
+        .filter((p) => p.caraKirim === "ANTAR_RUMAH" && p.baris.some((b) => b.qty > 0))
+        .map((p) => p.pesertaId),
+    );
+    if (antar.size === 0) return { ongkirRp: 0, audit: { pesertaAntar: 0 } };
+    const tolak = (kodeOngkir: string): never => {
+      throw new GalatCheckout("ONGKIR_TIDAK_TERSEDIA", { kodeOngkir });
+    };
+    const d = await this.#o.repo.dataOngkir(data.grup.id);
+    const asal = this.#o.lokasi.gudang.find((g) => g.kode === d.gudangKode);
+    if (!asal) tolak("ZONA_BELUM_DIATUR");
+    const muatan = [];
+    for (const p of d.peserta) {
+      if (!antar.has(p.pesertaId)) continue;
+      if (!p.zonaCocok) tolak("ZONA_BERBEDA");
+      if (p.titik === null) tolak("ALAMAT_BUTUH_TITIK");
+      let berat = 0n;
+      let terberat = 0;
+      for (const b of p.baris) {
+        if (b.beratGram === null)
+          throw new GalatCheckout("PRODUK_TIDAK_TAYANG", { satuanJualIds: [b.satuanJualId] });
+        if (b.beratGram === 0) tolak("BERAT_BELUM_DIISI");
+        berat += BigInt(b.beratGram) * BigInt(b.qty);
+        terberat = Math.max(terberat, b.beratGram);
+      }
+      let jarakMeter = Number.NaN;
+      try {
+        jarakMeter = await this.#o.jarak.jarakMeter(
+          { lat: asal?.lat ?? Number.NaN, lng: asal?.lng ?? Number.NaN },
+          p.titik ?? { lat: Number.NaN, lng: Number.NaN },
+        );
+      } catch {
+        // Pesan galat tidak diteruskan (bisa memuat koordinat).
+        tolak("JARAK_TIDAK_TERSEDIA");
+      }
+      if (!Number.isSafeInteger(jarakMeter) || jarakMeter < 0) tolak("JARAK_TIDAK_TERSEDIA");
+      if (berat > BigInt(Number.MAX_SAFE_INTEGER)) throw new GalatCheckout("NOMINAL_TIDAK_VALID");
+      muatan.push({
+        pesertaId: p.pesertaId,
+        beratGram: Number(berat),
+        beratUnitTerberatGram: terberat,
+        jarakMeter,
+      });
+    }
+    if (muatan.length !== antar.size) tolak("TUJUAN_TIDAK_VALID");
+    const r = rangkumMuatanGrup(muatan);
+    if (r === null) return tolak("INPUT_TIDAK_VALID");
+    const h = hitungOngkir({ caraKirim: "ANTAR_RUMAH", ...r, armada: d.armada });
+    if (!h.ok) return tolak(h.kode);
+    if (h.caraKirim !== "ANTAR_RUMAH") return tolak("INPUT_TIDAK_VALID");
+    return {
+      ongkirRp: h.ongkirRp,
+      audit: {
+        pesertaAntar: muatan.length,
+        sumberJarak: this.#o.jarak.nama,
+        beratGram: h.beratGram,
+        armada: h.muatan.map((x) => ({ kode: x.armadaKode, jumlahUnit: x.jumlahUnit })),
+        // O-01: pecahan < Rp1 dibuang (pembeli diuntungkan), dicatat per-seribu rupiah.
+        sisaPecahanPer1000: h.sisaPecahanPer1000.toString(),
+      },
+    };
+  }
+
+  async #susun(
+    data: DataCheckout,
+    satuan: SatuanPerId,
+    ongkirGrupRp: number,
+    dikecualikan: ReadonlySet<string>,
+  ): Promise<{ susun: HasilSusunTagihan; batasBawahBp: number | null }> {
+    const promo = await this.#o.repo.promo(data.peserta.map((p) => p.akunId));
+    const susun = susunTagihanGrup({
+      grup: {
+        id: data.grup.id,
+        zonaId: data.grup.zonaId,
+        minAkun: data.grup.minAkun,
+        hostAkunId: data.grup.hostAkunId,
+      },
+      peserta: data.peserta,
+      satuan,
+      konfig: {
+        minTotalRp: data.konfig.minTotalRp,
+        biayaAdminRp: data.konfig.biayaAdminRp === null ? null : keRupiah(data.konfig.biayaAdminRp),
+        harga: this.#o.konfigurasiHarga,
+        promo: { batasBawahBp: promo.konfig.batasBawahBp },
+        batasUsiaModalMenit: this.#o.batasUsiaModalMenit,
+      },
+      promo: {
+        diskon: promo.diskon,
+        gratisOngkir: promo.gratisOngkir,
+        pemakaianAkun: promo.pemakaianAkun,
+        dikecualikan,
+      },
+      ongkirGrupRp,
+      sekarang: this.#sekarang(),
+    });
+    return { susun, batasBawahBp: promo.konfig.batasBawahBp };
+  }
+
+  /** Pratinjau checkout per grup untuk akun sesi. `null` = kode tidak ada / bukan peserta (404). */
+  async pratinjau(akunId: string, kode: string): Promise<HasilPratinjau> {
+    const data = await this.#o.repo.baca(kode, akunId);
+    if (data?.tujuanSaya == null) return null;
+    const satuan = await this.#satuan(data.grup.gudangId);
+    let susun: HasilSusunTagihan;
+    try {
+      const ongkir = await this.ongkirGrup(data);
+      susun = (await this.#susun(data, satuan, ongkir.ongkirRp, new Set())).susun;
+    } catch (e) {
+      if (!(e instanceof GalatCheckout)) throw e;
+      susun = { ok: false, galat: e };
+    }
+    return { data, susun, saldoRp: await this.#o.repo.saldo(akunId), akunId };
+  }
+
+  tagihanSaya(grupId: string, akunId: string) {
+    return this.#o.repo.tagihanSaya(grupId, akunId);
+  }
+
+  async ubahTujuan(akunId: string, kode: string, tujuan: TujuanKirim): Promise<void> {
+    await this.#o.repo.ubahTujuan({ akunId, kode, tujuan, sekarang: this.#sekarang() });
+  }
+
+  async ubahSiap(akunId: string, kode: string, siap: boolean, pakaiSaldo: boolean): Promise<void> {
+    await this.#o.repo.ubahSiap({ akunId, kode, siap, pakaiSaldo, sekarang: this.#sekarang() });
+  }
+
+  /** Terbitkan tagihan (host saja). `null` = kode tidak ada / bukan peserta (404). */
+  async terbitkan(
+    akunId: string,
+    kode: string,
+    p: {
+      readonly caraBayar: CaraBayar;
+      readonly pakaiSaldo: boolean;
+      readonly kunci: string | null;
+    },
+  ): Promise<HasilTerbit | null> {
+    const dikecualikan = new Set<string>();
+    let terakhir: unknown = null;
+    for (let i = 0; i < PERCOBAAN_MAKS; i++) {
+      if (i > 0 && (this.#o.jedaUlangMs ?? 25) > 0) {
+        await tidur((this.#o.jedaUlangMs ?? 25) * i);
+      }
+      const data = await this.#o.repo.baca(kode, akunId);
+      if (data?.tujuanSaya == null) return null;
+      const sudah = data.grup.tagihanDiterbitkanPada !== null;
+      if (!sudah && data.konfig.ttlMenit === null)
+        throw new GalatCheckout("KONFIGURASI_BELUM_SIAP");
+      let rencana = null;
+      let batasBawahBp: number | null = null;
+      let auditOngkir: Record<string, unknown> = {};
+      if (!sudah) {
+        // Galat bisnis yang pasti (bukan host, belum siap, …) diperiksa ulang di dalam kunci; di sini
+        // hanya pemeriksaan murah agar ongkir/katalog tidak dihitung untuk permintaan bukan host.
+        if (data.grup.hostAkunId !== akunId) throw new GalatCheckout("BUKAN_HOST");
+        const satuan = await this.#satuan(data.grup.gudangId);
+        const ongkir = await this.ongkirGrup(data);
+        auditOngkir = ongkir.audit;
+        const h = await this.#susun(data, satuan, ongkir.ongkirRp, dikecualikan);
+        if (!h.susun.ok) throw h.susun.galat;
+        rencana = h.susun.rencana;
+        batasBawahBp = h.batasBawahBp;
+      }
+      try {
+        return await this.#o.repo.terbitkan({
+          akunId,
+          kode,
+          caraBayar: p.caraBayar,
+          pakaiSaldo: p.pakaiSaldo,
+          kunci: p.kunci ?? kunciTerbitBawaan(data.grup.id),
+          kunciDariKlien: p.kunci !== null,
+          sidik: sidikCheckout(data.peserta),
+          rencana,
+          ttlMenit: data.konfig.ttlMenit ?? 1,
+          batasBawahBp,
+          versiHarga: this.#versi,
+          auditOngkir,
+          sekarang: this.#sekarang(),
+        });
+      } catch (e) {
+        terakhir = e;
+        if (e instanceof RencanaBasi) continue;
+        if (e instanceof UlangiTanpaPromo) {
+          for (const x of e.pasangan) dikecualikan.add(x);
+          continue;
+        }
+        const pg = kodePg(e);
+        if (pg === "40P01" || pg === "40001") continue;
+        throw e;
+      }
+    }
+    if (terakhir instanceof RencanaBasi || terakhir instanceof UlangiTanpaPromo) {
+      throw new GalatCheckout("CHECKOUT_BERUBAH");
+    }
+    throw terakhir;
+  }
+}

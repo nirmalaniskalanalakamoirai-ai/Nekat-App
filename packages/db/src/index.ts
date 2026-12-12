@@ -183,3 +183,22 @@ export {
 } from "./repo/cutoff-grup.js";
 // T-033a: job TTL tagihan J-01 + alert CUTOFF_TERTAHAN.
 export { buatPencatatAlert, buatRepoTtl, type OpsiRepoTtl } from "./repo/ttl-tagihan.js";
+// T-033b: checkout grup / penerbitan tagihan (pratinjau, tujuan, Siap, terbit; LG-01 kode drop point).
+export {
+  buatRepoCheckout,
+  JENIS_AUDIT_TERBIT,
+  KUNCI_KONFIG_CHECKOUT,
+  RencanaBasi,
+  UlangiTanpaPromo,
+  type DataCheckout,
+  type DataOngkirGrup,
+  type DataPromoCheckout,
+  type GrupCheckout,
+  type HasilTerbit,
+  type KonfigurasiCheckoutTersimpan,
+  type OpsiRepoCheckout,
+  type PerintahTerbit,
+  type PesertaOngkir,
+  type RepoCheckout,
+  type TagihanRingkas,
+} from "./repo/checkout.js";

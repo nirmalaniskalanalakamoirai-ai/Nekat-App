@@ -175,7 +175,8 @@ async function tarifTerbaru(db: Pembaca, kode?: string): Promise<Map<string, Tar
   );
 }
 
-async function bacaKonfigArmada(db: Db): Promise<KonfigArmada[]> {
+/** Armada + tarif ADMIN berlaku (dipakai juga penerbit tagihan T-033b untuk ongkir grup O-03). */
+export async function bacaKonfigArmada(db: Db): Promise<KonfigArmada[]> {
   const [daftar, tarif] = await Promise.all([
     db
       .select({ kode: armada.kode, aktif: armada.aktif, kapasitasGram: armada.kapasitasGram })

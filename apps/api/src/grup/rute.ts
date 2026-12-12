@@ -83,7 +83,7 @@ const GALAT = {
   INTERNAL: { kode: "INTERNAL", pesan: "Terjadi kesalahan. Coba lagi nanti." },
 } as const;
 
-const STATUS_GALAT: Record<KodeGalatGrup, 403 | 404 | 409 | 422 | 503> = {
+export const STATUS_GALAT_GRUP: Record<KodeGalatGrup, 403 | 404 | 409 | 422 | 503> = {
   GRUP_TIDAK_DITEMUKAN: 404,
   SLOT_TIDAK_DITEMUKAN: 404,
   SLOT_DITUTUP: 409,
@@ -106,9 +106,17 @@ const STATUS_GALAT: Record<KodeGalatGrup, 403 | 404 | 409 | 422 | 503> = {
 
 // ---- Skema masukan (ketat: field tak dikenal → 400) ----
 
-const skemaTujuan = z.discriminatedUnion("jenis", [
+/** Kode konfigurasi drop point (`config/lokasi.json`), sama dengan rute ongkir T-031. */
+const kodeKonfig = z
+  .string()
+  .max(64)
+  .regex(/^[a-z0-9]+(-[a-z0-9]+)*$/);
+
+export const skemaTujuan = z.union([
   z.strictObject({ jenis: z.literal("ALAMAT"), alamatId: z.uuid() }),
   z.strictObject({ jenis: z.literal("DROP_POINT"), dropPointId: z.uuid() }),
+  // LG-01 (T-033b): web hanya mengenal kode drop point dari GET /api/zona.
+  z.strictObject({ jenis: z.literal("DROP_POINT"), dropPointKode: kodeKonfig }),
 ]);
 const skemaBodyBuat = z.strictObject({ slotKirimId: z.uuid(), tujuan: skemaTujuan });
 const skemaBodyGabung = z.strictObject({ tujuan: skemaTujuan });
@@ -325,10 +333,12 @@ export function keKonteks(k: KonteksGrup): z.infer<typeof skemaKonteks> {
 }
 
 type Tujuan = z.infer<typeof skemaTujuan>;
-const keTujuan = (t: Tujuan): TujuanKirim =>
+export const keTujuan = (t: Tujuan): TujuanKirim =>
   t.jenis === "ALAMAT"
     ? { jenis: "ALAMAT", alamatId: t.alamatId.toLowerCase() }
-    : { jenis: "DROP_POINT", dropPointId: t.dropPointId.toLowerCase() };
+    : "dropPointId" in t
+      ? { jenis: "DROP_POINT", dropPointId: t.dropPointId.toLowerCase() }
+      : { jenis: "DROP_POINT", dropPointKode: t.dropPointKode };
 
 /** SQLSTATE dari galat pg (bisa terbungkus `cause` oleh drizzle). */
 function kodePg(err: unknown): string | null {
@@ -356,7 +366,7 @@ export const ruteGrup: FastifyPluginCallbackZod<OpsiRuteGrup> = (r, opsi, selesa
       return reply.code(400).send(GALAT.INPUT_TIDAK_VALID);
     }
     if (err instanceof GalatGrup) {
-      return reply.code(STATUS_GALAT[err.kode]).send({ kode: err.kode, pesan: err.message });
+      return reply.code(STATUS_GALAT_GRUP[err.kode]).send({ kode: err.kode, pesan: err.message });
     }
     if (err instanceof GalatKatalogGrup) {
       req.log.error({ galat: "GalatKatalogGrup" }, "grup: snapshot katalog gagal");
