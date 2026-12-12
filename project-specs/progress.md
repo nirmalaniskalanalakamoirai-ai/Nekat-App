@@ -1,5 +1,12 @@
 # Progress
 
+**Update 13 Des WIB:**
+- Manusia: #52 (T-032) dan #53 (T-033a J-01) di-merge → 34/50 done (~68% per task, ~62% bobot). Pratinjau artifact diperbarui.
+- **T-028 detail produk → PR #54**: Code Reviewer 2 putaran → LULUS (PG-6 kartu = detail, termasuk satuan HABIS; ARIA; Retry-After). DP-01–DP-06.
+- **T-033b checkout backend → PR #55**: 2 putaran; Code Reviewer + Security Auditor LULUS (TOCTOU Siap↔terbit, 10× terbit paralel → 1, saldo tidak terdebit ganda/tanpa persetujuan, lantai harga 0014, IDOR). Migrasi 0014. LG-01 di API. CK-01–CK-13.
+- Butuh manusia: merge #54, #55; CK-11 (Randy), CK-01 (drop point bawaan web), isi konfigurasi `invoice.ttl_menit`, β K-16, tarif ongkir; X-01; SK-04.
+- Berikutnya: T-033c UI checkout + aktifkan "Ikut grup"/"Buat grup" di web, lalu T-034 COD, T-035 status pesanan.
+
 **Update 12 Des WIB:**
 - Manusia: #49 (T-023), #50 (T-031), #51 (T-027) di-merge → 33/50 task done (~66% per task).
 - **T-032 diskon & gratis ongkir → PR #52**: 3 putaran; Code Reviewer + Security Auditor LULUS (kuota race, promo ganda lewat pengganti, 5.000 keranjang acak tidak di bawah modal). Migrasi 0013. DS-01–DS-11 (β K-16 belum diisi → promo gagal tertutup).
