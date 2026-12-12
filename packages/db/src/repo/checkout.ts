@@ -197,6 +197,12 @@ export interface PerintahTerbit {
   readonly versiHarga: (kanonik: string) => string;
   /** Rincian ongkir untuk audit (armada, unit, sisa pecahan O-01). Tanpa koordinat. */
   readonly auditOngkir: Record<string, unknown>;
+  /**
+   * Probe R4: total tagihan yang dibayar host (SENDIRI: tagihannya sendiri; HOST: tagihan gabungan) yang ia
+   * lihat & setujui. Wajib bila host memakai saldo atau bayar semua. Hanya BATAS persetujuan: tidak pernah
+   * dipakai sebagai dasar nominal tagihan. Beda dengan hitungan server di dalam kunci → CHECKOUT_BERUBAH.
+   */
+  readonly totalDisetujuiHostRp: number | null;
   readonly sekarang: Date;
 }
 
@@ -798,6 +804,16 @@ async function terbitkanDalam(tx: Tx, m: PerintahTerbit, o: OpsiRepoCheckout) {
   });
   const rencana = m.rencana;
   if (rencana === null || sidikCheckout(peserta) !== m.sidik) throw new RencanaBasi();
+  // Probe R4: persetujuan host atas nominal yang dibayarnya, dibandingkan dengan rencana di dalam kunci.
+  if (m.caraBayar === "HOST" || m.pakaiSaldo) {
+    const totalHost =
+      m.caraBayar === "HOST"
+        ? rencana.gabungan.totalRp
+        : (rencana.peserta.find((r) => r.akunId === g.hostAkunId)?.totalRp ?? 0);
+    if (m.totalDisetujuiHostRp !== totalHost) {
+      throw new GalatCheckout("CHECKOUT_BERUBAH", { totalTerbaruRp: totalHost });
+    }
+  }
 
   // 3. stok SKU (A-07: reservasi saat tagihan terbit, P-08).
   await kunciDanCekStok(tx, g.gudangId, rencana, o, m.sekarang);
@@ -1103,7 +1119,13 @@ async function kunciPesertaSaya(tx: Tx, kode: string, akunId: string, sekarang: 
   const g = await bacaGrup(tx, kode, true);
   if (!g) throw galatGrup("GRUP_TIDAK_DITEMUKAN");
   const [p] = await tx
-    .select({ id: pesertaGrup.id, keranjangId: pesertaGrup.keranjangId })
+    .select({
+      id: pesertaGrup.id,
+      keranjangId: pesertaGrup.keranjangId,
+      caraKirim: pesertaGrup.caraKirim,
+      alamatId: pesertaGrup.alamatId,
+      dropPointId: pesertaGrup.dropPointId,
+    })
     .from(pesertaGrup)
     .where(
       and(
@@ -1240,6 +1262,14 @@ export function buatRepoCheckout(db: Db, o: OpsiRepoCheckout): RepoCheckout {
         // §6a T-031 / §8.1: tujuan milik akun sesi dan zona == zona grup (cek ulang di server).
         const t = await selesaikanTujuan(tx, m.akunId, m.tujuan);
         cekZona(t.zonaId, g.zonaId);
+        // Nilai sama → tanpa efek (tidak mencabut Siap siapa pun; idempoten).
+        if (
+          p.caraKirim === t.kolom.caraKirim &&
+          p.alamatId === t.kolom.alamatId &&
+          p.dropPointId === t.kolom.dropPointId
+        ) {
+          return;
+        }
         await tx
           .update(pesertaGrup)
           .set({ ...t.kolom, diubahPada: m.sekarang })

@@ -176,6 +176,27 @@ describe.skipIf(!URL_ADMIN)("checkout T-033b (PostgreSQL nyata)", () => {
     });
   };
 
+  /** Probe R4: anggota menekan Siap dengan total yang ia lihat di pratinjau. */
+  const totalDilihat = async (akun: string, kode: string) =>
+    (
+      (await minta(akun, "GET", `/api/grup/${kode}/checkout`)).json["tagihanSaya"] as {
+        totalRp: number;
+      }
+    ).totalRp;
+  const siapkan = async (akun: string, kode: string, pakaiSaldo = false) =>
+    minta(akun, "PUT", `/api/grup/${kode}/siap`, {
+      siap: true,
+      pakaiSaldo,
+      totalDilihatRp: await totalDilihat(akun, kode),
+    });
+  /** Total tagihan gabungan yang dilihat host (`?mode=HOST`). */
+  const totalBayarSemua = async (host: string, kode: string) =>
+    (
+      (await minta(host, "GET", `/api/grup/${kode}/checkout?mode=HOST`)).json["bayarSemua"] as {
+        totalRp: number;
+      }
+    ).totalRp;
+
   const tujuanDp = (kode = "dp-co-1") => ({ jenis: "DROP_POINT", dropPointKode: kode });
 
   /** Grup siap terbit: host + (n−1) anggota, semua bergabung lewat kode drop point (LG-01). */
@@ -224,14 +245,7 @@ describe.skipIf(!URL_ADMIN)("checkout T-033b (PostgreSQL nyata)", () => {
     // Siap SETELAH semua isi & tujuan (perubahan apa pun mencabut Siap semua anggota, CK-11).
     for (const [i, a] of akun.entries()) {
       if (i > 0 && o.siap !== false) {
-        expect(
-          (
-            await minta(a, "PUT", `/api/grup/${kode}/siap`, {
-              siap: true,
-              pakaiSaldo: o.pakaiSaldo?.includes(i) ?? false,
-            })
-          ).status,
-        ).toBe(204);
+        expect((await siapkan(a, kode, o.pakaiSaldo?.includes(i) ?? false)).status).toBe(204);
       }
     }
     const grupId = await satu(`SELECT id FROM grup WHERE kode_link = $1`, [kode]);
@@ -671,7 +685,7 @@ describe.skipIf(!URL_ADMIN)("checkout T-033b (PostgreSQL nyata)", () => {
     expect(belum.status).toBe(409);
     expect(belum.json).toMatchObject({ kode: "ANGGOTA_BELUM_SIAP", rincian: { jumlah: 2 } });
     for (const a of akun.slice(1)) {
-      expect((await minta(a, "PUT", `/api/grup/${kode}/siap`, { siap: true })).status).toBe(204);
+      expect((await siapkan(a, kode)).status).toBe(204);
     }
     // Harga/berat/ongkir/akun dari klien → 400 (body ketat), tidak ada efek.
     for (const asing of [{ hargaRp: 1 }, { beratGram: 1 }, { ongkirRp: 0 }, { akunId: host }]) {
@@ -924,7 +938,11 @@ describe.skipIf(!URL_ADMIN)("checkout T-033b (PostgreSQL nyata)", () => {
       const saldoAwal = await angka(`SELECT saldo_rp AS v FROM akun_saldo WHERE akun_id = $1`, [
         host,
       ]);
-      const r = await terbit(host, kode, { caraBayar: "HOST", pakaiSaldo: true });
+      const r = await terbit(host, kode, {
+        caraBayar: "HOST",
+        pakaiSaldo: true,
+        totalDisetujuiRp: await totalBayarSemua(host, kode),
+      });
       expect(r.status).toBe(201);
       expect(r.json).toMatchObject({ caraBayar: "HOST", jumlahTagihan: 1 });
       const [g] = await q(
@@ -1292,10 +1310,7 @@ describe.skipIf(!URL_ADMIN)("checkout T-033b (PostgreSQL nyata)", () => {
     const r = await terbit(g2.host, g2.kode);
     expect(r.json).toMatchObject({ kode: "ANGGOTA_BELUM_SIAP", rincian: { jumlah: 2 } });
     for (const a of g2.akun.slice(1)) {
-      expect(
-        (await minta(a, "PUT", `/api/grup/${g2.kode}/siap`, { siap: true, pakaiSaldo: true }))
-          .status,
-      ).toBe(204);
+      expect((await siapkan(a, g2.kode, true)).status).toBe(204);
     }
     const al = await alamatUntuk(g2.akun[2] ?? "");
     expect(
@@ -1316,7 +1331,14 @@ describe.skipIf(!URL_ADMIN)("checkout T-033b (PostgreSQL nyata)", () => {
 
   it("R-3: HOST tanpa saldo → bayar gabungan (webhook PAID) → cut-off → selisih ke host", async () => {
     const { kode, grupId, akun, host } = await grupSiap({ slot: "slotHost" });
-    expect((await terbit(host, kode, { caraBayar: "HOST" })).status).toBe(201);
+    expect(
+      (
+        await terbit(host, kode, {
+          caraBayar: "HOST",
+          totalDisetujuiRp: await totalBayarSemua(host, kode),
+        })
+      ).status,
+    ).toBe(201);
     const [g] = await q(`SELECT id FROM invoice WHERE grup_id = $1 AND gabungan`, [grupId]);
     await bayarLunas(host, String(g?.["id"]));
     expect(
@@ -1352,7 +1374,15 @@ describe.skipIf(!URL_ADMIN)("checkout T-033b (PostgreSQL nyata)", () => {
     try {
       const { kode, grupId, host } = await grupSiap({ slot: "slotTtl" });
       await isiSaldo(host, 700);
-      expect((await terbit(host, kode, { caraBayar: "HOST", pakaiSaldo: true })).status).toBe(201);
+      expect(
+        (
+          await terbit(host, kode, {
+            caraBayar: "HOST",
+            pakaiSaldo: true,
+            totalDisetujuiRp: await totalBayarSemua(host, kode),
+          })
+        ).status,
+      ).toBe(201);
       const [g] = await q(
         `SELECT id, saldo_dipakai_rp::bigint AS s, kedaluwarsa_pada FROM invoice WHERE grup_id = $1 AND gabungan`,
         [grupId],
@@ -1406,5 +1436,86 @@ describe.skipIf(!URL_ADMIN)("checkout T-033b (PostgreSQL nyata)", () => {
     } finally {
       await q(`UPDATE aturan_diskon SET aktif = false WHERE id = $1`, [aturan]);
     }
+  });
+
+  it("probe R4: Siap wajib membawa total yang dilihat; beda dengan server → 409 + total terbaru, tanpa Siap", async () => {
+    const { kode, grupId, akun } = await grupSiap({ siap: false });
+    const a1 = akun[1] ?? "";
+    expect((await minta(a1, "PUT", `/api/grup/${kode}/siap`, { siap: true })).status).toBe(400);
+    const server = await totalDilihat(a1, kode);
+    expect(server).toBe(2_200);
+    // Anggota melihat 3.300 (pratinjau lama), server kini menghitung 2.200 → 409.
+    const r = await minta(a1, "PUT", `/api/grup/${kode}/siap`, {
+      siap: true,
+      pakaiSaldo: true,
+      totalDilihatRp: 3_300,
+    });
+    expect(r.status).toBe(409);
+    expect(r.json).toMatchObject({ kode: "CHECKOUT_BERUBAH", rincian: { totalTerbaruRp: 2_200 } });
+    expect(
+      await angka(
+        `SELECT count(*)::int AS v FROM keranjang WHERE grup_id = $1 AND siap_pada IS NOT NULL`,
+        [grupId],
+      ),
+    ).toBe(0);
+    // Harga naik setelah anggota melihat 2.200 (minimum belanja naik → SATUAN, server 2.400) → 409.
+    await q(`UPDATE konfigurasi SET nilai = '100000000' WHERE kunci = 'grup.minimum_belanja_rp'`);
+    try {
+      const naik = await minta(a1, "PUT", `/api/grup/${kode}/siap`, {
+        siap: true,
+        totalDilihatRp: 2_200,
+      });
+      expect(naik.json).toMatchObject({
+        kode: "CHECKOUT_BERUBAH",
+        rincian: { totalTerbaruRp: 2_400 },
+      });
+    } finally {
+      await q(`UPDATE konfigurasi SET nilai = '5000' WHERE kunci = 'grup.minimum_belanja_rp'`);
+    }
+    expect((await siapkan(a1, kode, true)).status).toBe(204);
+    expect(
+      await angka(`SELECT siap_total_rp AS v FROM keranjang WHERE grup_id = $1 AND akun_id = $2`, [
+        grupId,
+        a1,
+      ]),
+    ).toBe(2_200);
+  });
+
+  it("probe R4: host bayar semua / pakai saldo wajib total disetujui; total berubah → 409 tanpa efek", async () => {
+    const { kode, grupId, host } = await grupSiap();
+    expect((await terbit(host, kode, { caraBayar: "HOST" })).status).toBe(400);
+    expect((await terbit(host, kode, { pakaiSaldo: true })).status).toBe(400);
+    const benar = await totalBayarSemua(host, kode);
+    const beda = await terbit(host, kode, { caraBayar: "HOST", totalDisetujuiRp: benar - 1 });
+    expect(beda.status).toBe(409);
+    expect(beda.json).toMatchObject({
+      kode: "CHECKOUT_BERUBAH",
+      rincian: { totalTerbaruRp: benar },
+    });
+    const sendiri = await terbit(host, kode, { pakaiSaldo: true, totalDisetujuiRp: 1 });
+    expect(sendiri.json).toMatchObject({
+      kode: "CHECKOUT_BERUBAH",
+      rincian: { totalTerbaruRp: 2_200 },
+    });
+    expect(await angka(`SELECT count(*)::int AS v FROM invoice WHERE grup_id = $1`, [grupId])).toBe(
+      0,
+    );
+    expect((await terbit(host, kode, { caraBayar: "HOST", totalDisetujuiRp: benar })).status).toBe(
+      201,
+    );
+  });
+
+  it("PUT tujuan dengan nilai yang sama tidak mencabut Siap", async () => {
+    const { kode, grupId, akun } = await grupSiap();
+    expect(
+      (await minta(akun[1] ?? "", "PUT", `/api/grup/${kode}/tujuan`, { tujuan: tujuanDp() }))
+        .status,
+    ).toBe(204);
+    expect(
+      await angka(
+        `SELECT count(*)::int AS v FROM keranjang WHERE grup_id = $1 AND siap_pada IS NOT NULL`,
+        [grupId],
+      ),
+    ).toBe(2);
   });
 });

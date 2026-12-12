@@ -245,7 +245,13 @@ export class LayananCheckout {
    * terbit saldonya hanya didebit bila totalnya tidak melebihi nilai ini. Isi grup berubah di antara hitung &
    * simpan → diulang; tetap berubah → CHECKOUT_BERUBAH.
    */
-  async ubahSiap(akunId: string, kode: string, siap: boolean, pakaiSaldo: boolean): Promise<void> {
+  async ubahSiap(
+    akunId: string,
+    kode: string,
+    siap: boolean,
+    pakaiSaldo: boolean,
+    totalDilihatRp: number | null = null,
+  ): Promise<void> {
     if (!siap) {
       await this.#o.repo.ubahSiap({
         akunId,
@@ -271,6 +277,14 @@ export class LayananCheckout {
         }
       } catch (e) {
         if (!(e instanceof GalatCheckout)) throw e;
+      }
+      // Probe R4: anggota menyetujui total yang IA LIHAT. Server tidak pernah menyimpan total lain sebagai
+      // persetujuan: beda (atau tidak terhitung) → 409 dengan total terbaru agar pratinjau dimuat ulang.
+      if (total === null || totalDilihatRp !== total) {
+        throw new GalatCheckout(
+          "CHECKOUT_BERUBAH",
+          total === null ? {} : { totalTerbaruRp: total },
+        );
       }
       try {
         await this.#o.repo.ubahSiap({
@@ -298,6 +312,8 @@ export class LayananCheckout {
       readonly caraBayar: CaraBayar;
       readonly pakaiSaldo: boolean;
       readonly kunci: string | null;
+      /** Probe R4: total yang dilihat host (batas persetujuan, bukan dasar tagihan). */
+      readonly totalDisetujuiRp: number | null;
     },
   ): Promise<HasilTerbit | null> {
     const dikecualikan = new Set<string>();
@@ -341,11 +357,13 @@ export class LayananCheckout {
           batasBawahBp,
           versiHarga: this.#versi,
           auditOngkir,
+          totalDisetujuiHostRp: p.totalDisetujuiRp,
           sekarang: this.#sekarang(),
         });
       } catch (e) {
         terakhir = e;
         if (e instanceof RencanaBasi) continue;
+        if (e instanceof GalatCheckout) throw e;
         if (e instanceof UlangiTanpaPromo) {
           for (const x of e.pasangan) dikecualikan.add(x);
           continue;

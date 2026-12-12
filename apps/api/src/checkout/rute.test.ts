@@ -108,6 +108,11 @@ describe("rute checkout T-033b", () => {
       { caraBayar: "SENDIRI", pakaiSaldo: false, akunId: AKUN },
       { caraBayar: "SENDIRI", pakaiSaldo: false, kunciIdempotensi: "pendek" },
       { caraBayar: "SENDIRI", pakaiSaldo: false, kunciIdempotensi: "spasi tidak boleh!!" },
+      // Probe R4: bayar semua / pakai saldo tanpa total disetujui; total negatif / pecahan.
+      { caraBayar: "HOST", pakaiSaldo: false },
+      { caraBayar: "SENDIRI", pakaiSaldo: true },
+      { caraBayar: "SENDIRI", pakaiSaldo: true, totalDisetujuiRp: -1 },
+      { caraBayar: "SENDIRI", pakaiSaldo: true, totalDisetujuiRp: 1.5 },
     ]) {
       const r = await terbit(a, body);
       expect(r.statusCode, JSON.stringify(body)).toBe(400);
@@ -134,7 +139,12 @@ describe("rute checkout T-033b", () => {
     const a = app({ layanan: layananPalsu({ panggilan }) });
     const r = await terbit(
       a,
-      { caraBayar: "HOST", pakaiSaldo: true, kunciIdempotensi: "kunci-uji-0001" },
+      {
+        caraBayar: "HOST",
+        pakaiSaldo: true,
+        kunciIdempotensi: "kunci-uji-0001",
+        totalDisetujuiRp: 6_600,
+      },
       AKUN,
       "abcdef",
     );
@@ -148,7 +158,11 @@ describe("rute checkout T-033b", () => {
     expect(r.body).not.toContain(AKUN);
     expect(panggilan[0]).toEqual({
       metode: "terbitkan",
-      arg: [AKUN, KODE, { caraBayar: "HOST", pakaiSaldo: true, kunci: "kunci-uji-0001" }],
+      arg: [
+        AKUN,
+        KODE,
+        { caraBayar: "HOST", pakaiSaldo: true, kunci: "kunci-uji-0001", totalDisetujuiRp: 6_600 },
+      ],
     });
     expect(
       (await terbit(a, { caraBayar: "SENDIRI", pakaiSaldo: false }, AKUN, "AB-123")).statusCode,

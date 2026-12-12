@@ -232,6 +232,8 @@ export class GalatCheckout extends Error {
       readonly satuanJualIds?: readonly string[];
       readonly jumlah?: number;
       readonly kodeOngkir?: string;
+      /** CHECKOUT_BERUBAH karena total berbeda dari yang dilihat/disetujui: total hitungan server terbaru. */
+      readonly totalTerbaruRp?: number;
     } = {},
   ) {
     super(PESAN_GALAT_CHECKOUT[kode]);

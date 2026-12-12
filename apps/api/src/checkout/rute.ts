@@ -90,12 +90,30 @@ const skemaParamKode = z.object({ kode: skemaKode });
 /** R-1 (K-32): rincian per anggota "bayar semua" hanya atas permintaan eksplisit host. */
 const skemaQueryPratinjau = z.strictObject({ mode: z.enum(["HOST"]).optional() });
 const skemaBodyTujuan = z.strictObject({ tujuan: skemaTujuan });
-const skemaBodySiap = z.strictObject({ siap: z.boolean(), pakaiSaldo: z.boolean().optional() });
-const skemaBodyTerbit = z.strictObject({
-  caraBayar: z.enum(CARA_BAYAR),
-  pakaiSaldo: z.boolean(),
-  kunciIdempotensi: z.string().regex(POLA_KUNCI_TERBIT).optional(),
-});
+const rpMasukan = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
+/**
+ * Probe R4: `totalDilihatRp` / `totalDisetujuiRp` = total yang dilihat pembeli di pratinjau. HANYA batas atas
+ * persetujuan (dibandingkan dengan hitungan server di dalam kunci); tidak pernah dasar nominal tagihan.
+ */
+const skemaBodySiap = z
+  .strictObject({
+    siap: z.boolean(),
+    pakaiSaldo: z.boolean().optional(),
+    totalDilihatRp: rpMasukan.optional(),
+  })
+  .refine((b) => !b.siap || b.totalDilihatRp !== undefined, {
+    message: "totalDilihatRp wajib saat siap",
+  });
+const skemaBodyTerbit = z
+  .strictObject({
+    caraBayar: z.enum(CARA_BAYAR),
+    pakaiSaldo: z.boolean(),
+    kunciIdempotensi: z.string().regex(POLA_KUNCI_TERBIT).optional(),
+    totalDisetujuiRp: rpMasukan.optional(),
+  })
+  .refine((b) => (b.caraBayar !== "HOST" && !b.pakaiSaldo) || b.totalDisetujuiRp !== undefined, {
+    message: "totalDisetujuiRp wajib untuk bayar semua / pakai saldo",
+  });
 
 // ---- Skema respons ----
 
@@ -105,6 +123,7 @@ const skemaRincianGalat = z
     satuanJualIds: z.array(z.string()).optional(),
     jumlah: z.number().int().optional(),
     kodeOngkir: z.string().optional(),
+    totalTerbaruRp: z.number().int().optional(),
   })
   .optional();
 const skemaGalat = z.object({ kode: z.string(), pesan: z.string(), rincian: skemaRincianGalat });
@@ -497,7 +516,13 @@ export const ruteCheckout: FastifyPluginCallbackZod<OpsiRuteCheckout> = (r, opsi
       if (!sesi) return reply.code(401).send(GALAT_BELUM_MASUK_GRUP);
       const s = siapkan(reply, req.params.kode);
       if (!s) return reply;
-      await s.layanan.ubahSiap(sesi.akunId, s.kode, req.body.siap, req.body.pakaiSaldo ?? false);
+      await s.layanan.ubahSiap(
+        sesi.akunId,
+        s.kode,
+        req.body.siap,
+        req.body.pakaiSaldo ?? false,
+        req.body.totalDilihatRp ?? null,
+      );
       return reply.code(204).send(null);
     },
   );
@@ -520,6 +545,7 @@ export const ruteCheckout: FastifyPluginCallbackZod<OpsiRuteCheckout> = (r, opsi
         caraBayar: req.body.caraBayar,
         pakaiSaldo: req.body.pakaiSaldo,
         kunci: req.body.kunciIdempotensi ?? null,
+        totalDisetujuiRp: req.body.totalDisetujuiRp ?? null,
       });
       if (!h) return reply.code(404).send(GALAT.TIDAK_DITEMUKAN);
       return reply.code(h.jenis === "BARU" ? 201 : 200).send({
