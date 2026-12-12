@@ -203,6 +203,12 @@ export function pesanGalatAksi(g: GalatRingkas): PesanGalatAksi {
   return { pesan: g.pesan, aksi: null };
 }
 
+/** T-033c: tombol H-05 → checkout (H-09). */
+export function teksTombolCheckout(peran: "HOST" | "ANGGOTA", tagihanTerbit: boolean): string {
+  if (tagihanTerbit) return "Lihat tagihan";
+  return peran === "HOST" ? "Checkout & terbitkan tagihan" : "Checkout & tandai Siap";
+}
+
 /** Kalimat setelah keluar (K-33). */
 export function teksSetelahKeluar(h: { hostDipindah: boolean; grupBatal: boolean }): string {
   if (h.grupBatal) return "Kamu keluar. Grup dibatalkan karena tidak ada anggota lain.";

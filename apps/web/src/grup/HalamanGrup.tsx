@@ -10,7 +10,8 @@ import { linkPersetujuan } from "../legal/tujuan";
 import { linkMasuk } from "../masuk/tujuan";
 import { AjakanPasang } from "../pwa/AjakanPasang";
 import { rupiah } from "../tagihan/format";
-import { bacaZona, langgananZona } from "../zona/simpanan";
+import { ambilDaftarZona } from "../zona/api";
+import { useZonaTerpilih } from "../zona/simpanan";
 import { AjakTetangga } from "./AjakTetangga";
 import {
   apiGrup,
@@ -20,7 +21,9 @@ import {
   type SlotGrup,
   type TujuanKirim,
 } from "./api";
-import { normalisasiKode, pathGrup } from "./kode";
+import { normalisasiKode, pathCheckout, pathGrup } from "./kode";
+import { PilihDropPoint } from "./PilihDropPoint";
+import { kodeTerpilih, opsiDropPoint, tujuanDropPoint } from "./tujuan";
 import { hariRelatif, jamSlot, jamWibDariIso, linkGrup, tanggalWib } from "./link";
 import {
   langkahIkut,
@@ -32,6 +35,7 @@ import {
   teksProgresAkun,
   teksSetelahKeluar,
   teksStatusGrup,
+  teksTombolCheckout,
   type GalatRingkas,
   type PesanGalatAksi,
 } from "./tampilan";
@@ -39,12 +43,6 @@ import "./grup.css";
 
 /** Polling ringan untuk anggota selama grup mengumpulkan (pengumuman maks 1×/30 detik, T-007 H-05). */
 const INTERVAL_POLLING_MS = 30_000;
-
-/**
- * Sumber `tujuan` gabung (drop point / alamat). API belum menyediakan id drop point/alamat untuk web
- * (GET /api/zona hanya memberi `kode`), jadi web belum bisa mengirim body gabung yang sah: LG-01.
- */
-const TUJUAN_DARI_WEB: TujuanKirim | null = null;
 
 function langgananOnline(cb: () => void) {
   window.addEventListener("online", cb);
@@ -82,10 +80,6 @@ function useMenit(): number {
   return sekarang;
 }
 
-function adaZonaTersimpan(): boolean {
-  return bacaZona() !== null;
-}
-
 export function HalamanGrup() {
   const { kode: mentah } = useParams();
   const kode = normalisasiKode(mentah);
@@ -101,7 +95,9 @@ function IsiHalamanGrup({ kode }: { kode: string | null }) {
     () => navigator.onLine,
     () => true,
   );
-  const adaZona = useSyncExternalStore(langgananZona, adaZonaTersimpan, () => false);
+  const zona = useZonaTerpilih();
+  const adaZona = zona !== null;
+  const [pilihanDp, setPilihanDp] = useState<string | null>(null);
   const [pesanAksi, setPesanAksi] = useState<PesanGalatAksi | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const [konfirmasiKeluar, setKonfirmasiKeluar] = useState(false);
@@ -154,6 +150,19 @@ function IsiHalamanGrup({ kode }: { kode: string | null }) {
     },
   });
 
+  // LG-01/CK-01 (T-033c): tempat ambil dari GET /api/zona (kunci query sama dengan H-01).
+  const perluTujuan = q.data?.jenis === "BUKAN_ANGGOTA" && q.data.grup.bisaGabung && adaZona;
+  const zonaQ = useQuery({
+    queryKey: ["zona"],
+    queryFn: ambilDaftarZona,
+    enabled: perluTujuan,
+    staleTime: 5 * 60_000,
+    retry: 1,
+  });
+  const opsiDp = opsiDropPoint(zonaQ.data?.zona, zona);
+  const kodeDp = kodeTerpilih(opsiDp, pilihanDp);
+  const tujuanWeb = tujuanDropPoint(kodeDp);
+
   const tampilan = putuskanTampilan({
     kodeValid: kode !== null,
     data: q.data,
@@ -166,9 +175,9 @@ function IsiHalamanGrup({ kode }: { kode: string | null }) {
 
   const ikut = () => {
     setInfo(null);
-    const langkah = langkahIkut(adaZona, TUJUAN_DARI_WEB);
-    if (langkah === "GABUNG" && TUJUAN_DARI_WEB) {
-      gabung.mutate(TUJUAN_DARI_WEB);
+    const langkah = langkahIkut(adaZona, tujuanWeb);
+    if (langkah === "GABUNG" && tujuanWeb) {
+      gabung.mutate(tujuanWeb);
       return;
     }
     if (langkah === "PILIH_ZONA") {
@@ -176,7 +185,13 @@ function IsiHalamanGrup({ kode }: { kode: string | null }) {
         pesan: "Pilih zonamu dulu supaya kami tahu grup ini bisa dikirim ke tempatmu.",
         aksi: "PILIH_ZONA",
       });
+      return;
     }
+    // Zona ada tetapi belum ada drop point (daftar zona gagal & tanpa cadangan).
+    setPesanAksi({
+      pesan: "Tempat ambil barang belum bisa dimuat. Coba lagi atau pilih ulang zonamu.",
+      aksi: "PILIH_ZONA",
+    });
   };
 
   switch (tampilan.jenis) {
@@ -309,19 +324,19 @@ function IsiHalamanGrup({ kode }: { kode: string | null }) {
 
       {tampilan.jenis === "BUKAN_ANGGOTA" && (
         <div className="l-stack l-stack--sm">
-          {tampilan.bisaIkut && TUJUAN_DARI_WEB === null ? (
-            // LG-01: belum ada sumber tujuan untuk body gabung → tombol nonaktif + keterangan netral.
+          {tampilan.bisaIkut ? (
             <>
-              <button type="button" className="btn btn--primary btn--block" disabled>
-                Segera bisa ikut dari sini
-              </button>
-              <p className="grup__netral" role="status">
-                Ikut grup dari web sedang disiapkan (pilihan tempat ambil barang). Simpan link ini;
-                kamu tetap bisa mengajak tetangga sekarang.
-              </p>
-            </>
-          ) : tampilan.bisaIkut ? (
-            <>
+              {opsiDp.opsi.length > 0 && (
+                <div className="card">
+                  <PilihDropPoint
+                    o={opsiDp}
+                    terpilih={kodeDp}
+                    onPilih={setPilihanDp}
+                    nonaktif={gabung.isPending}
+                    catatan="Bisa diganti nanti di checkout."
+                  />
+                </div>
+              )}
               <p className="grup__catatan">Belum bayar sekarang — tagihan terbit nanti.</p>
               <button
                 type="button"
@@ -354,6 +369,11 @@ function IsiHalamanGrup({ kode }: { kode: string | null }) {
 
       {anggota && (
         <>
+          {(tampilan.jenis === "ANGGOTA" && tampilan.bisaKeluar) || anggota.grup.tagihanTerbit ? (
+            <Link to={pathCheckout(anggota.grup.kode)} className="btn btn--primary btn--block">
+              {teksTombolCheckout(anggota.grup.peranSaya, anggota.grup.tagihanTerbit)}
+            </Link>
+          ) : null}
           <KeranjangSaya k={anggota} />
           <DaftarAnggota a={anggota.anggota} />
           {bisaAjak && (

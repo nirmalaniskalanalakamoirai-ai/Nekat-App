@@ -38,6 +38,13 @@ const HalamanLegal = lazy(() =>
 const HalamanPersetujuan = lazy(() =>
   import("./legal/HalamanPersetujuan").then((m) => ({ default: m.HalamanPersetujuan })),
 );
+// T-033c: checkout & Buat Grup dibuka setelah ikut grup (bukan halaman pertama) → lazy.
+const HalamanCheckout = lazy(() =>
+  import("./checkout/HalamanCheckout").then((m) => ({ default: m.HalamanCheckout })),
+);
+const HalamanBuatGrup = lazy(() =>
+  import("./grup/HalamanBuatGrup").then((m) => ({ default: m.HalamanBuatGrup })),
+);
 const memuat = (
   <p className="l-container" role="status">
     Memuat…
@@ -76,6 +83,17 @@ const HALAMAN_JADI: Record<string, ReactElement> = {
   "/tagihan/:id": <HalamanTagihan />,
   // T-024: link unik grup (H-05) dari WhatsApp.
   "/g/:kode": <HalamanGrup />,
+  // T-033c: layar Buat Grup + checkout grup (H-09).
+  "/grup/baru": (
+    <Suspense fallback={memuat}>
+      <HalamanBuatGrup />
+    </Suspense>
+  ),
+  "/checkout/:kode": (
+    <Suspense fallback={memuat}>
+      <HalamanCheckout />
+    </Suspense>
+  ),
 };
 
 // H-02: `/`, `/k/:kategori/:sub?`, `/cari` memakai SATU elemen Katalog di route layout tanpa path,

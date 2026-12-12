@@ -28,6 +28,7 @@ const RUTE = [
   ["POST", "/api/grup", { slotKirimId: SJ, tujuan: { jenis: "DROP_POINT", dropPointId: SJ } }],
   ["GET", "/api/grup/ABCDEF", undefined],
   ["GET", "/api/grup/saya", undefined],
+  ["GET", "/api/grup/slot-kirim?zona=zona-pilot", undefined],
   ["POST", "/api/grup/ABCDEF/gabung", { tujuan: { jenis: "DROP_POINT", dropPointId: SJ } }],
   ["PUT", `/api/grup/ABCDEF/keranjang/${SJ}`, { qty: 1 }],
   ["DELETE", `/api/grup/ABCDEF/keranjang/${SJ}`, undefined],
@@ -440,5 +441,71 @@ describe("GET /api/grup/saya (T-027, layanan palsu)", () => {
     for (let i = 0; i < 3; i++)
       st.push((await a.inject({ method: "GET", url: "/api/grup/saya" })).statusCode);
     expect(st).toEqual([200, 200, 200]);
+  });
+});
+
+describe("GET /api/grup/slot-kirim (T-033c, layanan palsu)", () => {
+  const SLOT = {
+    id: "00000000-0000-7000-8000-0000000000cc",
+    tanggal: "2030-01-10",
+    mulai: "09:00:00",
+    selesai: "12:00:00",
+    cutOffPada: new Date("2030-01-09T13:00:00Z"),
+    status: "DIBUKA",
+  };
+  const appSlot = (hasil: unknown, diminta: string[] = []) =>
+    buatApp({
+      logger: false,
+      grup: {
+        layanan: {
+          slotBuatGrup: (zona: string) => {
+            diminta.push(zona);
+            return Promise.resolve(hasil);
+          },
+        } as unknown as LayananGrup,
+        autentikasi: () => Promise.resolve({ akunId: AKUN }),
+      },
+    });
+
+  it("200: slot dari layanan (field publik saja), zona diteruskan, no-store", async () => {
+    const diminta: string[] = [];
+    const r = await appSlot([SLOT], diminta).inject({
+      method: "GET",
+      url: "/api/grup/slot-kirim?zona=zona-pilot",
+    });
+    expect(r.statusCode).toBe(200);
+    expect(r.headers["cache-control"]).toBe("no-store");
+    expect(r.json()).toEqual({
+      slot: [
+        {
+          id: SLOT.id,
+          tanggal: "2030-01-10",
+          mulai: "09:00:00",
+          selesai: "12:00:00",
+          cutOffPada: "2030-01-09T13:00:00.000Z",
+        },
+      ],
+    });
+    expect(diminta).toEqual(["zona-pilot"]);
+  });
+
+  it("zona tidak dikenal → 404 ZONA_TIDAK_DITEMUKAN; kosong → daftar kosong", async () => {
+    const r = await appSlot(null).inject({ method: "GET", url: "/api/grup/slot-kirim?zona=z-x" });
+    expect(r.statusCode).toBe(404);
+    expect(r.json<{ kode: string }>().kode).toBe("ZONA_TIDAK_DITEMUKAN");
+    const k = await appSlot([]).inject({ method: "GET", url: "/api/grup/slot-kirim?zona=z-x" });
+    expect(k.json()).toEqual({ slot: [] });
+  });
+
+  it("query ketat: tanpa zona / format salah / field lain → 400", async () => {
+    const app = appSlot([]);
+    for (const url of [
+      "/api/grup/slot-kirim",
+      "/api/grup/slot-kirim?zona=ZONA%20PILOT",
+      "/api/grup/slot-kirim?zona=z-1&akunId=x",
+    ]) {
+      const r = await app.inject({ method: "GET", url });
+      expect(r.statusCode, url).toBe(400);
+    }
   });
 });

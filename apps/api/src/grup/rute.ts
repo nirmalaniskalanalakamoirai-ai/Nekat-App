@@ -2,6 +2,7 @@
 //   POST   /api/grup                                   buat grup (host = akun sesi)
 //   POST   /api/grup/:kode/gabung                      gabung lewat kode link
 //   GET    /api/grup/saya                              grup tahap pengumpulan akun sesi (T-027; tanpa PII)
+//   GET    /api/grup/slot-kirim?zona=KODE              slot untuk layar Buat Grup (T-033c; tanpa PII)
 //   GET    /api/grup/:kode                             ringkasan (K-32: tanpa isi barang anggota lain)
 //   PUT    /api/grup/:kode/keranjang/:satuanJualId     { qty } absolut, idempoten → KonteksBelanja
 //   DELETE /api/grup/:kode/keranjang/:satuanJualId     hapus baris → KonteksBelanja
@@ -75,6 +76,7 @@ const GALAT = {
     pesan: "Harga & stok sedang dicek. Coba lagi sebentar lagi.",
   },
   TIDAK_DITEMUKAN: { kode: "GRUP_TIDAK_DITEMUKAN", pesan: "Link grup tidak ditemukan." },
+  ZONA_TIDAK_DITEMUKAN: { kode: "ZONA_TIDAK_DITEMUKAN", pesan: "Zona tidak ditemukan." },
   SIBUK: { kode: "GRUP_SIBUK", pesan: "Grup sedang ramai. Coba lagi beberapa detik lagi." },
   TERLALU_SERING: {
     kode: "TERLALU_SERING",
@@ -122,6 +124,7 @@ const skemaBodyBuat = z.strictObject({ slotKirimId: z.uuid(), tujuan: skemaTujua
 const skemaBodyGabung = z.strictObject({ tujuan: skemaTujuan });
 const skemaBodyQty = z.strictObject({ qty: z.number().int().min(1).max(2_147_483_647) });
 const skemaKode = z.string().min(6).max(6);
+const skemaQuerySlot = z.strictObject({ zona: kodeKonfig });
 const skemaParamKode = z.object({ kode: skemaKode });
 const skemaParamItem = z.object({ kode: skemaKode, satuanJualId: z.uuid() });
 
@@ -218,6 +221,9 @@ const skemaKonteks = z.object({
 const skemaGrupSaya = z.object({
   grup: z.array(skemaGrupRingkas.extend({ peranSaya: z.enum(["HOST", "ANGGOTA"]) })),
 });
+
+/** T-033c: slot yang masih boleh dipakai membuat grup di zona itu (tanpa data akun/grup lain). */
+const skemaDaftarSlot = z.object({ slot: z.array(skemaSlot) });
 
 const skemaBukanAnggota = z.object({
   grup: z.object({
@@ -498,6 +504,21 @@ export const ruteGrup: FastifyPluginCallbackZod<OpsiRuteGrup> = (r, opsi, selesa
     const daftar = await opsi.layanan.grupSaya(sesi.akunId);
     return { grup: daftar.map(keGrupSaya) };
   });
+
+  // T-033c: layar Buat Grup memilih slot. Kode zona = kode konfigurasi dari GET /api/zona (publik), jadi
+  // tidak ada enumerasi sensitif; tetap di belakang sesi (membuat grup wajib masuk) + batas laju umum.
+  r.get(
+    "/api/grup/slot-kirim",
+    { schema: { querystring: skemaQuerySlot, response: respons(skemaDaftarSlot) } },
+    async (req, reply) => {
+      const sesi = req.akunSesi;
+      if (!sesi) return reply.code(401).send(GALAT_BELUM_MASUK_GRUP);
+      if (!opsi.layanan) return reply.code(503).send(GALAT.BELUM_SIAP);
+      const daftar = await opsi.layanan.slotBuatGrup(req.query.zona);
+      if (daftar === null) return reply.code(404).send(GALAT.ZONA_TIDAK_DITEMUKAN);
+      return { slot: daftar.map(keSlot) };
+    },
+  );
 
   r.get(
     "/api/grup/:kode",
