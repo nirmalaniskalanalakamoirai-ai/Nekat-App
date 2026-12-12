@@ -7,9 +7,14 @@ import { slugDariJenisLegal, TEKS_PERSETUJUAN_WAJIB, type SlugLegal } from "@nek
 import { useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState, type SyntheticEvent } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
-import { apiMasuk, GalatMasuk, PESAN_JARINGAN } from "../masuk/api";
+import { GalatMasuk, PESAN_JARINGAN } from "../masuk/api";
 import { linkMasuk } from "../masuk/tujuan";
-import { apiLegal, type DokumenLegal, type StatusPersetujuan } from "./api";
+import {
+  ambilStatusPersetujuan,
+  apiLegal,
+  KUNCI_STATUS_PERSETUJUAN,
+  type DokumenLegal,
+} from "./api";
 import { GalatDokumen, MetaDokumen, useDokumenLegal } from "./HalamanLegal";
 import {
   akunTidakAktif,
@@ -22,7 +27,7 @@ import { DokumenMarkdown } from "./Markdown";
 import { tujuanSetelahSetuju } from "./tujuan";
 import "./legal.css";
 
-const KUNCI_STATUS = ["persetujuan"] as const;
+const KUNCI_STATUS = KUNCI_STATUS_PERSETUJUAN;
 
 /** Lembar baca dokumen (native <dialog>: fokus terkurung & Esc menutup). */
 function LembarDokumen({
@@ -87,13 +92,10 @@ export function HalamanPersetujuan() {
   const idGalat = useId();
   const centangRef = useRef<HTMLInputElement>(null);
 
-  const status = useQuery<StatusPersetujuan | "BELUM_MASUK">({
+  const status = useQuery({
     queryKey: KUNCI_STATUS,
-    queryFn: async () => {
-      // Pastikan token CSRF ada di memori (muat ulang halaman) sebelum POST nanti.
-      if (!(await apiMasuk.saya())) return "BELUM_MASUK";
-      return apiLegal.status();
-    },
+    // Pastikan token CSRF ada di memori (muat ulang halaman) sebelum POST nanti.
+    queryFn: ambilStatusPersetujuan,
     retry: 1,
     staleTime: 0,
   });
