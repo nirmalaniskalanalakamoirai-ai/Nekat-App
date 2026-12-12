@@ -668,7 +668,7 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
           and(
             eq(slotKirim.zonaId, z.id),
             eq(slotKirim.status, "DIBUKA"),
-            gt(slotKirim.cutOffPada, m.sekarang),
+            gt(slotKirim.cutOffPada, m.cutOffSetelah),
           ),
         )
         .orderBy(asc(slotKirim.cutOffPada), asc(slotKirim.tanggal), asc(slotKirim.mulai))

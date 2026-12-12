@@ -189,12 +189,15 @@ export interface TotalBerubah {
   readonly dilihatRp: number;
   /** `rincian.totalTerbaruRp` server; null bila tidak dikirim (isi grup berubah). */
   readonly terbaruRp: number | null;
+  /** Jam HP saat 409 diterima: data pratinjau yang lebih tua dari ini tidak dipakai kartu. */
+  readonly padaMs: number;
 }
 
 export function totalBerubahDari(
   g: GalatRingkas & { rincian?: Readonly<Record<string, unknown>> | null },
   aksi: TotalBerubah["aksi"],
   dilihatRp: number,
+  padaMs: number,
 ): TotalBerubah | null {
   if (g.status !== 409 || g.kode !== "CHECKOUT_BERUBAH") return null;
   const t = g.rincian?.["totalTerbaruRp"];
@@ -202,6 +205,7 @@ export function totalBerubahDari(
     aksi,
     dilihatRp,
     terbaruRp: Number.isSafeInteger(t) && (t as number) >= 0 ? (t as number) : null,
+    padaMs,
   };
 }
 

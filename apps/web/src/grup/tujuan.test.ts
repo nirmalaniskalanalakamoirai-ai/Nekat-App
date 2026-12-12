@@ -4,6 +4,7 @@ import type { ZonaPublik } from "../zona/api";
 import type { SlotGrup } from "./api";
 import {
   kodeTerpilih,
+  produkAsal,
   opsiDropPoint,
   opsiDropPointUntukTujuan,
   slotTerpilih,
@@ -106,5 +107,15 @@ describe("slot Buat Grup (U-03 DEFAULT: maks 1 grup per akun per slot)", () => {
     expect(slotTerpilih(d, null)).toBe("s1");
     expect(slotTerpilih([], null)).toBeNull();
     expect(tandaiSlot([slot("s1")], null)[0]?.kodeGrupSaya).toBeNull();
+  });
+});
+
+describe("produkAsal (state navigasi Buat Grup dari detail produk)", () => {
+  it("hanya /p/{uuid}; selain itu null", () => {
+    const p = "/p/0b9c3a52-1111-4222-8333-444455556666";
+    expect(produkAsal({ dariProduk: p })).toBe(p);
+    for (const s of [null, "x", { dariProduk: "/akun" }, { dariProduk: `${p}/../akun` }, {}]) {
+      expect(produkAsal(s)).toBeNull();
+    }
   });
 });

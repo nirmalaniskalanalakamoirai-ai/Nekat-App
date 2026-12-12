@@ -573,7 +573,12 @@ function IsiDetail({ d }: { d: DetailProdukApi }) {
         </div>
       </div>
 
-      <LembarBelanjaBareng refDialog={lembar} grup={grupSaya} sekarangMs={sekarangMs} />
+      <LembarBelanjaBareng
+        refDialog={lembar}
+        grup={grupSaya}
+        sekarangMs={sekarangMs}
+        pathProduk={asal}
+      />
       <Snackbar isi={snack.isi} umum={snack.umum} tutup={snack.tutup} setJeda={snack.setJeda} />
     </section>
   );
@@ -584,10 +589,13 @@ function LembarBelanjaBareng({
   refDialog,
   grup,
   sekarangMs,
+  pathProduk,
 }: {
   refDialog: RefObject<HTMLDialogElement | null>;
   grup: readonly GrupSaya[];
   sekarangMs: number;
+  /** Dibawa ke layar Buat Grup → H-05 menampilkan petunjuk kembali ke produk. */
+  pathProduk: string;
 }) {
   const navigate = useNavigate();
   const idJudul = useId();
@@ -683,6 +691,7 @@ function LembarBelanjaBareng({
                 ikut otomatis (DP-04/U-03): ditambahkan dari halaman grup setelah dibuat. */}
             <Link
               to={PATH_BUAT_GRUP}
+              state={{ dariProduk: pathProduk }}
               className="btn btn--secondary btn--block"
               aria-describedby={`${idJudul}-buat`}
               onClick={() => refDialog.current?.close()}

@@ -245,17 +245,19 @@ describe("409 CHECKOUT_BERUBAH & pesan galat aksi", () => {
         galat(409, "CHECKOUT_BERUBAH", { rincian: { totalTerbaruRp: 23_333 } }),
         "SIAP",
         21_111,
+        500,
       ),
-    ).toEqual({ aksi: "SIAP", dilihatRp: 21_111, terbaruRp: 23_333 });
-    expect(totalBerubahDari(galat(409, "CHECKOUT_BERUBAH"), "TERBIT", 1)?.terbaruRp).toBeNull();
+    ).toEqual({ aksi: "SIAP", dilihatRp: 21_111, terbaruRp: 23_333, padaMs: 500 });
+    expect(totalBerubahDari(galat(409, "CHECKOUT_BERUBAH"), "TERBIT", 1, 0)?.terbaruRp).toBeNull();
     expect(
       totalBerubahDari(
         galat(409, "CHECKOUT_BERUBAH", { rincian: { totalTerbaruRp: -1 } }),
         "SIAP",
         1,
+        0,
       )?.terbaruRp,
     ).toBeNull();
-    expect(totalBerubahDari(galat(409, "ANGGOTA_BELUM_SIAP"), "TERBIT", 1)).toBeNull();
+    expect(totalBerubahDari(galat(409, "ANGGOTA_BELUM_SIAP"), "TERBIT", 1, 0)).toBeNull();
   });
 
   it("pesanGalatCheckout: 401/403 beku/CSRF/422/409/429/503/0", () => {

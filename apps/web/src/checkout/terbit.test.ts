@@ -1,0 +1,210 @@
+// Alur terbit/persetujuan ulang checkout (T-033c putaran 1). Data FIKTIF.
+import { describe, expect, it } from "vitest";
+import { bayarSemuaContoh, pratinjauContoh } from "./contoh.test-util";
+import { aksiAnggota, statusTerbit } from "./logika";
+import {
+  dataHostSegar,
+  keadaanKartuBerubah,
+  modelCta,
+  NiatTerbit,
+  PILIHAN_HOST_AWAL,
+  reduksiPilihanHost,
+  siapkanTerbit,
+  tanganiGalatAksi,
+} from "./terbit";
+
+/** Sumber acak berurutan: tiap panggilan menghasilkan byte berbeda → kunci berbeda. */
+function acakBerurut() {
+  let n = 0;
+  return (k: number) => new Uint8Array(k).fill(++n);
+}
+
+const galat = (status: number, kode: string, rincian: Record<string, unknown> | null = null) => ({
+  status,
+  kode,
+  pesan: `pesan ${kode}`,
+  cobaLagiDetik: null,
+  rincian,
+});
+
+describe("NiatTerbit + siapkanTerbit + tanganiGalatAksi (kunci idempotensi)", () => {
+  it("kunci SAMA dipakai ulang setelah galat jaringan dan 409, lalu BARU setelah sukses", () => {
+    const niat = new NiatTerbit(acakBerurut());
+    const a = siapkanTerbit(niat, "HOST", false, 63_333);
+    expect(a.jenis).toBe("KIRIM");
+    const k1 = a.jenis === "KIRIM" ? a.body.kunciIdempotensi : "";
+
+    // Jaringan putus: pesan coba lagi, kunci tetap.
+    const jar = tanganiGalatAksi(galat(0, "JARINGAN"), "TERBIT", 63_333, 1_000);
+    expect(jar).toMatchObject({ jenis: "PESAN", pesan: { aksi: "COBA_LAGI" } });
+    const b = siapkanTerbit(niat, "HOST", false, 63_333);
+    expect(b.jenis === "KIRIM" && b.body.kunciIdempotensi).toBe(k1);
+
+    // 409 total berubah: kartu persetujuan ulang; setuju dengan total baru memakai kunci yang sama.
+    const ub = tanganiGalatAksi(
+      galat(409, "CHECKOUT_BERUBAH", { totalTerbaruRp: 64_444 }),
+      "TERBIT",
+      63_333,
+      2_000,
+    );
+    expect(ub).toEqual({
+      jenis: "BERUBAH",
+      segarkan: true,
+      berubah: { aksi: "TERBIT", dilihatRp: 63_333, terbaruRp: 64_444, padaMs: 2_000 },
+    });
+    const c = siapkanTerbit(niat, "HOST", false, 64_444);
+    expect(c).toEqual({
+      jenis: "KIRIM",
+      dilihatRp: 64_444,
+      body: {
+        caraBayar: "HOST",
+        pakaiSaldo: false,
+        kunciIdempotensi: k1,
+        totalDisetujuiRp: 64_444,
+      },
+    });
+
+    // Sukses → niat selesai → kunci baru untuk niat berikutnya.
+    niat.selesai();
+    const d = siapkanTerbit(niat, "SENDIRI", false, null);
+    expect(d.jenis === "KIRIM" && d.body.kunciIdempotensi).not.toBe(k1);
+    expect(d.jenis === "KIRIM" && d.body.kunciIdempotensi).toMatch(/^web:[0-9a-f]{24}$/);
+  });
+
+  it("total wajib tapi kosong → galat muat ulang, tanpa POST", () => {
+    const h = siapkanTerbit(new NiatTerbit(acakBerurut()), "HOST", false, null);
+    expect(h).toMatchObject({ jenis: "GALAT", pesan: { aksi: "MUAT_ULANG" } });
+  });
+
+  it("galat lain: TAGIHAN_SUDAH_TERBIT menyegarkan; 409 tanpa total dilihat → pesan", () => {
+    expect(tanganiGalatAksi(galat(409, "TAGIHAN_SUDAH_TERBIT"), "TERBIT", 1, 0)).toMatchObject({
+      jenis: "PESAN",
+      segarkan: true,
+    });
+    expect(tanganiGalatAksi(galat(409, "CHECKOUT_BERUBAH"), "TERBIT", null, 0)).toMatchObject({
+      jenis: "PESAN",
+      segarkan: false,
+    });
+  });
+});
+
+describe("reduksiPilihanHost: konfirmasi direset saat pilihan berubah", () => {
+  const konf = reduksiPilihanHost(PILIHAN_HOST_AWAL, { jenis: "MINTA_KONFIRMASI" });
+
+  it("ganti cara bayar → konfirmasi batal + waktu ganti mode dicatat", () => {
+    expect(konf.konfirmasi).toBe(true);
+    const s = reduksiPilihanHost(konf, { jenis: "CARA_BAYAR", nilai: "HOST", padaMs: 7 });
+    expect(s).toMatchObject({ caraBayar: "HOST", konfirmasi: false, modeDigantiPada: 7 });
+    // Memilih cara yang sama tidak mengubah apa pun.
+    expect(reduksiPilihanHost(konf, { jenis: "CARA_BAYAR", nilai: "SENDIRI", padaMs: 9 })).toBe(
+      konf,
+    );
+  });
+
+  it("ubah saldo → konfirmasi batal; selesai → ikuti server lagi", () => {
+    const s = reduksiPilihanHost(konf, { jenis: "SALDO", nilai: true });
+    expect(s).toMatchObject({ pakaiSaldo: true, konfirmasi: false });
+    expect(reduksiPilihanHost(s, { jenis: "SELESAI" })).toMatchObject({
+      pakaiSaldo: null,
+      konfirmasi: false,
+    });
+    expect(reduksiPilihanHost(konf, { jenis: "BATAL_KONFIRMASI" }).konfirmasi).toBe(false);
+  });
+
+  it("dataHostSegar: data ?mode=HOST lebih tua dari ganti mode tidak dipakai", () => {
+    expect(dataHostSegar("lama", 5, 7)).toBeUndefined();
+    expect(dataHostSegar("baru", 8, 7)).toBe("baru");
+    expect(dataHostSegar<string>(undefined, 8, 7)).toBeUndefined();
+  });
+});
+
+describe("keadaanKartuBerubah", () => {
+  const b = { aksi: "SIAP" as const, dilihatRp: 21_111, terbaruRp: 23_333, padaMs: 100 };
+
+  it("memuat → MEMUAT; data lebih tua dari 409 → terbaruRp; data baru → total pratinjau", () => {
+    expect(keadaanKartuBerubah(b, { memuat: true, totalSekarang: 1, dataPada: 200 }).jenis).toBe(
+      "MEMUAT",
+    );
+    expect(keadaanKartuBerubah(b, { memuat: false, totalSekarang: 21_111, dataPada: 50 })).toEqual({
+      jenis: "SIAP",
+      totalRp: 23_333,
+    });
+    expect(keadaanKartuBerubah(b, { memuat: false, totalSekarang: 24_444, dataPada: 200 })).toEqual(
+      { jenis: "SIAP", totalRp: 24_444 },
+    );
+  });
+
+  it("setelah dimuat total tetap null (masalah / HOST tanpa bayarSemua) → TUTUP", () => {
+    expect(keadaanKartuBerubah(b, { memuat: false, totalSekarang: null, dataPada: 200 })).toEqual({
+      jenis: "TUTUP",
+    });
+    // 409 tanpa totalTerbaruRp dan data belum segar: tunggu (tidak menutup sebelum data baru tiba).
+    expect(
+      keadaanKartuBerubah(
+        { ...b, terbaruRp: null },
+        { memuat: false, totalSekarang: 1, dataPada: 50 },
+      ),
+    ).toEqual({ jenis: "MEMUAT" });
+  });
+});
+
+describe("modelCta (konfirmasi terbit di dalam bilah CTA)", () => {
+  const p = pratinjauContoh();
+  const host = {
+    ...p,
+    grup: { ...p.grup, peranSaya: "HOST" as const },
+    siap: { saya: false, pakaiSaldo: false, belumSiap: 0, totalDisetujuiRp: null },
+  };
+  const pHost = { ...host, bayarSemua: bayarSemuaContoh() };
+
+  it("host: tombol → konfirmasi berisi total yang dibayar", () => {
+    const st = statusTerbit(host, pHost, "HOST", false);
+    const dasar = { host: true, st, aksi: aksiAnggota(host), online: true };
+    expect(modelCta({ ...dasar, konfirmasi: false })).toMatchObject({
+      jenis: "TOMBOL",
+      label: "Terbitkan tagihan · Rp63.333",
+      aktif: true,
+      aksi: "MINTA_KONFIRMASI",
+    });
+    expect(modelCta({ ...dasar, konfirmasi: true })).toEqual({
+      jenis: "KONFIRMASI",
+      judul: "Terbitkan tagihan sekarang?",
+      labelYa: "Ya, terbitkan · Rp63.333",
+      totalRp: 63_333,
+    });
+  });
+
+  it("host tidak boleh terbit: konfirmasi tidak tampil, alasan terbaca; offline → alasan offline", () => {
+    const st = statusTerbit(pratinjauContoh({ grup: host.grup }), undefined, "SENDIRI", false);
+    const m = modelCta({ host: true, st, aksi: aksiAnggota(host), konfirmasi: true, online: true });
+    expect(m).toMatchObject({
+      jenis: "TOMBOL",
+      aktif: false,
+      alasan: "Menunggu 1 anggota menekan Siap.",
+    });
+    const off = modelCta({
+      host: true,
+      st: statusTerbit(host, undefined, "SENDIRI", false),
+      aksi: aksiAnggota(host),
+      konfirmasi: false,
+      online: false,
+    });
+    expect(off).toMatchObject({
+      aktif: false,
+      alasan: "Sedang offline. Aksi checkout butuh sinyal.",
+    });
+  });
+
+  it("anggota: Siap dengan total server; tanpa aksi Siap → tanpa bilah", () => {
+    const st = statusTerbit(p, undefined, "SENDIRI", false);
+    expect(
+      modelCta({ host: false, st, aksi: aksiAnggota(p), konfirmasi: false, online: true }),
+    ).toMatchObject({ jenis: "TOMBOL", label: "Siap · Rp21.111", aksi: "SIAP", totalRp: 21_111 });
+    const siap = pratinjauContoh({
+      siap: { saya: true, pakaiSaldo: false, belumSiap: 0, totalDisetujuiRp: 21_111 },
+    });
+    expect(
+      modelCta({ host: false, st, aksi: aksiAnggota(siap), konfirmasi: false, online: true }),
+    ).toBeNull();
+  });
+});

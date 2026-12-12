@@ -200,10 +200,16 @@ export class LayananGrup {
    */
   async slotBuatGrup(zonaKode: string): Promise<SlotTersimpan[] | null> {
     const sekarang = this.#sekarang();
-    const [daftar, konfig] = await Promise.all([
-      this.#o.repo.daftarSlotZona({ zonaKode, sekarang, batas: MAKS_SLOT_BUAT_GRUP }),
-      this.#o.repo.konfigurasi(),
-    ]);
+    const konfig = await this.#o.repo.konfigurasi();
+    // Batas grup baru (TTL / `slot.min_menit_grup_baru`) diterapkan di SQL sebelum LIMIT, agar slot yang
+    // terlalu dekat cut-off tidak menghabiskan jatah daftar. cut-off > sekarang + menit ⇔ sekarang < batasGabung.
+    const menit = Math.max(konfig.ttlMenit ?? 0, konfig.minMenitGrupBaru ?? 0);
+    const cutOffSetelah = new Date(sekarang.getTime() + menit * 60_000);
+    const daftar = await this.#o.repo.daftarSlotZona({
+      zonaKode,
+      cutOffSetelah,
+      batas: MAKS_SLOT_BUAT_GRUP,
+    });
     if (daftar === null) return null;
     return daftar.filter((s) => {
       try {

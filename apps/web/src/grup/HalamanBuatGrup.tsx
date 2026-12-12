@@ -4,7 +4,7 @@
 // Ditunda: nama grup (LG-04), barang ikut dari detail (DP-04/U-03), antar ke rumah (API alamat).
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
-import { Link, useNavigate } from "react-router";
+import { Link, useLocation, useNavigate } from "react-router";
 import { useOnline } from "../jaringan/online";
 import { PilihanKartu } from "../komponen/PilihanKartu/PilihanKartu";
 import { linkPersetujuan } from "../legal/tujuan";
@@ -25,6 +25,7 @@ import {
 import {
   kodeTerpilih,
   opsiDropPoint,
+  produkAsal,
   slotTerpilih,
   tandaiSlot,
   tujuanDropPoint,
@@ -45,6 +46,7 @@ function teksTutup(iso: string, sekarang: number): string {
 export function HalamanBuatGrup() {
   const qc = useQueryClient();
   const navigate = useNavigate();
+  const dariProduk = produkAsal(useLocation().state);
   const online = useOnline();
   const zona = useZonaTerpilih();
   const [pilihSlot, setPilihSlot] = useState<string | null>(null);
@@ -80,7 +82,7 @@ export function HalamanBuatGrup() {
     onSuccess: (k) => {
       qc.setQueryData<BacaGrup>(["grup", k.grup.kode], { ...k, jenis: "ANGGOTA" });
       void segarkanGrupSaya(qc);
-      void navigate(pathGrup(k.grup.kode));
+      void navigate(pathGrup(k.grup.kode), dariProduk ? { state: { dariProduk } } : undefined);
     },
     onError: (e) => {
       const g =
@@ -186,6 +188,16 @@ export function HalamanBuatGrup() {
   const opsiDp = opsiDropPoint(zonaQ.data?.zona, zona);
   const kodeDp = kodeTerpilih(opsiDp, pilihDp);
   const bolehBuat = slot !== null && slot.kodeGrupSaya === null && kodeDp !== null && online;
+  const alasanTidakBoleh = !online
+    ? "Sedang offline. Membuat grup butuh sinyal."
+    : slot === null
+      ? "Belum ada jadwal kirim yang bisa dipilih."
+      : slot.kodeGrupSaya !== null
+        ? "Kamu sudah punya grup di jadwal ini. Pilih jadwal lain."
+        : kodeDp === null
+          ? "Pilih tempat ambil dulu."
+          : null;
+  const mati = !bolehBuat || buat.isPending;
 
   return (
     <Kerangka>
@@ -260,12 +272,19 @@ export function HalamanBuatGrup() {
         </div>
       )}
 
+      {alasanTidakBoleh && (
+        <p id="alasan-buat-grup" className="grup__catatan" aria-live="polite">
+          {alasanTidakBoleh}
+        </p>
+      )}
       <button
         type="button"
         className="btn btn--primary btn--block"
-        disabled={!bolehBuat || buat.isPending}
+        aria-disabled={mati || undefined}
+        aria-describedby={alasanTidakBoleh ? "alasan-buat-grup" : undefined}
+        aria-busy={buat.isPending || undefined}
         onClick={() => {
-          if (slot && kodeDp) buat.mutate({ slotId: slot.slot.id, kodeDp });
+          if (!mati) buat.mutate({ slotId: slot.slot.id, kodeDp });
         }}
       >
         {buat.isPending ? "Memproses…" : "Buat grup & ajak tetangga"}

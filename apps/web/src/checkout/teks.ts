@@ -78,6 +78,7 @@ export const T = {
   konfirmasiTerbitJudul: "Terbitkan tagihan sekarang?",
   konfirmasiTerbitTotal: (rp: number) => `Yang kamu bayar: ${rupiah(rp)}`,
   yaTerbitkan: "Ya, terbitkan",
+  yaTerbitkanTotal: (rp: number) => `Ya, terbitkan · ${rupiah(rp)}`,
   batal: "Batal",
   memproses: "Memproses…",
 

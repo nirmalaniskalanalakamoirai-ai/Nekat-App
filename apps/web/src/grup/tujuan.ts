@@ -59,6 +59,19 @@ export function kodeTerpilih(o: OpsiDropPoint, pilihan: string | null): string |
   return o.bawaan;
 }
 
+/**
+ * Path detail produk asal (state navigasi "Buat grup baru" dari H-03, T-033c). Hanya `/p/{uuid}`; nilai
+ * lain (state bisa diisi apa saja oleh riwayat browser) → null.
+ */
+export function produkAsal(state: unknown): string | null {
+  if (typeof state !== "object" || state === null) return null;
+  const x = (state as { dariProduk?: unknown }).dariProduk;
+  return typeof x === "string" &&
+    /^\/p\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(x)
+    ? x
+    : null;
+}
+
 /** Body `tujuan` LG-01; null bila belum ada drop point. */
 export function tujuanDropPoint(kode: string | null): TujuanKirim | null {
   return kode ? { jenis: "DROP_POINT", dropPointKode: kode } : null;

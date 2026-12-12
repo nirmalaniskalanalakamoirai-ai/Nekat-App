@@ -124,12 +124,13 @@ export interface RepoGrup {
   daftarKodeGrupSaya(m: { readonly akunId: string; readonly batas: number }): Promise<string[]>;
   /**
    * T-033c (layar Buat Grup): slot DIBUKA di zona aktif `zonaKode` (`zona.kode_konfig`) dengan cut-off
-   * setelah `sekarang`, urut cut-off terdekat. Tanpa kunci. Maks `batas`. `null` = zona tidak ada/nonaktif.
+   * SETELAH `cutOffSetelah` (= sekarang + batas grup baru, disaring di SQL sebelum LIMIT), urut cut-off
+   * terdekat. Tanpa kunci. Maks `batas`. `null` = zona tidak ada/nonaktif.
    * Pemanggil tetap menyaring dengan `cekSlotBolehGabung`; `POST /api/grup` mengecek ulang di dalam kunci.
    */
   daftarSlotZona(m: {
     readonly zonaKode: string;
-    readonly sekarang: Date;
+    readonly cutOffSetelah: Date;
     readonly batas: number;
   }): Promise<SlotTersimpan[] | null>;
 }

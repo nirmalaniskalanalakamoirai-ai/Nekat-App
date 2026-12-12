@@ -4,7 +4,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { segarkanGrupSaya } from "./sesi";
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
-import { Link, Navigate, useParams } from "react-router";
+import { Link, Navigate, useLocation, useParams } from "react-router";
 import { baseUrlLinkGrup } from "../konfig";
 import { linkPersetujuan } from "../legal/tujuan";
 import { linkMasuk } from "../masuk/tujuan";
@@ -23,7 +23,7 @@ import {
 } from "./api";
 import { normalisasiKode, pathCheckout, pathGrup } from "./kode";
 import { PilihDropPoint } from "./PilihDropPoint";
-import { kodeTerpilih, opsiDropPoint, tujuanDropPoint } from "./tujuan";
+import { kodeTerpilih, opsiDropPoint, produkAsal, tujuanDropPoint } from "./tujuan";
 import { hariRelatif, jamSlot, jamWibDariIso, linkGrup, tanggalWib } from "./link";
 import {
   langkahIkut,
@@ -100,6 +100,8 @@ function IsiHalamanGrup({ kode }: { kode: string | null }) {
   const [pilihanDp, setPilihanDp] = useState<string | null>(null);
   const [pesanAksi, setPesanAksi] = useState<PesanGalatAksi | null>(null);
   const [info, setInfo] = useState<string | null>(null);
+  // T-033c: baru membuat grup dari detail produk → petunjuk kembali ke produk (DP-04: barang belum ikut).
+  const dariProduk = produkAsal(useLocation().state);
   const [konfirmasiKeluar, setKonfirmasiKeluar] = useState(false);
   const sekarang = useMenit();
 
@@ -319,6 +321,17 @@ function IsiHalamanGrup({ kode }: { kode: string | null }) {
         <p className="grup__info" role="status">
           {info}
         </p>
+      )}
+      {dariProduk && anggota?.keranjang.baris.length === 0 && (
+        <div className="grup__info l-stack l-stack--sm" role="status">
+          <p>
+            Grup sudah dibuat. Barang yang kamu lihat tadi belum masuk grup. Tambahkan produk dari
+            halaman produk.
+          </p>
+          <Link to={dariProduk} className="btn btn--secondary btn--block">
+            Kembali ke produk
+          </Link>
+        </div>
       )}
       {pesanAksi && <PesanGalat p={pesanAksi} asal={asal} onCobaLagi={() => void q.refetch()} />}
 
