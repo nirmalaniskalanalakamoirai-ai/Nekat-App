@@ -92,6 +92,13 @@
       "when": 1796200000000,
       "tag": "0012_tarif_append_only_t031",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1796300000000,
+      "tag": "0013_promo_kuota_t032",
+      "breakpoints": true
     }
   ]
 }

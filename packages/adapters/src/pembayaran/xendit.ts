@@ -73,7 +73,7 @@ const skemaPr = z.object({
   channel_properties: z.record(z.string(), z.unknown()).optional(),
 });
 type PaymentRequestXendit = z.infer<typeof skemaPr>;
-const skemaDaftar = z.object({ data: z.array(skemaPr) });
+const skemaDaftar = z.object({ data: z.array(skemaPr), has_more: z.boolean().optional() });
 const skemaGalat = z.object({ error_code: z.string().optional(), message: z.string().optional() });
 
 export function channelCode(metode: string, kanal: string | null): string {
@@ -184,6 +184,8 @@ export class XenditGateway implements PaymentGateway {
 
   async cekStatus(r: RujukanPembayaran): Promise<HasilCekStatus> {
     let pr: PaymentRequestXendit | null;
+    // "Tidak ada" hanya PASTI bila pencarian reference_id menjawab 2xx dengan daftar sah (T-033a R1).
+    let pasti = false;
     if (r.xenditRef !== null) {
       if (!POLA_ID_PR.test(r.xenditRef))
         throw new GalatGateway("DITOLAK", "xendit_ref tidak valid");
@@ -208,10 +210,20 @@ export class XenditGateway implements PaymentGateway {
         const d = skemaDaftar.safeParse(h);
         if (!d.success)
           throw new GalatGateway("RESPONS_TIDAK_VALID", "respons daftar Xendit tidak valid");
-        pr = d.data.data.find((x) => x.reference_id === r.pembayaranId) ?? null;
+        // R3: lebih dari satu item = ambigu → tidak dipilih (tidak ditemukan, tidak pasti).
+        pr =
+          d.data.data.length > 1
+            ? null
+            : (d.data.data.find((x) => x.reference_id === r.pembayaranId) ?? null);
+        // "Tidak ada" PASTI hanya bila daftar lengkap (has_more bukan true) dan SETIAP item memang milik
+        // reference_id ini (filter dihormati). Item lain / halaman lanjutan = tidak tahu (audit R2).
+        pasti =
+          d.data.has_more !== true &&
+          d.data.data.length <= 1 &&
+          d.data.data.every((x) => x.reference_id === r.pembayaranId);
       }
     }
-    if (pr === null) return { ditemukan: false };
+    if (pr === null) return { ditemukan: false, pasti };
     if (pr.reference_id !== r.pembayaranId) {
       throw new GalatGateway("RESPONS_TIDAK_VALID", "reference_id Xendit tidak cocok");
     }

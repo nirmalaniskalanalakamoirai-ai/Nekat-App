@@ -162,5 +162,24 @@ export {
   type TujuanPratinjauMasukan,
   type UbahArmada,
 } from "./repo/ongkir.js";
+// T-032: aturan diskon & gratis ongkir (panel admin, konfigurasi β K-16, bacaan katalog, kuota).
+export {
+  buatKuotaPromo,
+  buatRepoAdminPromo,
+  buatRepoPromoKatalog,
+  KUNCI_KONFIG_PROMO,
+  type AturanDiskonTersimpan,
+  type AturanGratisOngkirTersimpan,
+  type EksekutorPromo,
+  type KonfigPromoTersimpan,
+  type RepoAdminPromo,
+  type RepoPromoKatalog,
+} from "./repo/promo.js";
 // T-023: cut-off grup (job J-05): lease job_run, evaluasi & transaksi kunci harga / batal / ditahan.
-export { buatRepoCutoff } from "./repo/cutoff-grup.js";
+export {
+  ambilLeaseJob,
+  batalkanGrupKurangLunasDalamTx,
+  buatRepoCutoff,
+} from "./repo/cutoff-grup.js";
+// T-033a: job TTL tagihan J-01 + alert CUTOFF_TERTAHAN.
+export { buatPencatatAlert, buatRepoTtl, type OpsiRepoTtl } from "./repo/ttl-tagihan.js";

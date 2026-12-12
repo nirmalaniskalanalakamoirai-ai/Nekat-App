@@ -18,6 +18,7 @@ import {
   buatPembacaSnapshotInventori,
   buatRepoAdminKatalog,
   buatRepoAdminOngkir,
+  buatRepoAdminPromo,
   buatRepoAuthAdmin,
   buatRepoGrup,
   buatRepoKatalog,
@@ -26,6 +27,7 @@ import {
   buatRepoPembayaran,
   buatRepoPersetujuanLegal,
   buatRepoPratinjauOngkir,
+  buatRepoPromoKatalog,
   buatRepoSaldo,
   catatPembatalanGagalDb,
   jadwalkanCekDb,
@@ -48,6 +50,7 @@ import { buatApp } from "./app.js";
 import { LayananGrup } from "./grup/layanan.js";
 import { BATAS_GRUP_BAWAAN, type OpsiRuteGrup } from "./grup/rute.js";
 import { LayananKatalog } from "./katalog/layanan.js";
+import { LayananPromoKatalog, sumberDampakKatalog } from "./katalog/promo.js";
 import { LayananLegalPg, type LayananLegal } from "./legal/layanan.js";
 import { muatKonfigLokasi } from "./lokasi.js";
 import { buatAutentikasiPembeli } from "./masuk/autentikasi.js";
@@ -191,6 +194,7 @@ const gatewayWa = buatWhatsAppGateway(konfigWa, {
 });
 
 let katalog: LayananKatalog | null = null;
+let promoKatalog: LayananPromoKatalog | null = null;
 let admin: OpsiRuteAdmin | null = null;
 let db: Db | null = null;
 let repoSaldo: RepoSaldo | null = null;
@@ -228,12 +232,23 @@ if (env.data.DATABASE_URL !== undefined) {
   });
 }
 
+if (db) {
+  // T-032: chip promo kartu/detail (U-09). Konfigurasi harga SAMA dengan katalog (φ PPN pagar promo).
+  promoKatalog = new LayananPromoKatalog({
+    repo: buatRepoPromoKatalog(db),
+    konfigurasiHarga: KONFIGURASI_HARGA_BAWAAN,
+    cacheMs: env.data.KATALOG_CACHE_DETIK * 1000,
+  });
+}
+
 if (db && konfigAdmin) {
   admin = {
     auth: new LayananAuthAdmin({ repo: buatRepoAuthAdmin(db), konfig: konfigAdmin }),
     katalog: buatRepoAdminKatalog(db),
     // T-031: armada & tarif ongkir (izin ongkir.ubah).
     ongkir: buatRepoAdminOngkir(db),
+    // T-032: aturan diskon & gratis ongkir (izin promo.ubah; β K-16: konfigurasi.ubah).
+    promo: buatRepoAdminPromo(db),
     sumberInventori: konfigInventory.sumber,
     originDiizinkan: konfigAdmin.originDiizinkan,
     batasMasukGlobalPerMenit: konfigAdmin.masukGlobalPerMenit,
@@ -389,6 +404,15 @@ try {
   process.exit(1);
 }
 
+// T-032: pratinjau dampak promo memakai snapshot katalog gudang PUSAT (config lokasi).
+const kodePusat = lokasi?.gudang.find((g) => g.jenis === "PUSAT")?.kode ?? null;
+if (admin && katalog && kodePusat) {
+  admin = {
+    ...admin,
+    dampakPromo: sumberDampakKatalog(katalog, kodePusat, KONFIGURASI_HARGA_BAWAAN),
+  };
+}
+
 // T-031: pratinjau ongkir. Butuh DB (tarif/armada/alamat) DAN config lokasi (koordinat gudang asal);
 // salah satu kosong → 503 setelah login. Jarak sementara garis lurus (ONG-02), tarif ADMIN (ONG-04).
 const ongkir: OpsiRuteOngkir = {
@@ -411,6 +435,7 @@ const ongkir: OpsiRuteOngkir = {
 const app = buatApp({
   lokasi,
   katalog,
+  promoKatalog,
   admin,
   masuk,
   trustProxy: env.data.TRUST_PROXY,

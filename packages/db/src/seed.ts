@@ -108,6 +108,7 @@ export const SEED_IZIN: readonly (readonly [
   ["grup.kelola", "Tahan, lepas, batalkan grup", false],
   ["pesanan.kelola", "Kelola pesanan", false],
   ["ongkir.ubah", "Ubah tarif ongkir & armada", false],
+  ["promo.ubah", "Kelola aturan diskon & gratis ongkir", false],
   ["cod.kelola", "Kelola COD", false],
   ["tinjauan.tangani", "Tangani antrean tinjauan", false],
   ["saldo.koreksi", "Ajukan koreksi saldo (alasan wajib)", false],

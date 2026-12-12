@@ -671,6 +671,57 @@ async function resetPercobaanGagal(db: Db, grupId: string): Promise<void> {
 
 const POLA_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
+/**
+ * Ambil / ambil alih lease `job_run(kunci)` (ADR §3.3 butir 1): berhasil bila belum ada, lease habis, atau
+ * milik `pemegang` sendiri, dan status bukan SELESAI. Dipakai J-05 (`cutoff:`) dan J-01 (`ttl:`, T-033a).
+ */
+export async function ambilLeaseJob(
+  db: Db,
+  kunci: string,
+  pemegang: string,
+  sekarang: Date,
+  leaseMs: number,
+): Promise<{ readonly cursor: string | null } | null> {
+  const sampai = new Date(sekarang.getTime() + leaseMs);
+  const r = await db.execute(sql`
+    INSERT INTO job_run (kunci, status, pemegang, lease_sampai, mulai_pada)
+    VALUES (${kunci}, 'BERJALAN', ${pemegang}, ${sampai}, ${sekarang})
+    ON CONFLICT (kunci) DO UPDATE
+       SET status = 'BERJALAN', pemegang = EXCLUDED.pemegang,
+           lease_sampai = EXCLUDED.lease_sampai, selesai_pada = NULL
+     WHERE job_run.status <> 'SELESAI'
+       AND (job_run.pemegang = EXCLUDED.pemegang OR job_run.lease_sampai IS NULL
+            OR job_run.lease_sampai < ${sekarang})
+    RETURNING kunci, cursor`);
+  const b = r.rows[0] as { cursor: string | null } | undefined;
+  return b ? { cursor: b.cursor } : null;
+}
+
+/**
+ * Evaluasi grup SETELAH tagihan kedaluwarsa (J-01, T-033a), di dalam transaksi pemanggil yang SUDAH
+ * memegang kunci urutan §3.5 (grup → stok → peserta → semua invoice grup → akun → akun_saldo).
+ * Memakai evaluasi & penerapan T-023 yang sama (aturan uang tidak diduplikasi): hanya hasil
+ * `BATAL_KURANG_AKUN_LUNAS` (K-12) yang diterapkan sebelum cut-off; hasil lain (syarat terpenuhi, DITAHAN,
+ * butuh data luar) diserahkan ke J-05 saat cut-off.
+ */
+export async function batalkanGrupKurangLunasDalamTx(
+  tx: Tx,
+  grupId: string,
+  sekarang: Date,
+): Promise<
+  | { readonly jenis: "DILEWATI" | "MENUNGGU_CUTOFF" }
+  | { readonly jenis: "BATAL"; readonly refundRp: number; readonly danaDitahan: number }
+> {
+  const g = await barisGrup(tx, grupId, true);
+  if (g?.status !== "TAGIHAN_TERBIT") return { jenis: "DILEWATI" };
+  const d = await bacaData(tx, g);
+  const k = evaluasiCutoff(d);
+  if (k.jenis !== "BATAL_KURANG_AKUN_LUNAS") return { jenis: "MENUNGGU_CUTOFF" };
+  const h = await terapkanBatalKurangLunas(tx, g, d, k, sekarang);
+  if (h.jenis !== "BATAL_KURANG_AKUN_LUNAS") throw new Error("hasil batal grup tidak terduga");
+  return { jenis: "BATAL", refundRp: h.refundRp, danaDitahan: h.danaDitahan };
+}
+
 // ---- Repo ----
 
 function terapkanTx(db: Db, m: MasukanTerapkanCutoff): Promise<HasilTerapkanCutoff> {
@@ -755,21 +806,8 @@ export function buatRepoCutoff(db: Db): RepoCutoff {
       return r.rows.map((s) => ({ id: s.id, cutOffPada: waktu(s.cut_off_pada) ?? sekarang }));
     },
 
-    async ambilLease(kunci, pemegang, sekarang, leaseMs) {
-      const sampai = new Date(sekarang.getTime() + leaseMs);
-      const r = await db.execute(sql`
-        INSERT INTO job_run (kunci, status, pemegang, lease_sampai, mulai_pada)
-        VALUES (${kunci}, 'BERJALAN', ${pemegang}, ${sampai}, ${sekarang})
-        ON CONFLICT (kunci) DO UPDATE
-           SET status = 'BERJALAN', pemegang = EXCLUDED.pemegang,
-               lease_sampai = EXCLUDED.lease_sampai, selesai_pada = NULL
-         WHERE job_run.status <> 'SELESAI'
-           AND (job_run.pemegang = EXCLUDED.pemegang OR job_run.lease_sampai IS NULL
-                OR job_run.lease_sampai < ${sekarang})
-        RETURNING kunci, cursor`);
-      const b = r.rows[0] as { cursor: string | null } | undefined;
-      return b ? { cursor: b.cursor } : null;
-    },
+    ambilLease: (kunci, pemegang, sekarang, leaseMs) =>
+      ambilLeaseJob(db, kunci, pemegang, sekarang, leaseMs),
 
     async simpanCursor(kunci, pemegang, cursor) {
       await db.execute(sql`

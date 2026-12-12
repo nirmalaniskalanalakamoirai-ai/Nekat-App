@@ -14,10 +14,14 @@ import {
   buatRepoKatalog,
   buatRepoOutboxPicking,
   buatRepoSinkronInventori,
+  buatPencatatAlert,
+  buatRepoTtl,
 } from "@nekat/db";
 import {
+  alertCutoffTertahan,
   KONFIGURASI_HARGA_BAWAAN,
   LayananKonfirmasi,
+  LayananTtl,
   type InventorySource,
   type PaymentGateway,
 } from "@nekat/domain";
@@ -28,6 +32,7 @@ import { kirimOutboxPicking } from "./inventori/picking.js";
 import { PengumpulPeristiwaSinkron, sinkronInventori } from "./inventori/sinkron.js";
 import { daftarkanJobPembayaran, pengirimCek, sapuCek } from "./pembayaran/jobs.js";
 import { rekonsiliasiPembayaran } from "./pembayaran/rekonsiliasi.js";
+import { daftarkanJobAlertTertahan, daftarkanJobTtl, pengirimTtl } from "./ttl/jobs.js";
 import { buatWorker, daftarkanJobCutoff, daftarkanJobInventori } from "./worker.js";
 
 let konfigurasi;
@@ -138,6 +143,26 @@ await daftarkanJobCutoff(boss, async () => {
   if (h.slotDiproses > 0) console.info(`[worker] cut-off: ${JSON.stringify(h)}`);
 });
 
+// T-033a: alert CUTOFF_TERTAHAN (log terstruktur level error = alert operasional, N-08) sekali per grup
+// per jendela. Hanya kode & ID (tanpa nominal/PII).
+const repoTtl = buatRepoTtl(db, { lockTimeoutMs: konfigurasi.ttlLockTimeoutMs });
+const pencatatAlert = buatPencatatAlert(db);
+const alertOperasional = (kode: string, ref: string, sumber: string) => {
+  console.error(JSON.stringify({ alert: true, kode, ref, sumber }));
+};
+const alertTtl = async (a: Parameters<typeof pencatatAlert>[0]) => {
+  const baru = await pencatatAlert(a);
+  // R3: mode agregat → satu baris error per kode per jam (ref global); rincian per ref cukup warn.
+  if (baru) alertOperasional(a.kode, a.jendelaAgregat === undefined ? a.ref : "global", "ttl");
+  else if (a.jendelaAgregat !== undefined) {
+    console.warn(JSON.stringify({ alertRinci: true, kode: a.kode, ref: a.ref, sumber: "ttl" }));
+  }
+  return baru;
+};
+await daftarkanJobAlertTertahan(boss, () =>
+  alertCutoffTertahan({ repo: repoTtl, alert: alertTtl, opsi: konfigurasi.cutoffTertahan }),
+);
+
 if (gatewayBayar) {
   const gw = gatewayBayar;
   const repoJob = buatRepoJobPembayaran(db);
@@ -165,9 +190,37 @@ if (gatewayBayar) {
         data,
       ),
   });
+  // J-01 TTL tagihan (T-033a): GET gateway → jalur konfirmasi T-030 → transaksi kedaluwarsa.
+  const ttl = new LayananTtl({
+    repo: repoTtl,
+    gateway: gw,
+    konfirmasi,
+    alert: alertTtl,
+    pemegang,
+    catat: (p) => {
+      const isi = JSON.stringify({
+        kode: p.kode,
+        invoiceId: p.invoiceId,
+        pembayaranId: p.pembayaranId,
+        keterangan: p.keterangan,
+      });
+      // `alert` = pencatat menyatakan BARU (dedup per jendela, R1); pengulangan cukup level warn.
+      if (p.alert) console.error(`[worker] tagihan-ttl ALERT ${isi}`);
+      else if (p.kode === "TTL_HASIL" || p.kode === "TTL_GET_FINAL") {
+        console.info(`[worker] tagihan-ttl ${isi}`);
+      } else console.warn(`[worker] tagihan-ttl ${isi}`);
+    },
+  });
+  const kirimTtl = pengirimTtl(boss);
+  await daftarkanJobTtl(boss, {
+    proses: (id, idJob) => ttl.proses(id, idJob),
+    sapu: () => ttl.sapu(kirimTtl),
+  });
   console.info(`[worker] job pembayaran aktif (gateway ${gw.nama}, mode ${gw.mode})`);
 } else {
-  console.warn("[worker] gateway pembayaran nonaktif: job cek & rekonsiliasi tidak didaftarkan");
+  console.warn(
+    "[worker] gateway pembayaran nonaktif: job cek, rekonsiliasi & TTL tagihan tidak didaftarkan",
+  );
 }
 console.info("[worker] pg-boss berjalan");
 

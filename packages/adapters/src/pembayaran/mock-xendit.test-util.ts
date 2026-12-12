@@ -53,6 +53,8 @@ export interface MockXendit {
   bersihkanGangguan(): void;
   /** Endpoint pencarian reference_id tidak tersedia (404) — menguji jalur X-05 cadangan. */
   tanpaPencarian(aktif: boolean): void;
+  /** Timpa isi respons 200 pencarian reference_id (null = perilaku normal). */
+  timpaCari(isi: unknown): void;
   bayar(referenceId: string, o?: { jumlah?: number }): void;
   kedaluwarsakan(referenceId: string): void;
   cariRef(referenceId: string): PrMock | undefined;
@@ -92,6 +94,7 @@ export async function mulaiMockXendit(
   const permintaan: PermintaanXendit[] = [];
   const gangguan = new Map<RuteXendit, GangguanXendit>();
   let tanpaCari = false;
+  let isiCari: unknown = null;
   const authBenar = `Basic ${Buffer.from(`${kunci}:`).toString("base64")}`;
 
   const ambilGangguan = (r: RuteXendit): GangguanXendit | undefined => {
@@ -235,6 +238,10 @@ export async function mulaiMockXendit(
           kirim(res, 404, { error_code: "NOT_FOUND" });
           return;
         }
+        if (isiCari !== null) {
+          kirim(res, 200, isiCari);
+          return;
+        }
         const ref = u.searchParams.get("reference_id");
         kirim(res, 200, {
           data: [...tagihan.values()].filter((p) => p.reference_id === ref),
@@ -274,6 +281,9 @@ export async function mulaiMockXendit(
     ganggu: (r, g) => gangguan.set(r, { ...g }),
     bersihkanGangguan: () => {
       gangguan.clear();
+    },
+    timpaCari: (isi) => {
+      isiCari = isi;
     },
     tanpaPencarian: (a) => {
       tanpaCari = a;

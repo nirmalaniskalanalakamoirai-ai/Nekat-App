@@ -137,6 +137,7 @@ export const aturanDiskon = pgTable(
   {
     id: idUuid(),
     nama: text("nama").notNull(),
+    labelTampil: text("label_tampil"), // T-032 (0013): chip promo kartu, U-09
     jenis: text("jenis").notNull(),
     nilaiPersen: numeric("nilai_persen", { precision: 9, scale: 4 }), // kosong bawaan
     nilaiRp: rupiah("nilai_rp"), // kosong bawaan
@@ -147,12 +148,15 @@ export const aturanDiskon = pgTable(
       .default(sql`'{}'::uuid[]`),
     level: text("level"), // NULL = semua level
     caraHitung: text("cara_hitung").notNull().default("TOTAL_PROPORSIONAL"),
+    // T-032 (0013): minimal belanja barang dalam cakupan, sebelum diskon (DS-02); kosong bawaan.
+    minimalBelanjaRp: rupiah("minimal_belanja_rp"),
     berlakuMulai: ts("berlaku_mulai").notNull(),
     berlakuSampai: ts("berlaku_sampai").notNull(),
     kuota: integer("kuota"),
     terpakai: integer("terpakai").notNull().default(0),
     maksPerAkun: integer("maks_per_akun"), // cegah penimbunan (CWE-770)
     aktif: boolean("aktif").notNull().default(false),
+    versi: bigint("versi", { mode: "number" }).notNull().default(1), // T-032 0013: dinaikkan trigger
     ...kolomAudit,
   },
   () => [
@@ -171,6 +175,11 @@ export const aturanDiskon = pgTable(
         OR (cakupan_jenis IN ('PRODUK', 'KATEGORI', 'ZONA') AND cardinality(cakupan_ids) > 0)`,
     ),
     check("diskon_cara_hitung", dalam("cara_hitung", CARA_HITUNG_DISKON)),
+    check(
+      "diskon_label_tampil",
+      sql`label_tampil IS NULL OR char_length(btrim(label_tampil)) BETWEEN 1 AND 40`,
+    ),
+    check("diskon_minimal_belanja", sql`minimal_belanja_rp IS NULL OR minimal_belanja_rp > 0`),
     ...kuotaCek("diskon"),
   ],
 );
@@ -193,6 +202,7 @@ export const aturanGratisOngkir = pgTable(
     terpakai: integer("terpakai").notNull().default(0),
     maksPerAkun: integer("maks_per_akun"),
     aktif: boolean("aktif").notNull().default(false),
+    versi: bigint("versi", { mode: "number" }).notNull().default(1), // T-032 0013: dinaikkan trigger
     ...kolomAudit,
   },
   () => [
