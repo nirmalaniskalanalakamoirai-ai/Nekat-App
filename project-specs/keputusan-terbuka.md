@@ -491,3 +491,19 @@ Rincian di `docs/spec/T-033c-ui-checkout.md`. Agen tidak mengisi angka bisnis; s
 | CU-06 | Host menerbitkan dengan konfirmasi dua langkah (kartu "Terbitkan tagihan sekarang?" + total yang dibayar host). Kunci idempotensi dibuat sekali per niat terbit dan dipakai ulang saat dicoba lagi | Randy | belum — DEFAULT seperti tertulis |
 | CU-07 | Layar Buat Grup belum punya nama grup (LG-04) dan barang dari detail produk belum ikut otomatis (DP-04/U-03); setelah dibuat pembeli diarahkan ke H-05 untuk mengajak tetangga | Randy | belum — ikuti LG-04 & U-03 |
 | CU-08 | Anggota tanpa tagihan setelah terbit melihat "Tidak ada tagihan untukmu … Tagihanmu dibayar oleh host" karena pratinjau tidak membedakan "host bayar semua" dan "tidak berbelanja" | Joseph | belum — rekomendasi: pratinjau mengirim `caraBayar` grup setelah terbit |
+
+## Dari T-035 (status pesanan + notifikasi WhatsApp, branch `task/T-035-status-pesanan`) — 13 Des
+
+Rincian di `docs/spec/T-035-status-pesanan.md`. Agen tidak mengisi angka bisnis; offset/jam pengingat & batas kirim = DEFAULT SEMENTARA T-010 (N-04, N-05, N-09) yang masih menunggu keputusan. **Merge setelah #56**. Migrasi 0015.
+
+| # | Keputusan | Pemilik | Status |
+|---|---|---|---|
+| SP-01 | Opt-in WA (N-13) diberlakukan untuk **semua** template pembeli, termasuk transaksi kritis (tagihan terbit, pengingat bayar, grup batal). Tanpa opt-in tidak ada WA sama sekali; info tetap di H-11 | Randy (+ hukum) | belum — DEFAULT seperti tertulis (T-010 §2.1). Alternatif: izinkan template utility transaksional tanpa opt-in bila kebijakan Meta & hukum membolehkan |
+| SP-02 | Tombol URL WA ke pesanan memakai `/pesanan/{peserta_id}` (H-11), bukan `/p/{id}` (T-010 §1.1), karena `/p/:slug` sudah dipakai detail produk H-03 | Randy + Joseph | belum — DEFAULT `/pesanan/{id}`; template berisi tombol tetap menunggu domain (#6) |
+| SP-03 | Satu kunci pesan = paling banyak satu kiriman. Timeout/jaringan putus ke Meta (hasil tidak diketahui) dan pengirim yang mati di tengah panggilan → pesan **tidak dikirim ulang** (GAGAL `HASIL_TIDAK_DIKETAHUI`), sehingga sebagian kecil pesan bisa hilang tetapi tidak pernah ganda. Hanya 5xx/429 eksplisit yang diulang | Joseph | belum — DEFAULT seperti tertulis (pola W-07). Alternatif: ulang juga timeout (pesan bisa ganda) |
+| SP-04 | Nama grup di WA selalu "Belanja Bareng" sampai grup punya nama terfilter (LG-04) | Randy | belum — ikuti LG-04 |
+| SP-05 | Belum dibangun: jeda 6 dtk per penerima, anggaran harian WA (`wa.anggaran_harian_pesan`), laju bersama OTP (`wa_laju`), webhook status (J-20), sinkron template (J-15). Laju hanya per proses (`WA_KIRIM_PER_DETIK`, DEFAULT 20) | Joseph | belum — rekomendasi: dibangun bersama webhook WA sebelum production (N-03/W-04 juga wajib) |
+| SP-06 | J-02 (pengingat bayar WA-03a) memakai sapuan tiap menit atas tagihan DITERBITKAN di jendela `kedaluwarsa − 15 mnt`, bukan job per tagihan `startAfter` (API tidak punya pg-boss, sama seperti CK-05) | Joseph | belum — DEFAULT seperti tertulis |
+| SP-07 | Worker tanpa `WA_MODE` → pengirim & pengingat WA tidak didaftarkan (peringatan saat start). API production sudah wajib `WA_MODE=meta`, jadi env bersama tetap aman | Joseph | belum — rekomendasi: env deploy worker = env API (satu secret store) |
+| SP-08 | Jeda kirim (galat token/kebijakan Meta = semua; galat template = per template) disimpan di tabel `wa_jeda` dan dibuka **manual** dengan menghapus barisnya; belum ada tombol panel | Joseph | belum — rekomendasi: tombol "Buka jeda WA" di panel admin (izin owner, `log_admin`) |
+| SP-09 | H-11: alamat rumah tidak ditampilkan di detail pesanan (cukup "Diantar ke alamatmu"); waktu langkah Dikunci/Disiapkan/Diantar/Diterima kosong sampai status antar T-039 dicatat; anggota non-pembayar di mode host tidak melihat nominal tagihan gabungan (K-32/K-37) | Randy | belum — DEFAULT seperti tertulis |
