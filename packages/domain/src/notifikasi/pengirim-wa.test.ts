@@ -1,0 +1,467 @@
+// Unit pengirim outbox WA (T-035): katalog template (TC-NJ-27), sanitasi (TC-NJ-26), urutan evaluasi
+// (opt-in, jam tenang TC-NJ-14/15, batas harian TC-NJ-16), backoff, susun parameter, dan penanganan galat
+// per kelas (repo palsu di memori). Tanpa DB.
+import { describe, expect, it } from "vitest";
+import {
+  akhirJamTenang,
+  dalamJamTenang,
+  evaluasiKirimWa,
+  formatAngkaWa,
+  formatJamWibWa,
+  jedaUlangWaMs,
+  kirimBatchWa,
+  KONFIG_PENGIRIM_WA_BAWAAN,
+  sanitasiNamaGrupWa,
+  susunParameterWa,
+  type KonteksWa,
+  type PenerimaWa,
+  type PeristiwaPengirimWa,
+  type PesanOutboxWa,
+  type RepoPengirimWa,
+} from "./pengirim-wa.js";
+import { definisiTemplateWa, KATALOG_TEMPLATE_WA, type DefinisiTemplateWa } from "./templat.js";
+import {
+  WaGalat,
+  type HasilKirimWa,
+  type PesanTemplate,
+  type WhatsAppGateway,
+} from "./whatsapp.js";
+
+const K = KONFIG_PENGIRIM_WA_BAWAAN;
+/** Jam WIB → instan UTC pada 3 Mar 2031. */
+const wib = (jam: number, menit = 0) => new Date(Date.UTC(2031, 2, 3, jam - 7, menit));
+const def = (kode: string): DefinisiTemplateWa => {
+  const d = definisiTemplateWa(kode);
+  if (!d) throw new Error(kode);
+  return d;
+};
+const penerima = (p: Partial<PenerimaWa> = {}): PenerimaWa => ({
+  status: "AKTIF",
+  optin: true,
+  waTidakTersedia: false,
+  pengingatAjak: true,
+  terkirimTidakKritisHariIni: 0,
+  ...p,
+});
+
+describe("katalog template (TC-NJ-27)", () => {
+  // Kode WA T-010 §1.3–§1.5 yang wajib ada di katalog pengirim.
+  const WAJIB = [
+    "WA-05",
+    "WA-05b",
+    "WA-06",
+    "WA-06b",
+    "WA-06c",
+    "WA-06d",
+    "WA-08c",
+    "WA-04",
+    "WA-04b",
+    "WA-04c",
+    "WA-03a",
+    "WA-03",
+    "WA-03s",
+    "WA-02",
+    "WA-15",
+    "WA-03b",
+    "WA-07",
+    "WA-07b",
+    "WA-11",
+    "WA-09",
+    "WA-08",
+    "WA-08b",
+    "WA-16",
+    "WA-12",
+    "WA-13",
+    "WA-13c",
+    "WA-14",
+  ];
+  const semua: DefinisiTemplateWa[] = Object.values(KATALOG_TEMPLATE_WA);
+
+  it("setiap kode WA §1.3–§1.5 punya entri unik, nama `_v1`, kategori UTILITY", () => {
+    expect(semua.map((d) => d.kodeWa).sort()).toEqual([...WAJIB].sort());
+    expect(new Set(semua.map((d) => d.nama)).size).toBe(semua.length);
+    for (const d of semua) {
+      expect(d.nama).toMatch(/^[a-z_]+_v1$/);
+      expect(d.kategori).toBe("UTILITY");
+    }
+  });
+
+  it("jumlah parameter = jumlah {{n}} berurutan; variabel tidak di awal/akhir & tidak berdampingan", () => {
+    for (const d of semua) {
+      const nomor = [...d.teks.matchAll(/\{\{(\d+)\}\}/g)].map((m) => Number(m[1]));
+      expect(nomor, d.kodeWa).toEqual(d.parameter.map((_, i) => i + 1));
+      expect(d.teks.trimStart().startsWith("{{"), d.kodeWa).toBe(false);
+      expect(d.teks.trimEnd().endsWith("}}"), d.kodeWa).toBe(false);
+      expect(/\}\}\s*\{\{/.test(d.teks), d.kodeWa).toBe(false);
+    }
+  });
+
+  it("kolom kritis sesuai T-010 (contoh: WA-05/07/09/11/14 tidak kritis; WA-03/04/06 kritis)", () => {
+    expect(def("grup_kurang_akun").kritis).toBe(false);
+    expect(def("grup_dikunci").kritis).toBe(false);
+    expect(def("grup_ditahan").kritis).toBe(false);
+    expect(def("pesanan_diterima").kritis).toBe(false);
+    expect(def("tagihan_kedaluwarsa").kritis).toBe(true);
+    expect(def("tagihan_terbit").kritis).toBe(true);
+    expect(def("grup_pengingat_siap").kritis).toBe(true);
+    expect(definisiTemplateWa("toString")).toBeNull();
+  });
+});
+
+describe("sanitasi & format", () => {
+  it("nama grup berisi link/nomor → Belanja Bareng (TC-NJ-26); dipotong 30; baris baru dibuang", () => {
+    expect(sanitasiNamaGrupWa("Promo wa.me/62812345678")).toBe("Belanja Bareng");
+    expect(sanitasiNamaGrupWa("Hub 0812 3456 789")).toBe("Belanja Bareng");
+    expect(sanitasiNamaGrupWa("https://contoh")).toBe("Belanja Bareng");
+    expect(sanitasiNamaGrupWa(null)).toBe("Belanja Bareng");
+    expect(sanitasiNamaGrupWa("  RT 05\nMawar\t")).toBe("RT 05 Mawar");
+    expect(sanitasiNamaGrupWa("a".repeat(40))).toHaveLength(30);
+  });
+
+  it("jam & angka", () => {
+    expect(formatJamWibWa(wib(14, 5))).toBe("14.05");
+    expect(formatAngkaWa(1250000)).toBe("1.250.000");
+    expect(formatAngkaWa(999)).toBe("999");
+  });
+});
+
+describe("evaluasi kirim (T-010 §2.2)", () => {
+  const p = (basi: Date | null) => ({ kedaluwarsaPesan: basi });
+
+  it("penerima tidak aktif / tanpa opt-in / pengingat ajak mati / nomor tidak WA / basi", () => {
+    const sekarang = wib(10);
+    const besok = wib(23);
+    expect(evaluasiKirimWa(p(besok), def("grup_dikunci"), null, sekarang, K)).toEqual({
+      jenis: "TIDAK_DIKIRIM",
+      alasan: "PENERIMA_TIDAK_AKTIF",
+    });
+    expect(
+      evaluasiKirimWa(p(besok), def("tagihan_terbit"), penerima({ optin: false }), sekarang, K),
+    ).toMatchObject({ alasan: "TANPA_OPTIN" });
+    expect(
+      evaluasiKirimWa(
+        p(besok),
+        def("grup_kurang_total"),
+        penerima({ pengingatAjak: false }),
+        sekarang,
+        K,
+      ),
+    ).toMatchObject({ alasan: "OPT_OUT" });
+    // Toggle "ajak teman" tidak mematikan template kritis/transaksi.
+    expect(
+      evaluasiKirimWa(
+        p(besok),
+        def("tagihan_terbit"),
+        penerima({ pengingatAjak: false }),
+        sekarang,
+        K,
+      ),
+    ).toEqual({ jenis: "KIRIM" });
+    expect(
+      evaluasiKirimWa(
+        p(besok),
+        def("tagihan_terbit"),
+        penerima({ waTidakTersedia: true }),
+        sekarang,
+        K,
+      ),
+    ).toMatchObject({ alasan: "NOMOR_TIDAK_WA" });
+    expect(
+      evaluasiKirimWa(p(wib(9)), def("tagihan_terbit"), penerima(), sekarang, K),
+    ).toMatchObject({
+      alasan: "BASI",
+    });
+  });
+
+  it("jam tenang: tidak kritis 22.00 → tunda ke 07.00; basi 06.30 → JAM_TENANG_BASI (TC-NJ-14)", () => {
+    const malam = wib(22);
+    const pagi = new Date(malam.getTime() + 9 * 3_600_000); // 07.00 WIB besok
+    expect(evaluasiKirimWa(p(null), def("grup_dikunci"), penerima(), malam, K)).toEqual({
+      jenis: "TUNDA",
+      kirimSetelah: pagi,
+    });
+    const basi = new Date(malam.getTime() + 8.5 * 3_600_000); // 06.30 WIB
+    expect(evaluasiKirimWa(p(basi), def("grup_kurang_akun"), penerima(), malam, K)).toMatchObject({
+      alasan: "JAM_TENANG_BASI",
+    });
+  });
+
+  it("kritis 06.55 WIB tetap terkirim (TC-NJ-15); batas harian hanya untuk tidak kritis (TC-NJ-16)", () => {
+    expect(
+      evaluasiKirimWa(p(null), def("grup_peringatan_keluar"), penerima(), wib(6, 55), K),
+    ).toEqual({
+      jenis: "KIRIM",
+    });
+    const penuh = penerima({ terkirimTidakKritisHariIni: 6 });
+    expect(evaluasiKirimWa(p(null), def("grup_dikunci"), penuh, wib(10), K)).toMatchObject({
+      alasan: "BATAS_HARIAN",
+    });
+    expect(evaluasiKirimWa(p(null), def("tagihan_terbit"), penuh, wib(10), K)).toEqual({
+      jenis: "KIRIM",
+    });
+  });
+
+  it("jam tenang lintas tengah malam", () => {
+    expect(dalamJamTenang(wib(21), K)).toBe(true);
+    expect(dalamJamTenang(wib(6, 59), K)).toBe(true);
+    expect(dalamJamTenang(wib(7), K)).toBe(false);
+    expect(akhirJamTenang(wib(3), 7)).toEqual(wib(7));
+  });
+});
+
+describe("backoff SEMENTARA", () => {
+  it("15 dtk × 2^(n−1), maks 10 menit, jitter ±20%", () => {
+    expect(jedaUlangWaMs(1, 0.5)).toBe(15_000);
+    expect(jedaUlangWaMs(3, 0.5)).toBe(60_000);
+    expect(jedaUlangWaMs(20, 0.5)).toBe(600_000);
+    expect(jedaUlangWaMs(1, 0)).toBe(12_000);
+    expect(jedaUlangWaMs(1, 1)).toBe(18_000);
+  });
+});
+
+const KONTEKS: KonteksWa = {
+  namaGrup: null,
+  kodeGrup: "ABC234",
+  pesertaId: "11111111-1111-4111-8111-111111111111",
+  kedaluwarsaTagihan: wib(11, 30),
+  cutOffPada: wib(12),
+  batasTerbit: wib(11),
+  slotMulai: new Date(Date.UTC(2031, 2, 4, 2)),
+  jadwalBaru: null,
+  namaDropPoint: "Warung Bu Sari",
+  namaProduk: null,
+};
+
+describe("susun parameter", () => {
+  it("WA-04 / WA-08 / WA-09 / WA-13 dari konteks & payload", () => {
+    expect(susunParameterWa(def("tagihan_terbit"), {}, KONTEKS)).toEqual({
+      ok: true,
+      parameterBody: ["Belanja Bareng", "11.30"],
+      parameterTombolUrl: KONTEKS.pesertaId,
+    });
+    expect(
+      susunParameterWa(
+        def("grup_batal_dana"),
+        { alasan: "TAGIHAN_TIDAK_TERBIT", nominalRp: 45000 },
+        KONTEKS,
+      ),
+    ).toMatchObject({
+      parameterBody: ["Belanja Bareng", "tagihan tidak terbit sampai batas waktu", "45.000"],
+    });
+    expect(susunParameterWa(def("grup_ditahan"), {}, KONTEKS)).toMatchObject({
+      parameterBody: ["Belanja Bareng", "4 Mar pukul 09.00"],
+    });
+    expect(susunParameterWa(def("pesanan_siap_diambil"), {}, KONTEKS)).toMatchObject({
+      parameterBody: ["Belanja Bareng", "Warung Bu Sari"],
+    });
+    expect(susunParameterWa(def("grup_kurang_akun"), { kurangAkun: 2 }, KONTEKS)).toMatchObject({
+      parameterBody: ["Belanja Bareng", "2", "11.00"],
+      parameterTombolUrl: "ABC234",
+    });
+  });
+
+  it("alasan di luar daftar tetap / nominal kosong / tombol tanpa id → tidak dikirim", () => {
+    expect(susunParameterWa(def("grup_batal"), { alasan: "teks bebas" }, KONTEKS)).toMatchObject({
+      ok: false,
+      parameter: "alasan",
+    });
+    expect(susunParameterWa(def("pembayaran_diterima"), { nominalRp: 0 }, KONTEKS)).toMatchObject({
+      ok: false,
+      parameter: "nominalRp",
+    });
+    expect(
+      susunParameterWa(def("tagihan_dibayar_host"), {}, { ...KONTEKS, pesertaId: null }),
+    ).toMatchObject({ ok: false, parameter: "tombol" });
+  });
+});
+
+// ---------------------------------------------------------------- orkestrasi dengan repo palsu
+
+class RepoPalsu implements RepoPengirimWa {
+  pesan: PesanOutboxWa[] = [];
+  jedaAktif = { semua: false, template: new Set<string>() };
+  readonly hasil = new Map<string, string>();
+  readonly dilepas: string[] = [];
+  readonly nomorUji = "+6281299990000";
+  jeda() {
+    return Promise.resolve(this.jedaAktif);
+  }
+  pasangJeda(cakupan: string) {
+    if (cakupan === "SEMUA") this.jedaAktif.semua = true;
+    else this.jedaAktif.template.add(cakupan.slice(9));
+    return Promise.resolve();
+  }
+  klaim() {
+    const p = this.pesan;
+    this.pesan = [];
+    return Promise.resolve(p);
+  }
+  lepas(id: string) {
+    this.dilepas.push(id);
+    return Promise.resolve();
+  }
+  penerima() {
+    return Promise.resolve(penerima());
+  }
+  konteks() {
+    return Promise.resolve(KONTEKS);
+  }
+  nomor() {
+    return Promise.resolve(this.nomorUji);
+  }
+  tidakDikirim(p: PesanOutboxWa, _x: string, alasan: string) {
+    this.hasil.set(p.id, `KEDALUWARSA:${alasan}`);
+    return Promise.resolve();
+  }
+  tunda(p: PesanOutboxWa) {
+    this.hasil.set(p.id, "TUNDA");
+    return Promise.resolve();
+  }
+  mulaiKirim() {
+    return Promise.resolve("LANJUT" as const);
+  }
+  selesaiKirim(p: PesanOutboxWa) {
+    this.hasil.set(p.id, "TERKIRIM");
+    return Promise.resolve();
+  }
+  gagal(
+    p: PesanOutboxWa,
+    _x: string,
+    o: { kode: string; ulangPada: Date | null; alasan?: string; tandaiNomorTidakWa?: boolean },
+  ) {
+    this.hasil.set(
+      p.id,
+      `${o.ulangPada ? "ULANG" : o.alasan ? "KEDALUWARSA" : "GAGAL"}:${o.kode}${o.tandaiNomorTidakWa ? ":TANDAI" : ""}`,
+    );
+    return Promise.resolve();
+  }
+}
+
+const pesanUji = (id: string, template = "tagihan_terbit"): PesanOutboxWa => ({
+  id,
+  kunci: `wa:${template}:invoice:${id}`,
+  akunId: "22222222-2222-4222-8222-222222222222",
+  template,
+  percobaan: 0,
+  kedaluwarsaPesan: wib(23),
+  parameter: {},
+  ref: null,
+});
+
+class GatewayGalat implements WhatsAppGateway {
+  readonly mode = "log" as const;
+  readonly galat = new Map<string, Error>();
+  readonly dikirim: PesanTemplate[] = [];
+  kirimOtp(): Promise<HasilKirimWa> {
+    return Promise.reject(new Error("tidak dipakai"));
+  }
+  kirimTemplate(p: PesanTemplate): Promise<HasilKirimWa> {
+    const g = this.galat.get(p.kunciIdempotensi);
+    if (g) return Promise.reject(g);
+    this.dikirim.push(p);
+    return Promise.resolve({ idPesanPenyedia: "log.1" });
+  }
+}
+
+describe("kirimBatchWa: penanganan galat per kelas", () => {
+  const jalan = async (repo: RepoPalsu, gw: GatewayGalat, catat: PeristiwaPengirimWa[] = []) =>
+    kirimBatchWa({
+      repo,
+      gateway: gw,
+      pemegang: "uji",
+      jam: () => wib(10),
+      tidur: () => Promise.resolve(),
+      acak: () => 0.5,
+      catat: (x) => catat.push(x),
+    });
+
+  it("5xx → ULANG; timeout → GAGAL tanpa ulang; 429 → ULANG; PENERIMA → tandai; sandbox → KEDALUWARSA", async () => {
+    const repo = new RepoPalsu();
+    const gw = new GatewayGalat();
+    const ids = ["a", "b", "c", "d", "e", "f"];
+    repo.pesan = ids.map((i) => pesanUji(i));
+    gw.galat.set("wa:tagihan_terbit:invoice:a", new WaGalat("SEMENTARA", { statusHttp: 502 }));
+    gw.galat.set(
+      "wa:tagihan_terbit:invoice:b",
+      new WaGalat("SEMENTARA", { kodePenyedia: "TIMEOUT" }),
+    );
+    gw.galat.set(
+      "wa:tagihan_terbit:invoice:c",
+      new WaGalat("BATAS", { statusHttp: 429, tundaDetik: 30 }),
+    );
+    gw.galat.set(
+      "wa:tagihan_terbit:invoice:d",
+      new WaGalat("PENERIMA", { statusHttp: 400, kodePenyedia: "131026" }),
+    );
+    gw.galat.set(
+      "wa:tagihan_terbit:invoice:e",
+      new WaGalat("PENERIMA", { kodePenyedia: "DIBLOKIR_SANDBOX" }),
+    );
+    gw.galat.set("wa:tagihan_terbit:invoice:f", new Error("bug adapter"));
+    const h = await jalan(repo, gw);
+    expect(repo.hasil.get("a")).toBe("ULANG:SEMENTARA");
+    expect(repo.hasil.get("b")).toBe("GAGAL:HASIL_TIDAK_DIKETAHUI");
+    expect(repo.hasil.get("c")).toBe("ULANG:BATAS");
+    expect(repo.hasil.get("d")).toBe("GAGAL:PENERIMA:TANDAI");
+    expect(repo.hasil.get("e")).toBe("KEDALUWARSA:DIBLOKIR_SANDBOX");
+    expect(repo.hasil.get("f")).toBe("GAGAL:GALAT_INTERNAL");
+    expect(h).toMatchObject({ diklaim: 6, terkirim: 0, diulang: 2 });
+  });
+
+  it("percobaan ke-8 SEMENTARA → GAGAL final", async () => {
+    const repo = new RepoPalsu();
+    const gw = new GatewayGalat();
+    repo.pesan = [{ ...pesanUji("x"), percobaan: 7 }];
+    gw.galat.set("wa:tagihan_terbit:invoice:x", new WaGalat("SEMENTARA", { statusHttp: 500 }));
+    await jalan(repo, gw);
+    expect(repo.hasil.get("x")).toBe("GAGAL:SEMENTARA_HABIS");
+  });
+
+  it("TEMPLATE → template dijeda (pesan template sama berikutnya ditunda, lainnya tetap jalan) + alert", async () => {
+    const repo = new RepoPalsu();
+    const gw = new GatewayGalat();
+    repo.pesan = [pesanUji("t1"), pesanUji("t2"), pesanUji("lain", "tagihan_dibayar_host")];
+    gw.galat.set("wa:tagihan_terbit:invoice:t1", new WaGalat("TEMPLATE", { statusHttp: 400 }));
+    const catat: PeristiwaPengirimWa[] = [];
+    await jalan(repo, gw, catat);
+    expect(repo.hasil.get("t1")).toBe("GAGAL:TEMPLATE");
+    expect(repo.hasil.get("t2")).toBe("TUNDA");
+    expect(repo.hasil.get("lain")).toBe("TERKIRIM");
+    expect(repo.jedaAktif.template.has("tagihan_terbit_v1")).toBe(true);
+    expect(catat.find((c) => c.alert)?.alert).toBe("WA_TEMPLATE");
+  });
+
+  it("OTENTIKASI → semua kirim dijeda, sisa batch dilepas, putaran berikut tidak mengklaim (TC-NJ-09)", async () => {
+    const repo = new RepoPalsu();
+    const gw = new GatewayGalat();
+    repo.pesan = [pesanUji("o1"), pesanUji("o2"), pesanUji("o3")];
+    gw.galat.set(
+      "wa:tagihan_terbit:invoice:o1",
+      new WaGalat("OTENTIKASI", { statusHttp: 401, kodePenyedia: "190" }),
+    );
+    const catat: PeristiwaPengirimWa[] = [];
+    const h = await jalan(repo, gw, catat);
+    expect(h.dijeda).toBe(true);
+    expect(repo.hasil.get("o1")).toBe("ULANG:OTENTIKASI");
+    expect(repo.dilepas).toEqual(["o2", "o3"]);
+    expect(catat.find((c) => c.alert)?.alert).toBe("WA_TOKEN");
+    repo.pesan = [pesanUji("o4")];
+    const h2 = await jalan(repo, gw);
+    expect(h2).toMatchObject({ dijeda: true, diklaim: 0 });
+  });
+
+  it("template tak dikenal / parameter kurang → GAGAL tanpa panggilan; peristiwa tanpa nomor HP", async () => {
+    const repo = new RepoPalsu();
+    const gw = new GatewayGalat();
+    repo.pesan = [pesanUji("u", "promo_rahasia"), pesanUji("v", "grup_batal"), pesanUji("w")];
+    const catat: PeristiwaPengirimWa[] = [];
+    await jalan(repo, gw, catat);
+    expect(repo.hasil.get("u")).toBe("GAGAL:TEMPLATE_TIDAK_DIKENAL");
+    expect(repo.hasil.get("v")).toBe("GAGAL:PARAMETER_TIDAK_LENGKAP");
+    expect(repo.hasil.get("w")).toBe("TERKIRIM");
+    expect(gw.dikirim).toHaveLength(1);
+    expect(gw.dikirim[0]?.nomorE164).toBe(repo.nomorUji);
+    const teks = JSON.stringify(catat);
+    expect(teks).not.toContain("81299990000");
+  });
+});
