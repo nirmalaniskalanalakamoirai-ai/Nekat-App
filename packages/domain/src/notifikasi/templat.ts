@@ -1,0 +1,298 @@
+// Katalog template WhatsApp utility untuk pembeli (T-010 §1.3–§1.5, T-035). SUMBER KEBENARAN nama template
+// Meta + jumlah & urutan parameter. Teks di sini SALINAN PERSIS teks T-010 (dipakai tes TC-NJ-27 dan
+// pratinjau mode log); teks yang terkirim adalah teks yang disetujui Meta untuk nama template itu.
+//
+// Tidak termasuk: WA-01 OTP (tidak lewat outbox, §3.3a), WA-20..23 (COD & legal: pemicu belum ada),
+// WA-30/31 (penerima admin, bukan akun pembeli), WA-40/41 marketing (SK-05/WA-41 belum aktif).
+
+import type { KategoriTemplate } from "./whatsapp.js";
+
+/** Nama nilai yang bisa diisi pengirim (lihat `susunParameterWa`). */
+export type NamaParameterWa =
+  | "namaGrup"
+  | "jumlahAkun"
+  | "kurangRp"
+  | "jamBatas"
+  | "jamKedaluwarsa"
+  | "jamTutup"
+  | "jamKeluar"
+  | "nominalRp"
+  | "poin"
+  | "alasan"
+  | "waktuKabar"
+  | "jadwalBaru"
+  | "namaDropPoint"
+  | "namaProduk";
+
+/**
+ * Tujuan tombol URL dinamis. `pesanan` → `/pesanan/{peserta_id}` (bukan `/p/{id}` T-010: `/p/:slug` sudah
+ * dipakai detail produk H-03; SP-02). `grup` → `/g/{kode}`. null = tombol statis / tanpa tombol.
+ */
+export type TombolWa = "grup" | "pesanan" | null;
+
+export interface DefinisiTemplateWa {
+  readonly kodeWa: string;
+  /** Nama template di WhatsApp Manager (bahasa `id`). */
+  readonly nama: string;
+  readonly kategori: KategoriTemplate;
+  /** T-010 kolom Krit.: tidak kena jam tenang & batas harian. */
+  readonly kritis: boolean;
+  readonly parameter: readonly NamaParameterWa[];
+  readonly tombol: TombolWa;
+  /** Teks persis T-010 (dengan {{n}}). */
+  readonly teks: string;
+  /** WA-05/05b: tunduk pada toggle "pengingat ajak teman" (N-10). */
+  readonly pengingatAjak?: true;
+}
+
+const t = (d: Omit<DefinisiTemplateWa, "kategori">): DefinisiTemplateWa => ({
+  kategori: "UTILITY",
+  ...d,
+});
+
+/** Kunci = `payload.template` di outbox (tanpa versi). */
+export const KATALOG_TEMPLATE_WA = {
+  // §1.3 grup sebelum tagihan
+  grup_kurang_akun: t({
+    kodeWa: "WA-05",
+    nama: "grup_kurang_akun_v1",
+    kritis: false,
+    parameter: ["namaGrup", "jumlahAkun", "jamBatas"],
+    tombol: "grup",
+    pengingatAjak: true,
+    teks: "Grup {{1}} masih kurang {{2}} akun yang menambah barang. Tagihan grup paling lambat terbit pukul {{3}} WIB. Ajak tetangga lewat tombol di bawah.",
+  }),
+  grup_kurang_total: t({
+    kodeWa: "WA-05b",
+    nama: "grup_kurang_total_v1",
+    kritis: false,
+    parameter: ["namaGrup", "kurangRp", "jamBatas"],
+    tombol: "grup",
+    pengingatAjak: true,
+    teks: "Total belanja grup {{1}} kurang Rp{{2}} lagi agar harga Belanja Bareng berlaku. Tagihan grup paling lambat terbit pukul {{3}} WIB. Lihat grup lewat tombol di bawah.",
+  }),
+  grup_pengingat_siap: t({
+    kodeWa: "WA-06",
+    nama: "grup_pengingat_siap_v1",
+    kritis: true,
+    parameter: ["namaGrup", "jamBatas"],
+    tombol: "grup",
+    teks: "Pesananmu di grup {{1}} belum ditandai Siap. Tekan Siap di keranjang sebelum pukul {{2}} WIB agar pesananmu ikut tagihan grup.",
+  }),
+  grup_pengingat_terbit: t({
+    kodeWa: "WA-06b",
+    nama: "grup_pengingat_terbit_v1",
+    kritis: true,
+    parameter: ["namaGrup", "jamBatas"],
+    tombol: "grup",
+    teks: "Semua anggota grup {{1}} sudah Siap. Terbitkan tagihan sebelum pukul {{2}} WIB. Bila belum, tagihan terbit otomatis pada jam itu.",
+  }),
+  grup_peringatan_keluar: t({
+    kodeWa: "WA-06c",
+    nama: "grup_peringatan_keluar_v1",
+    kritis: true,
+    parameter: ["namaGrup", "jamKeluar"],
+    tombol: "grup",
+    teks: "Pesananmu di grup {{1}} akan dikeluarkan pukul {{2}} WIB karena belum ditandai Siap. Buka keranjang dan tekan Siap sekarang.",
+  }),
+  grup_dikeluarkan_belum_siap: t({
+    kodeWa: "WA-06d",
+    nama: "grup_dikeluarkan_belum_siap_v1",
+    kritis: true,
+    parameter: ["namaGrup", "jamKeluar"],
+    tombol: null,
+    teks: "Pesananmu dikeluarkan dari grup {{1}} karena belum ditandai Siap sampai pukul {{2}} WIB. Kamu bisa ikut grup lain atau beli sendiri di aplikasi.",
+  }),
+  grup_gagal_pilih: t({
+    kodeWa: "WA-08c",
+    nama: "grup_gagal_pilih_v1",
+    kritis: true,
+    parameter: ["namaGrup", "jamBatas"],
+    tombol: "pesanan",
+    teks: "Grup {{1}} tidak memenuhi syarat. Pilih lanjut dengan harga satuan atau batalkan pesanan sebelum pukul {{2}} WIB. Tanpa pilihan, pesanan dibatalkan.",
+  }),
+  // §1.4 tagihan & pembayaran
+  tagihan_terbit: t({
+    kodeWa: "WA-04",
+    nama: "tagihan_terbit_v1",
+    kritis: true,
+    parameter: ["namaGrup", "jamKedaluwarsa"],
+    tombol: "pesanan",
+    teks: "Tagihan grup {{1}} sudah terbit. Bayar lewat QRIS atau Virtual Account di aplikasi sebelum pukul {{2}} WIB.",
+  }),
+  tagihan_dibayar_host: t({
+    kodeWa: "WA-04b",
+    nama: "tagihan_dibayar_host_v1",
+    kritis: true,
+    parameter: ["namaGrup"],
+    tombol: "pesanan",
+    teks: "Tagihan grup {{1}} sudah terbit dan dibayar oleh host. Kamu tidak perlu membayar tagihan ini.",
+  }),
+  tagihan_kirim_dialihkan: t({
+    kodeWa: "WA-04c",
+    nama: "tagihan_kirim_dialihkan_v1",
+    kritis: true,
+    parameter: ["namaGrup", "namaDropPoint"],
+    tombol: "pesanan",
+    teks: "Ongkir antar untuk grup {{1}} belum bisa dihitung, jadi pesananmu diubah ke ambil sendiri di {{2}}. Rinciannya ada di tagihan.",
+  }),
+  tagihan_pengingat_bayar: t({
+    kodeWa: "WA-03a",
+    nama: "tagihan_pengingat_bayar_v1",
+    kritis: true,
+    parameter: ["namaGrup", "jamKedaluwarsa"],
+    tombol: "pesanan",
+    teks: "Tagihan grup {{1}} belum dibayar. Batas bayar pukul {{2}} WIB. Lewat batas itu, pesananmu dikeluarkan dari grup.",
+  }),
+  tagihan_kedaluwarsa: t({
+    kodeWa: "WA-03",
+    nama: "tagihan_kedaluwarsa_v1",
+    kritis: true,
+    parameter: ["namaGrup"],
+    tombol: null,
+    teks: "Waktu bayar tagihan grup {{1}} sudah habis, jadi pesananmu dikeluarkan dari grup. Kamu bisa ikut grup lain atau beli sendiri di aplikasi.",
+  }),
+  tagihan_kedaluwarsa_poin: t({
+    kodeWa: "WA-03s",
+    nama: "tagihan_kedaluwarsa_poin_v1",
+    kritis: true,
+    parameter: ["namaGrup", "poin"],
+    tombol: null,
+    teks: "Waktu bayar tagihan grup {{1}} sudah habis, jadi pesananmu dikeluarkan dari grup. Sebanyak {{2}} poin yang dipakai sudah kembali ke Poin NEKAT kamu.",
+  }),
+  pembayaran_diterima: t({
+    kodeWa: "WA-02",
+    nama: "pembayaran_diterima_v1",
+    kritis: true,
+    parameter: ["nominalRp", "namaGrup", "jamTutup"],
+    tombol: "pesanan",
+    teks: "Pembayaran Rp{{1}} untuk grup {{2}} sudah kami terima. Harga final dikunci saat grup tutup pukul {{3}} WIB.",
+  }),
+  pembayaran_terlambat: t({
+    kodeWa: "WA-15",
+    nama: "pembayaran_terlambat_v1",
+    kritis: true,
+    parameter: ["nominalRp", "namaGrup"],
+    tombol: null,
+    teks: "Pembayaran Rp{{1}} masuk setelah batas waktu tagihan grup {{2}}. Dananya sudah masuk Poin NEKAT kamu.",
+  }),
+  stok_habis_baris: t({
+    kodeWa: "WA-03b",
+    nama: "stok_habis_baris_v1",
+    kritis: true,
+    parameter: ["namaProduk", "namaGrup"],
+    tombol: "pesanan",
+    teks: "Maaf, stok {{1}} di tagihan grup {{2}} habis. Nilai barang itu masuk Poin NEKAT kamu setelah tagihan lunas.",
+  }),
+  // §1.5 setelah grup tutup & pengiriman
+  grup_dikunci: t({
+    kodeWa: "WA-07",
+    nama: "grup_dikunci_v1",
+    kritis: false,
+    parameter: ["namaGrup"],
+    tombol: "pesanan",
+    teks: "Grup {{1}} sudah tutup dan harga final dikunci. Pesananmu sedang disiapkan.",
+  }),
+  grup_dikunci_poin: t({
+    kodeWa: "WA-07b",
+    nama: "grup_dikunci_poin_v1",
+    kritis: false,
+    parameter: ["namaGrup", "poin"],
+    tombol: null,
+    teks: "Grup {{1}} sudah tutup dan harga final dikunci. Selisih {{2}} poin masuk Poin NEKAT kamu.",
+  }),
+  alokasi_parsial: t({
+    kodeWa: "WA-11",
+    nama: "alokasi_parsial_v1",
+    kritis: false,
+    parameter: ["namaGrup", "poin"],
+    tombol: "pesanan",
+    teks: "Maaf, sebagian barang di grup {{1}} tidak tersedia. Senilai {{2}} poin masuk Poin NEKAT kamu, rinciannya ada di aplikasi.",
+  }),
+  grup_ditahan: t({
+    kodeWa: "WA-09",
+    nama: "grup_ditahan_v1",
+    kritis: false,
+    parameter: ["namaGrup", "waktuKabar"],
+    tombol: "pesanan",
+    teks: "Pesanan grup {{1}} sedang kami periksa. Kabar paling lambat {{2}} WIB.",
+  }),
+  grup_batal_dana: t({
+    kodeWa: "WA-08",
+    nama: "grup_batal_dana_v1",
+    kritis: true,
+    parameter: ["namaGrup", "alasan", "nominalRp"],
+    tombol: null,
+    teks: "Grup {{1}} batal karena {{2}}. Dana Rp{{3}} sudah masuk Poin NEKAT kamu.",
+  }),
+  grup_batal: t({
+    kodeWa: "WA-08b",
+    nama: "grup_batal_v1",
+    kritis: true,
+    parameter: ["namaGrup", "alasan"],
+    tombol: null,
+    teks: "Grup {{1}} batal karena {{2}}. Tidak ada dana yang perlu dikembalikan.",
+  }),
+  slot_dipindah: t({
+    kodeWa: "WA-16",
+    nama: "slot_dipindah_v1",
+    kritis: true,
+    parameter: ["namaGrup", "jadwalBaru"],
+    tombol: "pesanan",
+    teks: "Jadwal kirim grup {{1}} dipindah ke {{2}}. Harga tidak berubah. Pilih tetap kirim atau batalkan di aplikasi.",
+  }),
+  pesanan_diantar: t({
+    kodeWa: "WA-12",
+    nama: "pesanan_diantar_v1",
+    kritis: true,
+    parameter: ["namaGrup"],
+    tombol: "pesanan",
+    teks: "Pesanan grup {{1}} sedang diantar hari ini. Pastikan ada yang menerima di alamatmu.",
+  }),
+  pesanan_siap_diambil: t({
+    kodeWa: "WA-13",
+    nama: "pesanan_siap_diambil_v1",
+    kritis: true,
+    parameter: ["namaGrup", "namaDropPoint"],
+    tombol: "pesanan",
+    teks: "Pesanan grup {{1}} siap diambil di {{2}}. Tunjukkan kode ambil dari aplikasi saat mengambil.",
+  }),
+  pesanan_antar_gagal: t({
+    kodeWa: "WA-13c",
+    nama: "pesanan_antar_gagal_v1",
+    kritis: true,
+    parameter: ["namaGrup", "namaDropPoint"],
+    tombol: "pesanan",
+    teks: "Pesanan grup {{1}} belum berhasil diantar. Paketmu bisa diambil di {{2}}, kode ambil ada di aplikasi.",
+  }),
+  pesanan_diterima: t({
+    kodeWa: "WA-14",
+    nama: "pesanan_diterima_v1",
+    kritis: false,
+    parameter: ["namaGrup"],
+    tombol: "pesanan",
+    teks: "Pesanan grup {{1}} sudah diterima. Terima kasih sudah belanja bareng di NEKAT.",
+  }),
+} as const satisfies Record<string, DefinisiTemplateWa>;
+
+export type KodeTemplateWa = keyof typeof KATALOG_TEMPLATE_WA;
+
+export function definisiTemplateWa(kode: string): DefinisiTemplateWa | null {
+  return Object.hasOwn(KATALOG_TEMPLATE_WA, kode)
+    ? KATALOG_TEMPLATE_WA[kode as KodeTemplateWa]
+    : null;
+}
+
+/**
+ * Daftar tetap `{{alasan}}` WA-08/08b (T-010 §1.5). Kunci = kode alasan dari penulis outbox
+ * (`grup.alasan_status` / alasan batal). Teks bebas dilarang; kode tak dikenal → pesan tidak dikirim.
+ */
+export const TEKS_ALASAN_BATAL_WA: Readonly<Record<string, string>> = {
+  KURANG_AKUN_LUNAS: "kurang dari 3 akun lunas",
+  TAGIHAN_TIDAK_TERBIT: "tagihan tidak terbit sampai batas waktu",
+  DIBATALKAN_HOST: "dibatalkan host",
+  DIBATALKAN_ADMIN: "dibatalkan admin",
+  TERBIT_OTOMATIS_GAGAL: "pesanan tidak dapat diproses",
+  TIDAK_DAPAT_DIPROSES: "pesanan tidak dapat diproses",
+  SLOT_DIBATALKAN: "jadwal kirim dibatalkan",
+};

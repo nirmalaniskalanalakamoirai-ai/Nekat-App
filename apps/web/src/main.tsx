@@ -45,6 +45,13 @@ const HalamanCheckout = lazy(() =>
 const HalamanBuatGrup = lazy(() =>
   import("./grup/HalamanBuatGrup").then((m) => ({ default: m.HalamanBuatGrup })),
 );
+// T-035: H-11 status pesanan (dibuka dari tab "Pesanan" / tombol WA), lazy.
+const HalamanPesanan = lazy(() =>
+  import("./pesanan/HalamanPesanan").then((m) => ({ default: m.HalamanPesanan })),
+);
+const HalamanDetailPesanan = lazy(() =>
+  import("./pesanan/HalamanDetailPesanan").then((m) => ({ default: m.HalamanDetailPesanan })),
+);
 const memuat = (
   <p className="l-container" role="status">
     Memuat…
@@ -92,6 +99,17 @@ const HALAMAN_JADI: Record<string, ReactElement> = {
   "/checkout/:kode": (
     <Suspense fallback={memuat}>
       <HalamanCheckout />
+    </Suspense>
+  ),
+  // T-035: H-11 daftar & detail pesanan.
+  "/pesanan": (
+    <Suspense fallback={memuat}>
+      <HalamanPesanan />
+    </Suspense>
+  ),
+  "/pesanan/:id": (
+    <Suspense fallback={memuat}>
+      <HalamanDetailPesanan />
     </Suspense>
   ),
 };

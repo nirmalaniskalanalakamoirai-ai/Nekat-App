@@ -1,6 +1,9 @@
 import {
   bacaKonfigInventory,
   bacaKonfigPembayaran,
+  bacaKonfigWhatsApp,
+  KonfigWhatsAppTidakValidError,
+  type KonfigWhatsApp,
   KonfigInventoryTidakValidError,
   KonfigPembayaranTidakValidError,
   type KonfigInventory,
@@ -37,7 +40,53 @@ const skemaKonfigurasi = z.object({
     .pipe(z.string().regex(/^\d{1,5}$/))
     .transform(Number)
     .pipe(z.number().int().min(100).max(60_000)),
+  // T-035: laju kirim WA per proses (pesan/detik, 1–80). DEFAULT 20 (T-010 §3.2, di bawah batas Meta).
+  WA_KIRIM_PER_DETIK: z
+    .string()
+    .optional()
+    .transform((v) => (v === undefined || v.trim() === "" ? "20" : v.trim()))
+    .pipe(z.string().regex(/^\d{1,2}$/))
+    .transform(Number)
+    .pipe(z.number().int().min(1).max(80)),
 });
+
+type Env = Readonly<Record<string, string | undefined>>;
+
+function dariBase64(v: string): Buffer | null {
+  if (!/^[A-Za-z0-9+/_-]+={0,2}$/.test(v)) return null;
+  return Buffer.from(v.replace(/-/g, "+").replace(/_/g, "/"), "base64");
+}
+
+/**
+ * Kunci HMAC nomor HP (HP_HMAC_KUNCI[_VERSI|_LAMA], format sama dengan API T-016). Worker hanya memakainya
+ * untuk daftar izin sandbox WA (T-010 §3.2). Kosong = peta kosong (mode log/meta tidak membutuhkannya).
+ */
+export function bacaKunciHp(env: Env, salah: string[]): Map<number, Buffer> {
+  const peta = new Map<number, Buffer>();
+  const v = env["HP_HMAC_KUNCI"]?.trim();
+  if (v === undefined || v === "") return peta;
+  const b = dariBase64(v);
+  const vv = env["HP_HMAC_KUNCI_VERSI"]?.trim() ?? "";
+  const versiTeks = vv === "" ? "1" : vv;
+  const versi = /^\d{1,5}$/.test(versiTeks) ? Number(versiTeks) : Number.NaN;
+  if (!b || b.length < 32) salah.push("HP_HMAC_KUNCI");
+  if (!(versi >= 1 && versi <= 32767)) salah.push("HP_HMAC_KUNCI_VERSI");
+  if (b && b.length >= 32 && versi >= 1 && versi <= 32767) peta.set(versi, b);
+  for (const e of (env["HP_HMAC_KUNCI_LAMA"] ?? "")
+    .split(",")
+    .map((x) => x.trim())
+    .filter((x) => x !== "")) {
+    const m = /^v([1-9][0-9]{0,4}):(.+)$/.exec(e);
+    const vl = Number(m?.[1]);
+    const kl = m?.[2] ? dariBase64(m[2]) : null;
+    if (!kl || kl.length < 32 || peta.has(vl) || vl > 32767) {
+      salah.push("HP_HMAC_KUNCI_LAMA");
+      break;
+    }
+    peta.set(vl, kl);
+  }
+  return peta;
+}
 
 export interface KonfigurasiWorker {
   readonly databaseUrl: string;
@@ -52,6 +101,14 @@ export interface KonfigurasiWorker {
   readonly cutoffTertahan: { readonly batasMenit: number; readonly jendelaMenit: number };
   /** `lock_timeout` transaksi kedaluwarsa J-01 (T-033a R3). */
   readonly ttlLockTimeoutMs: number;
+  /**
+   * Gateway WA untuk pengirim outbox (T-035). Pagar mode sama dengan API (T-016). null = `WA_MODE` tidak
+   * diisi → job WA tidak didaftarkan (peringatan saat start; API production sudah wajib `meta`).
+   */
+  readonly whatsapp: KonfigWhatsApp | null;
+  /** Kunci HMAC nomor HP per versi (daftar izin sandbox). */
+  readonly kunciHp: ReadonlyMap<number, Buffer>;
+  readonly waKirimPerDetik: number;
 }
 
 /**
@@ -76,7 +133,18 @@ export function bacaKonfigurasi(env: NodeJS.ProcessEnv): KonfigurasiWorker {
     if (!(e instanceof KonfigPembayaranTidakValidError)) throw e;
     nama.push(...e.variabel);
   }
-  if (!hasil.success || inventory === null || pembayaran === null) {
+  const kunciHp = bacaKunciHp(env, nama);
+  let whatsapp: KonfigWhatsApp | null = null;
+  const modeWa = env["WA_MODE"]?.trim();
+  if (modeWa !== undefined && modeWa !== "") {
+    try {
+      whatsapp = bacaKonfigWhatsApp(env, { versiKunciHp: [...kunciHp.keys()] });
+    } catch (e) {
+      if (!(e instanceof KonfigWhatsAppTidakValidError)) throw e;
+      nama.push(...e.variabel);
+    }
+  }
+  if (!hasil.success || inventory === null || pembayaran === null || nama.length > 0) {
     throw new Error(`Konfigurasi worker tidak valid: ${[...new Set(nama)].join(", ")}`);
   }
   return {
@@ -88,5 +156,8 @@ export function bacaKonfigurasi(env: NodeJS.ProcessEnv): KonfigurasiWorker {
       jendelaMenit: hasil.data.CUTOFF_TERTAHAN_JENDELA_MENIT,
     },
     ttlLockTimeoutMs: hasil.data.TTL_LOCK_TIMEOUT_MS,
+    whatsapp,
+    kunciHp,
+    waKirimPerDetik: hasil.data.WA_KIRIM_PER_DETIK,
   };
 }
