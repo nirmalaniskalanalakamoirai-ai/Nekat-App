@@ -20,6 +20,7 @@ import {
   buatRepoAdminOngkir,
   buatRepoAdminPromo,
   buatRepoAuthAdmin,
+  buatRepoCheckout,
   buatRepoGrup,
   buatRepoKatalog,
   buatRepoKonfirmasi,
@@ -47,6 +48,8 @@ import { alamatAtauCidr, bacaKonfigAdmin, type KonfigAdmin } from "./admin/konfi
 import { LayananAuthAdmin } from "./admin/layanan-auth.js";
 import type { OpsiRuteAdmin } from "./admin/rute.js";
 import { buatApp } from "./app.js";
+import { LayananCheckout } from "./checkout/layanan.js";
+import type { OpsiRuteCheckout } from "./checkout/rute.js";
 import { LayananGrup } from "./grup/layanan.js";
 import { BATAS_GRUP_BAWAAN, type OpsiRuteGrup } from "./grup/rute.js";
 import { LayananKatalog } from "./katalog/layanan.js";
@@ -129,6 +132,11 @@ const skemaEnv = z.object({
             .filter((x) => x !== "")
         : [],
     z.array(z.string().refine(alamatAtauCidr)).max(16),
+  ),
+  // T-033b: kunci HMAC `baris_invoice.versi_harga` (engine-harga §7). Kosong = checkout 503.
+  VERSI_HARGA_KUNCI: z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z.string().min(32).max(512).optional(),
   ),
   // X-06 (T-016c): maks POST /api/tagihan/:id/bayar per akun per menit; lihat .env.example.
   TAGIHAN_BATAS_BAYAR_AKUN_PER_MENIT: z.preprocess(
@@ -215,8 +223,8 @@ if (env.data.DATABASE_URL !== undefined) {
     // Konfigurasi harga dari panel admin menyusul (T-037); bawaan: PPN belum dikonfigurasi.
     // Batas usia modal SENGAJA tidak dipakai untuk tampilan katalog: saat Gudang terganggu katalog
     // tetap tampil dari snapshot (T-009 §6), stok basi = "sedang dicek" & tombol beli nonaktif.
-    // TODO(invoice/checkout, K-15/P-10): penerbitan tagihan WAJIB menolak modal yang lebih tua dari
-    // INVENTORY_MAKS_UMUR_DATA_MENIT. Belum ada use case invoice, jadi belum ada penjualan.
+    // P-10: penerbitan tagihan (T-033b, LayananCheckout) menolak modal yang lebih tua dari
+    // INVENTORY_MAKS_UMUR_DATA_MENIT (mode gudang) → "stok sedang dicek".
     konfigurasiHarga: KONFIGURASI_HARGA_BAWAAN,
     maksUmurDataMenit: konfigInventory.maksUmurDataMenit,
     cacheMs: env.data.KATALOG_CACHE_DETIK * 1000,
@@ -432,6 +440,28 @@ const ongkir: OpsiRuteOngkir = {
   ...autentikasiPembeli,
 };
 
+// T-033b: checkout grup / penerbitan tagihan. Butuh DB + katalog + config lokasi (ongkir antar) + kunci
+// versi harga (env). Salah satu kosong → 503 setelah login.
+const checkout: OpsiRuteCheckout = {
+  layanan:
+    db && katalog && lokasi && env.data.VERSI_HARGA_KUNCI
+      ? new LayananCheckout({
+          repo: buatRepoCheckout(db, {
+            sumberStok: konfigInventory.sumber,
+            maksUmurDataMenit: konfigInventory.maksUmurDataMenit,
+          }),
+          katalog,
+          konfigurasiHarga: KONFIGURASI_HARGA_BAWAAN,
+          lokasi,
+          jarak: sumberJarakGarisLurus,
+          kunciVersiHarga: env.data.VERSI_HARGA_KUNCI,
+          batasUsiaModalMenit:
+            konfigInventory.sumber === "local" ? null : konfigInventory.maksUmurDataMenit,
+        })
+      : null,
+  ...autentikasiPembeli,
+};
+
 const app = buatApp({
   lokasi,
   katalog,
@@ -445,6 +475,7 @@ const app = buatApp({
   webhookXendit,
   grup,
   ongkir,
+  checkout,
 });
 app.log.info({ waMode: konfigWa.mode, nodeEnv: konfigWa.nodeEnv }, "gateway WhatsApp");
 if (!masuk) {
@@ -457,6 +488,11 @@ if (galatLegal)
 else if (!legal) app.log.warn("DATABASE_URL belum diisi: rute legal & persetujuan menjawab 503");
 if (!lokasi) app.log.warn("config/lokasi.json belum ada: rute zona menjawab 503");
 if (!katalog) app.log.warn("DATABASE_URL belum diisi: rute katalog menjawab 503");
+if (!checkout.layanan) {
+  app.log.warn(
+    "Checkout belum dikonfigurasi (DATABASE_URL/config lokasi/VERSI_HARGA_KUNCI): rute checkout 503",
+  );
+}
 if (!tagihan.layanan) {
   app.log.warn(
     "Gateway pembayaran nonaktif (PEMBAYARAN_GATEWAY/DATABASE_URL): POST bayar menjawab 503",

@@ -215,7 +215,7 @@ function keGratis(b: {
 }
 
 /** Nilai konfigurasi β: hanya integer aman dalam batas teknis yang dipakai; selain itu rusak → null. */
-async function bacaKonfig(db: Pembaca): Promise<KonfigPromoTersimpan> {
+export async function bacaKonfigPromo(db: Pembaca): Promise<KonfigPromoTersimpan> {
   const [b] = await db
     .select({ nilai: konfigurasi.nilai, versi: mikro(konfigurasi.diubahPada) })
     .from(konfigurasi)
@@ -322,7 +322,7 @@ async function cekRujukanDiskon(tx: Tx, d: DataAturanDiskonAdmin): Promise<void>
 
 async function cekBetaUntukAktif(tx: Tx, aktif: boolean): Promise<void> {
   if (!aktif) return;
-  const k = await bacaKonfig(tx);
+  const k = await bacaKonfigPromo(tx);
   if (k.batasBawahBp === null) {
     throw new GalatRepoAdmin(
       "DITOLAK",
@@ -397,7 +397,7 @@ export function buatRepoAdminPromo(db: Db): RepoAdminPromo {
   }
 
   return {
-    konfigurasi: () => bacaKonfig(db),
+    konfigurasi: () => bacaKonfigPromo(db),
 
     async aturKonfigurasi(batasBawahBp, versiSebelum, log) {
       if (batasBawahBp !== null && !batasBawahValid(batasBawahBp)) {
@@ -571,7 +571,7 @@ export function buatRepoPromoKatalog(db: Db): RepoPromoKatalog {
         .where(sql`${aturanDiskon.aktif} AND ${gt(aturanDiskon.berlakuSampai, sql`now()`)}`);
       return b.map((x) => keDiskon(x as BarisDiskon));
     },
-    konfigurasi: () => bacaKonfig(db),
+    konfigurasi: () => bacaKonfigPromo(db),
     async idZona(kodeKonfig) {
       const [b] = await db
         .select({ id: zona.id })
@@ -580,6 +580,30 @@ export function buatRepoPromoKatalog(db: Db): RepoPromoKatalog {
       return b?.id ?? null;
     },
   };
+}
+
+/**
+ * T-033b: aturan diskon & gratis ongkir aktif yang belum berakhir (periode mulai, level, zona, kuota dicek
+ * domain; penegak akhir = reservasi DB). Untuk penerbitan tagihan & pratinjau checkout.
+ */
+export async function bacaAturanPromoAktif(
+  db: Pembaca,
+): Promise<{ diskon: AturanDiskon[]; gratisOngkir: AturanGratisOngkir[] }> {
+  const [d, g] = await Promise.all([
+    db
+      .select(kolomDiskon)
+      .from(aturanDiskon)
+      .where(sql`${aturanDiskon.aktif} AND ${gt(aturanDiskon.berlakuSampai, sql`now()`)}`)
+      .orderBy(asc(aturanDiskon.id)),
+    db
+      .select(kolomGratis)
+      .from(aturanGratisOngkir)
+      .where(
+        sql`${aturanGratisOngkir.aktif} AND ${gt(aturanGratisOngkir.berlakuSampai, sql`now()`)}`,
+      )
+      .orderBy(asc(aturanGratisOngkir.id)),
+  ]);
+  return { diskon: d.map((x) => keDiskon(x as BarisDiskon)), gratisOngkir: g.map(keGratis) };
 }
 
 // ---------------------------------------------------------------- kuota
