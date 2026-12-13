@@ -1,17 +1,21 @@
 // H-14 Panel admin (T-036, T-007 §6): login + TOTP wajib (H9), produk/SKU/satuan, stok,
-// ongkir & armada (T-031), diskon & gratis ongkir (T-032), log.
+// ongkir & armada (T-031), diskon & gratis ongkir (T-032), grup/tinjauan/slot/pesanan (T-039), log.
 // Dimuat lazy dari main.tsx agar tidak menambah bundle pembeli.
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { NavLink, Navigate, Route, Routes, useNavigate } from "react-router";
 import { apiAdmin, aturCsrf, aturSaatSesiHabis, type GalatAdmin, type Saya } from "./api";
+import { DaftarGrup, DetailGrup } from "./Grup";
 import { HalamanLog } from "./Log";
 import { akhiriSesi, KUNCI_SAYA, mulaiSesi } from "./sesi";
 import { Masuk } from "./Masuk";
 import { HalamanOngkir } from "./Ongkir";
+import { HalamanPesanan } from "./Pesanan";
 import { DaftarProduk, FormProduk } from "./Produk";
 import { HalamanPromo } from "./Promo";
+import { HalamanSlot } from "./Slot";
 import { HalamanStok } from "./Stok";
+import { HalamanTinjauan } from "./Tinjauan";
 import "./admin.css";
 
 const MENU = [
@@ -19,6 +23,10 @@ const MENU = [
   { ke: "/admin/stok", label: "Stok & Gudang", izin: "stok.ubah" },
   { ke: "/admin/ongkir", label: "Ongkir & Armada", izin: "ongkir.ubah" },
   { ke: "/admin/promo", label: "Diskon & Gratis Ongkir", izin: "promo.ubah" },
+  { ke: "/admin/grup", label: "Grup", izin: "grup.lihat" },
+  { ke: "/admin/tinjauan", label: "Antrean tinjauan", izin: "grup.lihat" },
+  { ke: "/admin/slot", label: "Slot kirim", izin: "grup.lihat" },
+  { ke: "/admin/pesanan", label: "Pesanan & tagihan", izin: "pesanan.lihat" },
   { ke: "/admin/log", label: "Log perubahan", izin: null },
 ] as const;
 
@@ -216,6 +224,46 @@ export function AdminApp() {
               element={
                 <Jaga ok={boleh("promo.ubah")}>
                   <HalamanPromo bolehUbahBatas={boleh("konfigurasi.ubah")} />
+                </Jaga>
+              }
+            />
+            <Route
+              path="grup"
+              element={
+                <Jaga ok={boleh("grup.lihat")}>
+                  <DaftarGrup />
+                </Jaga>
+              }
+            />
+            <Route
+              path="grup/:id"
+              element={
+                <Jaga ok={boleh("grup.lihat")}>
+                  <DetailGrup />
+                </Jaga>
+              }
+            />
+            <Route
+              path="tinjauan"
+              element={
+                <Jaga ok={boleh("grup.lihat")}>
+                  <HalamanTinjauan bolehTutup={boleh("tinjauan.tangani")} />
+                </Jaga>
+              }
+            />
+            <Route
+              path="slot"
+              element={
+                <Jaga ok={boleh("grup.lihat")}>
+                  <HalamanSlot bolehBatalkan={boleh("slot.batalkan")} />
+                </Jaga>
+              }
+            />
+            <Route
+              path="pesanan"
+              element={
+                <Jaga ok={boleh("pesanan.lihat")}>
+                  <HalamanPesanan bolehEkspor={boleh("pesanan.ekspor")} />
                 </Jaga>
               }
             />

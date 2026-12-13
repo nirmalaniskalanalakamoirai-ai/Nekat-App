@@ -70,7 +70,10 @@ async function minta<T>(
 }
 
 /** POST yang membalas teks (CSV ekspor T-039). */
-async function mintaTeks(path: string, body: unknown): Promise<{ isi: string; terpotong: boolean }> {
+async function mintaTeks(
+  path: string,
+  body: unknown,
+): Promise<{ isi: string; terpotong: boolean }> {
   const headers = new Headers({ accept: "text/csv", "content-type": "application/json" });
   if (csrfToken) headers.set("x-csrf-token", csrfToken);
   const r = await fetch(`/api/admin${path}`, {
@@ -504,7 +507,8 @@ export interface TindakanUangGrup {
 /** Query string tanpa nilai kosong. */
 export function qs(o: Record<string, string | number | undefined | null>): string {
   const p = new URLSearchParams();
-  for (const [k, v] of Object.entries(o)) if (v !== undefined && v !== null && v !== "") p.set(k, String(v));
+  for (const [k, v] of Object.entries(o))
+    if (v !== undefined && v !== null && v !== "") p.set(k, String(v));
   const s = p.toString();
   return s ? `?${s}` : "";
 }
@@ -515,7 +519,7 @@ export const apiGrup = {
       "GET",
       "/grup-opsi",
     ),
-  daftar: (f: { zonaId?: string; status?: string; kode?: string; slotId?: string; halaman: number }) =>
+  daftar: (f: Record<string, string | number | undefined>) =>
     minta<{ total: number; grup: GrupRingkasAdmin[] }>("GET", `/grup${qs(f)}`),
   detail: (id: string) =>
     minta<{ grup: DetailGrupAdmin; bolehLepasTahan: boolean; bolehBatalkan: boolean }>(

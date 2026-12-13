@@ -174,7 +174,7 @@ describe("panel grup & pesanan T-039: izin, TOTP, body", () => {
     expect(l.aksi.panggilan).toEqual([]);
     // Tanpa pii.lihat → detail tanpa data tersamar.
     await l.app.inject({ method: "GET", url: `/api/admin/grup/${GRUP}`, headers: l.h });
-    expect(l.repo?.panggilan).toContain("detail:false");
+    expect((l.repo as ReturnType<typeof repoPalsu> | null)?.panggilan).toContain("detail:false");
   });
 
   it("TOTP ulang wajib; benar → aksi dipanggil dengan izin tindakan; salah 5× → terkunci, sesi dicabut", async () => {
@@ -266,7 +266,10 @@ describe("panel grup & pesanan T-039: izin, TOTP, body", () => {
     expect(e.body).toBe(
       "nomor_tagihan,kode_grup,status_tagihan,status_grup,zona,tanggal_slot,jam_slot,jumlah_peserta,total_rp,saldo_dipakai_rp,diterbitkan_pada,lunas_pada\r\n",
     );
-    expect(l.repo?.panggilan).toEqual(["tinjauan:TERBUKA", "ekspor:pesanan.ekspor"]);
+    expect((l.repo as ReturnType<typeof repoPalsu> | null)?.panggilan).toEqual([
+      "tinjauan:TERBUKA",
+      "ekspor:pesanan.ekspor",
+    ]);
   });
 
   it("csvPesanan: satu baris per tagihan, tanpa id akun / PII", () => {
