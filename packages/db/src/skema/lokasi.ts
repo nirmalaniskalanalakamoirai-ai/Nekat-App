@@ -9,6 +9,7 @@ import {
   check,
   date,
   index,
+  integer,
   pgTable,
   text,
   time,
@@ -89,6 +90,9 @@ export const slotKirim = pgTable(
     selesai: time("selesai").notNull(),
     cutOffPada: ts("cut_off_pada").notNull(),
     kapasitasGram: bigint("kapasitas_gram", { mode: "number" }),
+    // T-039 (0016, T-010 J-10): menit sebelum awal slot saat picking dimulai = batas tahan F-13.
+    // NULL = batas tahan = awal slot (DEFAULT T-010). Tanpa nilai bawaan.
+    menitSiapPicking: integer("menit_siap_picking"),
     status: text("status").notNull().default("DIBUKA"),
     ...kolomAudit,
   },
@@ -101,6 +105,10 @@ export const slotKirim = pgTable(
       sql`cut_off_pada < ((tanggal + mulai) AT TIME ZONE 'Asia/Jakarta')`,
     ),
     check("slot_kapasitas", sql`kapasitas_gram IS NULL OR kapasitas_gram > 0`),
+    check(
+      "slot_menit_siap_picking",
+      sql`menit_siap_picking IS NULL OR (menit_siap_picking >= 0 AND menit_siap_picking <= 10080)`,
+    ),
     check("slot_status", dalam("status", STATUS_SLOT)),
     index("slot_cutoff_dibuka_idx")
       .on(t.cutOffPada)

@@ -262,6 +262,45 @@ export class LayananAuthAdmin {
     return { ok: true, token, kedaluwarsaPada };
   }
 
+  /**
+   * TOTP ulang per tindakan berisiko (T-039: lepas tahanan, batalkan grup, batalkan slot). Memakai jatah
+   * percobaan & penguncian yang SAMA dengan login (CWE-307) dan `terimaLangkahTotp` (satu langkah TOTP
+   * hanya diterima sekali → dua permintaan paralel dengan kode yang sama: hanya satu yang lolos).
+   * Gagal sampai terkunci → semua sesi admin dicabut (indikasi sesi dicuri).
+   */
+  async verifikasiTotpTindakan(adminId: string, kode: string, ipHmac: Buffer): Promise<boolean> {
+    const kini = this.#sekarang();
+    const ip = ipHmac.toString("hex").slice(0, 16);
+    const a = await this.#repo.cariUntukMasukPerId(adminId);
+    if (a?.status !== "AKTIF" || !a.totpRahasiaEnc || a.totpAktifPada === null) return false;
+    const jatah = await this.#repo.pesanPercobaan(a.id, kini, this.#kunci);
+    if (!jatah) {
+      await this.#audit("TINDAKAN_TOTP_GAGAL", a.id, { alasan: "DIKUNCI", ip });
+      return false;
+    }
+    let rahasia: Buffer | null = null;
+    if (a.totpKunciVersi === this.#k.kunciTotpVersi) {
+      try {
+        rahasia = dekripsiRahasia(this.#k.kunciTotp, a.id, a.totpRahasiaEnc);
+      } catch {
+        rahasia = null;
+      }
+    }
+    if (!rahasia) {
+      await this.#repo.kembalikanPercobaan(a.id, this.#kunci);
+      await this.#audit("TINDAKAN_TOTP_GAGAL", a.id, { alasan: "KUNCI_TOTP_TIDAK_COCOK", ip });
+      return false;
+    }
+    const langkah = cocokTotp(rahasia, kode, kini);
+    rahasia.fill(0);
+    const lolos = langkah !== null && (await this.#repo.terimaLangkahTotp(a.id, langkah));
+    if (lolos) return true;
+    const data = { alasan: "TOTP_SALAH", gagalBeruntun: jatah.gagalBeruntun, ip };
+    if (sedangDikunci(jatah, kini)) await this.#setelahTerkunci(a.id, kini, data, true);
+    else await this.#audit("TINDAKAN_TOTP_GAGAL", a.id, data);
+    return false;
+  }
+
   /** Sesi penuh (sudah TOTP, tidak idle) atau null. Menyentuh waktu aktif terakhir. */
   async sesi(token: string): Promise<SesiAdminAktif | null> {
     const kini = this.#sekarang();

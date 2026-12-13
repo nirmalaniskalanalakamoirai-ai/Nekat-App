@@ -17,7 +17,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
-import { akun, alamat } from "./akun.js";
+import { admin, akun, alamat } from "./akun.js";
 import { dalam, idUuid, kolomAudit, rupiah, ts } from "./_umum.js";
 import { LEVEL_HARGA, satuanJual } from "./katalog.js";
 import { dropPoint, gudang, slotKirim, zona } from "./lokasi.js";
@@ -257,5 +257,52 @@ export const pesertaGrup = pgTable(
       sql`ref_pengundang_akun_id IS NULL OR ref_pengundang_akun_id <> akun_id`,
     ),
     index("peserta_grup_akun_idx").on(t.akunId),
+  ],
+);
+
+export const STATUS_PERMINTAAN_LEPAS_TAHAN = [
+  "MENUNGGU",
+  "SELESAI",
+  "TIDAK_LOLOS",
+  "GAGAL",
+] as const;
+
+/**
+ * T-039 (0016): permintaan admin G7 "Lanjutkan" grup DITAHAN. Diproses worker `grup-lepas-tahan` dengan
+ * jalur cut-off T-023 yang sama (data luar di luar transaksi). Maks satu MENUNGGU per grup. Tidak bisa
+ * dihapus; final (SELESAI/TIDAK_LOLOS/GAGAL) tidak berubah (trigger).
+ */
+export const permintaanLepasTahan = pgTable(
+  "permintaan_lepas_tahan",
+  {
+    id: idUuid(),
+    grupId: uuid("grup_id")
+      .notNull()
+      .references(() => grup.id, { onDelete: "restrict" }),
+    adminId: uuid("admin_id")
+      .notNull()
+      .references(() => admin.id, { onDelete: "restrict" }),
+    alasan: text("alasan").notNull(),
+    status: text("status").notNull().default("MENUNGGU"),
+    hasil: text("hasil"),
+    percobaan: smallint("percobaan").notNull().default(0),
+    prosesSetelah: ts("proses_setelah").notNull().defaultNow(),
+    selesaiPada: ts("selesai_pada"),
+    ...kolomAudit,
+  },
+  (t) => [
+    check("permintaan_lepas_tahan_status", dalam("status", STATUS_PERMINTAAN_LEPAS_TAHAN)),
+    check("permintaan_lepas_tahan_alasan", sql`char_length(btrim(alasan)) BETWEEN 3 AND 500`),
+    check("permintaan_lepas_tahan_percobaan", sql`percobaan >= 0`),
+    check(
+      "permintaan_lepas_tahan_final_lengkap",
+      sql`(status = 'MENUNGGU' AND selesai_pada IS NULL) OR (status <> 'MENUNGGU' AND selesai_pada IS NOT NULL AND hasil IS NOT NULL)`,
+    ),
+    uniqueIndex("permintaan_lepas_tahan_menunggu_uk")
+      .on(t.grupId)
+      .where(sql`status = 'MENUNGGU'`),
+    index("permintaan_lepas_tahan_antrean_idx")
+      .on(t.prosesSetelah)
+      .where(sql`status = 'MENUNGGU'`),
   ],
 );

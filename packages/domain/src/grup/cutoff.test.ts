@@ -3,7 +3,9 @@
 import { describe, expect, it } from "vitest";
 import {
   alokasiFifo,
+  evaluasiBatalDitahan,
   evaluasiCutoff,
+  evaluasiLepasTahan,
   kunciJobCutoff,
   kunciKonfirmasiStokCutoff,
   kunciPickingCutoff,
@@ -630,5 +632,88 @@ describe("alokasiFifo & kunci", () => {
     expect(kunciKonfirmasiStokCutoff(GRUP, keb, SKU2, 60)).toBe(`konfirmasi:${GRUP}:v60002`);
     expect(() => kunciKonfirmasiStokCutoff(GRUP, keb, SKU2, 1_000_000)).toThrow();
     expect(() => kunciJobCutoff("bukan-uuid")).toThrow();
+  });
+});
+
+// ---- T-039: jalan keluar grup DITAHAN ----
+
+describe("T-039 evaluasiLepasTahan (G7) & evaluasiBatalDitahan (G8)", () => {
+  const ditahan = (xs: readonly Anggota[], over: Partial<DataGrupCutoff> = {}) =>
+    grup(xs, { status: "DITAHAN", ...over });
+
+  it("G7: hanya untuk DITAHAN; aturan = evaluasiCutoff (tanpa override di bawah modal)", () => {
+    const xs = [anggota({}), anggota({}), anggota({})];
+    expect(evaluasiLepasTahan(grup(xs)).jenis).toBe("DILEWATI");
+    expect(evaluasiLepasTahan(ditahan(xs)).jenis).toBe("BUTUH_EKSTERNAL");
+    // Modal masih di atas harga dibayar → tetap DITAHAN DI_BAWAH_MODAL.
+    const k1 = evaluasiLepasTahan(ditahan(xs), eks({ harga: hargaCutoff(1_500, 1_000) }));
+    expect(k1).toMatchObject({ jenis: "DITAHAN", alasan: "DI_BAWAH_MODAL" });
+    // Modal dikoreksi → kunci harga, hasil identik dengan cut-off normal.
+    const e = eks({ harga: hargaCutoff(500, 900) });
+    const k2 = evaluasiLepasTahan(ditahan(xs), e);
+    expect(k2.jenis).toBe("KUNCI_HARGA");
+    expect(k2).toEqual(evaluasiCutoff(grup(xs), e));
+  });
+
+  it("G8: refund = seluruh bagian peserta lunas (barang, diskon, biaya admin, ongkir, subsidi) ke pembayar", () => {
+    const a = anggota({ qty: 2, admin: 300, ongkir: 400, potongan: 100, subsidi: 50 });
+    const b = anggota({});
+    const c = anggota({ status: "DIKELUARKAN" });
+    const k = evaluasiBatalDitahan(ditahan([a, b, c]));
+    if (k.jenis !== "BATAL") throw new Error(k.jenis);
+    expect(k.akunLunas).toBe(2);
+    expect(k.refund.map((r) => [r.pesertaId, r.pembayarAkunId, r.jumlahRp])).toEqual(
+      [
+        [a.peserta.id, a.peserta.akunId, 2_000 - 100 + 300 + 400 - 50],
+        [b.peserta.id, b.peserta.akunId, 1_000],
+      ].sort((x, y) => (String(x[0]) < String(y[0]) ? -1 : 1)),
+    );
+    // Akun DIKELUARKAN tanpa dana menerima WA-08b, tidak ada refund.
+    expect(k.pesanTanpaDana.map((p) => p.akunId)).toEqual([c.peserta.akunId]);
+  });
+
+  it("G8: Σ refund per invoice wajib = dana tersisa; selisih (sudah kembali sebagian) → DATA_TIDAK_KONSISTEN", () => {
+    const a = anggota({});
+    const sebagian: Anggota = { ...a, invoice: { ...a.invoice, sudahKembaliRp: 300 } };
+    expect(evaluasiBatalDitahan(ditahan([sebagian, anggota({}), anggota({})])).jenis).toBe(
+      "DATA_TIDAK_KONSISTEN",
+    );
+    // Tagihan masih terbuka / angka di luar batas aman / status peserta tak dikenal → tidak menebak.
+    const terbuka = anggota({ status: "MENUNGGU_BAYAR" });
+    expect(evaluasiBatalDitahan(ditahan([terbuka, anggota({})])).jenis).toBe(
+      "DATA_TIDAK_KONSISTEN",
+    );
+    const besar: Anggota = {
+      ...a,
+      invoice: { ...a.invoice, totalRp: Number.MAX_SAFE_INTEGER + 2 },
+    };
+    expect(evaluasiBatalDitahan(ditahan([besar])).jenis).toBe("DATA_TIDAK_KONSISTEN");
+    expect(evaluasiBatalDitahan(grup([a])).jenis).toBe("DILEWATI");
+  });
+
+  it("properti G8: 300 grup acak → Σ refund = Σ (total − sudah kembali) invoice LUNAS, semua ≥ 0", () => {
+    let benih = 39;
+    const acak = (n: number) => {
+      benih = (benih * 1_103_515_245 + 12_345) % 2_147_483_648;
+      return benih % n;
+    };
+    for (let i = 0; i < 300; i++) {
+      const xs = Array.from({ length: 1 + acak(5) }, () =>
+        anggota({
+          qty: 1 + acak(5),
+          harga: 1 + acak(5_000),
+          admin: acak(3) === 0 ? 0 : acak(500),
+          ongkir: acak(2) === 0 ? 0 : acak(900),
+          status: acak(4) === 0 ? "DIKELUARKAN" : "LUNAS",
+        }),
+      );
+      const k = evaluasiBatalDitahan(ditahan(xs));
+      if (k.jenis !== "BATAL") throw new Error(k.jenis);
+      const dana = xs
+        .filter((x) => x.invoice.status === "LUNAS")
+        .reduce((s, x) => s + x.invoice.totalRp - x.invoice.sudahKembaliRp, 0);
+      expect(k.refund.reduce((s, r) => s + r.jumlahRp, 0)).toBe(dana);
+      expect(k.refund.every((r) => r.jumlahRp >= 0)).toBe(true);
+    }
   });
 });

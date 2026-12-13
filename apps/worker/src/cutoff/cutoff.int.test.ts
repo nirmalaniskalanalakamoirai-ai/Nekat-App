@@ -860,6 +860,14 @@ describe.skipIf(!URL_ADMIN)("T-023 cut-off grup J-05 (PostgreSQL nyata)", () => 
     ).rejects.toThrow(/reservasi_status_mundur/);
     // Pindah slot (mis. F-21) lalu cut-off slot baru: grup sudah terkunci → dilewati.
     const slotBaru = await buatSlot();
+    // T-039 (0016): pindah slot hanya bila slot asal DIBATALKAN (trigger grup_pindah_slot).
+    await expect(
+      q(`UPDATE grup SET slot_kirim_id = $2 WHERE id = $1`, [grupId, slotBaru]),
+    ).rejects.toThrow(/grup_pindah_slot/);
+    await q(
+      `UPDATE slot_kirim SET status = 'DIBATALKAN' WHERE id = (SELECT slot_kirim_id FROM grup WHERE id = $1)`,
+      [grupId],
+    );
     await q(`UPDATE grup SET slot_kirim_id = $2 WHERE id = $1`, [grupId, slotBaru]);
     await jalankanCutoff(opsi(waktuUji()));
     // Kunci ALOKASI baru (cutoff:{slotBaru}) untuk baris yang sama → pagar Σ per baris menolak.

@@ -9,8 +9,10 @@ import {
   buatRepoKonfirmasi,
   buatPemetaanSumberPg,
   buatPenyimpanIdempotensiPg,
+  buatRepoBatasTahan,
   buatRepoCutoff,
   buatRepoInventoriLokal,
+  buatRepoLepasTahan,
   buatRepoKatalog,
   buatRepoOutboxPicking,
   buatRepoSinkronInventori,
@@ -28,12 +30,18 @@ import {
 import { bacaKonfigurasi } from "./config.js";
 import { buatPortHargaCutoff } from "./cutoff/harga.js";
 import { buatPortStokCutoff, jalankanCutoff } from "./cutoff/job.js";
+import { jalankanBatasTahan, jalankanLepasTahan, type PeristiwaTahanan } from "./cutoff/tahanan.js";
 import { kirimOutboxPicking } from "./inventori/picking.js";
 import { PengumpulPeristiwaSinkron, sinkronInventori } from "./inventori/sinkron.js";
 import { daftarkanJobPembayaran, pengirimCek, sapuCek } from "./pembayaran/jobs.js";
 import { rekonsiliasiPembayaran } from "./pembayaran/rekonsiliasi.js";
 import { daftarkanJobAlertTertahan, daftarkanJobTtl, pengirimTtl } from "./ttl/jobs.js";
-import { buatWorker, daftarkanJobCutoff, daftarkanJobInventori } from "./worker.js";
+import {
+  buatWorker,
+  daftarkanJobCutoff,
+  daftarkanJobInventori,
+  daftarkanJobTahanan,
+} from "./worker.js";
 
 let konfigurasi;
 try {
@@ -141,6 +149,26 @@ await daftarkanJobCutoff(boss, async () => {
     },
   });
   if (h.slotDiproses > 0) console.info(`[worker] cut-off: ${JSON.stringify(h)}`);
+});
+
+// T-039: jalan keluar grup DITAHAN — G7 lepas tahanan (permintaan admin, port stok & harga SAMA dengan
+// J-05) dan J-10 batas tahan F-13 (BATAL + refund ke saldo pembayar). Hanya kode & ID di log.
+const catatTahanan = (p: PeristiwaTahanan) => {
+  const isi = JSON.stringify(p);
+  if (p.kode.endsWith("_GALAT")) console.error(`[worker] tahanan ${isi}`);
+  else console.info(`[worker] tahanan ${isi}`);
+};
+const repoLepasTahan = buatRepoLepasTahan(db);
+const repoBatasTahan = buatRepoBatasTahan(db);
+await daftarkanJobTahanan(boss, {
+  lepasTahan: () =>
+    jalankanLepasTahan({
+      repo: repoLepasTahan,
+      stok: portStokCutoff,
+      harga: portHargaCutoff,
+      catat: catatTahanan,
+    }),
+  batasTahan: () => jalankanBatasTahan({ repo: repoBatasTahan, catat: catatTahanan }),
 });
 
 // T-033a: alert CUTOFF_TERTAHAN (log terstruktur level error = alert operasional, N-08) sekali per grup

@@ -495,6 +495,27 @@ function batalKurangAkunLunas(
   lunas: readonly PesertaCutoff[],
   akunLunas: number,
 ): KeputusanCutoff {
+  const r = rencanaBatalBerdana(d, lunas);
+  if (r === null) return ditahan(d, "DATA_TIDAK_KONSISTEN", lunas);
+  return { jenis: "BATAL_KURANG_AKUN_LUNAS", akunLunas, ...r };
+}
+
+/** Rencana grup batal dengan dana (G4/G8): refund per peserta lunas + peserta tanpa dana. */
+interface RencanaBatalBerdana {
+  readonly refund: readonly RefundGrupBatal[];
+  readonly pesertaDibatalkan: readonly string[];
+  readonly pesanTanpaDana: readonly PesanCutoff[];
+}
+
+/**
+ * Hitung refund grup batal (A6, K-26, K-45) dari baris yang dibaca di dalam kunci. `null` = data tidak
+ * konsisten (Σ per invoice ≠ dana tersisa, invoice LUNAS tanpa pemilik, nilai negatif): pemanggil TIDAK
+ * menebak pembagian. Dipakai G4 (cut-off/J-01) dan G8 (admin / batas tahan F-13, T-039): satu aturan uang.
+ */
+function rencanaBatalBerdana(
+  d: DataGrupCutoff,
+  lunas: readonly PesertaCutoff[],
+): RencanaBatalBerdana | null {
   const inv = new Map(d.invoice.map((i) => [i.id, i]));
   // Dana per peserta = Σ nilai baris yang belum dibatalkan (barang, diskon, biaya admin K-26, ongkir
   // K-25, subsidi). Per invoice LUNAS: Σ peserta WAJIB = total − yang sudah kembali; selain itu data
@@ -513,9 +534,7 @@ function batalKurangAkunLunas(
   }
   for (const [id, jumlah] of perInvoice) {
     const i = inv.get(id);
-    if (!i || jumlah !== big(i.totalRp) - big(i.sudahKembaliRp)) {
-      return ditahan(d, "DATA_TIDAK_KONSISTEN", lunas);
-    }
+    if (!i || jumlah !== big(i.totalRp) - big(i.sudahKembaliRp)) return null;
   }
   // Invoice LUNAS yang tidak punya peserta LUNAS = dana tanpa pemilik di grup ini → tidak menebak.
   // Kecuali invoice yang SEMUA pesertanya DANA_DITAHAN (B-13.2, TC-GO-48): dananya sudah ditahan untuk
@@ -529,16 +548,16 @@ function batalKurangAkunLunas(
     const ps = pesertaPerInvoice.get(i.id) ?? [];
     if (ps.length > 0 && ps.every((p) => p.status === "DANA_DITAHAN")) continue;
     if (i.status === "LUNAS" && !perInvoice.has(i.id) && i.totalRp - i.sudahKembaliRp !== 0) {
-      return ditahan(d, "DATA_TIDAK_KONSISTEN", lunas);
+      return null;
     }
   }
 
   const refund: RefundGrupBatal[] = [];
   for (const p of lunas) {
     const jumlah = perPeserta.get(p.id) ?? 0n;
-    if (jumlah < 0n) return ditahan(d, "DATA_TIDAK_KONSISTEN", lunas);
+    if (jumlah < 0n) return null;
     const i = inv.get(p.invoiceId ?? "");
-    if (!i) return ditahan(d, "DATA_TIDAK_KONSISTEN", lunas);
+    if (!i) return null;
     refund.push({
       pesertaId: p.id,
       akunId: p.akunId,
@@ -558,12 +577,74 @@ function batalKurangAkunLunas(
       .map((p) => p.akunId),
   );
   return {
-    jenis: "BATAL_KURANG_AKUN_LUNAS",
-    akunLunas,
     refund,
     pesertaDibatalkan: urutId(d.peserta.filter((p) => p.status === "AKTIF")).map((p) => p.id),
     pesanTanpaDana: tanpaDana.map((akunId) => ({ akunId, template: "grup_batal", nominalRp: 0 })),
   };
+}
+
+// ---- T-039: jalan keluar grup DITAHAN (G7 lepas tahanan, G8 batal oleh admin / batas tahan F-13) ----
+
+/**
+ * G7 (group-order §3): admin "Lanjutkan" → guard G5 dijalankan ULANG atas data terkoreksi (modal/stok/
+ * akun terkini). Grup DITAHAN berada di tahap yang sama dengan TAGIHAN_TERBIT (keputusan cut-off
+ * ditangguhkan), jadi aturannya PERSIS `evaluasiCutoff`; tidak ada override di bawah modal (TC-GO-27).
+ * Pemanggil hanya menerapkan `KUNCI_HARGA`; hasil lain = grup tetap DITAHAN (T-039 §3.1).
+ */
+export function evaluasiLepasTahan(
+  d: DataGrupCutoff,
+  eksternal?: EksternalCutoff,
+): KeputusanCutoff {
+  if (d.status !== "DITAHAN") return { jenis: "DILEWATI", status: d.status };
+  return evaluasiCutoff({ ...d, status: "TAGIHAN_TERBIT" }, eksternal);
+}
+
+/** Hasil rencana G8 (batal grup DITAHAN dengan dana kembali ke saldo pembayar). */
+export type KeputusanBatalDitahan =
+  | { readonly jenis: "DILEWATI"; readonly status: string }
+  /** Data tagihan/ledger tidak konsisten: TIDAK ada uang yang bergerak, admin memeriksa. */
+  | { readonly jenis: "DATA_TIDAK_KONSISTEN" }
+  | ({ readonly jenis: "BATAL"; readonly akunLunas: number } & RencanaBatalBerdana);
+
+/**
+ * G8: grup DITAHAN → BATAL, semua peserta LUNAS → refund seluruh bagiannya ke pembayar (A6; ongkir &
+ * biaya admin ikut kembali K-25/K-26, CG-14 "refund penuh termasuk ongkir"), peserta AKTIF → BATAL.
+ * Aturan uang SAMA dengan G4 (`rencanaBatalBerdana`): kunci ledger `refund:{peserta}:GRUP_BATAL:{grup}`.
+ */
+export function evaluasiBatalDitahan(d: DataGrupCutoff): KeputusanBatalDitahan {
+  if (d.status !== "DITAHAN" || !d.tagihanDiterbitkan) {
+    return { jenis: "DILEWATI", status: d.status };
+  }
+  try {
+    // Grup DITAHAN hanya lahir setelah semua tagihan final (cut-off menunggu J-01); tagihan terbuka /
+    // peserta MENUNGGU_BAYAR / status tak dikenal = data tidak konsisten.
+    if (d.invoice.some((i) => i.status === "DITERBITKAN")) return { jenis: "DATA_TIDAK_KONSISTEN" };
+    const inv = new Map(d.invoice.map((i) => [i.id, i]));
+    for (const i of d.invoice) {
+      if (i.status !== "LUNAS" && !STATUS_INVOICE_AKHIR_TANPA_LUNAS.includes(i.status)) {
+        return { jenis: "DATA_TIDAK_KONSISTEN" };
+      }
+      big(i.totalRp);
+      big(i.sudahKembaliRp);
+    }
+    const lunas: PesertaCutoff[] = [];
+    for (const p of urutId(d.peserta)) {
+      if (!STATUS_PESERTA_SAH_SETELAH_TAGIHAN.includes(p.status)) {
+        return { jenis: "DATA_TIDAK_KONSISTEN" };
+      }
+      if (p.status !== "LUNAS") continue;
+      const i = p.invoiceId ? inv.get(p.invoiceId) : undefined;
+      if (i?.status !== "LUNAS" || i.lunasPada === null) return { jenis: "DATA_TIDAK_KONSISTEN" };
+      lunas.push(p);
+    }
+    const r = rencanaBatalBerdana(d, lunas);
+    if (r === null) return { jenis: "DATA_TIDAK_KONSISTEN" };
+    const akunLunas = new Set(lunas.map((p) => p.akunId)).size;
+    return { jenis: "BATAL", akunLunas, ...r };
+  } catch (e) {
+    if (e instanceof GalatAngka) return { jenis: "DATA_TIDAK_KONSISTEN" };
+    throw e;
+  }
 }
 
 // ---- G5: kunci harga ----
