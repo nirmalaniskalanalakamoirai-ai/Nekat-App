@@ -69,6 +69,28 @@ async function minta<T>(
   return isi as T;
 }
 
+/** POST yang membalas teks (CSV ekspor T-039). */
+async function mintaTeks(path: string, body: unknown): Promise<{ isi: string; terpotong: boolean }> {
+  const headers = new Headers({ accept: "text/csv", "content-type": "application/json" });
+  if (csrfToken) headers.set("x-csrf-token", csrfToken);
+  const r = await fetch(`/api/admin${path}`, {
+    method: "POST",
+    headers,
+    credentials: "same-origin",
+    body: JSON.stringify(body),
+  });
+  if (!r.ok) {
+    const isi = (await r.json().catch(() => null)) as { kode?: string; pesan?: string } | null;
+    if (r.status === 401) saatSesiHabis?.();
+    throw new GalatAdmin(
+      r.status,
+      isi?.kode ?? `HTTP_${String(r.status)}`,
+      isi?.pesan ?? "Terjadi gangguan. Coba lagi.",
+    );
+  }
+  return { isi: await r.text(), terpotong: r.headers.get("x-baris-terpotong") === "1" };
+}
+
 // ---------- Tipe respons (selaras apps/api/src/admin/rute.ts) ----------
 
 export interface Saya {
@@ -346,6 +368,217 @@ export const apiAdmin = {
     ),
 };
 
+// ---------- T-039 grup & pesanan (selaras apps/api/src/admin/rute-grup.ts) ----------
+
+export interface SlotRingkasAdmin {
+  id: string;
+  tanggal: string;
+  mulai: string;
+  selesai: string;
+  cutOffPada: string;
+  status: string;
+}
+
+export interface GrupRingkasAdmin {
+  id: string;
+  kode: string;
+  status: string;
+  alasanStatus: string | null;
+  zona: { id: string; nama: string };
+  slot: SlotRingkasAdmin;
+  minAkun: number;
+  akunBerbarang: number;
+  akunLunas: number;
+  totalBelanjaRp: number | null;
+  caraBayar: string;
+  tinjauanTerbuka: number;
+  permintaanMenunggu: boolean;
+  dibuatPada: string;
+}
+
+export interface TinjauanAdmin {
+  id: string;
+  jenis: string;
+  entitasJenis: string;
+  entitasId: string;
+  status: string;
+  alasan: string | null;
+  catatan: string | null;
+  dibuatPada: string;
+  selesaiPada: string | null;
+  grup: { id: string; kode: string; status: string } | null;
+  tindakan: ("LEPAS_TAHAN" | "BATALKAN_GRUP" | "TUTUP_CATATAN")[];
+  menungguKeputusan: string | null;
+}
+
+export interface DetailGrupAdmin extends GrupRingkasAdmin {
+  versi: string;
+  gudang: string;
+  menitSiapPicking: number | null;
+  batasTahan: string | null;
+  peserta: {
+    id: string;
+    label: string;
+    peran: string;
+    status: string;
+    caraKirim: string | null;
+    dropPoint: string | null;
+    akunStatus: string;
+    danaDitahan: boolean;
+    bergabungPada: string;
+    namaSamaran?: string;
+    hpSamaran?: string | null;
+  }[];
+  tagihan: {
+    id: string;
+    nomor: string;
+    status: string;
+    gabungan: boolean;
+    pembayar: string;
+    biayaAdminRp: number | null;
+    ongkirRp: number | null;
+    totalRp: number | null;
+    saldoDipakaiRp: number | null;
+    sisaBayarRp: number | null;
+    diterbitkanPada: string;
+    lunasPada: string | null;
+  }[];
+  pembayaran: {
+    id: string;
+    invoiceId: string;
+    metode: string;
+    kanal: string | null;
+    jumlahRp: number | null;
+    status: string;
+    paidAtGateway: string | null;
+  }[];
+  ledger: {
+    id: number;
+    jenis: string;
+    jumlahRp: number | null;
+    akun: string;
+    kunci: string;
+    dibuatPada: string;
+  }[];
+  tinjauan: TinjauanAdmin[];
+  permintaanLepasTahan: {
+    id: string;
+    status: string;
+    hasil: string | null;
+    percobaan: number;
+    dibuatPada: string;
+  }[];
+}
+
+export interface SlotAdminWeb extends SlotRingkasAdmin {
+  zona: { id: string; nama: string };
+  kapasitasGram: number | null;
+  menitSiapPicking: number | null;
+  versi: string;
+  grupPerStatus: Record<string, number>;
+}
+
+export interface PesananAdminWeb {
+  id: string;
+  nomor: string;
+  status: string;
+  gabungan: boolean;
+  grup: { id: string; kode: string; status: string };
+  zona: string;
+  slot: { tanggal: string; mulai: string; selesai: string };
+  jumlahPeserta: number;
+  totalRp: number | null;
+  saldoDipakaiRp: number | null;
+  sisaBayarRp: number | null;
+  diterbitkanPada: string;
+  lunasPada: string | null;
+  pembayaranTerakhir: { metode: string; status: string } | null;
+}
+
+export interface TindakanUangGrup {
+  versiSebelum: string;
+  alasan: string;
+  kodeTotp: string;
+}
+
+/** Query string tanpa nilai kosong. */
+export function qs(o: Record<string, string | number | undefined | null>): string {
+  const p = new URLSearchParams();
+  for (const [k, v] of Object.entries(o)) if (v !== undefined && v !== null && v !== "") p.set(k, String(v));
+  const s = p.toString();
+  return s ? `?${s}` : "";
+}
+
+export const apiGrup = {
+  opsi: () =>
+    minta<{ zona: { id: string; nama: string }[]; statusGrup: string[]; statusSlot: string[] }>(
+      "GET",
+      "/grup-opsi",
+    ),
+  daftar: (f: { zonaId?: string; status?: string; kode?: string; slotId?: string; halaman: number }) =>
+    minta<{ total: number; grup: GrupRingkasAdmin[] }>("GET", `/grup${qs(f)}`),
+  detail: (id: string) =>
+    minta<{ grup: DetailGrupAdmin; bolehLepasTahan: boolean; bolehBatalkan: boolean }>(
+      "GET",
+      `/grup/${id}`,
+    ),
+  lepasTahan: (id: string, d: TindakanUangGrup) =>
+    minta<{ permintaanId: string }>("POST", `/grup/${id}/lepas-tahan`, d),
+  batalkan: (id: string, d: TindakanUangGrup) =>
+    minta<{ refundRp: number; danaDitahan: number }>("POST", `/grup/${id}/batalkan`, d),
+  slot: (f: { zonaId?: string; status?: string; halaman: number }) =>
+    minta<{ total: number; slot: SlotAdminWeb[] }>("GET", `/slot${qs(f)}`),
+  batalkanSlot: (
+    id: string,
+    d: TindakanUangGrup & { slotTujuanId: string; abaikanKapasitas: boolean },
+  ) =>
+    minta<{ slotDibatalkan: boolean; dipindah: string[]; perluSlotLain: string[] }>(
+      "POST",
+      `/slot/${id}/batalkan`,
+      d,
+    ),
+  tinjauan: (f: { jenis?: string; status?: string; halaman: number }) =>
+    minta<{ total: number; tinjauan: TinjauanAdmin[] }>("GET", `/tinjauan${qs(f)}`),
+  tutupTinjauan: (id: string, alasan: string) =>
+    minta<undefined>("POST", `/tinjauan/${id}/tutup`, { alasan }),
+  pesanan: (f: Record<string, string | number | undefined>) =>
+    minta<{ total: number; pesanan: PesananAdminWeb[] }>("GET", `/pesanan${qs(f)}`),
+  ekspor: (f: Record<string, string | undefined>) =>
+    mintaTeks(
+      "/pesanan/ekspor",
+      Object.fromEntries(Object.entries(f).filter(([, v]) => v !== undefined && v !== "")),
+    ),
+};
+
+export const LABEL_STATUS_GRUP: Record<string, string> = {
+  DIBUKA: "Dibuka",
+  AKTIF: "Mengumpulkan",
+  TAGIHAN_TERBIT: "Tagihan terbit",
+  CUT_OFF: "Cut-off",
+  DITAHAN: "Ditahan",
+  HARGA_TERKUNCI: "Harga terkunci",
+  LANJUT_SATUAN: "Lanjut harga satuan",
+  GAGAL: "Gagal",
+  BATAL: "Batal",
+  DIPROSES: "Diproses",
+  SELESAI: "Selesai",
+};
+
+export const LABEL_JENIS_TINJAUAN: Record<string, string> = {
+  GRUP_DITAHAN: "Grup ditahan",
+  DANA_DITAHAN: "Dana ditahan",
+  PEMBAYARAN_YATIM: "Pembayaran tanpa tagihan",
+  NOMINAL_TIDAK_COCOK: "Nominal tidak cocok",
+  INVOICE_FINAL_BELUM_LUNAS: "Tagihan final belum lunas",
+  MODAL_PECAHAN: "Modal pecahan",
+  HARGA_PECAHAN: "Harga pecahan",
+  KATEGORI: "Kategori",
+  SKU_BELUM_DIPETAKAN: "SKU belum dipetakan",
+  TIMPAAN_KEDALUWARSA: "Timpaan modal kedaluwarsa",
+  PICKING_GAGAL: "Picking gagal",
+  KONFLIK_IDEMPOTENSI: "Konflik idempotensi",
+};
+
 export const LABEL_SATUAN: Record<JenisSatuan, string> = {
   PCS_1: "1 pcs",
   PCS_3: "3 pcs",
@@ -364,4 +597,8 @@ export const LABEL_ENTITAS: Record<string, string> = {
   aturan_diskon: "Aturan diskon",
   aturan_gratis_ongkir: "Aturan gratis ongkir",
   konfigurasi: "Konfigurasi",
+  grup: "Grup",
+  slot_kirim: "Slot kirim",
+  antrean_tinjauan: "Antrean tinjauan",
+  pesanan_ekspor: "Ekspor pesanan",
 };
