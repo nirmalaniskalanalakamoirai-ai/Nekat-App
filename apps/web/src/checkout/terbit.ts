@@ -2,6 +2,7 @@
 // - `NiatTerbit`: SATU kunci idempotensi per niat terbit; dipakai ulang setelah galat (jaringan, 409, 503)
 //   agar percobaan ulang tidak pernah menerbitkan dua kali, dan dibuang setelah sukses.
 // - `reduksiPilihanHost`: cara bayar / saldo / konfirmasi; setiap pilihan berubah → konfirmasi dibatalkan.
+//   Konfirmasi terikat pada total saat "Terbitkan" ditekan (`konfirmasiBerlaku`, putaran 2).
 // - `keadaanKartuBerubah`: total yang dipakai kartu "Total berubah" setelah 409.
 // - `modelCta`: isi bilah CTA lengket (termasuk konfirmasi terbit di dalam bilah).
 import type { GalatRingkas } from "../grup/tampilan";
@@ -90,15 +91,20 @@ export interface PilihanHost {
   readonly caraBayar: CaraBayar;
   /** null = ikuti pilihan tersimpan di server (CK-03). */
   readonly pakaiSaldo: boolean | null;
-  readonly konfirmasi: boolean;
+  /** Konfirmasi terbit yang sedang tampil + total saat "Terbitkan" ditekan (null = tanpa nominal). */
+  readonly konfirmasi: KonfirmasiTerbit | null;
   /** Jam HP saat cara bayar terakhir diganti: data `?mode=HOST` lebih tua dari ini = basi. */
   readonly modeDigantiPada: number;
+}
+
+export interface KonfirmasiTerbit {
+  readonly totalRp: number | null;
 }
 
 export type AksiPilihanHost =
   | { readonly jenis: "CARA_BAYAR"; readonly nilai: CaraBayar; readonly padaMs: number }
   | { readonly jenis: "SALDO"; readonly nilai: boolean }
-  | { readonly jenis: "MINTA_KONFIRMASI" }
+  | { readonly jenis: "MINTA_KONFIRMASI"; readonly totalRp: number | null }
   | { readonly jenis: "BATAL_KONFIRMASI" }
   /** Setelah Siap / terbit tersimpan: kembali mengikuti server. */
   | { readonly jenis: "SELESAI" };
@@ -106,7 +112,7 @@ export type AksiPilihanHost =
 export const PILIHAN_HOST_AWAL: PilihanHost = {
   caraBayar: "SENDIRI",
   pakaiSaldo: null,
-  konfirmasi: false,
+  konfirmasi: null,
   modeDigantiPada: 0,
 };
 
@@ -115,16 +121,25 @@ export function reduksiPilihanHost(s: PilihanHost, a: AksiPilihanHost): PilihanH
     case "CARA_BAYAR":
       return a.nilai === s.caraBayar
         ? s
-        : { ...s, caraBayar: a.nilai, konfirmasi: false, modeDigantiPada: a.padaMs };
+        : { ...s, caraBayar: a.nilai, konfirmasi: null, modeDigantiPada: a.padaMs };
     case "SALDO":
-      return { ...s, pakaiSaldo: a.nilai, konfirmasi: false };
+      return { ...s, pakaiSaldo: a.nilai, konfirmasi: null };
     case "MINTA_KONFIRMASI":
-      return { ...s, konfirmasi: true };
+      return { ...s, konfirmasi: { totalRp: a.totalRp } };
     case "BATAL_KONFIRMASI":
-      return { ...s, konfirmasi: false };
+      return s.konfirmasi === null ? s : { ...s, konfirmasi: null };
     case "SELESAI":
-      return { ...s, pakaiSaldo: null, konfirmasi: false };
+      return { ...s, pakaiSaldo: null, konfirmasi: null };
   }
+}
+
+/**
+ * Konfirmasi hanya berlaku selama status masih boleh terbit DAN total sama dengan total saat "Terbitkan"
+ * ditekan. Total berubah (polling) atau status jadi tidak boleh → konfirmasi harus dibatalkan (halaman
+ * mengirim BATAL_KONFIRMASI agar konfirmasi tidak hidup lagi bila total kembali ke angka semula).
+ */
+export function konfirmasiBerlaku(k: KonfirmasiTerbit | null, st: StatusTerbit): boolean {
+  return k !== null && st.boleh && st.totalRp === k.totalRp;
 }
 
 /**
@@ -186,12 +201,15 @@ export function modelCta(m: {
   readonly host: boolean;
   readonly st: StatusTerbit;
   readonly aksi: AksiAnggota;
-  readonly konfirmasi: boolean;
+  readonly konfirmasi: KonfirmasiTerbit | null;
   readonly online: boolean;
+  /** Ada pilihan tempat ambil yang belum disimpan: Siap / terbit ditahan sampai disimpan. */
+  readonly tujuanBelumDisimpan?: boolean;
 }): ModelCta {
   const alasanOffline = m.online ? null : T.offlineAksi;
+  const alasanTujuan = m.tujuanBelumDisimpan ? T.simpanTujuanDulu : null;
   if (m.host) {
-    if (m.konfirmasi && m.st.boleh) {
+    if (konfirmasiBerlaku(m.konfirmasi, m.st) && m.st.boleh && !alasanTujuan) {
       return {
         jenis: "KONFIRMASI",
         judul: T.konfirmasiTerbitJudul,
@@ -202,8 +220,8 @@ export function modelCta(m: {
     return {
       jenis: "TOMBOL",
       label: m.st.boleh && m.st.totalRp !== null ? T.terbitkanTotal(m.st.totalRp) : T.terbitkan,
-      aktif: m.st.boleh && m.online,
-      alasan: alasanOffline ?? (m.st.boleh ? null : m.st.alasan),
+      aktif: m.st.boleh && m.online && !alasanTujuan,
+      alasan: alasanOffline ?? alasanTujuan ?? (m.st.boleh ? null : m.st.alasan),
       aksi: "MINTA_KONFIRMASI",
       totalRp: m.st.boleh ? m.st.totalRp : null,
     };
@@ -212,8 +230,8 @@ export function modelCta(m: {
   return {
     jenis: "TOMBOL",
     label: T.tombolSiap(m.aksi.totalRp),
-    aktif: m.online,
-    alasan: alasanOffline,
+    aktif: m.online && !alasanTujuan,
+    alasan: alasanOffline ?? alasanTujuan,
     aksi: "SIAP",
     totalRp: m.aksi.totalRp,
   };

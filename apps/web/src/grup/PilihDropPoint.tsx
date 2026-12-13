@@ -11,6 +11,7 @@ export function PilihDropPoint({
   terpilih,
   onPilih,
   nonaktif = false,
+  sibuk = false,
   denganAntarRumah = false,
   catatan,
   legend = T.ambilDi,
@@ -19,6 +20,7 @@ export function PilihDropPoint({
   terpilih: string | null;
   onPilih: (kode: string) => void;
   nonaktif?: boolean;
+  sibuk?: boolean;
   denganAntarRumah?: boolean;
   catatan?: string;
   legend?: string;
@@ -52,6 +54,7 @@ export function PilihDropPoint({
         if (v !== NILAI_ANTAR_RUMAH) onPilih(v);
       }}
       nonaktif={nonaktif}
+      sibuk={sibuk}
       catatan={catatan}
     />
   );

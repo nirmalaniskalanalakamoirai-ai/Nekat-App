@@ -180,6 +180,9 @@ describe("ikut grup", () => {
     expect(langkahIkut(false, null)).toBe("PILIH_ZONA");
     expect(langkahIkut(true, null)).toBe("TUJUAN_BELUM_TERSEDIA");
     expect(langkahIkut(true, { jenis: "DROP_POINT", dropPointId: "x" })).toBe("GABUNG");
+    // T-033c putaran 2: daftar zona masih dimuat → tahan (bawaan pusat zona, bukan cadangan HP).
+    expect(langkahIkut(true, { jenis: "DROP_POINT", dropPointId: "x" }, true)).toBe("MEMUAT_ZONA");
+    expect(langkahIkut(false, null, true)).toBe("PILIH_ZONA");
   });
 
   it("galat gabung → pesan + aksi", () => {

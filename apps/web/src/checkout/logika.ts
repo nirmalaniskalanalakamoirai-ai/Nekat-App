@@ -95,6 +95,16 @@ export function barisRincian(u: UangCheckout, caraKirim: CaraKirim | null): Bari
   return r;
 }
 
+/**
+ * Cara kirim untuk label ongkir rincian GABUNGAN (bayar semua). `bayarSemua` tidak memuat cara kirim per
+ * anggota; ongkir drop point selalu Rp0 dan ongkir grup > 0 hanya bila ada peserta antar rumah (O-03,
+ * susun.ts langkah 2). Jadi ongkir gabungan Rp0 = semua ambil di drop point (bukan perkiraan); selebihnya
+ * ada yang diantar → "Ongkir (perkiraan)" (ONG-04).
+ */
+export function caraKirimGabungan(u: UangCheckout): CaraKirim | null {
+  return u.ongkirRp === 0 ? "DROP_POINT" : null;
+}
+
 export function teksPpn(status: "BEBAS_PPN" | "MENUNGGU_KONSULTAN"): string {
   return status === "BEBAS_PPN" ? T.ppnBebas : T.ppnTermasuk;
 }
@@ -152,9 +162,11 @@ export function statusTerbit(
   if (p.tujuanSaya.caraKirim === null) return { boleh: false, alasan: T.pilihTujuanDulu };
   if (p.siap.belumSiap > 0) return { boleh: false, alasan: T.menungguSiap(p.siap.belumSiap) };
   const total = totalHost(p, pHost, caraBayar);
-  if ((caraBayar === "HOST" || pakaiSaldo) && total === null)
-    return { boleh: false, alasan: T.totalBelumTersedia };
-  return { boleh: true, totalRp: total };
+  const wajibTotal = caraBayar === "HOST" || pakaiSaldo;
+  if (wajibTotal && total === null) return { boleh: false, alasan: T.totalBelumTersedia };
+  // Putaran 2 (CK-14): total hanya ditampilkan di tombol bila server menegakkannya (`totalDisetujuiRp`
+  // dikirim = HOST atau pakai saldo). Mode SENDIRI tanpa saldo → tanpa nominal.
+  return { boleh: true, totalRp: wajibTotal ? total : null };
 }
 
 /** Body POST tagihan. `totalDisetujuiRp` hanya bila diwajibkan kontrak (HOST atau pakai saldo). */

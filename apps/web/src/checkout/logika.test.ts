@@ -6,6 +6,7 @@ import {
   aksiAnggota,
   barisRincian,
   bodyTerbit,
+  caraKirimGabungan,
   kunciIdempotensiBaru,
   pesanGalatCheckout,
   putuskanTampilanCheckout,
@@ -101,6 +102,21 @@ describe("barisRincian (pemetaan label, angka server apa adanya)", () => {
     expect(r.find((x) => x.kunci === "subsidi")).toMatchObject({ nilaiRp: 7_777, kurang: true });
   });
 
+  it("rincian gabungan: ongkir Rp0 = semua ambil di drop point (bukan perkiraan); ada ongkir → perkiraan", () => {
+    const semuaDp = bayarSemuaContoh();
+    expect(caraKirimGabungan(semuaDp)).toBe("DROP_POINT");
+    const o1 = barisRincian(semuaDp, caraKirimGabungan(semuaDp)).find((x) => x.kunci === "ongkir");
+    expect(o1).toMatchObject({ label: "Ongkir (ambil di drop point)", nilaiRp: 0 });
+    expect(o1?.catatan).toBeUndefined();
+    const campur = bayarSemuaContoh({ ongkirRp: 9_999 });
+    expect(caraKirimGabungan(campur)).toBeNull();
+    const o2 = barisRincian(campur, caraKirimGabungan(campur)).find((x) => x.kunci === "ongkir");
+    expect(o2).toMatchObject({
+      label: "Ongkir (perkiraan)",
+      catatan: "Ongkir ditagih di tagihan final",
+    });
+  });
+
   it("PPN & jenis harga", () => {
     expect(teksPpn("BEBAS_PPN")).toBe("Bebas PPN");
     expect(teksPpn("MENUNGGU_KONSULTAN")).toBe("Harga sudah termasuk PPN");
@@ -177,7 +193,12 @@ describe("host: statusTerbit / totalHost / bodyTerbit", () => {
     const siap = host({
       siap: { saya: false, pakaiSaldo: false, belumSiap: 0, totalDisetujuiRp: null },
     });
+    // SENDIRI tanpa saldo: total tidak ditegakkan server → tidak ditampilkan/dikirim (CK-14).
     expect(statusTerbit(siap, undefined, "SENDIRI", false)).toEqual({
+      boleh: true,
+      totalRp: null,
+    });
+    expect(statusTerbit(siap, undefined, "SENDIRI", true)).toEqual({
       boleh: true,
       totalRp: 21_111,
     });

@@ -5,6 +5,7 @@ import { aksiAnggota, statusTerbit } from "./logika";
 import {
   dataHostSegar,
   keadaanKartuBerubah,
+  konfirmasiBerlaku,
   modelCta,
   NiatTerbit,
   PILIHAN_HOST_AWAL,
@@ -89,12 +90,15 @@ describe("NiatTerbit + siapkanTerbit + tanganiGalatAksi (kunci idempotensi)", ()
 });
 
 describe("reduksiPilihanHost: konfirmasi direset saat pilihan berubah", () => {
-  const konf = reduksiPilihanHost(PILIHAN_HOST_AWAL, { jenis: "MINTA_KONFIRMASI" });
+  const konf = reduksiPilihanHost(PILIHAN_HOST_AWAL, {
+    jenis: "MINTA_KONFIRMASI",
+    totalRp: 63_333,
+  });
 
   it("ganti cara bayar → konfirmasi batal + waktu ganti mode dicatat", () => {
-    expect(konf.konfirmasi).toBe(true);
+    expect(konf.konfirmasi).toEqual({ totalRp: 63_333 });
     const s = reduksiPilihanHost(konf, { jenis: "CARA_BAYAR", nilai: "HOST", padaMs: 7 });
-    expect(s).toMatchObject({ caraBayar: "HOST", konfirmasi: false, modeDigantiPada: 7 });
+    expect(s).toMatchObject({ caraBayar: "HOST", konfirmasi: null, modeDigantiPada: 7 });
     // Memilih cara yang sama tidak mengubah apa pun.
     expect(reduksiPilihanHost(konf, { jenis: "CARA_BAYAR", nilai: "SENDIRI", padaMs: 9 })).toBe(
       konf,
@@ -103,12 +107,12 @@ describe("reduksiPilihanHost: konfirmasi direset saat pilihan berubah", () => {
 
   it("ubah saldo → konfirmasi batal; selesai → ikuti server lagi", () => {
     const s = reduksiPilihanHost(konf, { jenis: "SALDO", nilai: true });
-    expect(s).toMatchObject({ pakaiSaldo: true, konfirmasi: false });
+    expect(s).toMatchObject({ pakaiSaldo: true, konfirmasi: null });
     expect(reduksiPilihanHost(s, { jenis: "SELESAI" })).toMatchObject({
       pakaiSaldo: null,
-      konfirmasi: false,
+      konfirmasi: null,
     });
-    expect(reduksiPilihanHost(konf, { jenis: "BATAL_KONFIRMASI" }).konfirmasi).toBe(false);
+    expect(reduksiPilihanHost(konf, { jenis: "BATAL_KONFIRMASI" }).konfirmasi).toBeNull();
   });
 
   it("dataHostSegar: data ?mode=HOST lebih tua dari ganti mode tidak dipakai", () => {
@@ -160,13 +164,13 @@ describe("modelCta (konfirmasi terbit di dalam bilah CTA)", () => {
   it("host: tombol → konfirmasi berisi total yang dibayar", () => {
     const st = statusTerbit(host, pHost, "HOST", false);
     const dasar = { host: true, st, aksi: aksiAnggota(host), online: true };
-    expect(modelCta({ ...dasar, konfirmasi: false })).toMatchObject({
+    expect(modelCta({ ...dasar, konfirmasi: null })).toMatchObject({
       jenis: "TOMBOL",
       label: "Terbitkan tagihan · Rp63.333",
       aktif: true,
       aksi: "MINTA_KONFIRMASI",
     });
-    expect(modelCta({ ...dasar, konfirmasi: true })).toEqual({
+    expect(modelCta({ ...dasar, konfirmasi: { totalRp: 63_333 } })).toEqual({
       jenis: "KONFIRMASI",
       judul: "Terbitkan tagihan sekarang?",
       labelYa: "Ya, terbitkan · Rp63.333",
@@ -176,7 +180,13 @@ describe("modelCta (konfirmasi terbit di dalam bilah CTA)", () => {
 
   it("host tidak boleh terbit: konfirmasi tidak tampil, alasan terbaca; offline → alasan offline", () => {
     const st = statusTerbit(pratinjauContoh({ grup: host.grup }), undefined, "SENDIRI", false);
-    const m = modelCta({ host: true, st, aksi: aksiAnggota(host), konfirmasi: true, online: true });
+    const m = modelCta({
+      host: true,
+      st,
+      aksi: aksiAnggota(host),
+      konfirmasi: { totalRp: null },
+      online: true,
+    });
     expect(m).toMatchObject({
       jenis: "TOMBOL",
       aktif: false,
@@ -186,7 +196,7 @@ describe("modelCta (konfirmasi terbit di dalam bilah CTA)", () => {
       host: true,
       st: statusTerbit(host, undefined, "SENDIRI", false),
       aksi: aksiAnggota(host),
-      konfirmasi: false,
+      konfirmasi: null,
       online: false,
     });
     expect(off).toMatchObject({
@@ -198,13 +208,88 @@ describe("modelCta (konfirmasi terbit di dalam bilah CTA)", () => {
   it("anggota: Siap dengan total server; tanpa aksi Siap → tanpa bilah", () => {
     const st = statusTerbit(p, undefined, "SENDIRI", false);
     expect(
-      modelCta({ host: false, st, aksi: aksiAnggota(p), konfirmasi: false, online: true }),
+      modelCta({ host: false, st, aksi: aksiAnggota(p), konfirmasi: null, online: true }),
     ).toMatchObject({ jenis: "TOMBOL", label: "Siap · Rp21.111", aksi: "SIAP", totalRp: 21_111 });
     const siap = pratinjauContoh({
       siap: { saya: true, pakaiSaldo: false, belumSiap: 0, totalDisetujuiRp: 21_111 },
     });
     expect(
-      modelCta({ host: false, st, aksi: aksiAnggota(siap), konfirmasi: false, online: true }),
+      modelCta({ host: false, st, aksi: aksiAnggota(siap), konfirmasi: null, online: true }),
     ).toBeNull();
+  });
+
+  it("konfirmasi terikat total: total berubah karena polling → bukan KONFIRMASI lagi (putaran 2)", () => {
+    const st = statusTerbit(host, pHost, "HOST", false);
+    const k = { totalRp: 63_333 };
+    expect(konfirmasiBerlaku(k, st)).toBe(true);
+    // Polling: total gabungan naik → konfirmasi lama tidak berlaku, bilah kembali ke tombol baru.
+    const pHostBaru = { ...pHost, bayarSemua: { ...bayarSemuaContoh(), totalRp: 64_444 } };
+    const stBaru = statusTerbit(host, pHostBaru, "HOST", false);
+    expect(konfirmasiBerlaku(k, stBaru)).toBe(false);
+    const dasar = { host: true, aksi: aksiAnggota(host), online: true };
+    expect(modelCta({ ...dasar, st: stBaru, konfirmasi: k })).toMatchObject({
+      jenis: "TOMBOL",
+      label: "Terbitkan tagihan · Rp64.444",
+      totalRp: 64_444,
+    });
+    // Menekan Terbitkan lagi menyimpan total BARU.
+    const s = reduksiPilihanHost(PILIHAN_HOST_AWAL, { jenis: "MINTA_KONFIRMASI", totalRp: 64_444 });
+    expect(konfirmasiBerlaku(s.konfirmasi, stBaru)).toBe(true);
+    expect(konfirmasiBerlaku(null, stBaru)).toBe(false);
+  });
+
+  it("konfirmasi batal bila status jadi tidak boleh (anggota batal Siap lewat polling)", () => {
+    const k = { totalRp: 63_333 };
+    const belum = { ...host, siap: { ...host.siap, belumSiap: 1 } };
+    const st = statusTerbit(belum, pHost, "HOST", false);
+    expect(st.boleh).toBe(false);
+    expect(konfirmasiBerlaku(k, st)).toBe(false);
+    expect(
+      modelCta({ host: true, st, aksi: aksiAnggota(belum), konfirmasi: k, online: true }),
+    ).toMatchObject({ jenis: "TOMBOL", aktif: false, alasan: "Menunggu 1 anggota menekan Siap." });
+  });
+
+  it("SENDIRI tanpa saldo: tombol & konfirmasi tanpa nominal (CK-14); pakai saldo → dengan nominal", () => {
+    const st = statusTerbit(host, undefined, "SENDIRI", false);
+    expect(st).toEqual({ boleh: true, totalRp: null });
+    const dasar = { host: true, st, aksi: aksiAnggota(host), online: true };
+    expect(modelCta({ ...dasar, konfirmasi: null })).toMatchObject({
+      label: "Terbitkan tagihan",
+      totalRp: null,
+    });
+    expect(modelCta({ ...dasar, konfirmasi: { totalRp: null } })).toMatchObject({
+      jenis: "KONFIRMASI",
+      labelYa: "Ya, terbitkan",
+    });
+    const stSaldo = statusTerbit(host, undefined, "SENDIRI", true);
+    expect(modelCta({ ...dasar, st: stSaldo, konfirmasi: null })).toMatchObject({
+      label: "Terbitkan tagihan · Rp21.111",
+      totalRp: 21_111,
+    });
+  });
+
+  it("tempat ambil belum disimpan → Siap / terbit ditahan dengan alasan terbaca", () => {
+    const stAnggota = statusTerbit(p, undefined, "SENDIRI", false);
+    expect(
+      modelCta({
+        host: false,
+        st: stAnggota,
+        aksi: aksiAnggota(p),
+        konfirmasi: null,
+        online: true,
+        tujuanBelumDisimpan: true,
+      }),
+    ).toMatchObject({ aktif: false, alasan: "Simpan tempat ambil dulu sebelum lanjut." });
+    const st = statusTerbit(host, pHost, "HOST", false);
+    expect(
+      modelCta({
+        host: true,
+        st,
+        aksi: aksiAnggota(host),
+        konfirmasi: { totalRp: 63_333 },
+        online: true,
+        tujuanBelumDisimpan: true,
+      }),
+    ).toMatchObject({ jenis: "TOMBOL", aktif: false });
   });
 });

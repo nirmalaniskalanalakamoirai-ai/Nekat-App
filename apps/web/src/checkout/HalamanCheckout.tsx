@@ -30,8 +30,18 @@ import {
   type UangCheckout,
 } from "./api";
 import {
+  DRAF_TUJUAN_AWAL,
+  modelTujuan,
+  reduksiDrafTujuan,
+  risikoGantiTujuan,
+  tekanSimpanTujuan,
+  type ModelTujuan,
+} from "./ganti-tujuan";
+import {
   aksiAnggota,
   barisRincian,
+  caraKirimGabungan,
+  pesanGalatCheckout,
   putuskanTampilanCheckout,
   statusTerbit,
   tagihanTujuan,
@@ -44,6 +54,7 @@ import {
 import {
   dataHostSegar,
   keadaanKartuBerubah,
+  konfirmasiBerlaku,
   modelCta,
   NiatTerbit,
   PILIHAN_HOST_AWAL,
@@ -140,6 +151,23 @@ function IsiCheckout({ kode }: { kode: string | null }) {
     p?.tujuanSaya.caraKirim === "DROP_POINT" ? (p.tujuanSaya.dropPoint?.kode ?? null) : null;
   const opsiDp = opsiDropPointUntukTujuan(zonaQ.data?.zona, kodeDpServer, zonaTersimpan);
 
+  // Putaran 2 (WCAG 3.2.2): pilihan tempat ambil disimpan lokal dulu; dikirim lewat "Simpan tempat ambil".
+  const [draf, ubahDraf] = useReducer(reduksiDrafTujuan, DRAF_TUJUAN_AWAL);
+  useEffect(() => {
+    // Server sudah sama dengan draf (tersimpan / dari perangkat lain): kembali mengikuti server.
+    if (draf.kode !== null && draf.kode === kodeDpServer) ubahDraf({ jenis: "SELESAI" });
+  }, [draf.kode, kodeDpServer]);
+
+  // Setelah ganti mode, data `?mode=HOST` lama tidak dipakai/diklik sampai data baru datang.
+  const pHost = dataHostSegar(qHost.data, qHost.dataUpdatedAt, pilihan.modeDigantiPada);
+  const st = p ? statusTerbit(p, pHost, caraBayar, pakaiSaldo) : null;
+  // Putaran 2: konfirmasi terbit terikat pada total saat "Terbitkan" ditekan; total berubah (polling) atau
+  // status jadi tidak boleh → konfirmasi dibatalkan.
+  const konfirmasiSah = st !== null && konfirmasiBerlaku(konfirmasi, st);
+  useEffect(() => {
+    if (konfirmasi && !konfirmasiSah) ubahPilihan({ jenis: "BATAL_KONFIRMASI" });
+  }, [konfirmasi, konfirmasiSah]);
+
   const [pesan, setPesan] = useState<PesanGalatCheckout | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const [berubah, setBerubah] = useState<TotalBerubah | null>(null);
@@ -175,10 +203,12 @@ function IsiCheckout({ kode }: { kode: string | null }) {
       return apiCheckout.ubahTujuan(k, t);
     },
     onMutate: mulaiAksi,
-    onSuccess: () => {
-      setInfo(T.tujuanTersimpan);
+    onSuccess: async () => {
       setBerubah(null);
-      void segarkan();
+      // Tunggu pratinjau baru agar radio tidak sempat kembali ke tujuan lama (isPending tetap true).
+      await segarkan();
+      ubahDraf({ jenis: "SELESAI" });
+      setInfo(T.tujuanTersimpan);
     },
     onError: (e) => {
       galatAksi(e);
@@ -308,11 +338,14 @@ function IsiCheckout({ kode }: { kode: string | null }) {
   }
 
   const d = tampilan.data;
-  // Setelah ganti mode, data `?mode=HOST` lama tidak dipakai/diklik sampai data baru datang.
-  const pHost = dataHostSegar(qHost.data, qHost.dataUpdatedAt, pilihan.modeDigantiPada);
   const memuatHost = host && caraBayar === "HOST" && pHost === undefined && !qHost.isError;
+  // `?mode=HOST` gagal dan belum ada data segar: pesan galat + "Coba lagi" (putaran 2).
+  const galatHost =
+    host && caraBayar === "HOST" && pHost === undefined && qHost.isError
+      ? ringkas(qHost.error)
+      : null;
   const aksi = aksiAnggota(d);
-  const st = statusTerbit(d, pHost, caraBayar, pakaiSaldo);
+  const stTerbit = st ?? statusTerbit(d, pHost, caraBayar, pakaiSaldo);
   const totalHostRp = totalHost(d, pHost, caraBayar);
   const saldoSumber: SaldoPerkiraan | null =
     host && caraBayar === "HOST"
@@ -342,7 +375,18 @@ function IsiCheckout({ kode }: { kode: string | null }) {
       })
     : null;
 
-  const terpilihDp = (tujuanM.isPending ? tujuanM.variables : undefined) ?? kodeDpServer;
+  const risikoTujuan = risikoGantiTujuan(d);
+  const mTujuan = modelTujuan({
+    draf,
+    kodeServer: kodeDpServer,
+    kodeDikirim: tujuanM.isPending ? tujuanM.variables : null,
+    sibuk,
+    online,
+    risiko: risikoTujuan,
+  });
+  const kirimTujuan = () => {
+    if (draf.kode !== null) tujuanM.mutate(draf.kode);
+  };
   // Data ada pada tahap ini, jadi waktu respons selalu terisi (jam HP hanya untuk "hari ini/besok").
   const sekarang = q.dataUpdatedAt;
 
@@ -368,6 +412,8 @@ function IsiCheckout({ kode }: { kode: string | null }) {
       )}
       {berubah && kartuBerubah && (
         <KartuBerubah
+          // 409 berikutnya = kartu baru (fokus & scroll ulang).
+          key={berubah.padaMs}
           b={berubah}
           keadaan={kartuBerubah}
           sibuk={sibuk}
@@ -390,10 +436,26 @@ function IsiCheckout({ kode }: { kode: string | null }) {
       <div className="card l-stack l-stack--sm">
         <BagianTujuan
           o={opsiDp}
-          terpilih={terpilihDp}
-          nonaktif={sibuk || !online}
+          m={mTujuan}
+          sibuk={sibuk}
+          menyimpan={tujuanM.isPending}
           onPilih={(kodeDp) => {
-            if (kodeDp !== kodeDpServer) tujuanM.mutate(kodeDp);
+            ubahDraf({ jenis: "PILIH", kode: kodeDp });
+          }}
+          onSimpan={() => {
+            const h = tekanSimpanTujuan(draf, kodeDpServer, risikoTujuan);
+            if (h === "KONFIRMASI") ubahDraf({ jenis: "MINTA_KONFIRMASI" });
+            else if (h === "KIRIM") kirimTujuan();
+          }}
+          onYa={() => {
+            ubahDraf({ jenis: "TUTUP_KONFIRMASI" });
+            kirimTujuan();
+          }}
+          onTutupKonfirmasi={() => {
+            ubahDraf({ jenis: "TUTUP_KONFIRMASI" });
+          }}
+          onBatalkan={() => {
+            ubahDraf({ jenis: "SELESAI" });
           }}
           kembali={asal}
         />
@@ -427,6 +489,10 @@ function IsiCheckout({ kode }: { kode: string | null }) {
           pHost={pHost}
           memuatHost={memuatHost}
           caraBayar={caraBayar}
+          galatHost={galatHost}
+          galatPadaHost={qHost.errorUpdatedAt}
+          memuatUlangHost={qHost.isFetching}
+          onCobaLagiHost={() => void qHost.refetch()}
           onCaraBayar={(c) => {
             ubahPilihan({ jenis: "CARA_BAYAR", nilai: c, padaMs: Date.now() });
             setBerubah(null);
@@ -467,11 +533,18 @@ function IsiCheckout({ kode }: { kode: string | null }) {
       {/* Selama kartu "Total berubah" terbuka, persetujuan ulang hanya lewat kartu itu. */}
       {!berubah && (
         <BilahCta
-          model={modelCta({ host, st, aksi, konfirmasi, online })}
+          model={modelCta({
+            host,
+            st: stTerbit,
+            aksi,
+            konfirmasi: konfirmasiSah ? konfirmasi : null,
+            online,
+            tujuanBelumDisimpan: mTujuan.belumDisimpan,
+          })}
           sibuk={sibuk}
           onSiap={kirimSiap}
-          onMintaKonfirmasi={() => {
-            ubahPilihan({ jenis: "MINTA_KONFIRMASI" });
+          onMintaKonfirmasi={(totalRp) => {
+            ubahPilihan({ jenis: "MINTA_KONFIRMASI", totalRp });
           }}
           onTerbit={kirimTerbit}
           onBatalKonfirmasi={() => {
@@ -520,17 +593,50 @@ function KepalaCheckout({ p, sekarang }: { p: Pratinjau; sekarang: number }) {
 
 function BagianTujuan({
   o,
-  terpilih,
-  nonaktif,
+  m,
+  sibuk,
+  menyimpan,
   onPilih,
+  onSimpan,
+  onYa,
+  onTutupKonfirmasi,
+  onBatalkan,
   kembali,
 }: {
   o: OpsiDropPoint;
-  terpilih: string | null;
-  nonaktif: boolean;
+  m: ModelTujuan;
+  sibuk: boolean;
+  menyimpan: boolean;
   onPilih: (kode: string) => void;
+  onSimpan: () => void;
+  onYa: () => void;
+  onTutupKonfirmasi: () => void;
+  onBatalkan: () => void;
   kembali: string;
 }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const refYa = useRef<HTMLButtonElement>(null);
+  const refSimpan = useRef<HTMLButtonElement>(null);
+  const idKonfirmasi = useId();
+  const idAlasan = useId();
+  const adaKonfirmasi = m.konfirmasi !== null;
+  const adaSimpan = m.simpan !== null;
+  const konfirmasiSebelumnya = useRef(false);
+  useEffect(() => {
+    // Konfirmasi muncul → fokus ke "Ya"; ditutup (Batal / Ya → "Menyimpan…") → kembali ke tombol simpan.
+    if (adaKonfirmasi) refYa.current?.focus();
+    else if (konfirmasiSebelumnya.current) refSimpan.current?.focus();
+    konfirmasiSebelumnya.current = adaKonfirmasi;
+  }, [adaKonfirmasi]);
+  useEffect(() => {
+    // Tombol simpan hilang (tersimpan / dibatalkan) saat sedang fokus → fokus ke radio terpilih.
+    if (adaSimpan) return;
+    const aktif = document.activeElement;
+    if (aktif === null || aktif === document.body) {
+      ref.current?.querySelector<HTMLInputElement>("input[type=radio]:checked")?.focus();
+    }
+  }, [adaSimpan]);
+
   if (o.opsi.length === 0) {
     return (
       <>
@@ -546,15 +652,74 @@ function BagianTujuan({
     );
   }
   return (
-    <PilihDropPoint
-      o={o}
-      terpilih={terpilih}
-      onPilih={onPilih}
-      nonaktif={nonaktif}
-      denganAntarRumah
-      legend={T.caraKirim}
-      catatan={T.gantiTujuanCatatan}
-    />
+    <div ref={ref} className="l-stack l-stack--sm">
+      <PilihDropPoint
+        o={o}
+        terpilih={m.terpilih}
+        onPilih={onPilih}
+        sibuk={sibuk}
+        denganAntarRumah
+        legend={T.caraKirim}
+        catatan={T.gantiTujuanCatatan}
+      />
+      {m.konfirmasi !== null ? (
+        <div
+          className="checkout__konfirmasi l-stack l-stack--sm"
+          role="group"
+          aria-labelledby={idKonfirmasi}
+        >
+          <p id={idKonfirmasi} className="checkout__tebal">
+            {m.konfirmasi}
+          </p>
+          <div className="l-stack l-stack--sm">
+            <button
+              ref={refYa}
+              type="button"
+              className="btn btn--primary btn--block"
+              onClick={onYa}
+            >
+              {T.yaGantiTujuan}
+            </button>
+            <button type="button" className="btn btn--ghost btn--block" onClick={onTutupKonfirmasi}>
+              {T.batal}
+            </button>
+          </div>
+        </div>
+      ) : (
+        m.simpan !== null && (
+          <div className="l-stack l-stack--sm">
+            <p id={idAlasan} className="checkout__alasan" aria-live="polite">
+              {m.simpan.alasan ?? (menyimpan ? T.menyimpanTujuan : T.tujuanBelumDisimpan)}
+            </p>
+            <div className="l-stack l-stack--sm">
+              <button
+                ref={refSimpan}
+                type="button"
+                className="btn btn--primary btn--block"
+                aria-disabled={!m.simpan.aktif || undefined}
+                aria-describedby={idAlasan}
+                aria-busy={menyimpan || undefined}
+                onClick={() => {
+                  if (m.simpan?.aktif) onSimpan();
+                }}
+              >
+                {menyimpan ? T.menyimpanTujuan : T.simpanTujuan}
+              </button>
+              <button
+                type="button"
+                className="btn btn--ghost btn--block"
+                aria-disabled={menyimpan || undefined}
+                onClick={() => {
+                  if (!menyimpan) onBatalkan();
+                }}
+              >
+                {T.batalkanPerubahan}
+              </button>
+            </div>
+          </div>
+        )
+      )}
+    </div>
   );
 }
 
@@ -672,6 +837,10 @@ function BagianHost({
   pHost,
   memuatHost,
   caraBayar,
+  galatHost,
+  galatPadaHost,
+  memuatUlangHost,
+  onCobaLagiHost,
   onCaraBayar,
   nonaktif,
 }: {
@@ -679,6 +848,10 @@ function BagianHost({
   pHost: Pratinjau | undefined;
   memuatHost: boolean;
   caraBayar: CaraBayar;
+  galatHost: ReturnType<typeof ringkas>;
+  galatPadaHost: number;
+  memuatUlangHost: boolean;
+  onCobaLagiHost: () => void;
   onCaraBayar: (c: CaraBayar) => void;
   nonaktif: boolean;
 }) {
@@ -717,8 +890,20 @@ function BagianHost({
                 </li>
               ))}
             </ul>
-            <RincianUang u={bs} caraKirim={null} labelTotal={T.totalGrup} />
+            <RincianUang u={bs} caraKirim={caraKirimGabungan(bs)} labelTotal={T.totalGrup} />
             <p className="checkout__catatan">{T.selisihKeSaldo}</p>
+          </div>
+        ) : galatHost ? (
+          <div className="checkout__galat l-stack l-stack--sm" role="alert">
+            <p>
+              {T.galatHost} {pesanGalatCheckout(galatHost).pesan}
+            </p>
+            <TombolCobaLagi
+              key={galatPadaHost}
+              detik={galatHost.cobaLagiDetik}
+              sibuk={memuatUlangHost}
+              onKlik={onCobaLagiHost}
+            />
           </div>
         ) : (
           pHost?.masalah && <p className="checkout__catatan">{pHost.masalah.pesan}</p>
@@ -788,7 +973,7 @@ function BilahCta({
   model: ModelCta;
   sibuk: boolean;
   onSiap: (totalRp: number) => void;
-  onMintaKonfirmasi: () => void;
+  onMintaKonfirmasi: (totalRp: number | null) => void;
   onTerbit: (totalRp: number | null) => void;
   onBatalKonfirmasi: () => void;
 }) {
@@ -851,7 +1036,7 @@ function BilahCta({
           onClick={() => {
             if (mati) return;
             if (model.aksi === "SIAP" && model.totalRp !== null) onSiap(model.totalRp);
-            else if (model.aksi === "MINTA_KONFIRMASI") onMintaKonfirmasi();
+            else if (model.aksi === "MINTA_KONFIRMASI") onMintaKonfirmasi(model.totalRp);
           }}
         >
           {sibuk ? T.memproses : model.label}

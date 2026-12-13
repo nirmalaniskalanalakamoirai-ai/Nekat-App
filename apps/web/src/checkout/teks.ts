@@ -17,6 +17,21 @@ export const T = {
   jamAmbil: (jam: string) => `Jam ambil ${jam}`,
   gantiTujuanCatatan: "Mengganti tempat ambil membatalkan tanda Siap semua anggota.",
   tujuanTersimpan: "Tempat ambil disimpan.",
+  simpanTujuan: "Simpan tempat ambil",
+  menyimpanTujuan: "Menyimpan…",
+  batalkanPerubahan: "Batalkan perubahan",
+  tujuanBelumDisimpan: "Tempat ambil yang kamu pilih belum disimpan.",
+  simpanTujuanDulu: "Simpan tempat ambil dulu sebelum lanjut.",
+  konfirmasiTujuan: (n: number, saya: boolean) =>
+    saya
+      ? `Mengganti tempat ambil membatalkan tanda Siap kamu dan ${String(n)} anggota lain. Lanjutkan?`
+      : `Mengganti tempat ambil membatalkan tanda Siap ${String(n)} anggota. Lanjutkan?`,
+  konfirmasiTujuanSaya: "Mengganti tempat ambil membatalkan tanda Siap kamu. Lanjutkan?",
+  konfirmasiTujuanTanpaAngka: (saya: boolean) =>
+    saya
+      ? "Mengganti tempat ambil membatalkan tanda Siap kamu dan anggota lain yang sudah Siap. Lanjutkan?"
+      : "Mengganti tempat ambil membatalkan tanda Siap anggota yang sudah Siap. Lanjutkan?",
+  yaGantiTujuan: "Ya, ganti tempat ambil",
   belumAdaDropPoint: "Pilih zonamu dulu supaya kami tahu tempat ambil barang terdekat.",
   pilihZona: "Pilih zona",
 
@@ -66,6 +81,7 @@ export const T = {
   bayarSendiri: "Tiap orang bayar sendiri",
   bayarSemua: (n: number) => `Saya bayar untuk semua (${String(n)} orang)`,
   rincianAnggota: "Tagihan per anggota",
+  galatHost: "Rincian bayar semua belum bisa dimuat.",
   kamu: "(kamu)",
   selisihKeSaldo: "Selisih harga nanti masuk Saldo NEKAT kamu.",
   menungguSiap: (n: number) => `Menunggu ${String(n)} anggota menekan Siap.`,

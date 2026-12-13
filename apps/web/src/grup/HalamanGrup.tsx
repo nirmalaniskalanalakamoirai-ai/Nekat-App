@@ -161,6 +161,8 @@ function IsiHalamanGrup({ kode }: { kode: string | null }) {
     staleTime: 5 * 60_000,
     retry: 1,
   });
+  // Putaran 2: selama daftar zona pertama kali dimuat, opsi cadangan dari HP tidak ditampilkan / dipakai.
+  const memuatZona = perluTujuan && zonaQ.isPending;
   const opsiDp = opsiDropPoint(zonaQ.data?.zona, zona);
   const kodeDp = kodeTerpilih(opsiDp, pilihanDp);
   const tujuanWeb = tujuanDropPoint(kodeDp);
@@ -177,7 +179,8 @@ function IsiHalamanGrup({ kode }: { kode: string | null }) {
 
   const ikut = () => {
     setInfo(null);
-    const langkah = langkahIkut(adaZona, tujuanWeb);
+    const langkah = langkahIkut(adaZona, tujuanWeb, memuatZona);
+    if (langkah === "MEMUAT_ZONA") return; // tombol tertahan (aria-disabled) sampai daftar zona ada
     if (langkah === "GABUNG" && tujuanWeb) {
       gabung.mutate(tujuanWeb);
       return;
@@ -339,16 +342,25 @@ function IsiHalamanGrup({ kode }: { kode: string | null }) {
         <div className="l-stack l-stack--sm">
           {tampilan.bisaIkut ? (
             <>
-              {opsiDp.opsi.length > 0 && (
-                <div className="card">
-                  <PilihDropPoint
-                    o={opsiDp}
-                    terpilih={kodeDp}
-                    onPilih={setPilihanDp}
-                    nonaktif={gabung.isPending}
-                    catatan="Bisa diganti nanti di checkout."
-                  />
+              {memuatZona ? (
+                <div className="card l-stack l-stack--sm" aria-busy="true">
+                  <p className="grup__catatan" id="memuat-tempat-ambil" role="status">
+                    Memuat tempat ambil…
+                  </p>
+                  <div className="skeleton grup__skeleton-dp" />
                 </div>
+              ) : (
+                opsiDp.opsi.length > 0 && (
+                  <div className="card">
+                    <PilihDropPoint
+                      o={opsiDp}
+                      terpilih={kodeDp}
+                      onPilih={setPilihanDp}
+                      nonaktif={gabung.isPending}
+                      catatan="Bisa diganti nanti di checkout."
+                    />
+                  </div>
+                )
               )}
               <p className="grup__catatan">Belum bayar sekarang — tagihan terbit nanti.</p>
               <button
@@ -356,6 +368,8 @@ function IsiHalamanGrup({ kode }: { kode: string | null }) {
                 className="btn btn--primary btn--block"
                 onClick={ikut}
                 disabled={gabung.isPending || !online}
+                aria-disabled={memuatZona || undefined}
+                aria-describedby={memuatZona ? "memuat-tempat-ambil" : undefined}
               >
                 {gabung.isPending ? "Memproses…" : "Ikut grup"}
               </button>

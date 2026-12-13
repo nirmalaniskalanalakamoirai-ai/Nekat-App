@@ -136,7 +136,7 @@ describe("HalamanCheckout (render statis)", () => {
     expect(html).toMatch(/aria-disabled="true"[^>]*>Terbitkan tagihan</);
   });
 
-  it("host: semua Siap → tombol terbitkan aktif memuat total tagihannya", () => {
+  it("host: semua Siap, SENDIRI tanpa saldo → tombol terbitkan aktif TANPA nominal (CK-14)", () => {
     const html = render(
       sebagaiHost(
         pratinjauContoh({
@@ -145,8 +145,31 @@ describe("HalamanCheckout (render statis)", () => {
       ),
     );
     expect(html).toContain("Semua anggota yang berbelanja sudah Siap.");
-    expect(html).toContain("Terbitkan tagihan · Rp21.111");
+    expect(html).toContain(">Terbitkan tagihan</button>");
+    expect(html).not.toContain("Terbitkan tagihan · Rp");
     expect(html).not.toMatch(/aria-disabled="true"[^>]*>Terbitkan/);
+  });
+
+  it("host: semua Siap + pakai saldo tersimpan → tombol terbitkan memuat total yang disetujui", () => {
+    const html = render(
+      sebagaiHost(
+        pratinjauContoh({
+          siap: { saya: false, pakaiSaldo: true, belumSiap: 0, totalDisetujuiRp: null },
+          tagihanSaya: tagihanSayaContoh({
+            saldo: { tersediaRp: 5_000, dipakaiPerkiraanRp: 5_000, sisaBayarPerkiraanRp: 16_111 },
+          }),
+        }),
+      ),
+    );
+    expect(html).toContain("Terbitkan tagihan · Rp21.111");
+  });
+
+  it("tempat ambil: tanpa perubahan tidak ada tombol simpan; radio tidak dinonaktifkan", () => {
+    const html = render(pratinjauContoh());
+    expect(html).not.toContain("Simpan tempat ambil");
+    expect(html).toMatch(
+      /<input type="radio" class="pilihan__radio" name="[^"]+" checked="" value="dp-a-pusat"\/>/,
+    );
   });
 
   it("saldo tersedia: toggle Pakai Saldo NEKAT tanpa angka hitungan klien", () => {
