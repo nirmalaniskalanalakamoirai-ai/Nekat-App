@@ -2,6 +2,7 @@
 // Ledger saldo TIDAK pernah lewat outbox.
 import { sql } from "drizzle-orm";
 import {
+  boolean,
   check,
   date,
   index,
@@ -15,6 +16,7 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import { dalam, idUuid, kolomAudit, kolomDibuat, ts } from "./_umum.js";
+import { akun } from "./akun.js";
 import { grup } from "./grup.js";
 
 // CEK_PEMBAYARAN (T-030, migrasi 0009): permintaan durable job `cek:{pembayaran_id}` dari API (W5b, T-029
@@ -23,6 +25,18 @@ import { grup } from "./grup.js";
 // T-029); diproses best-effort oleh rekonsiliasi harian J-12.
 export const JENIS_OUTBOX = ["WA", "PICKING", "BATAL_PEMBAYARAN_XENDIT", "CEK_PEMBAYARAN"] as const;
 export const STATUS_OUTBOX = ["MENUNGGU", "TERKIRIM", "GAGAL", "KEDALUWARSA"] as const;
+/** Alasan baris WA tidak dikirim (T-010 §3.3 langkah 6; migrasi 0015 T-035). */
+export const ALASAN_OUTBOX_WA = [
+  "BASI",
+  "JAM_TENANG_BASI",
+  "BATAS_HARIAN",
+  "TANPA_OPTIN",
+  "OPT_OUT",
+  "NOMOR_TIDAK_WA",
+  "PENERIMA_TIDAK_AKTIF",
+  "DIBLOKIR_SANDBOX",
+  "ANGGARAN",
+] as const;
 
 export const outbox = pgTable(
   "outbox",
@@ -39,6 +53,12 @@ export const outbox = pgTable(
     kedaluwarsaPesan: ts("kedaluwarsa_pesan"),
     terkirimPada: ts("terkirim_pada"),
     galatTerakhir: text("galat_terakhir"), // tanpa PII
+    // T-035 (0015): diisi trigger `outbox_wa_isi_kolom` dari payload WA bila penulis tidak mengisinya.
+    akunId: uuid("akun_id").references(() => akun.id, { onDelete: "restrict" }),
+    kritis: boolean("kritis").notNull().default(false),
+    alasan: text("alasan"),
+    leaseSampai: ts("lease_sampai"),
+    pemegang: text("pemegang"),
     ...kolomAudit,
   },
   (t) => [
@@ -51,6 +71,14 @@ export const outbox = pgTable(
       .on(t.kirimSetelah)
       .where(sql`status = 'MENUNGGU'`),
     index("outbox_grup_idx").on(t.grupId),
+    check("outbox_alasan_wa", sql`jenis <> 'WA' OR status <> 'KEDALUWARSA' OR alasan IS NOT NULL`),
+    check("outbox_alasan_daftar", sql`alasan IS NULL OR ${dalam("alasan", ALASAN_OUTBOX_WA)}`),
+    index("outbox_wa_antrean_idx")
+      .on(t.kritis.desc(), t.kirimSetelah)
+      .where(sql`status = 'MENUNGGU' AND jenis = 'WA'`),
+    index("outbox_wa_akun_terkirim_idx")
+      .on(t.akunId, t.terkirimPada)
+      .where(sql`jenis = 'WA' AND status = 'TERKIRIM'`),
   ],
 );
 

@@ -1,0 +1,186 @@
+/* H-11 Status pesanan (T-035). Semua warna lewat token T-007; mobile first. */
+.pesanan {
+  padding-block: var(--space-4) var(--space-8);
+}
+.pesanan h1 {
+  font-size: var(--text-2xl);
+  line-height: var(--leading-tight);
+  margin: 0;
+}
+.pesanan h2 {
+  font-size: var(--text-lg);
+  margin: 0;
+}
+.pesanan p {
+  margin: 0;
+}
+.pesanan__skeleton {
+  height: 6rem;
+  border-radius: var(--radius-lg);
+}
+.pesanan__skeleton--besar {
+  height: 14rem;
+}
+.pesanan__info,
+.pesanan__galat {
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--color-warning-soft);
+  color: var(--color-text);
+}
+.pesanan__catatan,
+.pesanan__jadwal {
+  color: var(--color-text-subtle);
+  font-size: var(--text-sm);
+}
+.pesanan__tab {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+}
+.pesanan__daftar,
+.pesanan__barang {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.pesanan__kartu {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  color: var(--color-text);
+  text-decoration: none;
+}
+.pesanan__kartu:focus-visible {
+  outline: 3px solid var(--color-focus);
+  outline-offset: 2px;
+}
+.pesanan__baris {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-2);
+}
+.pesanan__judul {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-weight: var(--weight-semibold);
+}
+.pesanan__total {
+  font-weight: var(--weight-semibold);
+}
+.pesanan__status {
+  align-self: flex-start;
+  height: auto;
+  padding-block: var(--space-1);
+  white-space: normal;
+}
+.pesanan__kembali {
+  color: var(--color-primary);
+  font-size: var(--text-sm);
+  min-height: var(--tap-min);
+  display: inline-flex;
+  align-items: center;
+}
+.pesanan__status-besar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  border-left-width: 4px;
+}
+.pesanan__status-besar--success {
+  border-left-color: var(--color-success);
+}
+.pesanan__status-besar--warning {
+  border-left-color: var(--color-warning);
+}
+.pesanan__status-besar--danger {
+  border-left-color: var(--color-danger);
+}
+.pesanan__status-besar--group {
+  border-left-color: var(--color-primary);
+}
+.pesanan__status-teks {
+  font-size: var(--text-xl);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-tight);
+}
+.pesanan__barang li,
+.pesanan__kredit,
+.pesanan__rincian > div {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding-block: var(--space-1);
+}
+.pesanan__rincian {
+  margin: 0;
+  display: grid;
+  gap: var(--space-1);
+}
+.pesanan__rincian dd {
+  margin: 0;
+}
+.pesanan__kredit .num {
+  color: var(--color-saldo);
+  font-weight: var(--weight-semibold);
+}
+
+/* Garis waktu: daftar berurutan; keadaan = teks sr-only + bentuk titik (bukan hanya warna). */
+.garis-waktu {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.garis-waktu__langkah {
+  position: relative;
+  display: grid;
+  grid-template-columns: 1.25rem 1fr auto;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 2.5rem;
+}
+.garis-waktu__langkah:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  left: calc(0.625rem - 1px);
+  top: calc(50% + 0.5rem);
+  height: calc(100% - 1rem);
+  width: 2px;
+  background: var(--color-border-strong);
+}
+.garis-waktu__titik {
+  width: 1rem;
+  height: 1rem;
+  border-radius: var(--radius-full);
+  border: 2px solid var(--color-border-strong);
+  background: var(--color-surface);
+  justify-self: center;
+}
+.garis-waktu__langkah--selesai .garis-waktu__titik {
+  background: var(--color-success);
+  border-color: var(--color-success);
+}
+.garis-waktu__langkah--aktif .garis-waktu__titik {
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px var(--color-primary-soft);
+}
+.garis-waktu__langkah--aktif .garis-waktu__label {
+  font-weight: var(--weight-semibold);
+}
+.garis-waktu__langkah--belum .garis-waktu__label {
+  color: var(--color-text-subtle);
+}
+.garis-waktu__langkah--berhenti .garis-waktu__titik {
+  border-radius: var(--radius-sm);
+  background: var(--color-danger);
+  border-color: var(--color-danger);
+}
+.garis-waktu__langkah--berhenti .garis-waktu__label {
+  color: var(--color-danger);
+  font-weight: var(--weight-semibold);
+}
+.garis-waktu__waktu {
+  color: var(--color-text-subtle);
+  font-size: var(--text-sm);
+}

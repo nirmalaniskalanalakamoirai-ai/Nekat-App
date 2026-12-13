@@ -1,7 +1,12 @@
 // Entry proses worker (dijalankan terpisah dari API, ADR-0001 §3.1). Tidak diimpor oleh tes.
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
-import { buatInventorySource, buatPaymentGateway, type PeristiwaInventori } from "@nekat/adapters";
+import {
+  buatInventorySource,
+  buatPaymentGateway,
+  buatWhatsAppGateway,
+  type PeristiwaInventori,
+} from "@nekat/adapters";
 import {
   buatDb,
   buatPembacaSnapshotInventori,
@@ -16,9 +21,12 @@ import {
   buatRepoSinkronInventori,
   buatPencatatAlert,
   buatRepoTtl,
+  buatRepoOutboxWa,
+  buatRepoPengingatWa,
 } from "@nekat/db";
 import {
   alertCutoffTertahan,
+  kirimBatchWa,
   KONFIGURASI_HARGA_BAWAAN,
   LayananKonfirmasi,
   LayananTtl,
@@ -33,6 +41,9 @@ import { PengumpulPeristiwaSinkron, sinkronInventori } from "./inventori/sinkron
 import { daftarkanJobPembayaran, pengirimCek, sapuCek } from "./pembayaran/jobs.js";
 import { rekonsiliasiPembayaran } from "./pembayaran/rekonsiliasi.js";
 import { daftarkanJobAlertTertahan, daftarkanJobTtl, pengirimTtl } from "./ttl/jobs.js";
+import { daftarkanJobWa } from "./wa/jobs.js";
+import { catatPengirimWa } from "./wa/log.js";
+import { jalankanPengingatBayar, jalankanPengingatGrup } from "./wa/pengingat.js";
 import { buatWorker, daftarkanJobCutoff, daftarkanJobInventori } from "./worker.js";
 
 let konfigurasi;
@@ -221,6 +232,50 @@ if (gatewayBayar) {
   console.warn(
     "[worker] gateway pembayaran nonaktif: job cek, rekonsiliasi & TTL tagihan tidak didaftarkan",
   );
+}
+// T-035: pengirim outbox WA (J-19) + pengingat (J-02, J-03). Nomor HP tidak pernah dicatat.
+if (konfigurasi.whatsapp) {
+  const kWa = konfigurasi.whatsapp;
+  const kunciHp = konfigurasi.kunciHp;
+  const gatewayWa = buatWhatsAppGateway(kWa, {
+    hmacHp: (versi, nomor) => {
+      const k = kunciHp.get(versi);
+      return k ? createHmac("sha256", k).update(nomor, "utf8").digest() : null;
+    },
+    ttlKodeMs: 5 * 60_000,
+    // Mode log: hanya jenis, template, kunci (tanpa nomor/parameter).
+    catatLog: (c) => {
+      console.info(JSON.stringify({ wa: "log", template: c.namaTemplate, duplikat: c.duplikat }));
+    },
+  });
+  const repoWa = buatRepoOutboxWa(db);
+  const repoPengingat = buatRepoPengingatWa(db);
+  const pemegangWa = `wa:${hostname()}:${String(process.pid)}:${randomBytes(4).toString("hex")}`;
+  await daftarkanJobWa(boss, {
+    kirim: async () => {
+      const h = await kirimBatchWa({
+        repo: repoWa,
+        gateway: gatewayWa,
+        pemegang: pemegangWa,
+        jam: () => new Date(),
+        konfig: { kirimPerDetik: konfigurasi.waKirimPerDetik },
+        tidur: (ms) => new Promise((r) => setTimeout(r, ms)),
+        catat: catatPengirimWa,
+      });
+      if (h.diklaim > 0) console.info(JSON.stringify({ job: "wa-kirim", ...h }));
+    },
+    pengingatGrup: async (mode) => {
+      const h = await jalankanPengingatGrup(repoPengingat, new Date(), mode);
+      if (h.pesanBaru > 0) console.info(JSON.stringify({ job: "grup-pengingat", mode, ...h }));
+    },
+    pengingatBayar: async () => {
+      const n = await jalankanPengingatBayar(repoPengingat, new Date());
+      if (n > 0) console.info(JSON.stringify({ job: "tagihan-pengingat", pesanBaru: n }));
+    },
+  });
+  console.info(`[worker] job WhatsApp aktif (mode ${gatewayWa.mode})`);
+} else {
+  console.warn("[worker] WA_MODE kosong: pengirim outbox WA & pengingat tidak didaftarkan");
 }
 console.info("[worker] pg-boss berjalan");
 

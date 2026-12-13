@@ -106,6 +106,13 @@
       "when": 1796400000000,
       "tag": "0014_checkout_tagihan_t033b",
       "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1796500000000,
+      "tag": "0015_notifikasi_wa_t035",
+      "breakpoints": true
     }
   ]
 }
