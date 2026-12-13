@@ -42,7 +42,7 @@ import {
   type StatusSyaratGrup,
   type TujuanKirim,
 } from "@nekat/domain";
-import { and, asc, count, eq, inArray, isNull, notInArray, sql } from "drizzle-orm";
+import { and, asc, count, eq, gt, inArray, isNull, notInArray, sql } from "drizzle-orm";
 import type { Db } from "../koneksi.js";
 // Keputusan §3 + F-23: SATU aturan persetujuan S&K/Kebijakan Privasi untuk gerbang grup dan layar
 // persetujuan (T-017, docs/spec/T-017-persetujuan-sk.md §2, §6).
@@ -653,6 +653,27 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
         .orderBy(asc(slotKirim.cutOffPada), asc(grup.id))
         .limit(m.batas);
       return baris.map((b) => b.kode);
+    },
+
+    async daftarSlotZona(m) {
+      const [z] = await db
+        .select({ id: zona.id })
+        .from(zona)
+        .where(and(eq(zona.kodeKonfig, m.zonaKode), eq(zona.aktif, true)));
+      if (!z) return null;
+      const baris = await db
+        .select(kolomSlot)
+        .from(slotKirim)
+        .where(
+          and(
+            eq(slotKirim.zonaId, z.id),
+            eq(slotKirim.status, "DIBUKA"),
+            gt(slotKirim.cutOffPada, m.cutOffSetelah),
+          ),
+        )
+        .orderBy(asc(slotKirim.cutOffPada), asc(slotKirim.tanggal), asc(slotKirim.mulai))
+        .limit(m.batas);
+      return baris.map(keSlot);
     },
 
     // Satu snapshot konsisten (grup, slot, peserta, barang) tanpa kunci.

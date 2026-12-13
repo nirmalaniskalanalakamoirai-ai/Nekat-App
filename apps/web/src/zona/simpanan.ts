@@ -64,12 +64,15 @@ export function useZonaTerpilih(): ZonaTerpilih | null {
 }
 
 /**
- * Tujuan setelah memilih zona: kembali ke link grup atau detail produk (T-028: `/p/{uuid}`) bila
+ * Tujuan setelah memilih zona: kembali ke link grup, checkout grup / Buat Grup (T-033c), atau detail
+ * produk (T-028: `/p/{uuid}`) bila
  * datang dari sana, selain itu ke Belanja. Pola ketat (cegah open redirect).
  */
 export function tujuanSetelahZona(kembali: string | null): string {
   if (!kembali) return "/";
   return /^\/g\/[A-Za-z0-9]{4,12}$/.test(kembali) ||
+    /^\/checkout\/[A-Za-z0-9]{4,12}$/.test(kembali) ||
+    kembali === "/grup/baru" ||
     /^\/p\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(kembali)
     ? kembali
     : "/";

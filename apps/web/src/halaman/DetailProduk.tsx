@@ -20,7 +20,7 @@ import {
 import { Link, useNavigate, useParams } from "react-router";
 import { apiGrup } from "../grup/api";
 import { AjakTetangga } from "../grup/AjakTetangga";
-import { pathGrup } from "../grup/kode";
+import { PATH_BUAT_GRUP, pathGrup } from "../grup/kode";
 import { linkGrup } from "../grup/link";
 import { chipKartu, grupBerjalan, teksJadwal, teksPita, type GrupSaya } from "../grup/progres";
 import { KUNCI_GRUP_SAYA } from "../grup/sesi";
@@ -573,7 +573,12 @@ function IsiDetail({ d }: { d: DetailProdukApi }) {
         </div>
       </div>
 
-      <LembarBelanjaBareng refDialog={lembar} grup={grupSaya} sekarangMs={sekarangMs} />
+      <LembarBelanjaBareng
+        refDialog={lembar}
+        grup={grupSaya}
+        sekarangMs={sekarangMs}
+        pathProduk={asal}
+      />
       <Snackbar isi={snack.isi} umum={snack.umum} tutup={snack.tutup} setJeda={snack.setJeda} />
     </section>
   );
@@ -584,10 +589,13 @@ function LembarBelanjaBareng({
   refDialog,
   grup,
   sekarangMs,
+  pathProduk,
 }: {
   refDialog: RefObject<HTMLDialogElement | null>;
   grup: readonly GrupSaya[];
   sekarangMs: number;
+  /** Dibawa ke layar Buat Grup → H-05 menampilkan petunjuk kembali ke produk. */
+  pathProduk: string;
 }) {
   const navigate = useNavigate();
   const idJudul = useId();
@@ -679,17 +687,19 @@ function LembarBelanjaBareng({
                 {TEKS.bukaGrup}
               </button>
             </form>
-            {/* LG-01 / H-04 mode grup belum ada: tombol tampil nonaktif dengan keterangan. */}
-            <button
-              type="button"
+            {/* T-033c: layar Buat Grup aktif (slot + drop point pusat zona, LG-01/CK-01). Barang belum
+                ikut otomatis (DP-04/U-03): ditambahkan dari halaman grup setelah dibuat. */}
+            <Link
+              to={PATH_BUAT_GRUP}
+              state={{ dariProduk: pathProduk }}
               className="btn btn--secondary btn--block"
-              disabled
               aria-describedby={`${idJudul}-buat`}
+              onClick={() => refDialog.current?.close()}
             >
               {TEKS.buatGrupBaru}
-            </button>
+            </Link>
             <p id={`${idJudul}-buat`} className="grup__catatan">
-              {TEKS.buatGrupSegera}
+              {TEKS.buatGrupCatatan}
             </p>
           </>
         )}

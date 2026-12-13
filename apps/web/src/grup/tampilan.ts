@@ -135,10 +135,19 @@ export function ringkasanSyarat(d: BacaGrup): RingkasanSyarat {
 }
 
 /** Langkah saat menekan "Ikut grup" (sudah masuk; belum masuk ditangani tampilan BELUM_MASUK). */
-export type LangkahIkut = "PILIH_ZONA" | "TUJUAN_BELUM_TERSEDIA" | "GABUNG";
+export type LangkahIkut = "PILIH_ZONA" | "MEMUAT_ZONA" | "TUJUAN_BELUM_TERSEDIA" | "GABUNG";
 
-export function langkahIkut(adaZona: boolean, tujuan: TujuanKirim | null): LangkahIkut {
+/**
+ * `memuatZona` (T-033c putaran 2): daftar zona (GET /api/zona) masih dimuat pertama kali → tahan "Ikut
+ * grup" agar bawaan drop point PUSAT zona (CU-01) yang dipakai, bukan cadangan drop point dari HP.
+ */
+export function langkahIkut(
+  adaZona: boolean,
+  tujuan: TujuanKirim | null,
+  memuatZona = false,
+): LangkahIkut {
   if (!adaZona) return "PILIH_ZONA";
+  if (memuatZona) return "MEMUAT_ZONA";
   if (!tujuan) return "TUJUAN_BELUM_TERSEDIA";
   return "GABUNG";
 }
@@ -201,6 +210,12 @@ export function pesanGalatAksi(g: GalatRingkas): PesanGalatAksi {
   if (g.status === 404) return { pesan: "Link grup tidak ditemukan.", aksi: "MUAT_ULANG" };
   if (g.status === 0) return { pesan: g.pesan, aksi: "COBA_LAGI" };
   return { pesan: g.pesan, aksi: null };
+}
+
+/** T-033c: tombol H-05 → checkout (H-09). */
+export function teksTombolCheckout(peran: "HOST" | "ANGGOTA", tagihanTerbit: boolean): string {
+  if (tagihanTerbit) return "Lihat tagihan";
+  return peran === "HOST" ? "Checkout & terbitkan tagihan" : "Checkout & tandai Siap";
 }
 
 /** Kalimat setelah keluar (K-33). */

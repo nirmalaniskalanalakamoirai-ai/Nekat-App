@@ -16,6 +16,7 @@ import {
   type KonfigurasiGrup,
   type RepoGrup,
   type SatuanPerId,
+  type SlotTersimpan,
   type StatusSyaratGrup,
   type TujuanKirim,
 } from "@nekat/domain";
@@ -53,6 +54,9 @@ export type HasilBaca =
 
 /** T-027: batas jumlah grup berjalan yang dibaca untuk pita katalog (F-16: bisa > 1, beda slot). */
 export const MAKS_GRUP_SAYA = 5;
+
+/** T-033c: batas jumlah slot yang ditawarkan di layar Buat Grup (teknis, bukan aturan bisnis). */
+export const MAKS_SLOT_BUAT_GRUP = 10;
 
 export class LayananGrup {
   readonly #o: OpsiLayananGrup;
@@ -187,6 +191,36 @@ export class LayananGrup {
     const kode = await this.#o.repo.daftarKodeGrupSaya({ akunId, batas: MAKS_GRUP_SAYA });
     const hasil = await Promise.all(kode.map((k) => this.baca(akunId, k)));
     return hasil.flatMap((h) => (h?.jenis === "ANGGOTA" ? [h.konteks] : []));
+  }
+
+  /**
+   * T-033c (layar Buat Grup, T-007 H-04): slot zona yang SEKARANG masih boleh dipakai membuat grup
+   * (`cekSlotBolehGabung`: DIBUKA dan sebelum batas grup baru). `null` = zona tidak dikenal/nonaktif.
+   * Hanya penawaran: `POST /api/grup` tetap mengecek slot, zona tujuan, dan U-03 di dalam kunci.
+   */
+  async slotBuatGrup(zonaKode: string): Promise<SlotTersimpan[] | null> {
+    const sekarang = this.#sekarang();
+    const konfig = await this.#o.repo.konfigurasi();
+    // Batas grup baru (TTL / `slot.min_menit_grup_baru`) diterapkan di SQL sebelum LIMIT, agar slot yang
+    // terlalu dekat cut-off tidak menghabiskan jatah daftar. cut-off > sekarang + menit ⇔ sekarang < batasGabung.
+    const menit = Math.max(konfig.ttlMenit ?? 0, konfig.minMenitGrupBaru ?? 0);
+    const cutOffSetelah = new Date(sekarang.getTime() + menit * 60_000);
+    const daftar = await this.#o.repo.daftarSlotZona({
+      zonaKode,
+      cutOffSetelah,
+      batas: MAKS_SLOT_BUAT_GRUP,
+    });
+    if (daftar === null) return null;
+    return daftar.filter((s) => {
+      try {
+        // zonaId tidak dipakai cekSlotBolehGabung; slot sudah disaring per zona oleh repo.
+        cekSlotBolehGabung({ ...s, zonaId: "" }, sekarang, konfig);
+        return true;
+      } catch (e) {
+        if (e instanceof GalatGrup) return false;
+        throw e;
+      }
+    });
   }
 }
 

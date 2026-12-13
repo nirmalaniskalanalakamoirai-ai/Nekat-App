@@ -4,13 +4,14 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { segarkanGrupSaya } from "./sesi";
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
-import { Link, Navigate, useParams } from "react-router";
+import { Link, Navigate, useLocation, useParams } from "react-router";
 import { baseUrlLinkGrup } from "../konfig";
 import { linkPersetujuan } from "../legal/tujuan";
 import { linkMasuk } from "../masuk/tujuan";
 import { AjakanPasang } from "../pwa/AjakanPasang";
 import { rupiah } from "../tagihan/format";
-import { bacaZona, langgananZona } from "../zona/simpanan";
+import { ambilDaftarZona } from "../zona/api";
+import { useZonaTerpilih } from "../zona/simpanan";
 import { AjakTetangga } from "./AjakTetangga";
 import {
   apiGrup,
@@ -20,7 +21,9 @@ import {
   type SlotGrup,
   type TujuanKirim,
 } from "./api";
-import { normalisasiKode, pathGrup } from "./kode";
+import { normalisasiKode, pathCheckout, pathGrup } from "./kode";
+import { PilihDropPoint } from "./PilihDropPoint";
+import { kodeTerpilih, opsiDropPoint, produkAsal, tujuanDropPoint } from "./tujuan";
 import { hariRelatif, jamSlot, jamWibDariIso, linkGrup, tanggalWib } from "./link";
 import {
   langkahIkut,
@@ -32,6 +35,7 @@ import {
   teksProgresAkun,
   teksSetelahKeluar,
   teksStatusGrup,
+  teksTombolCheckout,
   type GalatRingkas,
   type PesanGalatAksi,
 } from "./tampilan";
@@ -39,12 +43,6 @@ import "./grup.css";
 
 /** Polling ringan untuk anggota selama grup mengumpulkan (pengumuman maks 1×/30 detik, T-007 H-05). */
 const INTERVAL_POLLING_MS = 30_000;
-
-/**
- * Sumber `tujuan` gabung (drop point / alamat). API belum menyediakan id drop point/alamat untuk web
- * (GET /api/zona hanya memberi `kode`), jadi web belum bisa mengirim body gabung yang sah: LG-01.
- */
-const TUJUAN_DARI_WEB: TujuanKirim | null = null;
 
 function langgananOnline(cb: () => void) {
   window.addEventListener("online", cb);
@@ -82,10 +80,6 @@ function useMenit(): number {
   return sekarang;
 }
 
-function adaZonaTersimpan(): boolean {
-  return bacaZona() !== null;
-}
-
 export function HalamanGrup() {
   const { kode: mentah } = useParams();
   const kode = normalisasiKode(mentah);
@@ -101,9 +95,13 @@ function IsiHalamanGrup({ kode }: { kode: string | null }) {
     () => navigator.onLine,
     () => true,
   );
-  const adaZona = useSyncExternalStore(langgananZona, adaZonaTersimpan, () => false);
+  const zona = useZonaTerpilih();
+  const adaZona = zona !== null;
+  const [pilihanDp, setPilihanDp] = useState<string | null>(null);
   const [pesanAksi, setPesanAksi] = useState<PesanGalatAksi | null>(null);
   const [info, setInfo] = useState<string | null>(null);
+  // T-033c: baru membuat grup dari detail produk → petunjuk kembali ke produk (DP-04: barang belum ikut).
+  const dariProduk = produkAsal(useLocation().state);
   const [konfirmasiKeluar, setKonfirmasiKeluar] = useState(false);
   const sekarang = useMenit();
 
@@ -154,6 +152,21 @@ function IsiHalamanGrup({ kode }: { kode: string | null }) {
     },
   });
 
+  // LG-01/CK-01 (T-033c): tempat ambil dari GET /api/zona (kunci query sama dengan H-01).
+  const perluTujuan = q.data?.jenis === "BUKAN_ANGGOTA" && q.data.grup.bisaGabung && adaZona;
+  const zonaQ = useQuery({
+    queryKey: ["zona"],
+    queryFn: ambilDaftarZona,
+    enabled: perluTujuan,
+    staleTime: 5 * 60_000,
+    retry: 1,
+  });
+  // Putaran 2: selama daftar zona pertama kali dimuat, opsi cadangan dari HP tidak ditampilkan / dipakai.
+  const memuatZona = perluTujuan && zonaQ.isPending;
+  const opsiDp = opsiDropPoint(zonaQ.data?.zona, zona);
+  const kodeDp = kodeTerpilih(opsiDp, pilihanDp);
+  const tujuanWeb = tujuanDropPoint(kodeDp);
+
   const tampilan = putuskanTampilan({
     kodeValid: kode !== null,
     data: q.data,
@@ -166,9 +179,10 @@ function IsiHalamanGrup({ kode }: { kode: string | null }) {
 
   const ikut = () => {
     setInfo(null);
-    const langkah = langkahIkut(adaZona, TUJUAN_DARI_WEB);
-    if (langkah === "GABUNG" && TUJUAN_DARI_WEB) {
-      gabung.mutate(TUJUAN_DARI_WEB);
+    const langkah = langkahIkut(adaZona, tujuanWeb, memuatZona);
+    if (langkah === "MEMUAT_ZONA") return; // tombol tertahan (aria-disabled) sampai daftar zona ada
+    if (langkah === "GABUNG" && tujuanWeb) {
+      gabung.mutate(tujuanWeb);
       return;
     }
     if (langkah === "PILIH_ZONA") {
@@ -176,7 +190,13 @@ function IsiHalamanGrup({ kode }: { kode: string | null }) {
         pesan: "Pilih zonamu dulu supaya kami tahu grup ini bisa dikirim ke tempatmu.",
         aksi: "PILIH_ZONA",
       });
+      return;
     }
+    // Zona ada tetapi belum ada drop point (daftar zona gagal & tanpa cadangan).
+    setPesanAksi({
+      pesan: "Tempat ambil barang belum bisa dimuat. Coba lagi atau pilih ulang zonamu.",
+      aksi: "PILIH_ZONA",
+    });
   };
 
   switch (tampilan.jenis) {
@@ -305,29 +325,51 @@ function IsiHalamanGrup({ kode }: { kode: string | null }) {
           {info}
         </p>
       )}
+      {dariProduk && anggota?.keranjang.baris.length === 0 && (
+        <div className="grup__info l-stack l-stack--sm" role="status">
+          <p>
+            Grup sudah dibuat. Barang yang kamu lihat tadi belum masuk grup. Tambahkan produk dari
+            halaman produk.
+          </p>
+          <Link to={dariProduk} className="btn btn--secondary btn--block">
+            Kembali ke produk
+          </Link>
+        </div>
+      )}
       {pesanAksi && <PesanGalat p={pesanAksi} asal={asal} onCobaLagi={() => void q.refetch()} />}
 
       {tampilan.jenis === "BUKAN_ANGGOTA" && (
         <div className="l-stack l-stack--sm">
-          {tampilan.bisaIkut && TUJUAN_DARI_WEB === null ? (
-            // LG-01: belum ada sumber tujuan untuk body gabung → tombol nonaktif + keterangan netral.
+          {tampilan.bisaIkut ? (
             <>
-              <button type="button" className="btn btn--primary btn--block" disabled>
-                Segera bisa ikut dari sini
-              </button>
-              <p className="grup__netral" role="status">
-                Ikut grup dari web sedang disiapkan (pilihan tempat ambil barang). Simpan link ini;
-                kamu tetap bisa mengajak tetangga sekarang.
-              </p>
-            </>
-          ) : tampilan.bisaIkut ? (
-            <>
+              {memuatZona ? (
+                <div className="card l-stack l-stack--sm" aria-busy="true">
+                  <p className="grup__catatan" id="memuat-tempat-ambil" role="status">
+                    Memuat tempat ambil…
+                  </p>
+                  <div className="skeleton grup__skeleton-dp" />
+                </div>
+              ) : (
+                opsiDp.opsi.length > 0 && (
+                  <div className="card">
+                    <PilihDropPoint
+                      o={opsiDp}
+                      terpilih={kodeDp}
+                      onPilih={setPilihanDp}
+                      nonaktif={gabung.isPending}
+                      catatan="Bisa diganti nanti di checkout."
+                    />
+                  </div>
+                )
+              )}
               <p className="grup__catatan">Belum bayar sekarang — tagihan terbit nanti.</p>
               <button
                 type="button"
                 className="btn btn--primary btn--block"
                 onClick={ikut}
                 disabled={gabung.isPending || !online}
+                aria-disabled={memuatZona || undefined}
+                aria-describedby={memuatZona ? "memuat-tempat-ambil" : undefined}
               >
                 {gabung.isPending ? "Memproses…" : "Ikut grup"}
               </button>
@@ -354,6 +396,11 @@ function IsiHalamanGrup({ kode }: { kode: string | null }) {
 
       {anggota && (
         <>
+          {(tampilan.jenis === "ANGGOTA" && tampilan.bisaKeluar) || anggota.grup.tagihanTerbit ? (
+            <Link to={pathCheckout(anggota.grup.kode)} className="btn btn--primary btn--block">
+              {teksTombolCheckout(anggota.grup.peranSaya, anggota.grup.tagihanTerbit)}
+            </Link>
+          ) : null}
           <KeranjangSaya k={anggota} />
           <DaftarAnggota a={anggota.anggota} />
           {bisaAjak && (

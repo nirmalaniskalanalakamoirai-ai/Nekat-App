@@ -52,6 +52,14 @@ export const RUTE_PEMBELI: readonly DefinisiRute[] = [
     tataLetak: "navigasi",
     perluLogin: false,
   },
+  // T-033c: layar Buat Grup (T-007 H-04) — slot + tempat ambil, lalu ke H-05 untuk mengajak.
+  {
+    path: "/grup/baru",
+    judul: "Buat grup",
+    kodeHalaman: "H-04",
+    tataLetak: "navigasi",
+    perluLogin: true,
+  },
   {
     path: "/g/:kode",
     judul: "Belanja Bareng",
@@ -84,6 +92,14 @@ export const RUTE_PEMBELI: readonly DefinisiRute[] = [
   },
   {
     path: "/checkout",
+    judul: "Checkout",
+    kodeHalaman: "H-09",
+    tataLetak: "fokus",
+    perluLogin: true,
+  },
+  // T-033c: checkout grup per kode (pratinjau, tujuan, Siap, terbitkan).
+  {
+    path: "/checkout/:kode",
     judul: "Checkout",
     kodeHalaman: "H-09",
     tataLetak: "fokus",

@@ -139,3 +139,9 @@
   margin: 0;
   padding-left: var(--space-5);
 }
+
+/* T-033c putaran 2: tempat ambil sedang dimuat sebelum "Ikut grup" */
+.grup__skeleton-dp {
+  height: 4.5rem;
+  border-radius: var(--radius-md);
+}

@@ -20,6 +20,14 @@ export function pathGrup(kode: string): string {
   return `/g/${encodeURIComponent(kode)}`;
 }
 
+/** Layar Buat Grup (T-033c, T-007 H-04). */
+export const PATH_BUAT_GRUP = "/grup/baru";
+
+/** Path checkout grup (T-033c, H-09) untuk kode kanonik. */
+export function pathCheckout(kode: string): string {
+  return `/checkout/${encodeURIComponent(kode)}`;
+}
+
 /** Path API grup. `kode` SELALU di-encode walau sudah tervalidasi (pertahanan berlapis). */
 export function pathApiGrup(kode: string, akhiran = ""): string {
   return `/api/grup/${encodeURIComponent(kode)}${akhiran}`;

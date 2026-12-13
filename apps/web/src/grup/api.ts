@@ -11,6 +11,8 @@ export class GalatGrup extends Error {
     pesan: string,
     /** Dari header Retry-After (429 / 503 GRUP_SIBUK); null bila tidak ada. */
     readonly cobaLagiDetik: number | null = null,
+    /** T-033c: `rincian` galat server (mis. `totalTerbaruRp` pada 409 CHECKOUT_BERUBAH); null bila tidak ada. */
+    readonly rincian: Readonly<Record<string, unknown>> | null = null,
   ) {
     super(pesan);
     this.name = "GalatGrup";
@@ -175,9 +177,26 @@ export function keDaftarGrupSaya(x: unknown): GrupSaya[] {
   return hasil;
 }
 
-/** `tujuan` gabung (T-022a §4). Sumber id untuk web belum ada: lihat LG-01 di docs/spec/T-024-link-grup.md. */
+/**
+ * `tujuan` buat/gabung/pilih tujuan (T-022a §4). LG-01 (T-033b): web memakai `dropPointKode` dari
+ * GET /api/zona (server memetakan kode → id dan mewajibkan zona = zona grup). Alamat menunggu API alamat.
+ */
 export type TujuanKirim =
-  { jenis: "DROP_POINT"; dropPointId: string } | { jenis: "ALAMAT"; alamatId: string };
+  | { jenis: "DROP_POINT"; dropPointKode: string }
+  | { jenis: "DROP_POINT"; dropPointId: string }
+  | { jenis: "ALAMAT"; alamatId: string };
+
+/** Satu slot dari `GET /api/grup/slot-kirim?zona=` (T-033c, layar Buat Grup). */
+export type SlotBuatGrup = SlotGrup;
+
+/** Validasi ringan daftar slot; entri rusak dibuang. */
+export function keDaftarSlot(x: unknown): SlotBuatGrup[] {
+  if (!isObj(x) || !Array.isArray(x["slot"])) throw new GalatGrup(502, "RESPONS_TIDAK_VALID", "");
+  return (x["slot"] as unknown[]).flatMap((s) => {
+    const v = keSlotGrup(s);
+    return v ? [v] : [];
+  });
+}
 
 export interface HasilKeluar {
   keluar: true;
@@ -205,8 +224,10 @@ async function pastikanCsrf(segarkan: boolean): Promise<string | null> {
   return ambilCsrfPembeli();
 }
 
+type Metode = "GET" | "POST" | "PUT";
+
 async function kirim<T>(
-  method: "GET" | "POST",
+  method: Metode,
   path: string,
   body: unknown,
   segarkanCsrf: boolean,
@@ -229,14 +250,17 @@ async function kirim<T>(
   } catch {
     throw new GalatGrup(0, "JARINGAN", PESAN_JARINGAN_GRUP);
   }
+  // 204 (PUT tujuan / Siap, T-033b): tanpa isi.
+  if (r.status === 204) return null as T;
   const isi = (await r.json().catch(() => null)) as unknown;
   if (!r.ok) {
-    const g = isi as { kode?: unknown; pesan?: unknown } | null;
+    const g = isi as { kode?: unknown; pesan?: unknown; rincian?: unknown } | null;
     throw new GalatGrup(
       r.status,
       typeof g?.kode === "string" ? g.kode : `HTTP_${String(r.status)}`,
       typeof g?.pesan === "string" ? g.pesan : "Terjadi gangguan. Coba lagi.",
       bacaRetryAfter(r.headers.get("retry-after")),
+      isObj(g?.rincian) ? g.rincian : null,
     );
   }
   if (isi === null || typeof isi !== "object") {
@@ -250,7 +274,7 @@ async function kirim<T>(
  * dari /api/saya, lalu dicoba SEKALI lagi (pola tagihan/api.ts). CSRF dicek server sebelum aksi, jadi
  * percobaan pertama yang ditolak tidak pernah dijalankan.
  */
-async function minta<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
+export async function mintaGrup<T>(method: Metode, path: string, body?: unknown): Promise<T> {
   if (method === "GET") return kirim<T>(method, path, body, false);
   try {
     return await kirim<T>(method, path, body, false);
@@ -268,7 +292,7 @@ async function minta<T>(method: "GET" | "POST", path: string, body?: unknown): P
  */
 async function grupSaya(): Promise<GrupSaya[] | null> {
   try {
-    return keDaftarGrupSaya(await minta<unknown>("GET", "/api/grup/saya"));
+    return keDaftarGrupSaya(await mintaGrup<unknown>("GET", "/api/grup/saya"));
   } catch (e) {
     if (e instanceof GalatGrup && (e.status === 401 || e.status === 403)) return null;
     throw e;
@@ -277,8 +301,16 @@ async function grupSaya(): Promise<GrupSaya[] | null> {
 
 export const apiGrup = {
   saya: grupSaya,
-  baca: (kode: string) => minta<BacaGrup>("GET", pathApiGrup(kode)),
+  baca: (kode: string) => mintaGrup<BacaGrup>("GET", pathApiGrup(kode)),
   gabung: (kode: string, tujuan: TujuanKirim) =>
-    minta<Omit<GrupAnggota, "jenis">>("POST", pathApiGrup(kode, "/gabung"), { tujuan }),
-  keluar: (kode: string) => minta<HasilKeluar>("POST", pathApiGrup(kode, "/keluar"), {}),
+    mintaGrup<Omit<GrupAnggota, "jenis">>("POST", pathApiGrup(kode, "/gabung"), { tujuan }),
+  keluar: (kode: string) => mintaGrup<HasilKeluar>("POST", pathApiGrup(kode, "/keluar"), {}),
+  /** T-033c: buat grup (host = akun sesi). Slot dari `slotKirim`, tujuan = drop point (LG-01). */
+  buat: (slotKirimId: string, tujuan: TujuanKirim) =>
+    mintaGrup<Omit<GrupAnggota, "jenis">>("POST", "/api/grup", { slotKirimId, tujuan }),
+  /** T-033c: slot yang masih bisa dipakai membuat grup di zona itu. */
+  slotKirim: async (zonaKode: string) =>
+    keDaftarSlot(
+      await mintaGrup<unknown>("GET", `/api/grup/slot-kirim?zona=${encodeURIComponent(zonaKode)}`),
+    ),
 };

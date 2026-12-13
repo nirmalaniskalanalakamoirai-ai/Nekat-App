@@ -103,7 +103,7 @@ export const TEKS = {
   bukaGrup: "Buka grup",
   linkGrupTidakDikenal: "Link grup tidak dikenali. Periksa lagi link dari tetanggamu.",
   buatGrupBaru: "Buat grup baru",
-  buatGrupSegera: "Buat grup dari halaman ini segera hadir.",
+  buatGrupCatatan: "Pilih jadwal kirim dan tempat ambil, lalu ajak tetangga lewat WhatsApp.",
   tutup: "Tutup",
   deskripsiJudul: "Keterangan produk",
   nonaktifOffline: "Sambungkan internet untuk membeli.",

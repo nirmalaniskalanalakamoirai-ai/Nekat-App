@@ -273,6 +273,24 @@ describe.skipIf(!URL_ADMIN)("engine grup T-022a (PostgreSQL nyata)", () => {
     expect(r.status).toBe(404);
   });
 
+  it("T-033c GET /api/grup/slot-kirim: hanya slot DIBUKA zona itu yang masih boleh buat grup; LG-01 buat via kode", async () => {
+    const a = await buatAkun();
+    const r = await minta(a, "GET", "/api/grup/slot-kirim?zona=z-grup-1");
+    expect(r.status).toBe(200);
+    const ids = (r.json["slot"] as { id: string }[]).map((s) => s.id);
+    // Urut cut-off lalu tanggal + jam mulai; slot DITUTUP, terlalu dekat cut-off, dan zona lain tidak ada.
+    expect(ids).toEqual([v("slot"), v("slotB"), v("slotC")]);
+    expect(r.teks).not.toMatch(/zona|gudang|kapasitas|akun/i);
+    const z2 = await minta(a, "GET", "/api/grup/slot-kirim?zona=z-grup-2");
+    expect((z2.json["slot"] as { id: string }[]).map((s) => s.id)).toEqual([v("slotZona2")]);
+    expect((await minta(a, "GET", "/api/grup/slot-kirim?zona=z-tidak-ada")).status).toBe(404);
+    expect((await minta(null, "GET", "/api/grup/slot-kirim?zona=z-grup-1")).status).toBe(401);
+    // Alur web: slot dari daftar + drop point pusat zona lewat kode (LG-01) → 201.
+    const b = await buatAkun();
+    const dibuat = await buatGrup(b, "slotC", { jenis: "DROP_POINT", dropPointKode: "dp-grup-1" });
+    expect(dibuat.status).toBe(201);
+  });
+
   it("zona: drop point zona lain → ZONA_BERBEDA (F-19); alamat tanpa zona → LUAR_ZONA; alamat akun lain → 422", async () => {
     const host = await buatAkun();
     const kode = kodeDari(await buatGrup(host));
