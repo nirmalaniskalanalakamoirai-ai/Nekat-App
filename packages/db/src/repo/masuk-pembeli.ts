@@ -21,7 +21,14 @@
 import { createHash } from "node:crypto";
 import { and, eq, gt, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import type { Db } from "../koneksi.js";
-import { akun, logAudit, otpPermintaan, sesi, STATUS_AKUN } from "../skema/index.js";
+import {
+  akun,
+  akunNotifikasi,
+  logAudit,
+  otpPermintaan,
+  sesi,
+  STATUS_AKUN,
+} from "../skema/index.js";
 
 type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
@@ -491,8 +498,8 @@ export function buatRepoMasukPembeli(db: Db): RepoMasukPembeli {
               refId: a.id,
               data: { akunBaru, ip: d.ipRingkas },
             });
-            // N-13: opt-in WA dicatat sebagai peristiwa (tabel akun_notifikasi menyusul, W-02).
-            // Tidak dicentang = tidak mengubah apa pun (bukan pencabutan).
+            // N-13: opt-in WA dicatat sebagai peristiwa + status `akun_notifikasi` (T-035, migrasi 0015).
+            // Tidak dicentang = tidak mengubah apa pun (bukan pencabutan, W-05 DEFAULT).
             if (d.waOptin) {
               await tx.insert(logAudit).values({
                 jenis: "WA_OPTIN",
@@ -501,6 +508,32 @@ export function buatRepoMasukPembeli(db: Db): RepoMasukPembeli {
                 refId: a.id,
                 data: { sumber: "LOGIN_OTP", waktu: d.sekarang.toISOString() },
               });
+              await tx
+                .insert(akunNotifikasi)
+                .values({
+                  akunId: a.id,
+                  waOptinPada: d.sekarang,
+                  waOptinSumber: "LOGIN_OTP",
+                  waTidakTersedia: false,
+                })
+                .onConflictDoUpdate({
+                  target: akunNotifikasi.akunId,
+                  set: {
+                    waOptinPada: d.sekarang,
+                    waOptinSumber: "LOGIN_OTP",
+                    waOptinDicabutPada: null,
+                    waTidakTersedia: false,
+                    diubahPada: d.sekarang,
+                  },
+                });
+            } else {
+              // T-010 NG-04: login OTP sukses membuktikan nomor menerima WA → hapus tanda PENERIMA.
+              await tx
+                .update(akunNotifikasi)
+                .set({ waTidakTersedia: false, diubahPada: d.sekarang })
+                .where(
+                  and(eq(akunNotifikasi.akunId, a.id), eq(akunNotifikasi.waTidakTersedia, true)),
+                );
             }
             return { ok: true, akunId: a.id, akunBaru } as const;
           }),

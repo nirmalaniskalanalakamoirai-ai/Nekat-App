@@ -10,3 +10,4 @@ export * from "./nomor-hp.js";
 export * from "./lingkungan.js";
 export * from "./pembayaran.js";
 export * from "./legal.js";
+export * from "./pesanan.js";

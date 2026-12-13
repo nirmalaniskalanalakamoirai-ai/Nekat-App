@@ -123,7 +123,8 @@ async function tulisWaKedaluwarsa(
           template: p.template,
           versi: 1,
           peristiwa: "TAGIHAN_KEDALUWARSA",
-          kritis: false,
+          // T-035: WA-03/03s kritis (T-010 §1.4 kolom Krit.) — prioritas klaim pengirim.
+          kritis: true,
           akunId: p.akunId,
           ref: { jenis: "invoice", id: m.invoiceId },
           parameter: { grupId: m.grupId, invoiceId: m.invoiceId, nominalRp: p.nominalRp },
