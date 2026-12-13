@@ -1,5 +1,11 @@
 # Progress
 
+**Update 13 Des siang WIB:**
+- **T-033c UI checkout → PR #56** (merge setelah #54, #55): halaman checkout grup (simpan tempat ambil + konfirmasi, Siap dengan total dilihat, kartu 409, host terbitkan terikat total), tombol "Ikut grup"/"Buat grup" aktif di web (LG-01). Code Reviewer 2 putaran → LULUS. 1687 tes. CK-14 baru.
+- Pratinjau artifact diperbarui (tab Checkout).
+- Urutan merge: **#54 → #55 → #56**.
+- Berikutnya: T-034 COD, T-035 status pesanan + notifikasi WA, T-039 admin grup & pesanan, T-040 picking.
+
 **Update 13 Des WIB:**
 - Manusia: #52 (T-032) dan #53 (T-033a J-01) di-merge → 34/50 done (~68% per task, ~62% bobot). Pratinjau artifact diperbarui.
 - **T-028 detail produk → PR #54**: Code Reviewer 2 putaran → LULUS (PG-6 kartu = detail, termasuk satuan HABIS; ARIA; Retry-After). DP-01–DP-06.
