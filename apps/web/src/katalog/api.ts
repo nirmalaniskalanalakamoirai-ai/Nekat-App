@@ -3,8 +3,9 @@
 // (slug, foto.alt, keteranganHarga, hargaCoret, teksStatus, promoPerProduk, stok TERBATAS/sisa,
 // KonteksBelanja) sengaja TIDAK dipakai; tampilan aman tanpa field itu.
 //
-// T-027: `promo` di API masih selalu `null` (T-032). Klien sudah menerima bentuk promo engine-harga §7
-// TANPA nominal (`{ label, berlakuSampai }`, U-09 DEFAULT "label saja"); bentuk lain → null (tidak tampil).
+// T-027/T-028: `promo` di API main masih selalu `null`; PR #52 (T-032) mengirim bentuk promo
+// engine-harga §7 TANPA nominal (`{ label, berlakuSampai }`, U-09 DEFAULT "label saja"). Kartu dan
+// detail menerima keduanya; bentuk lain → null (tidak tampil).
 //
 // Respons divalidasi ringan di klien: kartu yang tidak lolos (mis. harga bukan integer, kode satuan
 // di luar P-03) DIBUANG dan dicatat tanpa data pribadi (T-008 R5, TC-UI-09, TC-UI-28).
@@ -60,7 +61,7 @@ export interface KartuProdukApi {
   readonly tersedia: boolean;
   readonly statusStok: StatusStok;
   readonly labelStok: string | null;
-  /** null sampai T-032 (API selalu null kini). Promo terpisah dari harga. */
+  /** null = tanpa promo (main kini selalu null; PR #52 bisa mengirim). Promo terpisah dari harga. */
   readonly promo: PromoKartu | null;
 }
 
@@ -86,7 +87,21 @@ export interface DetailProdukApi {
   readonly tersedia: boolean;
   readonly statusStok: StatusStok;
   readonly labelStok: string | null;
+  /** Semua satuan jual tayang, urutan respons (varian demi varian). */
   readonly satuan: readonly SatuanKartu[];
+  /** T-028: deskripsi teks biasa (bukan HTML); null bila kosong. */
+  readonly deskripsi: string | null;
+  /** T-028: kategori untuk tautan kembali; null bila tidak dikirim / tidak valid. */
+  readonly kategori: RingkasKategori | null;
+  /**
+   * T-028: id satuan yang tampil di KARTU (server `satuanUtamaId`). Pilihan bawaan detail = satuan ini,
+   * agar harga pertama yang terlihat di detail sama dengan kartu (PG-6). null bila tidak dikirim.
+   */
+  readonly satuanUtamaId: string | null;
+  /** T-028: nama varian SKU per id satuan (null = varian tanpa nama). */
+  readonly namaVarian: Readonly<Record<string, string | null>>;
+  /** T-028: promo terpisah dari harga (PR #52 / T-032); null = tanpa promo atau bentuk tidak dikenal. */
+  readonly promo: PromoKartu | null;
 }
 
 type Obj = Record<string, unknown>;
@@ -250,13 +265,21 @@ export function keDetail(x: unknown): DetailProdukApi {
   )
     throw new Error("respons detail tidak valid");
   const satuan: SatuanKartu[] = [];
+  const namaVarian: Record<string, string | null> = {};
+  const lihat = new Set<string>();
   for (const v of x["varian"] as unknown[]) {
     if (!isObj(v) || !Array.isArray(v["satuan"])) continue;
+    const nama = isStr(v["nama"]) && v["nama"].trim() !== "" ? v["nama"].trim() : null;
     for (const s of v["satuan"] as unknown[]) {
       const hasil = keSatuan(s);
-      if (hasil) satuan.push(hasil);
+      // id ganda (data rusak) → hanya entri pertama, agar pilihan radio tidak bentrok.
+      if (!hasil || lihat.has(hasil.id)) continue;
+      lihat.add(hasil.id);
+      satuan.push(hasil);
+      namaVarian[hasil.id] = nama;
     }
   }
+  const deskripsi = isStr(x["deskripsi"]) && x["deskripsi"].trim() !== "" ? x["deskripsi"] : null;
   return {
     id: x["id"],
     nama: x["nama"],
@@ -265,6 +288,11 @@ export function keDetail(x: unknown): DetailProdukApi {
     statusStok: x["statusStok"],
     labelStok: isStr(x["labelStok"]) ? x["labelStok"] : null,
     satuan,
+    deskripsi,
+    kategori: keRingkas(x["kategori"]),
+    satuanUtamaId: isStr(x["satuanUtamaId"]) ? x["satuanUtamaId"] : null,
+    namaVarian,
+    promo: kePromo(x["promo"]),
   };
 }
 
@@ -298,6 +326,11 @@ export async function ambilProduk(s: SaringanProduk, halaman: number, signal?: A
     perHalaman: PER_HALAMAN,
   })}`;
   return keHalaman(await minta<unknown>(url, signal ? { signal } : undefined));
+}
+
+/** Kunci cache detail produk; SAMA dengan keranjang (H-04) agar data tidak diambil dua kali. */
+export function kunciDetail(id: string, zona: string | undefined) {
+  return ["katalog", "detail", id, zona ?? null] as const;
 }
 
 export async function ambilDetail(id: string, zona: string | undefined, signal?: AbortSignal) {
