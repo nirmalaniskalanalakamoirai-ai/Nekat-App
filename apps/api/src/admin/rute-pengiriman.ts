@@ -1,0 +1,269 @@
+// Rute panel admin "Picking & antar" (T-040), didaftarkan DI DALAM plugin `ruteAdmin` sehingga mewarisi semua
+// lapis T-036: sesi penuh ber-TOTP (H9), CSRF untuk mutasi, origin/Sec-Fetch-Site, JSON, batas laju, no-store.
+//   GET  /api/admin/pengiriman/slot                              slot berpaket/berpicking   pengiriman.lihat
+//   GET  /api/admin/pengiriman/slot/:id                          picking, paket, daftar antar (tanpa PII)
+//   POST /api/admin/pengiriman/slot/:id/picking/unduh            CSV / data cetak picking   pengiriman.lihat
+//   POST /api/admin/pengiriman/slot/:id/antar/unduh              CSV / data cetak antar     pengiriman.lihat
+//                                                                kontak=true → + pii.lihat (nama, HP, alamat)
+//   POST /api/admin/pengiriman/slot/:slotId/paket/:paketId/status  ubah status kirim       pengiriman.ubah_status
+//
+// Unduh/cetak memakai POST (CSRF + setiap unduhan tercatat log_admin; daftar antar juga log_audit, O-12).
+// Status kirim: alasan WAJIB, kunci optimistik `versiSebelum`, paket wajib milik slot di URL (IDOR → 404).
+import type { BarisPickingAdmin, BarisUnduhAntar, RepoAdminPengiriman } from "@nekat/db";
+import { barisCsv, IZIN, punyaIzin, STATUS_PAKET } from "@nekat/domain";
+import type { FastifyReply, FastifyRequest } from "fastify";
+import type { FastifyPluginCallbackZod } from "fastify-type-provider-zod";
+import { z } from "zod";
+import type { KonteksLog } from "@nekat/db";
+
+type Router = Parameters<FastifyPluginCallbackZod>[0];
+
+export interface DepRutePengirimanAdmin {
+  readonly repo: RepoAdminPengiriman | null;
+  readonly konteks: (req: FastifyRequest, izinKode: string, alasan: string) => KonteksLog;
+  readonly izinSesi: (req: FastifyRequest) => ReadonlySet<string>;
+}
+
+const GALAT = {
+  BELUM_SIAP: {
+    kode: "PENGIRIMAN_BELUM_SIAP",
+    pesan: "Panel picking & antar belum tersedia di server ini.",
+  },
+  TIDAK_ADA: { kode: "TIDAK_ADA", pesan: "Slot tidak ditemukan." },
+  TANPA_IZIN_KONTAK: {
+    kode: "TANPA_IZIN",
+    pesan: "Peranmu tidak punya akses ke kontak & alamat penerima. Unduh tanpa kontak.",
+  },
+} as const;
+
+function adaKontrol(v: string): boolean {
+  for (let i = 0; i < v.length; i++) {
+    const k = v.charCodeAt(i);
+    if ((k < 32 && k !== 9 && k !== 10 && k !== 13) || k === 127) return true;
+  }
+  return false;
+}
+const alasanWajib = z
+  .string()
+  .trim()
+  .min(3)
+  .max(500)
+  .refine((v) => !adaKontrol(v), "Alasan memuat karakter kontrol");
+const opsional = <T extends z.ZodType>(s: T) =>
+  z.preprocess((v) => (v === "" ? undefined : v), s.optional());
+const iso = (d: Date | null) => (d === null ? null : d.toISOString());
+
+export const KOLOM_CSV_PICKING = [
+  "kode_sku",
+  "nama_barang",
+  "satuan_dasar",
+  "qty_total",
+  "kode_paket",
+  "qty_paket",
+  "cara_kirim",
+  "drop_point",
+] as const;
+
+export const KOLOM_CSV_ANTAR = [
+  "unit",
+  "armada",
+  "urutan",
+  "kode_paket",
+  "cara_kirim",
+  "drop_point",
+  "status",
+  "berat_gram",
+  "jumlah_unit",
+] as const;
+export const KOLOM_CSV_KONTAK = ["penerima", "hp", "alamat", "patokan", "catatan_kurir"] as const;
+
+/** CSV picking: satu baris per (SKU, paket); TANPA PII. */
+export function csvPicking(daftar: readonly BarisPickingAdmin[]): string {
+  let isi = barisCsv(KOLOM_CSV_PICKING);
+  for (const d of daftar) {
+    for (const r of d.rincian) {
+      isi += barisCsv([
+        d.kodeSku,
+        d.nama,
+        d.satuanDasar,
+        d.qty,
+        r.kode,
+        r.qty,
+        r.caraKirim,
+        r.dropPoint,
+      ]);
+    }
+  }
+  return isi;
+}
+
+/** CSV daftar antar; kolom kontak hanya ada bila `kontak` (sel kosong untuk serah drop point). */
+export function csvAntar(baris: readonly BarisUnduhAntar[], kontak: boolean): string {
+  let isi = barisCsv(kontak ? [...KOLOM_CSV_ANTAR, ...KOLOM_CSV_KONTAK] : KOLOM_CSV_ANTAR);
+  for (const b of baris) {
+    const dasar = [
+      b.unitKe,
+      b.armadaKode,
+      b.urutan,
+      b.kodePaket,
+      b.caraKirim,
+      b.dropPoint,
+      b.status,
+      b.beratGram,
+      b.jumlahUnit,
+    ];
+    isi += barisCsv(
+      kontak ? [...dasar, b.penerima, b.hp, b.alamat, b.patokan, b.catatanKurir] : dasar,
+    );
+  }
+  return isi;
+}
+
+const tanggalBerkas = () => new Date().toISOString().slice(0, 10);
+
+export function daftarRutePengirimanAdmin(r: Router, dep: DepRutePengirimanAdmin): void {
+  const L = IZIN.PENGIRIMAN_LIHAT;
+
+  function repo(reply: FastifyReply): RepoAdminPengiriman | null {
+    if (!dep.repo) {
+      void reply.code(503).send(GALAT.BELUM_SIAP);
+      return null;
+    }
+    return dep.repo;
+  }
+
+  r.get(
+    "/pengiriman/slot",
+    {
+      config: { izinAdmin: L },
+      schema: {
+        querystring: z.object({
+          zonaId: opsional(z.uuid()),
+          dariTanggal: opsional(z.iso.date()),
+          halaman: z.coerce.number().int().min(1).max(10_000).default(1),
+          perHalaman: z.coerce.number().int().min(1).max(100).default(25),
+        }),
+      },
+    },
+    async (req, reply) => {
+      const o = repo(reply);
+      if (!o) return reply;
+      const { halaman, perHalaman, zonaId, dariTanggal } = req.query;
+      const f = {
+        ...(zonaId ? { zonaId } : {}),
+        ...(dariTanggal ? { dariTanggal } : {}),
+      };
+      const h = await o.daftarSlot(f, halaman, perHalaman);
+      return { total: h.total, slot: h.isi };
+    },
+  );
+
+  r.get(
+    "/pengiriman/slot/:id",
+    { config: { izinAdmin: L }, schema: { params: z.object({ id: z.uuid() }) } },
+    async (req, reply) => {
+      const o = repo(reply);
+      if (!o) return reply;
+      const d = await o.detailSlot(req.params.id);
+      if (!d) return reply.code(404).send(GALAT.TIDAK_ADA);
+      const izin = dep.izinSesi(req);
+      return {
+        ...d,
+        picking: d.picking.map((p) => ({
+          ...p,
+          terkirimPada: iso(p.terkirimPada),
+          kirimSetelah: iso(p.kirimSetelah),
+        })),
+        daftarAntar: d.daftarAntar
+          ? { ...d.daftarAntar, dibuatPada: iso(d.daftarAntar.dibuatPada) }
+          : null,
+        bolehUbahStatus: punyaIzin(izin, IZIN.PENGIRIMAN_UBAH_STATUS),
+        bolehKontak: punyaIzin(izin, IZIN.PII_LIHAT),
+      };
+    },
+  );
+
+  const format = z.enum(["csv", "cetak"]);
+
+  r.post(
+    "/pengiriman/slot/:id/picking/unduh",
+    {
+      config: { izinAdmin: L },
+      schema: { params: z.object({ id: z.uuid() }), body: z.strictObject({ format }) },
+    },
+    async (req, reply) => {
+      const o = repo(reply);
+      if (!o) return reply;
+      const daftar = await o.unduhPicking(req.params.id, dep.konteks(req, L, ""));
+      if (req.body.format === "cetak") return { daftarPicking: daftar };
+      void reply.header("content-type", "text/csv; charset=utf-8");
+      void reply.header(
+        "content-disposition",
+        `attachment; filename="picking-${req.params.id.slice(0, 8)}-${tanggalBerkas()}.csv"`,
+      );
+      return reply.send(csvPicking(daftar));
+    },
+  );
+
+  r.post(
+    "/pengiriman/slot/:id/antar/unduh",
+    {
+      config: { izinAdmin: L },
+      schema: {
+        params: z.object({ id: z.uuid() }),
+        body: z.strictObject({ format, kontak: z.boolean().default(false) }),
+      },
+    },
+    async (req, reply) => {
+      const o = repo(reply);
+      if (!o) return reply;
+      const kontak = req.body.kontak;
+      // Kontak & alamat penerima hanya untuk peran ber-izin pii.lihat (O-12, AG-06).
+      if (kontak && !punyaIzin(dep.izinSesi(req), IZIN.PII_LIHAT)) {
+        return reply.code(403).send(GALAT.TANPA_IZIN_KONTAK);
+      }
+      const h = await o.unduhDaftarAntar(
+        req.params.id,
+        { kontak, format: req.body.format },
+        dep.konteks(req, kontak ? IZIN.PII_LIHAT : L, ""),
+      );
+      if (req.body.format === "cetak") return { versi: h.versi, kontak, baris: h.baris };
+      void reply.header("content-type", "text/csv; charset=utf-8");
+      void reply.header(
+        "content-disposition",
+        `attachment; filename="daftar-antar-${req.params.id.slice(0, 8)}-v${String(h.versi)}${kontak ? "-kontak" : ""}-${tanggalBerkas()}.csv"`,
+      );
+      return reply.send(csvAntar(h.baris, kontak));
+    },
+  );
+
+  r.post(
+    "/pengiriman/slot/:slotId/paket/:paketId/status",
+    {
+      config: { izinAdmin: IZIN.PENGIRIMAN_UBAH_STATUS },
+      schema: {
+        params: z.object({ slotId: z.uuid(), paketId: z.uuid() }),
+        body: z.strictObject({
+          ke: z.enum(STATUS_PAKET),
+          versiSebelum: z.string().regex(/^\d{1,20}$/),
+          alasan: alasanWajib,
+        }),
+      },
+    },
+    async (req, reply) => {
+      const o = repo(reply);
+      if (!o) return reply;
+      const log = {
+        ...dep.konteks(req, IZIN.PENGIRIMAN_UBAH_STATUS, req.body.alasan),
+        alasan: req.body.alasan,
+      };
+      return o.ubahStatusPaket({
+        slotId: req.params.slotId,
+        paketId: req.params.paketId,
+        ke: req.body.ke,
+        versiSebelum: req.body.versiSebelum,
+        log,
+      });
+    },
+  );
+}
