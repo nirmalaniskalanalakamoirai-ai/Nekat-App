@@ -15,8 +15,14 @@ export const STATUS_GRUP_TIDAK_DISENTUH_SLOT: readonly string[] = ["BATAL", "GAG
  * - `SLOT_BELUM_CUTOFF`: masih ada grup sebelum harga dikunci (O-10 terbuka; F-21 hanya mengatur sesudahnya).
  * - `ADA_GRUP_DITAHAN`: grup DITAHAN harus diselesaikan dulu (G7/G8), F-21 tidak mengaturnya.
  * - `ADA_GRUP_DIPROSES`: picking/pengiriman sudah berjalan (T-040), di luar F-21.
+ * - `ADA_GRUP_STATUS_LAIN`: status yang belum ditulis kode mana pun (CUT_OFF, LANJUT_SATUAN; CO-02) atau tak
+ *   dikenal — perlakuan F-21 belum ditetapkan.
  */
-export type HalanganBatalSlot = "SLOT_BELUM_CUTOFF" | "ADA_GRUP_DITAHAN" | "ADA_GRUP_DIPROSES";
+export type HalanganBatalSlot =
+  "SLOT_BELUM_CUTOFF" | "ADA_GRUP_DITAHAN" | "ADA_GRUP_DIPROSES" | "ADA_GRUP_STATUS_LAIN";
+
+/** Status pengumpulan / tagihan terbit: harga belum dikunci (O-10). */
+const STATUS_SEBELUM_KUNCI: readonly string[] = ["DIBUKA", "AKTIF", "TAGIHAN_TERBIT"];
 
 /** Halangan batal slot dari status grup-grup di slot (dibaca di dalam kunci). null = boleh. */
 export function halanganBatalSlot(statusGrup: readonly string[]): HalanganBatalSlot | null {
@@ -25,7 +31,8 @@ export function halanganBatalSlot(statusGrup: readonly string[]): HalanganBatalS
       continue;
     if (s === "DITAHAN") return "ADA_GRUP_DITAHAN";
     if (s === "DIPROSES") return "ADA_GRUP_DIPROSES";
-    return "SLOT_BELUM_CUTOFF";
+    if (STATUS_SEBELUM_KUNCI.includes(s)) return "SLOT_BELUM_CUTOFF";
+    return "ADA_GRUP_STATUS_LAIN";
   }
   return null;
 }
@@ -107,7 +114,10 @@ export function labelPeserta(urutan: number, host: boolean): string {
 export function selCsv(nilai: string | number | null): string {
   if (nilai === null) return "";
   let s = typeof nilai === "number" ? String(nilai) : nilai;
-  if (typeof nilai === "string" && /^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+  // Spreadsheet mengabaikan spasi awal & mengenali tanda lebar penuh (＝＋－＠) sebagai formula.
+  if (typeof nilai === "string" && /^[=+\-@\t\r\n\uFF1D\uFF0B\uFF0D\uFF20]/.test(s.trimStart())) {
+    s = `'${s}`;
+  }
   return /[",\r\n']/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 

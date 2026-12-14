@@ -654,6 +654,8 @@ export function buatRepoAdminGrup(db: Db): RepoAdminGrup {
               "Masih ada grup DITAHAN di slot ini. Selesaikan dulu (lepas tahanan atau batalkan grup).",
             ADA_GRUP_DIPROSES:
               "Ada grup yang sudah diproses (picking/pengiriman). Pembatalan slot untuk grup itu belum diatur.",
+            ADA_GRUP_STATUS_LAIN:
+              "Ada grup berstatus yang belum diatur F-21 (mis. CUT_OFF / LANJUT_SATUAN). Laporkan ke tim teknis.",
           };
           throw new GalatRepoAdmin("DITOLAK", pesan[halangan]);
         }

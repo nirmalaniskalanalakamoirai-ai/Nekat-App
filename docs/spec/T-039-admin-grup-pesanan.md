@@ -58,7 +58,9 @@ Satu fungsi `batalkanGrupDitahanDalamTx`: `grup` FOR UPDATE → versi (admin) �
 - grup BATAL (`DIBATALKAN_ADMIN` / `DITAHAN_KEDALUWARSA`), reservasi DILEPAS, WA-08/08b, permintaan G7 menunggu → TIDAK_LOLOS.
 - Pagar ledger T-021 tetap lapis kedua (nominal > dana → ditolak, dites).
 
-J-10: batas = awal slot (WIB) − `slot_kirim.menit_siap_picking` (NULL → awal slot, AG-11).
+J-10: batas = awal slot (WIB) − `slot_kirim.menit_siap_picking` (NULL → awal slot, AG-11). Grup diambil urut batas tahan; grup yang sudah tercatat `GRUP_DITAHAN_BATAS_TIDAK_KONSISTEN` tidak diambil lagi (dicatat sekali, menunggu admin).
+
+WA (putaran 1, setelah merge T-035): WA-08/08b J-10 memakai kode alasan `DITAHAN_KEDALUWARSA` yang dipetakan ke teks tetap "pesanan tidak dapat diproses" (AG-14). WA-09 `waktuKabar` = mulai slot − `menit_siap_picking` bila terisi (`outbox-wa.ts#konteks`, `KonteksWa.batasTahan`).
 
 ## 4. Antrean tinjauan
 
@@ -83,7 +85,8 @@ Urutan kunci ini tidak deadlock dengan transaksi grup (grup → slot FOR SHARE),
 - Trigger `slot_status_akhir`: DIBATALKAN tidak bisa hidup lagi.
 - Trigger `grup_pindah_slot`: `grup.slot_kirim_id` hanya berubah bila slot asal DIBATALKAN, tujuan DIBUKA zona sama, grup HARGA_TERKUNCI.
 - Izin baru + pemetaan owner/admin (AG-01); seed ikut.
-- Jurnal: idx 16, `when` 1796600000000 (> 0015 T-035 = 1796500000000).
+- Jurnal: idx 16, `when` 1796600000000 (> 0015 T-035 = 1796500000000). T-035 di-merge ke branch ini (putaran 1).
+- Pagar urutan (putaran 1): `periksaJurnalMigrasi` (idx berurutan, `when` naik ketat, tag = idx, setiap .sql ada di jurnal) dijalankan sebelum migrasi dan dites; setelah migrasi `jalankanMigrasi` memastikan setiap `when` jurnal tercatat di `__drizzle_migrations` — terlewat → galat jelas menyebut tag (CLI `migrasi` dan start).
 
 ## 7. Tes
 

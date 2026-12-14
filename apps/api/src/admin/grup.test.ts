@@ -296,3 +296,17 @@ describe("panel grup & pesanan T-039: izin, TOTP, body", () => {
     );
   });
 });
+
+describe("panel grup T-039 putaran 1", () => {
+  it("alasan dengan karakter kontrol → 400 (bukan 500), aksi tidak dipanggil", async () => {
+    const l = await siapkan();
+    const r = await l.app.inject({
+      method: "POST",
+      url: `/api/admin/grup/${GRUP}/batalkan`,
+      headers: l.h,
+      payload: { versiSebelum: "1", alasan: "alasan\u0000uji", kodeTotp: l.totpBerikut() },
+    });
+    expect(r.statusCode).toBe(400);
+    expect(l.aksi.panggilan).toEqual([]);
+  });
+});

@@ -689,6 +689,9 @@ describe("T-039 evaluasiLepasTahan (G7) & evaluasiBatalDitahan (G8)", () => {
     };
     expect(evaluasiBatalDitahan(ditahan([besar])).jenis).toBe("DATA_TIDAK_KONSISTEN");
     expect(evaluasiBatalDitahan(grup([a])).jenis).toBe("DILEWATI");
+    expect(evaluasiBatalDitahan(ditahan([a], { tagihanDiterbitkan: false })).jenis).toBe(
+      "DATA_TIDAK_KONSISTEN",
+    );
   });
 
   it("properti G8: 300 grup acak → Σ refund = Σ (total − sudah kembali) invoice LUNAS, semua ≥ 0", () => {

@@ -612,9 +612,9 @@ export type KeputusanBatalDitahan =
  * Aturan uang SAMA dengan G4 (`rencanaBatalBerdana`): kunci ledger `refund:{peserta}:GRUP_BATAL:{grup}`.
  */
 export function evaluasiBatalDitahan(d: DataGrupCutoff): KeputusanBatalDitahan {
-  if (d.status !== "DITAHAN" || !d.tagihanDiterbitkan) {
-    return { jenis: "DILEWATI", status: d.status };
-  }
+  if (d.status !== "DITAHAN") return { jenis: "DILEWATI", status: d.status };
+  // DITAHAN hanya lahir dari tahap TAGIHAN_TERBIT; tanpa tagihan = data rusak (bukan "bukan DITAHAN").
+  if (!d.tagihanDiterbitkan) return { jenis: "DATA_TIDAK_KONSISTEN" };
   try {
     // Grup DITAHAN hanya lahir setelah semua tagihan final (cut-off menunggu J-01); tagihan terbuka /
     // peserta MENUNGGU_BAYAR / status tak dikenal = data tidak konsisten.

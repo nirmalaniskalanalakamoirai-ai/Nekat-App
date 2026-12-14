@@ -7,9 +7,13 @@
 //   - G7 lepas tahanan: `evaluasiLepasTahan` (= evaluasiCutoff) → `terapkanKunciHarga` (dari DITAHAN).
 //     Data luar (InventorySource, engine harga) diambil worker DI LUAR transaksi, seperti J-05.
 //
-// URUTAN KUNCI (pembayaran.md §3.5, posisi T-023): grup FOR UPDATE → [permintaan_lepas_tahan / antrean_tinjauan
-// milik grup, hanya baris grup ini] → slot_kirim FOR SHARE → reservasi_stok → peserta_grup → invoice → akun
-// FOR SHARE → akun_saldo (`kunciTransaksiGrup`). Status grup = checkpoint (update bersyarat WHERE status).
+// URUTAN KUNCI (pembayaran.md §3.5, posisi T-023). Setiap transaksi mulai dari `grup` FOR UPDATE, lalu
+// `kunciTransaksiGrup`: slot_kirim FOR SHARE → reservasi_stok (urut id) → peserta_grup (urut id) → invoice →
+// akun FOR SHARE → akun_saldo. Baris milik SATU grup di tabel anak tanpa urutan global (permintaan_lepas_tahan,
+// antrean_tinjauan, outbox, log) dikunci/ditulis kapan pun SETELAH `grup` FOR UPDATE: worker G7 mengunci
+// permintaan tepat sesudah grup, G8 menulis permintaan & tinjauan sesudah ledger. Tidak bisa deadlock karena
+// semua penulis baris itu sudah memegang kunci grup yang sama (diserialkan di sana); `tunda` hanya
+// mengunci satu baris permintaan dan tidak menunggu kunci lain. Status grup = checkpoint (update bersyarat).
 import {
   awalSlotWib,
   batasTahanGrup,
@@ -225,11 +229,17 @@ export function buatRepoBatasTahan(db: Db): RepoBatasTahan {
   return {
     async grupLewatBatas(sekarang, batas) {
       const r = await db.execute<{ id: string }>(sql`
-        SELECT g.id FROM grup g JOIN slot_kirim s ON s.id = g.slot_kirim_id
-         WHERE g.status = 'DITAHAN'
-           AND ((s.tanggal + s.mulai) AT TIME ZONE 'Asia/Jakarta')
-               - make_interval(mins => COALESCE(s.menit_siap_picking, 0)) <= ${sekarang}
-         ORDER BY g.id LIMIT ${batas}`);
+        SELECT x.id FROM (
+          SELECT g.id, ((s.tanggal + s.mulai) AT TIME ZONE 'Asia/Jakarta')
+                         - make_interval(mins => COALESCE(s.menit_siap_picking, 0)) AS batas_tahan
+            FROM grup g JOIN slot_kirim s ON s.id = g.slot_kirim_id
+           WHERE g.status = 'DITAHAN'
+             -- Sudah tercatat tidak konsisten: menunggu admin, tidak diulang tiap menit.
+             AND NOT EXISTS (SELECT 1 FROM log_audit a
+                              WHERE a.jenis = 'GRUP_DITAHAN_BATAS_TIDAK_KONSISTEN'
+                                AND a.ref_jenis = 'grup' AND a.ref_id = g.id::text)) x
+         WHERE x.batas_tahan <= ${sekarang}
+         ORDER BY x.batas_tahan, x.id LIMIT ${batas}`);
       return r.rows.map((x) => x.id);
     },
     batalkan: async (grupId, sekarang) => {

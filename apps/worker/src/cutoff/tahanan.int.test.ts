@@ -12,6 +12,7 @@ import {
   buatRepoCutoff,
   buatRepoGrup,
   buatRepoLepasTahan,
+  buatRepoOutboxWa,
   GalatRepoAdmin,
   jalankanMigrasi,
   jalankanSeed,
@@ -21,7 +22,15 @@ import {
   type KonteksLog,
   type RepoAdminGrup,
 } from "@nekat/db";
-import type { HargaCutoffSatuan, PortHargaCutoff, RepoCutoff } from "@nekat/domain";
+import {
+  kirimBatchWa,
+  type HargaCutoffSatuan,
+  type HasilKirimWa,
+  type PesanTemplate,
+  type PortHargaCutoff,
+  type RepoCutoff,
+  type WhatsAppGateway,
+} from "@nekat/domain";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   siapkanFixtureGrupAdmin,
@@ -69,6 +78,8 @@ describe.skipIf(!URL_ADMIN)("T-039 jalan keluar DITAHAN & batal slot (PostgreSQL
     return new Date(CUTOFF.getTime() + jam * 60_000);
   };
   let adminId = "";
+  /** Grup DITAHAN yang dananya sudah sebagian kembali (dipakai lagi di tes J-10). */
+  let grupTidakKonsisten = "";
   let adminLain = "";
   const log = (alasan = "uji tindakan admin"): KonteksLog & { alasan: string } => ({
     adminId,
@@ -283,6 +294,7 @@ describe.skipIf(!URL_ADMIN)("T-039 jalan keluar DITAHAN & batal slot (PostgreSQL
 
   it("refund admin tidak melebihi dana: dana sebagian sudah kembali → DITOLAK tanpa uang bergerak; ledger menolak kelebihan", async () => {
     const { grupId, anggota } = await grupDitahan();
+    grupTidakKonsisten = grupId;
     const a = anggota[0];
     if (!a) throw new Error("fixture");
     // Sebagian dana sudah kembali lewat ledger (mis. refund baris) → Σ baris aktif ≠ dana tersisa.
@@ -413,6 +425,69 @@ describe.skipIf(!URL_ADMIN)("T-039 jalan keluar DITAHAN & batal slot (PostgreSQL
   });
 
   // ---------------------------------------------------------------------------------------------
+  // Lintas penulis: cut-off/J-10 → outbox → pengirim WA T-035 (teks tetap T-010)
+  // ---------------------------------------------------------------------------------------------
+
+  it("WA-09 waktuKabar = mulai − menit_siap_picking; J-10 → WA-08 alasan 'pesanan tidak dapat diproses' terkirim (AG-14)", async () => {
+    const terkirim: PesanTemplate[] = [];
+    const gateway: WhatsAppGateway = {
+      mode: "log",
+      kirimOtp: () => Promise.reject(new Error("tidak dipakai")),
+      kirimTemplate: (p): Promise<HasilKirimWa> => {
+        terkirim.push(p);
+        return Promise.resolve({ idPesanPenyedia: `uji.${hex()}` });
+      },
+    };
+    const kirim = (jam: Date) =>
+      kirimBatchWa({
+        repo: buatRepoOutboxWa(db),
+        gateway,
+        pemegang: `uji-${hex()}`,
+        jam: () => jam,
+        konfig: { ukuranBatch: 200 },
+        tidur: () => Promise.resolve(),
+        acak: () => 0.5,
+      });
+    // Slot 2030-02-20 09.00 WIB, siap picking 120 menit → batas tahan 07.00 WIB (00:00Z).
+    const slot = await fx.buatSlot({ hari: 50, menitSiapPicking: 120 });
+    const g = await fx.buatGrup(slot, [{ admin: 300 }, {}, {}]);
+    for (const a of g.anggota) {
+      await fx.q(
+        `INSERT INTO akun_notifikasi (akun_id, wa_optin_pada, wa_optin_sumber) VALUES ($1, now(), 'LOGIN_OTP')
+         ON CONFLICT DO NOTHING`,
+        [a.akunId],
+      );
+    }
+    hargaUji = { modalRp: 5_000, hargaPerLevel: { MITRA_GROSIR: 1_000 } };
+    await jalankanCutoff(opsiCutoff(waktuUji()));
+    hargaUji = { modalRp: 500, hargaPerLevel: { MITRA_GROSIR: 1_000 } };
+    expect((await fx.statusGrup(g.grupId)).status).toBe("DITAHAN");
+    await kirim(new Date("2030-01-01T03:00:00Z")); // 10.00 WIB
+    const kunciDitahan = `wa:grup_ditahan:grup:${g.grupId}:${g.anggota[0]?.akunId ?? ""}`;
+    const wa09 = terkirim.find((p) => p.kunciIdempotensi === kunciDitahan);
+    expect(wa09?.namaTemplate).toBe("grup_ditahan_v1");
+    expect(wa09?.parameterBody).toEqual(["Belanja Bareng", "20 Feb pukul 07.00"]);
+
+    const sesudah = new Date("2030-02-20T00:00:00Z");
+    await jalankanBatasTahan({ repo: buatRepoBatasTahan(db), sekarang: () => sesudah });
+    expect(await fx.statusGrup(g.grupId)).toMatchObject({
+      status: "BATAL",
+      alasan: "DITAHAN_KEDALUWARSA",
+    });
+    await kirim(new Date("2030-02-20T03:00:00Z"));
+    const kunciBatal = `wa:grup_batal:grup:${g.grupId}:${g.anggota[0]?.akunId ?? ""}`;
+    const wa08 = terkirim.find((p) => p.kunciIdempotensi === kunciBatal);
+    expect(wa08?.namaTemplate).toBe("grup_batal_dana_v1");
+    expect(wa08?.parameterBody).toEqual([
+      "Belanja Bareng",
+      "pesanan tidak dapat diproses",
+      "1.300",
+    ]);
+    const [o] = await fx.q(`SELECT status FROM outbox WHERE kunci_idempotensi = $1`, [kunciBatal]);
+    expect(o?.["status"]).toBe("TERKIRIM");
+  });
+
+  // ---------------------------------------------------------------------------------------------
   // J-10
   // ---------------------------------------------------------------------------------------------
 
@@ -444,6 +519,18 @@ describe.skipIf(!URL_ADMIN)("T-039 jalan keluar DITAHAN & batal slot (PostgreSQL
       alasan: "DITAHAN_KEDALUWARSA",
     });
     expect(await ledgerGrup(g.grupId)).toBe(3_000);
+    // Grup tidak konsisten (tes refund): dicatat SEKALI, tetap DITAHAN, lalu tidak diambil lagi.
+    if (grupTidakKonsisten) {
+      expect((await fx.statusGrup(grupTidakKonsisten)).status).toBe("DITAHAN");
+      expect(
+        await jumlah(
+          `SELECT count(*)::int AS v FROM log_audit WHERE jenis = 'GRUP_DITAHAN_BATAS_TIDAK_KONSISTEN'
+             AND ref_id = $1`,
+          [grupTidakKonsisten],
+        ),
+      ).toBe(1);
+      expect(await repo.grupLewatBatas(sesudah, 1000)).not.toContain(grupTidakKonsisten);
+    }
     // Tinjauan tetap terbuka (ditutup admin = catatan, tanpa uang).
     const [t] = await fx.q(`SELECT id, status FROM antrean_tinjauan WHERE entitas_id = $1`, [
       g.grupId,

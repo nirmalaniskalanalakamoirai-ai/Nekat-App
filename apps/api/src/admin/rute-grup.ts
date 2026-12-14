@@ -74,7 +74,18 @@ const GALAT = {
   TIDAK_ADA: { kode: "TIDAK_ADA", pesan: "Grup tidak ditemukan." },
 } as const;
 
-const alasanWajib = z.string().trim().min(3).max(500);
+/** Karakter kontrol (selain spasi biasa) ditolak 400 — PG menolak NUL di text dan log tidak boleh tercemar. */
+const adaKontrol = (v: string) =>
+  [...v].some((c) => {
+    const k = c.charCodeAt(0);
+    return (k < 32 && k !== 9 && k !== 10 && k !== 13) || k === 127;
+  });
+const alasanWajib = z
+  .string()
+  .trim()
+  .min(3)
+  .max(500)
+  .refine((v) => !adaKontrol(v), "Alasan memuat karakter kontrol");
 const versi = z.string().regex(/^\d{1,20}$/);
 const kodeTotp = z.string().regex(/^\d{6}$/);
 const paramId = z.object({ id: z.uuid() });

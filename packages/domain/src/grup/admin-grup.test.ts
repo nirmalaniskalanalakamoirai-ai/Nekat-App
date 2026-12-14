@@ -18,8 +18,11 @@ describe("T-039 aturan admin grup", () => {
     expect(halanganBatalSlot(["HARGA_TERKUNCI", "BATAL", "SELESAI", "GAGAL"])).toBeNull();
     expect(halanganBatalSlot(["HARGA_TERKUNCI", "DITAHAN"])).toBe("ADA_GRUP_DITAHAN");
     expect(halanganBatalSlot(["DIPROSES"])).toBe("ADA_GRUP_DIPROSES");
-    for (const s of ["DIBUKA", "AKTIF", "TAGIHAN_TERBIT", "CUT_OFF", "LANJUT_SATUAN"]) {
+    for (const s of ["DIBUKA", "AKTIF", "TAGIHAN_TERBIT"]) {
       expect(halanganBatalSlot(["HARGA_TERKUNCI", s])).toBe("SLOT_BELUM_CUTOFF");
+    }
+    for (const s of ["CUT_OFF", "LANJUT_SATUAN", "X"]) {
+      expect(halanganBatalSlot([s])).toBe("ADA_GRUP_STATUS_LAIN");
     }
   });
 
@@ -68,6 +71,9 @@ describe("T-039 aturan admin grup", () => {
     expect(selCsv("+62")).toBe(`"'+62"`);
     expect(selCsv("@x")).toBe(`"'@x"`);
     expect(selCsv(-5)).toBe("-5");
+    expect(selCsv("  =1+1")).toBe(`"'  =1+1"`);
+    expect(selCsv("\n=1")).toBe(`"'\n=1"`);
+    expect(selCsv("＝SUM(A1)")).toBe(`"'＝SUM(A1)"`);
     expect(selCsv(null)).toBe("");
     expect(barisCsv(["a", 1, null])).toBe("a,1,\r\n");
   });

@@ -7,7 +7,16 @@
 export const NAMA_PAKET = "@nekat/db";
 
 export * as skema from "./skema/index.js";
-export { buatDb, jalankanMigrasi, FOLDER_MIGRASI, type Db, type OpsiDb } from "./koneksi.js";
+export {
+  bacaJurnalMigrasi,
+  buatDb,
+  jalankanMigrasi,
+  periksaJurnalMigrasi,
+  FOLDER_MIGRASI,
+  type Db,
+  type EntriJurnal,
+  type OpsiDb,
+} from "./koneksi.js";
 export { jalankanSeed, SEED_KATEGORI, SEED_ARMADA, KATA_TERLARANG } from "./seed.js";
 // T-016c: tutup pool dengan aman (teardown tes / shutdown).
 export { tutupDb } from "./koneksi.js";

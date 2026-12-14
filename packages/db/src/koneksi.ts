@@ -1,3 +1,5 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
@@ -56,9 +58,76 @@ export function buatDb(databaseUrl: string, opsi: OpsiDb = {}): Db {
   return drizzle(pool, { schema: skema, casing: "snake_case" });
 }
 
-/** Jalankan semua migrasi yang belum diterapkan (hanya maju, ADR-0001). */
+export interface EntriJurnal {
+  readonly idx: number;
+  readonly when: number;
+  readonly tag: string;
+}
+
+/** Baca `meta/_journal.json` folder migrasi. */
+export function bacaJurnalMigrasi(folder: string = FOLDER_MIGRASI): EntriJurnal[] {
+  const j = JSON.parse(readFileSync(join(folder, "meta", "_journal.json"), "utf8")) as {
+    entries: EntriJurnal[];
+  };
+  return j.entries;
+}
+
+/**
+ * Pagar urutan migrasi (T-039 putaran 1). Migrator drizzle hanya menerapkan migrasi yang `when`-nya LEBIH
+ * BESAR dari migrasi terakhir yang sudah diterapkan: jurnal yang tidak naik ketat (mis. merge dua branch
+ * dengan urutan salah) membuat migrasi terlewat diam-diam. Mengembalikan daftar masalah (kosong = sah):
+ * idx berurutan 0..n-1, `when` naik ketat, tag = `NNNN_…` dengan NNNN = idx, dan setiap berkas .sql
+ * punya entri (dan sebaliknya).
+ */
+export function periksaJurnalMigrasi(
+  entri: readonly EntriJurnal[],
+  berkasSql: readonly string[],
+): string[] {
+  const masalah: string[] = [];
+  entri.forEach((e, i) => {
+    if (e.idx !== i)
+      masalah.push(`idx ${String(e.idx)} pada posisi ${String(i)} (harus berurutan)`);
+    const sebelum = entri[i - 1];
+    if (sebelum && !(e.when > sebelum.when)) {
+      masalah.push(`when ${e.tag} tidak lebih besar dari ${sebelum.tag}`);
+    }
+    if (!e.tag.startsWith(`${String(e.idx).padStart(4, "0")}_`)) {
+      masalah.push(`tag ${e.tag} tidak cocok dengan idx ${String(e.idx)}`);
+    }
+  });
+  const tag = new Set(entri.map((e) => e.tag));
+  const sql = new Set(berkasSql.map((f) => f.replace(/\.sql$/, "")));
+  for (const t of tag) if (!sql.has(t)) masalah.push(`berkas ${t}.sql tidak ada`);
+  for (const f of sql) if (!tag.has(f)) masalah.push(`berkas ${f}.sql tidak ada di jurnal`);
+  return masalah;
+}
+
+/**
+ * Jalankan semua migrasi yang belum diterapkan (hanya maju, ADR-0001), lalu pastikan SETIAP entri jurnal
+ * tercatat di `__drizzle_migrations` (created_at = `when`). Ada yang terlewat → galat jelas (bukan diam).
+ */
 export async function jalankanMigrasi(db: Db): Promise<void> {
+  const entri = bacaJurnalMigrasi();
+  const masalah = periksaJurnalMigrasi(
+    entri,
+    readdirSync(FOLDER_MIGRASI).filter((f) => f.endsWith(".sql")),
+  );
+  if (masalah.length > 0) {
+    throw new Error(`Jurnal migrasi tidak sah: ${masalah.join("; ")}`);
+  }
   await migrate(db, { migrationsFolder: FOLDER_MIGRASI, migrationsSchema: "public" });
+  const r = await db.$client.query<{ created_at: string }>(
+    `SELECT created_at::text AS created_at FROM "public"."__drizzle_migrations"`,
+  );
+  const terapan = new Set(r.rows.map((x) => x.created_at));
+  const terlewat = entri.filter((e) => !terapan.has(String(e.when))).map((e) => e.tag);
+  if (terlewat.length > 0) {
+    throw new Error(
+      `Migrasi terlewat (tidak tercatat di __drizzle_migrations): ${terlewat.join(", ")}. ` +
+        "Kemungkinan migrasi ber-`when` lebih kecil di-merge setelah migrasi yang lebih baru diterapkan; " +
+        "terapkan manual atau perbaiki urutan jurnal.",
+    );
+  }
 }
 
 /**
