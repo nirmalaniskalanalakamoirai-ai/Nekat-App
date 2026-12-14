@@ -507,3 +507,18 @@ Rincian di `docs/spec/T-035-status-pesanan.md`. Agen tidak mengisi angka bisnis;
 | SP-07 | Worker tanpa `WA_MODE` → pengirim & pengingat WA tidak didaftarkan (peringatan saat start). API production sudah wajib `WA_MODE=meta`, jadi env bersama tetap aman | Joseph | belum — rekomendasi: env deploy worker = env API (satu secret store) |
 | SP-08 | Jeda kirim (galat token/kebijakan Meta = semua; galat template = per template) disimpan di tabel `wa_jeda` dan dibuka **manual** dengan menghapus barisnya; belum ada tombol panel | Joseph | belum — rekomendasi: tombol "Buka jeda WA" di panel admin (izin owner, `log_admin`) |
 | SP-09 | H-11: alamat rumah tidak ditampilkan di detail pesanan (cukup "Diantar ke alamatmu"); waktu langkah Dikunci/Disiapkan/Diantar/Diterima kosong sampai status antar T-039 dicatat; anggota non-pembayar di mode host tidak melihat nominal tagihan gabungan (K-32/K-37) | Randy | belum — DEFAULT seperti tertulis |
+
+## Dari T-037 (panel admin Harga & Margin, branch `task/T-037-admin-harga`) — 14 Des
+
+Rincian di `docs/spec/T-037-admin-harga.md`. Agen tidak mengisi angka harga/margin/modal; semua isian kosong sampai pemilik mengisi. Tanpa migrasi. **Merge setelah #58 (T-039)**.
+
+| # | Keputusan | Pemilik | Status |
+|---|---|---|---|
+| HG-01 | Input tarif & DPP PPN (K-46) belum dibangun: konfigurasi harga masih `KONFIGURASI_HARGA_BAWAAN` (PPN kosong) di katalog, checkout, worker, promo. Membuatnya bisa diubah dari panel butuh penyimpanan `konfigurasi` + semua pembaca memuat ulang konfigurasi (lintas modul) | Efan (+ konsultan pajak) + Joseph | belum — rekomendasi: task lanjutan T-037b (izin `konfigurasi.ubah`, TOTP, nilai kosong sampai diisi); sampai itu panel menampilkan banner dan hanya produk bebas PPN yang tayang |
+| HG-02 | Simpan DITOLAK untuk `HARGA_PECAHAN` (persen menghasilkan pecahan) dengan saran "isi harga Rupiah", bukan disimpan sebagai "perlu ditinjau" (K-28 untuk data dari sumber lain/CSV tetap antrean tinjauan) | Efan | belum — DEFAULT: ditolak di panel |
+| HG-03 | Harga di bawah modal ditolak di SEMUA level, termasuk Franchise yang belum aktif (pagar antar level Franchise hanya peringatan + konfirmasi) | Efan | belum — DEFAULT seperti tertulis (CLAUDE.md "tidak ada harga di bawah modal") |
+| HG-04 | Perubahan status tayang (mulai/berhenti tayang), peringatan engine baru, dan dampak diskon aktif (dibatasi/terblokir β) wajib dicentang konfirmasi; tercatat di log. Dampak promo tidak menolak simpan karena promo selalu dibatasi pagar saat tagihan (PG-3) | Efan + Randy | belum — DEFAULT konfirmasi, bukan tolak |
+| HG-05 | Izin baca harga terpisah (`harga.lihat`) belum ada: daftar & detail memakai `harga.ubah`. Log `harga_produk` (memuat modal) hanya untuk `harga.ubah` | Joseph | belum — rekomendasi: tambah izin baca bila ada peran yang perlu melihat tanpa mengubah |
+| HG-06 | Hasil engine tidak disimpan ke `harga_terhitung` (engine-harga §7 "cache"); katalog tetap menghitung langsung dari `harga_level` + modal. `satuan_jual.tayang/alasan_tidak_tayang` ditulis saat simpan harga saja (di mode Gudang bisa basi sampai simpan berikutnya; sumber kebenaran tayang tetap engine di katalog) | Joseph | belum — rekomendasi: tulis cache bersama penulis modal (job sinkron) bila performa katalog butuh |
+| HG-07 | Daftar panel menilai engine untuk semua produk yang cocok pencarian (maks 5.000 produk, lalu "dipotong"); cukup untuk pilot | Joseph | belum — rekomendasi: kolom status tersimpan + indeks saat katalog > 5.000 produk |
+| HG-08 | Belum ada isi massal / salin harga antar satuan atau produk (sengaja: agen tidak menyalin angka otomatis); isi massal lewat import CSV T-038 | Efan | belum — DEFAULT: tidak ada salin otomatis |

@@ -4,11 +4,13 @@
 // KEAMANAN:
 // - Respons tidak pernah memuat hash kata sandi, rahasia TOTP, kode pemulihan, ID sesi mentah di body.
 // - Body tidak dicatat di log (Fastify bawaan); jangan tambahkan log body di sini.
-// - Harga/modal/margin/MOQ/bebas_ppn tidak bisa diubah lewat rute ini (T-037).
+// - Harga/modal/margin/MOQ/bebas_ppn tidak bisa diubah lewat rute katalog ini; hanya lewat rute
+//   "Harga & Margin" (T-037, `rute-harga.ts`, izin harga.ubah + TOTP ulang).
 import {
   GalatRepoAdmin,
   type RepoAdminKatalog,
   type RepoAdminOngkir,
+  type RepoAdminHarga,
   type RepoAdminPromo,
   type SesiAdminAktif,
 } from "@nekat/db";
@@ -16,10 +18,12 @@ import {
   cekProduk,
   IZIN,
   JENIS_SATUAN_JUAL_ADMIN,
+  KONFIGURASI_HARGA_BAWAAN,
   kategoriTerlarangAdmin,
   PESAN_GALAT_PRODUK,
   punyaIzin,
   tentukanIsiSatuan,
+  type KonfigurasiHarga,
   type TinjauanKategoriProduk,
 } from "@nekat/domain";
 import type { NamaSumberInventory } from "@nekat/shared";
@@ -42,6 +46,7 @@ import { samaConstantTime } from "./kripto.js";
 import type { LayananAuthAdmin } from "./layanan-auth.js";
 import { daftarRuteOngkirAdmin } from "./rute-ongkir.js";
 import { daftarRutePromoAdmin, type SatuanDampakBernama } from "./rute-promo.js";
+import { daftarRuteHargaAdmin, type SumberPromoHarga } from "./rute-harga.js";
 
 declare module "fastify" {
   interface FastifyContextConfig {
@@ -65,6 +70,14 @@ export interface OpsiRuteAdmin {
   /** Satuan tayang untuk pratinjau dampak promo (T-032); null = aktivasi diskon 503. */
   readonly dampakPromo?: (() => Promise<readonly SatuanDampakBernama[]>) | null;
   readonly sumberInventori: NamaSumberInventory;
+  /** Harga & margin per level (T-037); null/undefined = rute /harga menjawab 503. */
+  readonly harga?: RepoAdminHarga | null;
+  /** Konfigurasi engine harga (SAMA dengan katalog). Bawaan KONFIGURASI_HARGA_BAWAAN. */
+  readonly konfigurasiHarga?: KonfigurasiHarga;
+  /** Aturan diskon aktif + β untuk peringatan dampak promo di panel harga (T-037). */
+  readonly promoHarga?: SumberPromoHarga | null;
+  /** Dipanggil setelah harga tersimpan (mis. kosongkan cache katalog). */
+  readonly setelahSimpanHarga?: (() => void) | null;
   readonly originDiizinkan: readonly string[];
   /** Batas laju (untuk tes). */
   readonly batasMasukPerMenit?: number;
@@ -743,6 +756,21 @@ export const ruteAdmin: FastifyPluginCallbackZod<OpsiRuteAdmin> = (r, opsi, sele
     return reply.code(204).send();
   });
 
+  // ---------- Harga & margin (T-037) ----------
+
+  daftarRuteHargaAdmin(r, {
+    repo: opsi.harga ?? null,
+    sumber: opsi.sumberInventori,
+    konfigurasiHarga: opsi.konfigurasiHarga ?? KONFIGURASI_HARGA_BAWAAN,
+    promo: opsi.promoHarga ?? null,
+    konteks,
+    verifikasiTotp: (req, kode) => {
+      const a = wajib(auth);
+      return a.verifikasiTotpTindakan(sesiDari(req).adminId, kode, a.ipHmac(req.ip));
+    },
+    setelahSimpan: opsi.setelahSimpanHarga ?? undefined,
+  });
+
   // ---------- Ongkir: armada & tarif (T-031) ----------
 
   daftarRuteOngkirAdmin(r, { ongkir: opsi.ongkir ?? null, konteks });
@@ -774,6 +802,7 @@ export const ruteAdmin: FastifyPluginCallbackZod<OpsiRuteAdmin> = (r, opsi, sele
               "aturan_diskon",
               "aturan_gratis_ongkir",
               "konfigurasi",
+              "harga_produk",
             ])
             .optional(),
           entitasId: z.string().max(80).optional(),
@@ -783,7 +812,12 @@ export const ruteAdmin: FastifyPluginCallbackZod<OpsiRuteAdmin> = (r, opsi, sele
       },
     },
     async (req) => {
-      const log = await wajib(katalog).daftarLog(req.query);
+      // T-037: log harga memuat modal & margin → hanya untuk pemegang harga.ubah.
+      const bolehHarga = punyaIzin(new Set(sesiDari(req).izin), IZIN.HARGA_UBAH);
+      const log = await wajib(katalog).daftarLog({
+        ...req.query,
+        kecualiJenis: bolehHarga ? [] : ["harga_produk"],
+      });
       const terakhir = log.at(-1);
       return {
         log,

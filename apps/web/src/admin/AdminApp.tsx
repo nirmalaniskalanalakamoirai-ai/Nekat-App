@@ -7,6 +7,7 @@ import { NavLink, Navigate, Route, Routes, useNavigate } from "react-router";
 import { apiAdmin, aturCsrf, aturSaatSesiHabis, type GalatAdmin, type Saya } from "./api";
 import { HalamanLog } from "./Log";
 import { akhiriSesi, KUNCI_SAYA, mulaiSesi } from "./sesi";
+import { FormHargaProduk, HalamanHarga } from "./Harga";
 import { Masuk } from "./Masuk";
 import { HalamanOngkir } from "./Ongkir";
 import { DaftarProduk, FormProduk } from "./Produk";
@@ -16,6 +17,7 @@ import "./admin.css";
 
 const MENU = [
   { ke: "/admin/produk", label: "Produk", izin: "produk.ubah" },
+  { ke: "/admin/harga", label: "Harga & Margin", izin: "harga.ubah" },
   { ke: "/admin/stok", label: "Stok & Gudang", izin: "stok.ubah" },
   { ke: "/admin/ongkir", label: "Ongkir & Armada", izin: "ongkir.ubah" },
   { ke: "/admin/promo", label: "Diskon & Gratis Ongkir", izin: "promo.ubah" },
@@ -192,6 +194,22 @@ export function AdminApp() {
               element={
                 <Jaga ok={boleh("produk.ubah")}>
                   <FormProduk sumber={s.sumberInventori} />
+                </Jaga>
+              }
+            />
+            <Route
+              path="harga"
+              element={
+                <Jaga ok={boleh("harga.ubah")}>
+                  <HalamanHarga />
+                </Jaga>
+              }
+            />
+            <Route
+              path="harga/:id"
+              element={
+                <Jaga ok={boleh("harga.ubah")}>
+                  <FormHargaProduk />
                 </Jaga>
               }
             />

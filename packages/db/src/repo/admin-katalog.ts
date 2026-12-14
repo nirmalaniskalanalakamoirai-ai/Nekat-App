@@ -3,7 +3,7 @@
 // mungkin terjadi). Baris diubah dikunci `FOR UPDATE` agar "sebelum" di log akurat.
 // Harga, modal, margin, MOQ, `bebas_ppn`, `tayang` TIDAK ditulis di sini (T-037 / use case harga).
 import { redaksiUntukLog } from "@nekat/domain";
-import { and, asc, desc, eq, ilike, inArray, lt, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, ilike, inArray, lt, notInArray, or, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { Db } from "../koneksi.js";
 import {
@@ -205,6 +205,8 @@ export interface RepoAdminKatalog {
     entitasId?: string | undefined;
     sebelumId?: number | undefined;
     batas: number;
+    /** T-037: jenis entitas yang tidak boleh dibaca admin ini (mis. `harga_produk` tanpa `harga.ubah`). */
+    kecualiJenis?: readonly string[] | undefined;
   }): Promise<BarisLogAdmin[]>;
 }
 
@@ -743,6 +745,9 @@ export function buatRepoAdminKatalog(db: Db): RepoAdminKatalog {
         q.entitasJenis ? eq(logAdmin.entitasJenis, q.entitasJenis) : undefined,
         q.entitasId ? eq(logAdmin.entitasId, q.entitasId) : undefined,
         q.sebelumId !== undefined ? lt(logAdmin.id, q.sebelumId) : undefined,
+        q.kecualiJenis && q.kecualiJenis.length > 0
+          ? notInArray(logAdmin.entitasJenis, [...q.kecualiJenis])
+          : undefined,
       );
       return db
         .select({
