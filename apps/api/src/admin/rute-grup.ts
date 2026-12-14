@@ -75,11 +75,13 @@ const GALAT = {
 } as const;
 
 /** Karakter kontrol (selain spasi biasa) ditolak 400 — PG menolak NUL di text dan log tidak boleh tercemar. */
-const adaKontrol = (v: string) =>
-  [...v].some((c) => {
-    const k = c.charCodeAt(0);
-    return (k < 32 && k !== 9 && k !== 10 && k !== 13) || k === 127;
-  });
+function adaKontrol(v: string): boolean {
+  for (let i = 0; i < v.length; i++) {
+    const k = v.charCodeAt(i);
+    if ((k < 32 && k !== 9 && k !== 10 && k !== 13) || k === 127) return true;
+  }
+  return false;
+}
 const alasanWajib = z
   .string()
   .trim()
