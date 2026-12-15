@@ -12,6 +12,23 @@ export const IZIN = {
   /** T-032: konfigurasi β batas bawah margin promo (K-16); seed: hanya owner. */
   KONFIGURASI_UBAH: "konfigurasi.ubah",
   ADMIN_KELOLA: "admin.kelola",
+  // T-039 admin grup & pesanan: izin TERPISAH per tindakan (seed + migrasi 0016).
+  /** Baca daftar/detail grup, slot, antrean tinjauan grup (data tersamar). */
+  GRUP_LIHAT: "grup.lihat",
+  /** G7: minta evaluasi ulang grup DITAHAN (lepas tahanan → kunci harga bila pagar lolos). */
+  GRUP_LEPAS_TAHAN: "grup.lepas_tahan",
+  /** G8: batalkan grup DITAHAN + refund ke saldo pembayar. */
+  GRUP_BATALKAN: "grup.batalkan",
+  /** F-21: batalkan slot operasional + pindahkan grup berharga terkunci ke slot pengganti. */
+  SLOT_BATALKAN: "slot.batalkan",
+  /** Tutup catatan tinjauan grup yang sudah tidak DITAHAN (tanpa uang). */
+  TINJAUAN_TANGANI: "tinjauan.tangani",
+  /** Daftar pesanan/tagihan (tanpa PII). */
+  PESANAN_LIHAT: "pesanan.lihat",
+  /** Ekspor ringkas pesanan (CSV tanpa PII, tercatat). */
+  PESANAN_EKSPOR: "pesanan.ekspor",
+  /** Lihat nama & nomor HP tersamar peserta (data minimum; tidak pernah nomor penuh di T-039). */
+  PII_LIHAT: "pii.lihat",
 } as const;
 
 /** true bila admin memegang izin yang diminta (tidak ada wildcard; owner pun lewat tabel izin). */

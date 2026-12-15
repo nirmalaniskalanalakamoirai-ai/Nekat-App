@@ -60,6 +60,29 @@ export async function daftarkanJobInventori(boss: BossJob, job: JobInventori): P
   await siapkan(ANTREAN_INVENTORI.kirimPicking, "* * * * *", job.kirimPicking);
 }
 
+/** Antrean jalan keluar grup DITAHAN (T-039): G7 lepas tahanan & J-10 batas tahan F-13. */
+export const ANTREAN_TAHANAN = {
+  lepasTahan: "grup-lepas-tahan",
+  batasTahan: "grup-ditahan-batas",
+} as const;
+
+/** Keduanya tiap menit, antrean `singleton`; efek ganda dicegah status grup + kunci unik ledger. */
+export async function daftarkanJobTahanan(
+  boss: BossJob,
+  job: { readonly lepasTahan: () => Promise<unknown>; readonly batasTahan: () => Promise<unknown> },
+): Promise<void> {
+  for (const [nama, kerja] of [
+    [ANTREAN_TAHANAN.lepasTahan, job.lepasTahan],
+    [ANTREAN_TAHANAN.batasTahan, job.batasTahan],
+  ] as const) {
+    if ((await boss.getQueue(nama)) === null) await boss.createQueue(nama, { policy: "singleton" });
+    await boss.schedule(nama, "* * * * *");
+    await boss.work(nama, async () => {
+      await kerja();
+    });
+  }
+}
+
 /** Antrean job cut-off J-05 (T-023, T-010 §4.2). */
 export const ANTREAN_CUTOFF = "slot-cutoff";
 

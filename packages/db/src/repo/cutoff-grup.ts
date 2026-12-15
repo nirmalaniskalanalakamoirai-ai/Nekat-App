@@ -32,6 +32,7 @@ import {
   type KeputusanCutoff,
   type PesanCutoff,
   type PesertaCutoff,
+  type RefundGrupBatal,
   type RepoCutoff,
   type TemplateWaCutoff,
 } from "@nekat/domain";
@@ -70,24 +71,29 @@ const angkaNull = (v: unknown): number | null => (v === null || v === undefined 
 const waktu = (v: unknown): Date | null =>
   v instanceof Date ? v : typeof v === "string" ? new Date(v) : null;
 
-interface BarisGrupMentah extends Record<string, unknown> {
+export interface BarisGrupMentah extends Record<string, unknown> {
   id: string;
   status: string;
+  alasan_status: string | null;
   min_akun: number;
   tagihan_diterbitkan_pada: Date | string | null;
   slot_kirim_id: string;
   gudang_id: string;
 }
 
-async function barisGrup(tx: Pembaca, grupId: string, kunci: boolean) {
+export async function barisGrup(
+  tx: Pembaca,
+  grupId: string,
+  kunci: boolean,
+): Promise<BarisGrupMentah | undefined> {
   const r = await tx.execute<BarisGrupMentah>(sql`
-    SELECT id, status, min_akun, tagihan_diterbitkan_pada, slot_kirim_id, gudang_id
+    SELECT id, status, alasan_status, min_akun, tagihan_diterbitkan_pada, slot_kirim_id, gudang_id
       FROM grup WHERE id = ${grupId} ${kunci ? sql`FOR UPDATE` : sql``}`);
   return r.rows[0];
 }
 
 /** Semua data evaluasi grup (pemanggil sudah memegang kunci bila di dalam transaksi terapkan). */
-async function bacaData(tx: Pembaca, g: BarisGrupMentah): Promise<DataGrupCutoff> {
+export async function bacaData(tx: Pembaca, g: BarisGrupMentah): Promise<DataGrupCutoff> {
   const inv = await tx.execute<{
     id: string;
     status: string;
@@ -204,7 +210,7 @@ async function bacaData(tx: Pembaca, g: BarisGrupMentah): Promise<DataGrupCutoff
 
 // ---- Efek bersama ----
 
-async function sisipkanWa(
+export async function sisipkanWa(
   tx: Tx,
   grupId: string,
   pesan: readonly PesanCutoff[],
@@ -236,11 +242,15 @@ async function sisipkanWa(
   }
 }
 
-async function audit(tx: Tx, jenis: string, grupId: string, data: Record<string, unknown>) {
+export async function audit(
+  tx: Tx,
+  jenis: string,
+  grupId: string,
+  data: Record<string, unknown>,
+  aktor: "SISTEM" | "ADMIN" = "SISTEM",
+) {
   // Tanpa PII: hanya id, status, hitungan, nominal agregat.
-  await tx
-    .insert(logAudit)
-    .values({ jenis, aktor: "SISTEM", refJenis: "grup", refId: grupId, data });
+  await tx.insert(logAudit).values({ jenis, aktor, refJenis: "grup", refId: grupId, data });
 }
 
 async function lepasReservasi(tx: Tx, barisIds: readonly string[], sekarang: Date, ke: string) {
@@ -311,13 +321,41 @@ async function terapkanBatalTanpaTagihan(
   return { jenis: "BATAL_TANPA_TAGIHAN" };
 }
 
-async function terapkanBatalKurangLunas(
+/** Opsi grup batal berdana: G4 (cut-off/J-01) atau G8 (admin / batas tahan F-13, T-039). */
+export interface OpsiBatalBerdana {
+  /** Status asal grup (update bersyarat di bawah kunci). */
+  readonly dari: readonly string[];
+  /** `grup.alasan_status`: KURANG_AKUN_LUNAS / DIBATALKAN_ADMIN / DITAHAN_KEDALUWARSA. */
+  readonly alasanStatus: string;
+  readonly jenisAudit: string;
+  readonly aktor?: "SISTEM" | "ADMIN";
+  readonly dataAudit?: Record<string, unknown>;
+}
+
+const OPSI_G4: OpsiBatalBerdana = {
+  dari: ["TAGIHAN_TERBIT"],
+  alasanStatus: "KURANG_AKUN_LUNAS",
+  jenisAudit: "CUTOFF_GRUP_BATAL",
+};
+
+/**
+ * Terapkan grup batal berdana (A6): refund per peserta lunas ke PEMBAYAR (kunci
+ * `refund:{peserta}:GRUP_BATAL:{grup}`, pagar T-021), pembayar beku → DANA_DITAHAN + tinjauan, peserta
+ * AKTIF → BATAL, reservasi DILEPAS, WA-08/08b. Pemanggil SUDAH memegang kunci urutan §3.5.
+ */
+export async function terapkanBatalBerdana(
   tx: Tx,
   g: BarisGrupMentah,
   d: DataGrupCutoff,
-  k: Extract<KeputusanCutoff, { jenis: "BATAL_KURANG_AKUN_LUNAS" }>,
+  k: {
+    readonly akunLunas: number;
+    readonly refund: readonly RefundGrupBatal[];
+    readonly pesertaDibatalkan: readonly string[];
+    readonly pesanTanpaDana: readonly PesanCutoff[];
+  },
   sekarang: Date,
-): Promise<HasilTerapkanCutoff> {
+  o: OpsiBatalBerdana = OPSI_G4,
+): Promise<{ readonly refundRp: number; readonly danaDitahan: number }> {
   let refundRp = 0;
   let danaDitahan = 0;
   const danaPerPembayar = new Map<string, number>();
@@ -380,9 +418,9 @@ async function terapkanBatalKurangLunas(
     sekarang,
     "DILEPAS",
   );
-  await ubahStatusGrup(tx, g.id, ["TAGIHAN_TERBIT"], {
+  await ubahStatusGrup(tx, g.id, o.dari, {
     status: "BATAL",
-    alasanStatus: "KURANG_AKUN_LUNAS",
+    alasanStatus: o.alasanStatus,
     dibatalkanPada: sekarang,
     akunLunas: k.akunLunas,
     hargaGrupBerlaku: false,
@@ -397,15 +435,27 @@ async function terapkanBatalKurangLunas(
     (p) => !sudah.has(p.akunId) && d.akunAktif.has(p.akunId),
   );
   await sisipkanWa(tx, g.id, [...denganDana, ...tanpaDana], "GRUP_BATAL", sekarang, {
-    alasan: "KURANG_AKUN_LUNAS",
+    alasan: o.alasanStatus,
   });
-  await audit(tx, "CUTOFF_GRUP_BATAL", g.id, {
-    alasan: "KURANG_AKUN_LUNAS",
-    akunLunas: k.akunLunas,
-    refundRp,
-    danaDitahan,
-  });
-  return { jenis: "BATAL_KURANG_AKUN_LUNAS", refundRp, danaDitahan };
+  await audit(
+    tx,
+    o.jenisAudit,
+    g.id,
+    { alasan: o.alasanStatus, akunLunas: k.akunLunas, refundRp, danaDitahan, ...o.dataAudit },
+    o.aktor ?? "SISTEM",
+  );
+  return { refundRp, danaDitahan };
+}
+
+async function terapkanBatalKurangLunas(
+  tx: Tx,
+  g: BarisGrupMentah,
+  d: DataGrupCutoff,
+  k: Extract<KeputusanCutoff, { jenis: "BATAL_KURANG_AKUN_LUNAS" }>,
+  sekarang: Date,
+): Promise<HasilTerapkanCutoff> {
+  const h = await terapkanBatalBerdana(tx, g, d, k, sekarang, OPSI_G4);
+  return { jenis: "BATAL_KURANG_AKUN_LUNAS", ...h };
 }
 
 async function terapkanDitahan(
@@ -434,14 +484,19 @@ async function terapkanDitahan(
   return { jenis: "DITAHAN", alasan: k.alasan };
 }
 
-async function terapkanKunciHarga(
+/**
+ * G5/G7: kunci harga final. `dari` = status asal grup (TAGIHAN_TERBIT untuk cut-off, DITAHAN untuk lepas
+ * tahanan admin T-039). Pemanggil SUDAH memegang kunci urutan §3.5.
+ */
+export async function terapkanKunciHarga(
   tx: Tx,
   g: BarisGrupMentah,
   d: DataGrupCutoff,
   h: HasilKunciHarga,
   slot: { tanggal: string; mulai: string; selesai: string; id: string },
   sekarang: Date,
-): Promise<HasilTerapkanCutoff> {
+  dari: readonly string[] = ["TAGIHAN_TERBIT"],
+): Promise<Extract<HasilTerapkanCutoff, { jenis: "HARGA_TERKUNCI" }>> {
   const jobCutoffId = kunciJobCutoff(slot.id);
   // 1. Snapshot harga final per baris (sekali: kolom cut-off harus masih kosong).
   for (const b of h.baris) {
@@ -513,8 +568,8 @@ async function terapkanKunciHarga(
     "DILEPAS",
   );
 
-  // 4. Grup → HARGA_TERKUNCI (G5).
-  await ubahStatusGrup(tx, g.id, ["TAGIHAN_TERBIT"], {
+  // 4. Grup → HARGA_TERKUNCI (G5 / G7).
+  await ubahStatusGrup(tx, g.id, dari, {
     status: "HARGA_TERKUNCI",
     alasanStatus: null,
     akunLunas: h.akunLunas,
@@ -724,53 +779,76 @@ export async function batalkanGrupKurangLunasDalamTx(
 
 // ---- Repo ----
 
+export interface SlotGrupTerkunci {
+  readonly id: string;
+  readonly tanggal: string;
+  readonly mulai: string;
+  readonly selesai: string;
+  readonly cutOffPada: Date;
+}
+
+/**
+ * Langkah 2–5 urutan kunci transaksi grup (pembayaran.md §3.5, posisi T-023), dipanggil SETELAH `grup`
+ * FOR UPDATE: slot_kirim FOR SHARE → reservasi_stok grup (urut id) → peserta_grup (urut id) →
+ * kunciLedgerBatch (invoice → akun FOR SHARE → akun_saldo). Dipakai cut-off, lepas tahanan & batal
+ * grup DITAHAN (T-039), dan J-10. Mengembalikan slot (null = slot tidak ada).
+ */
+export async function kunciTransaksiGrup(
+  tx: Tx,
+  g: BarisGrupMentah,
+): Promise<SlotGrupTerkunci | null> {
+  const sr = await tx.execute<{
+    id: string;
+    tanggal: string;
+    mulai: string;
+    selesai: string;
+    cut_off_pada: Date | string;
+  }>(sql`
+      SELECT id, tanggal::text AS tanggal, to_char(mulai, 'HH24:MI') AS mulai,
+             to_char(selesai, 'HH24:MI') AS selesai, cut_off_pada
+        FROM slot_kirim WHERE id = ${g.slot_kirim_id} FOR SHARE`);
+  const slot = sr.rows[0];
+  const cutOff = waktu(slot?.cut_off_pada);
+  if (!slot || cutOff === null) return null;
+  await tx.execute(sql`
+      SELECT r.id FROM reservasi_stok r
+        JOIN baris_invoice b ON b.id = r.baris_invoice_id
+        JOIN invoice i ON i.id = b.invoice_id
+       WHERE i.grup_id = ${g.id} ORDER BY r.id FOR UPDATE OF r`);
+  await tx.execute(sql`SELECT id FROM peserta_grup WHERE grup_id = ${g.id} ORDER BY id FOR UPDATE`);
+  const inv = await tx.execute<{ id: string; pembayar_akun_id: string }>(
+    sql`SELECT id, pembayar_akun_id FROM invoice WHERE grup_id = ${g.id}`,
+  );
+  if (inv.rows.length > 0) {
+    const akunPeserta = await tx.execute<{ akun_id: string }>(
+      sql`SELECT akun_id FROM peserta_grup WHERE grup_id = ${g.id}`,
+    );
+    await kunciLedgerBatch(tx, {
+      invoiceIds: inv.rows.map((i) => i.id),
+      akunIds: [
+        ...akunPeserta.rows.map((a) => a.akun_id),
+        ...inv.rows.map((i) => i.pembayar_akun_id),
+      ],
+    });
+  }
+  return {
+    id: slot.id,
+    tanggal: slot.tanggal,
+    mulai: slot.mulai,
+    selesai: slot.selesai,
+    cutOffPada: cutOff,
+  };
+}
+
 function terapkanTx(db: Db, m: MasukanTerapkanCutoff): Promise<HasilTerapkanCutoff> {
   return db.transaction(async (tx): Promise<HasilTerapkanCutoff> => {
     // 1. grup FOR UPDATE (checkpoint status).
     const g = await barisGrup(tx, m.grupId, true);
     if (!g || !STATUS_GRUP_CUTOFF.includes(g.status)) return { jenis: "DILEWATI" };
-    // 2. slot_kirim FOR SHARE: cut-off wajib sudah lewat (pagar bila dipanggil terlalu awal).
-    const sr = await tx.execute<{
-      id: string;
-      tanggal: string;
-      mulai: string;
-      selesai: string;
-      cut_off_pada: Date | string;
-    }>(sql`
-        SELECT id, tanggal::text AS tanggal, to_char(mulai, 'HH24:MI') AS mulai,
-               to_char(selesai, 'HH24:MI') AS selesai, cut_off_pada
-          FROM slot_kirim WHERE id = ${g.slot_kirim_id} FOR SHARE`);
-    const slot = sr.rows[0];
-    const cutOff = waktu(slot?.cut_off_pada);
-    if (!slot || cutOff === null || cutOff.getTime() > m.sekarang.getTime()) {
-      return { jenis: "DILEWATI" };
-    }
-    // 3. reservasi stok grup (posisi "stok SKU").
-    await tx.execute(sql`
-        SELECT r.id FROM reservasi_stok r
-          JOIN baris_invoice b ON b.id = r.baris_invoice_id
-          JOIN invoice i ON i.id = b.invoice_id
-         WHERE i.grup_id = ${g.id} ORDER BY r.id FOR UPDATE OF r`);
-    // 4. peserta FOR UPDATE.
-    await tx.execute(
-      sql`SELECT id FROM peserta_grup WHERE grup_id = ${g.id} ORDER BY id FOR UPDATE`,
-    );
-    // 5. invoice → akun FOR SHARE → akun_saldo (sekaligus, urut id; T-021 kunciLedgerBatch).
-    const inv = await tx.execute<{ id: string; pembayar_akun_id: string }>(
-      sql`SELECT id, pembayar_akun_id FROM invoice WHERE grup_id = ${g.id}`,
-    );
-    if (inv.rows.length > 0) {
-      const akunPeserta = await tx.execute<{ akun_id: string }>(
-        sql`SELECT akun_id FROM peserta_grup WHERE grup_id = ${g.id}`,
-      );
-      await kunciLedgerBatch(tx, {
-        invoiceIds: inv.rows.map((i) => i.id),
-        akunIds: [
-          ...akunPeserta.rows.map((a) => a.akun_id),
-          ...inv.rows.map((i) => i.pembayar_akun_id),
-        ],
-      });
-    }
+    // 2–5. slot FOR SHARE → reservasi → peserta → invoice/akun/akun_saldo (kunciTransaksiGrup).
+    const slot = await kunciTransaksiGrup(tx, g);
+    // Cut-off wajib sudah lewat (pagar bila dipanggil terlalu awal).
+    if (!slot || slot.cutOffPada.getTime() > m.sekarang.getTime()) return { jenis: "DILEWATI" };
 
     // Evaluasi ulang dari baris DI DALAM kunci (bukan cache, spes T-022a §1).
     const d = await bacaData(tx, g);

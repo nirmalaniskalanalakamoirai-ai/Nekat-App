@@ -7,6 +7,7 @@
 // - Harga/modal/margin/MOQ/bebas_ppn tidak bisa diubah lewat rute ini (T-037).
 import {
   GalatRepoAdmin,
+  type RepoAdminGrup,
   type RepoAdminKatalog,
   type RepoAdminOngkir,
   type RepoAdminPromo,
@@ -40,6 +41,7 @@ import {
 } from "./http-util.js";
 import { samaConstantTime } from "./kripto.js";
 import type { LayananAuthAdmin } from "./layanan-auth.js";
+import { daftarRuteGrupAdmin, type AksiGrupAdmin } from "./rute-grup.js";
 import { daftarRuteOngkirAdmin } from "./rute-ongkir.js";
 import { daftarRutePromoAdmin, type SatuanDampakBernama } from "./rute-promo.js";
 
@@ -62,6 +64,10 @@ export interface OpsiRuteAdmin {
   readonly ongkir?: RepoAdminOngkir | null;
   /** Aturan diskon & gratis ongkir (T-032); null/undefined = rute /promo menjawab 503. */
   readonly promo?: RepoAdminPromo | null;
+  /** Grup, slot, tinjauan, pesanan (T-039); null/undefined = rute menjawab 503. */
+  readonly grup?: RepoAdminGrup | null;
+  /** Tindakan uang grup DITAHAN G7/G8 (T-039); null/undefined = 503. */
+  readonly aksiGrup?: AksiGrupAdmin | null;
   /** Satuan tayang untuk pratinjau dampak promo (T-032); null = aktivasi diskon 503. */
   readonly dampakPromo?: (() => Promise<readonly SatuanDampakBernama[]>) | null;
   readonly sumberInventori: NamaSumberInventory;
@@ -753,6 +759,19 @@ export const ruteAdmin: FastifyPluginCallbackZod<OpsiRuteAdmin> = (r, opsi, sele
     promo: opsi.promo ?? null,
     dampak: opsi.dampakPromo ?? null,
     konteks,
+  });
+
+  // ---------- Grup & pesanan (T-039) ----------
+
+  daftarRuteGrupAdmin(r, {
+    repo: opsi.grup ?? null,
+    aksi: opsi.aksiGrup ?? null,
+    konteks,
+    verifikasiTotp: (req, kode) => {
+      const a = wajib(auth);
+      return a.verifikasiTotpTindakan(sesiDari(req).adminId, kode, a.ipHmac(req.ip));
+    },
+    izinSesi: (req) => new Set(sesiDari(req).izin),
   });
 
   // ---------- Log perubahan ----------

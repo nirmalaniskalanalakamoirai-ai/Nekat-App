@@ -93,6 +93,8 @@ export interface KonteksWa {
   readonly batasTerbit: Date | null;
   /** Mulai slot kirim grup (WIB, instan UTC). */
   readonly slotMulai: Date | null;
+  /** Batas tahan F-13 = mulai slot − `menit_siap_picking` (T-039, 0016); null = kolom kosong → mulai slot. */
+  readonly batasTahan: Date | null;
   readonly jadwalBaru: { readonly mulai: Date; readonly selesai: Date } | null;
   readonly namaDropPoint: string | null;
   readonly namaProduk: string | null;
@@ -420,8 +422,11 @@ export function susunParameterWa(
         break;
       }
       case "waktuKabar":
-        // F-13: batas tahan = mulai slot − menit siap picking; kolom belum ada → mulai slot (DEFAULT J-10).
-        v = k.slotMulai === null ? null : formatTanggalJamWibWa(k.slotMulai);
+        // F-13: batas tahan = mulai slot − menit siap picking (T-039); kolom kosong → mulai slot (DEFAULT J-10).
+        {
+          const batas = k.batasTahan ?? k.slotMulai;
+          v = batas === null ? null : formatTanggalJamWibWa(batas);
+        }
         break;
       case "jadwalBaru":
         v =

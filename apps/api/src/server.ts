@@ -18,6 +18,8 @@ import {
   buatPembacaSnapshotInventori,
   buatRepoAdminKatalog,
   buatRepoAdminOngkir,
+  buatAksiGrupAdmin,
+  buatRepoAdminGrup,
   buatRepoAdminPromo,
   buatRepoAuthAdmin,
   buatRepoCheckout,
@@ -258,6 +260,9 @@ if (db && konfigAdmin) {
     ongkir: buatRepoAdminOngkir(db),
     // T-032: aturan diskon & gratis ongkir (izin promo.ubah; β K-16: konfigurasi.ubah).
     promo: buatRepoAdminPromo(db),
+    // T-039: grup, slot, tinjauan, pesanan + tindakan G7/G8 (izin terpisah + TOTP ulang).
+    grup: buatRepoAdminGrup(db),
+    aksiGrup: buatAksiGrupAdmin(db),
     sumberInventori: konfigInventory.sumber,
     originDiizinkan: konfigAdmin.originDiizinkan,
     batasMasukGlobalPerMenit: konfigAdmin.masukGlobalPerMenit,
