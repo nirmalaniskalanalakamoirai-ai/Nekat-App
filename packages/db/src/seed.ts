@@ -121,6 +121,13 @@ export const SEED_IZIN: readonly (readonly [
   ["slot.batalkan", "Batalkan slot kirim + pindahkan grup (F-21, alasan wajib)", false],
   ["pesanan.lihat", "Lihat daftar pesanan/tagihan (tanpa PII)", false],
   ["pesanan.ekspor", "Ekspor ringkas pesanan (tanpa PII, tercatat)", false],
+  // T-040 (migrasi 0017): daftar picking & antar; unduh berisi kontak/alamat tetap butuh `pii.lihat`.
+  [
+    "pengiriman.lihat",
+    "Lihat & unduh daftar picking dan daftar antar per slot (tanpa kontak/alamat)",
+    false,
+  ],
+  ["pengiriman.ubah_status", "Ubah status kirim paket (alasan wajib, tercatat)", false],
   ["admin.kelola", "Kelola admin", true],
   ["admin.reset_totp", "Reset TOTP admin lain", true],
   ["laporan.keuangan", "Lihat laporan keuangan", true],

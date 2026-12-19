@@ -234,11 +234,14 @@ export type KodeAlertTtl =
   | "TTL_KONFIGURASI"
   | "TTL_DATA_TIDAK_KONSISTEN"
   | "TTL_EVALUASI_GRUP_GAGAL"
-  | "CUTOFF_TERTAHAN";
+  | "CUTOFF_TERTAHAN"
+  // T-040 (T-010 §4.2 J-06 tambahan / J-08).
+  | "PICKING_BELUM_TERKIRIM"
+  | "DAFTAR_ANTAR_SIAP";
 
 export interface PermintaanAlert {
   readonly kode: KodeAlertTtl;
-  readonly refJenis: "invoice" | "grup" | "konfigurasi";
+  readonly refJenis: "invoice" | "grup" | "konfigurasi" | "slot";
   readonly ref: string;
   /** Identitas jendela dedup (mis. jam WIB atau `w{n}`); satu alert per (kode, ref, jendela). */
   readonly jendela: string;

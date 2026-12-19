@@ -6,6 +6,7 @@ import { permintaanPickingSchema } from "@nekat/shared";
 import { and, eq, sql } from "drizzle-orm";
 import type { Db } from "../koneksi.js";
 import { antreanTinjauan, logAudit, outbox } from "../skema/index.js";
+import { kunciGrupPicking, terapkanPickingDiterima } from "./pengiriman.js";
 
 /** Kode galat disimpan tanpa pesan bebas (tanpa PII/rahasia). */
 const POLA_KODE = /^[A-Z_]{1,40}$/;
@@ -68,6 +69,14 @@ export function buatRepoOutboxPicking(db: Db): RepoOutboxPicking {
 
     async tandaiTerkirim(klaim, hasil, sekarang) {
       return db.transaction(async (tx) => {
+        // T-040 (G12): grup dikunci LEBIH DULU (urutan kunci grup → anak, sama dengan cut-off), lalu entri
+        // outbox ditandai TERKIRIM dan grup HARGA_TERKUNCI → DIPROSES + paket di transaksi yang SAMA.
+        // Hanya pemegang klaim yang menang (milikKlaim) → transisi & paket tepat sekali walau dua worker.
+        const asal = await tx.execute<{ grup_id: string | null }>(
+          sql`SELECT grup_id FROM outbox WHERE id = ${klaim.id}`,
+        );
+        const grupId = asal.rows[0]?.grup_id ?? null;
+        const statusGrup = grupId ? await kunciGrupPicking(tx, grupId) : null;
         const r = await tx
           .update(outbox)
           .set({ status: "TERKIRIM", terkirimPada: sekarang, galatTerakhir: null })
@@ -81,6 +90,7 @@ export function buatRepoOutboxPicking(db: Db): RepoOutboxPicking {
           refId: hasil.grupId,
           data: { status: hasil.status, referensiSumber: hasil.referensiSumber },
         });
+        if (grupId) await terapkanPickingDiterima(tx, grupId, statusGrup, sekarang);
         return true;
       });
     },

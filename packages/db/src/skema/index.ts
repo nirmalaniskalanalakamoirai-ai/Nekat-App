@@ -8,3 +8,4 @@ export * from "./saldo.js";
 export * from "./ongkir-promo-cod.js";
 export * from "./operasional.js";
 export * from "./notifikasi.js";
+export * from "./pengiriman.js";

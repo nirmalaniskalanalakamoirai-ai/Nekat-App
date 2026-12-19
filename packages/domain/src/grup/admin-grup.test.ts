@@ -66,6 +66,10 @@ describe("T-039 aturan admin grup", () => {
 
   it("CSV aman: kutip, CRLF, dan injeksi formula dinetralkan", () => {
     expect(selCsv("biasa")).toBe("biasa");
+    // Excel id-ID memecah sel tanpa kutip di `;` (audit T-040, CWE-1236).
+    expect(selCsv("Budi;=1+1")).toBe('"Budi;=1+1"');
+    expect(selCsv("Jl. A;=2+3")).toBe('"Jl. A;=2+3"');
+    expect(selCsv("a\tb")).toBe('"a\tb"');
     expect(selCsv('a,"b"')).toBe('"a,""b"""');
     expect(selCsv("=HYPERLINK(1)")).toBe(`"'=HYPERLINK(1)"`);
     expect(selCsv("+62")).toBe(`"'+62"`);
