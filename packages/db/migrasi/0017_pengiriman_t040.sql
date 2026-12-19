@@ -3,7 +3,8 @@
 --      permintaan picking DITERIMA/DUPLIKAT oleh InventorySource). TANPA PII: hanya id, cara kirim, drop
 --      point, berat, status. Nama/HP/alamat dirender saat unduh dari peserta_grup/akun (ongkir-slot §8).
 --      Status hanya maju (trigger) sesuai cara kirim: ANTAR_RUMAH DIKEMAS→DIKIRIM→DITERIMA, DIKIRIM→
---      SIAP_DIAMBIL (antar gagal, O-11)→DITERIMA; DROP_POINT DIKEMAS→SIAP_DIAMBIL→DITERIMA (PK-02).
+--      SIAP_DIAMBIL (antar gagal, O-11)→DITERIMA; DROP_POINT DIKEMAS→SIAP_DIAMBIL→DITERIMA (PK-02);
+--      keduanya SIAP_DIAMBIL→TIDAK_DIAMBIL (F-28: dianggap diterima, tanpa uang; PK-13).
 --   2. `daftar_antar` + `daftar_antar_stop`: versi daftar antar per slot (H13, T-010 J-08), append-only,
 --      TANPA PII: hanya penugasan paket → unit armada + urutan. Versi baru = baris baru (UK slot+versi).
 --   3. Izin `pengiriman.lihat` (daftar picking & antar tanpa PII) dan `pengiriman.ubah_status` (ubah status
@@ -30,11 +31,14 @@ CREATE TABLE "paket" (
   "dikirim_pada" timestamp with time zone,
   "siap_diambil_pada" timestamp with time zone,
   "diterima_pada" timestamp with time zone,
+  "tidak_diambil_pada" timestamp with time zone,
   "dibuat_pada" timestamp with time zone DEFAULT now() NOT NULL,
   "diubah_pada" timestamp with time zone DEFAULT now() NOT NULL,
   CONSTRAINT "paket_peserta_grup_fk" FOREIGN KEY ("peserta_id", "grup_id")
     REFERENCES "peserta_grup"("id", "grup_id") ON DELETE RESTRICT,
-  CONSTRAINT "paket_status" CHECK (status IN ('DIKEMAS', 'DIKIRIM', 'SIAP_DIAMBIL', 'DITERIMA')),
+  CONSTRAINT "paket_status" CHECK (
+    status IN ('DIKEMAS', 'DIKIRIM', 'SIAP_DIAMBIL', 'DITERIMA', 'TIDAK_DIAMBIL')
+  ),
   CONSTRAINT "paket_cara_kirim" CHECK (cara_kirim IN ('ANTAR_RUMAH', 'DROP_POINT')),
   CONSTRAINT "paket_nomor" CHECK (nomor > 0),
   CONSTRAINT "paket_angka_nonneg" CHECK (berat_gram >= 0 AND jumlah_unit >= 0),
@@ -42,12 +46,13 @@ CREATE TABLE "paket" (
     (cara_kirim = 'DROP_POINT' AND drop_point_id IS NOT NULL AND NOT antar_gagal)
     OR (cara_kirim = 'ANTAR_RUMAH' AND NOT antar_gagal AND drop_point_id IS NULL)
     OR (cara_kirim = 'ANTAR_RUMAH' AND antar_gagal AND drop_point_id IS NOT NULL
-        AND status IN ('SIAP_DIAMBIL', 'DITERIMA'))
+        AND status IN ('SIAP_DIAMBIL', 'DITERIMA', 'TIDAK_DIAMBIL'))
   ),
   CONSTRAINT "paket_waktu_lengkap" CHECK (
     (status <> 'DIKIRIM' OR dikirim_pada IS NOT NULL)
     AND (status <> 'SIAP_DIAMBIL' OR siap_diambil_pada IS NOT NULL)
     AND (status <> 'DITERIMA' OR diterima_pada IS NOT NULL)
+    AND (status <> 'TIDAK_DIAMBIL' OR (siap_diambil_pada IS NOT NULL AND tidak_diambil_pada IS NOT NULL))
   )
 );
 --> statement-breakpoint
@@ -78,7 +83,8 @@ BEGIN
     IF NEW.antar_gagal IS DISTINCT FROM OLD.antar_gagal OR NEW.drop_point_id IS DISTINCT FROM OLD.drop_point_id
        OR NEW.dikirim_pada IS DISTINCT FROM OLD.dikirim_pada
        OR NEW.siap_diambil_pada IS DISTINCT FROM OLD.siap_diambil_pada
-       OR NEW.diterima_pada IS DISTINCT FROM OLD.diterima_pada THEN
+       OR NEW.diterima_pada IS DISTINCT FROM OLD.diterima_pada
+       OR NEW.tidak_diambil_pada IS DISTINCT FROM OLD.tidak_diambil_pada THEN
       RAISE EXCEPTION 'paket_tetap: kolom status hanya berubah bersama status' USING ERRCODE = 'check_violation';
     END IF;
     RETURN NEW;
@@ -87,10 +93,10 @@ BEGIN
        (OLD.cara_kirim = 'ANTAR_RUMAH' AND (
           (OLD.status = 'DIKEMAS' AND NEW.status = 'DIKIRIM')
           OR (OLD.status = 'DIKIRIM' AND NEW.status IN ('DITERIMA', 'SIAP_DIAMBIL'))
-          OR (OLD.status = 'SIAP_DIAMBIL' AND NEW.status = 'DITERIMA')))
+          OR (OLD.status = 'SIAP_DIAMBIL' AND NEW.status IN ('DITERIMA', 'TIDAK_DIAMBIL'))))
        OR (OLD.cara_kirim = 'DROP_POINT' AND (
           (OLD.status = 'DIKEMAS' AND NEW.status = 'SIAP_DIAMBIL')
-          OR (OLD.status = 'SIAP_DIAMBIL' AND NEW.status = 'DITERIMA')))
+          OR (OLD.status = 'SIAP_DIAMBIL' AND NEW.status IN ('DITERIMA', 'TIDAK_DIAMBIL'))))
      ) THEN
     RAISE EXCEPTION 'paket_status_maju: % → % tidak diizinkan untuk %', OLD.status, NEW.status, OLD.cara_kirim
       USING ERRCODE = 'check_violation';
@@ -154,7 +160,7 @@ CREATE TRIGGER "daftar_antar_stop_append_only" BEFORE UPDATE OR DELETE ON "dafta
 --> statement-breakpoint
 INSERT INTO "izin" ("kode", "keterangan") VALUES
   ('pengiriman.lihat', 'Lihat & unduh daftar picking dan daftar antar per slot (tanpa kontak/alamat)'),
-  ('pengiriman.ubah_status', 'Ubah status kirim paket (alasan wajib, tercatat)')
+  ('pengiriman.ubah_status', 'Ubah status kirim paket (alasan wajib, tercatat; tidak diambil + TOTP)')
   ON CONFLICT DO NOTHING;
 --> statement-breakpoint
 INSERT INTO "peran_izin" ("peran_kode", "izin_kode")

@@ -4,8 +4,19 @@
 //
 // Status paket (PK-02): DIKEMAS = barang sedang disiapkan setelah picking diterima (peserta DIPROSES,
 // langkah "Disiapkan" H-11). Transisi HANYA maju; DB menegakkan hal yang sama (trigger 0017).
+//
+// TIDAK_DIAMBIL (F-28, PK-13): paket yang sudah di drop point (SIAP_DIAMBIL) tetapi tidak diambil. F-28
+// menetapkan barang yang sudah dikirim ke drop point "dianggap berhasil diterima": peserta → DITERIMA, paket
+// menyimpan fakta operasional TIDAK_DIAMBIL (untuk KPI K-52). TANPA perpindahan uang, TANPA WA (katalog
+// T-035 tidak punya template untuk ini), dan wajib TOTP ulang (status akhir yang tidak bisa dibalik).
 
-export const STATUS_PAKET = ["DIKEMAS", "DIKIRIM", "SIAP_DIAMBIL", "DITERIMA"] as const;
+export const STATUS_PAKET = [
+  "DIKEMAS",
+  "DIKIRIM",
+  "SIAP_DIAMBIL",
+  "DITERIMA",
+  "TIDAK_DIAMBIL",
+] as const;
 export type StatusPaket = (typeof STATUS_PAKET)[number];
 export type CaraKirimPaket = "ANTAR_RUMAH" | "DROP_POINT";
 
@@ -19,7 +30,10 @@ export interface TransisiPaket {
   /** Status peserta_grup yang mengikuti paket (A12). */
   readonly pesertaDari: string;
   readonly pesertaKe: string;
-  readonly template: TemplateWaPaket;
+  /** null = tanpa WA (TIDAK_DIAMBIL: belum ada template di katalog T-035, PK-13). */
+  readonly template: TemplateWaPaket | null;
+  /** Transisi wajib TOTP ulang (pola T-039 untuk tindakan akhir yang tidak bisa dibalik). */
+  readonly butuhTotp: boolean;
   /**
    * DIKIRIM → SIAP_DIAMBIL pada paket antar rumah = antar gagal (CG-13, DEFAULT O-11): paket dibawa ke drop
    * point zona, WA-13c, tanpa ongkir tambahan & ongkir tidak dikembalikan.
@@ -40,13 +54,19 @@ export const STATUS_PESERTA_PAKET: Readonly<Record<StatusPaket, string>> = {
   DIKIRIM: "DIKIRIM",
   SIAP_DIAMBIL: "SIAP_DIAMBIL",
   DITERIMA: "DITERIMA",
+  // F-28: barang di drop point yang tidak diambil dianggap berhasil diterima.
+  TIDAK_DIAMBIL: "DITERIMA",
 };
+
+/** Status paket akhir (tahap kirim selesai) untuk G13. */
+export const STATUS_PAKET_AKHIR: readonly StatusPaket[] = ["DITERIMA", "TIDAK_DIAMBIL"];
 
 /**
  * Tabel transisi maju per cara kirim:
  * - ANTAR_RUMAH: DIKEMAS → DIKIRIM (WA-12) → DITERIMA (WA-14); DIKIRIM → SIAP_DIAMBIL (antar gagal, WA-13c)
  *   → DITERIMA (WA-14).
- * - DROP_POINT: DIKEMAS → SIAP_DIAMBIL (WA-13) → DITERIMA (WA-14; F-28: diserahkan di drop point).
+ * - DROP_POINT: DIKEMAS → SIAP_DIAMBIL (WA-13) → DITERIMA (WA-14; diserahkan di drop point).
+ * - Keduanya: SIAP_DIAMBIL → TIDAK_DIAMBIL (F-28, tanpa WA, TOTP ulang).
  * Tidak ada jalan mundur, tidak ada lompatan DIKEMAS → DITERIMA (bukti serah selalu lewat tahap antar/ambil).
  */
 const TABEL: Readonly<
@@ -55,7 +75,7 @@ const TABEL: Readonly<
     readonly {
       dari: StatusPaket;
       ke: StatusPaket;
-      template: TemplateWaPaket;
+      template: TemplateWaPaket | null;
       antarGagal: boolean;
     }[]
   >
@@ -65,10 +85,12 @@ const TABEL: Readonly<
     { dari: "DIKIRIM", ke: "DITERIMA", template: "pesanan_diterima", antarGagal: false },
     { dari: "DIKIRIM", ke: "SIAP_DIAMBIL", template: "pesanan_antar_gagal", antarGagal: true },
     { dari: "SIAP_DIAMBIL", ke: "DITERIMA", template: "pesanan_diterima", antarGagal: false },
+    { dari: "SIAP_DIAMBIL", ke: "TIDAK_DIAMBIL", template: null, antarGagal: false },
   ],
   DROP_POINT: [
     { dari: "DIKEMAS", ke: "SIAP_DIAMBIL", template: "pesanan_siap_diambil", antarGagal: false },
     { dari: "SIAP_DIAMBIL", ke: "DITERIMA", template: "pesanan_diterima", antarGagal: false },
+    { dari: "SIAP_DIAMBIL", ke: "TIDAK_DIAMBIL", template: null, antarGagal: false },
   ],
 };
 
@@ -94,6 +116,7 @@ export function transisiPaket(caraKirim: string, dari: string, ke: string): Hasi
       pesertaDari: STATUS_PESERTA_PAKET[dari],
       pesertaKe: STATUS_PESERTA_PAKET[ke],
       template: t.template,
+      butuhTotp: ke === "TIDAK_DIAMBIL",
       antarGagal: t.antarGagal,
     },
   };
@@ -138,7 +161,8 @@ export function kedaluwarsaWaPaket(
 }
 
 /**
- * G13 (group-order §3.1): grup DIPROSES → SELESAI bila semua paketnya DITERIMA dan tidak ada peserta yang
+ * G13 (group-order §3.1): grup DIPROSES → SELESAI bila semua paketnya berstatus akhir (DITERIMA, atau
+ * TIDAK_DIAMBIL yang menurut F-28 dianggap diterima) dan tidak ada peserta yang
  * masih di tahap kirim (TERKUNCI/DIPROSES/DIKIRIM/SIAP_DIAMBIL). Peserta berstatus akhir lain (DIREFUND,
  * DIKELUARKAN, DANA_DITAHAN, BATAL) tidak menahan grup.
  */
@@ -147,7 +171,8 @@ export function grupSelesaiKirim(
   statusPeserta: readonly string[],
 ): boolean {
   if (statusPaket.length === 0) return false;
-  if (!statusPaket.every((s) => s === "DITERIMA")) return false;
+  if (!statusPaket.every((s) => (STATUS_PAKET_AKHIR as readonly string[]).includes(s)))
+    return false;
   const tahapKirim = new Set(["TERKUNCI", "DIPROSES", "DIKIRIM", "SIAP_DIAMBIL"]);
   return !statusPeserta.some((s) => tahapKirim.has(s));
 }

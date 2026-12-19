@@ -473,6 +473,12 @@ export interface RepoAdminPengiriman {
     readonly versiSebelum: string;
     readonly log: KonteksLog & { readonly alasan: string };
     readonly sekarang?: Date;
+    /**
+     * Pemeriksa TOTP ulang untuk transisi `butuhTotp` (TIDAK_DIAMBIL). Dipanggil SETELAH transisi terbukti
+     * sah (rute sudah memverifikasi lebih awal; repo menolak bila transisi butuh TOTP tetapi `totpLolos` tidak
+     * true — lapis kedua agar pemanggil lain tidak bisa melewatinya).
+     */
+    readonly totpLolos?: boolean;
   }): Promise<HasilUbahStatusPaket>;
 }
 
@@ -925,6 +931,9 @@ export function buatRepoAdminPengiriman(db: Db): RepoAdminPengiriman {
         const t = transisiPaket(pk.cara_kirim, pk.status, m.ke);
         if (!t.ok) throw new GalatRepoAdmin("DITOLAK", PESAN_TRANSISI[t.kode] ?? t.kode);
         const tr = t.transisi;
+        if (tr.butuhTotp && m.totpLolos !== true) {
+          throw new GalatRepoAdmin("DITOLAK", "Tandai tidak diambil butuh kode authenticator.");
+        }
         // O-11 DEFAULT: antar gagal → paket ke drop point pusat zona.
         const dpTujuan = tr.antarGagal ? grup.dp_zona : pk.drop_point_id;
         if (tr.antarGagal && dpTujuan === null) {
@@ -938,7 +947,9 @@ export function buatRepoAdminPengiriman(db: Db): RepoAdminPengiriman {
             ? sql`dikirim_pada = ${sekarang}`
             : tr.ke === "SIAP_DIAMBIL"
               ? sql`siap_diambil_pada = ${sekarang}`
-              : sql`diterima_pada = ${sekarang}`;
+              : tr.ke === "TIDAK_DIAMBIL"
+                ? sql`tidak_diambil_pada = ${sekarang}`
+                : sql`diterima_pada = ${sekarang}`;
         await tx.execute(sql`
           UPDATE paket SET status = ${tr.ke}, ${kolomWaktu},
                  antar_gagal = ${tr.antarGagal ? sql`true` : sql`antar_gagal`},
@@ -953,30 +964,34 @@ export function buatRepoAdminPengiriman(db: Db): RepoAdminPengiriman {
             "Status peserta tidak sesuai paket. Muat ulang lalu coba lagi.",
           );
         }
-        // WA-12/13/13c/14 lewat outbox (katalog T-035), satu per paket per status.
+        // WA-12/13/13c/14 lewat outbox (katalog T-035), satu per paket per status. TIDAK_DIAMBIL: tanpa WA
+        // (belum ada template, PK-13).
         const akhirSlot = tgl(grup.akhir_slot) ?? sekarang;
-        await tx
-          .insert(outbox)
-          .values({
-            grupId: a.grup_id,
-            jenis: "WA",
-            kunciIdempotensi: kunciWaPaket(tr.template, m.paketId, pk.akun_id),
-            payload: {
-              template: tr.template,
-              versi: 1,
-              peristiwa: "STATUS_KIRIM",
-              kritis: waPaketKritis(tr.template),
-              akunId: pk.akun_id,
-              ref: { jenis: "paket", id: m.paketId },
-              parameter: { grupId: a.grup_id, dropPointId: dpTujuan },
-            },
-            kirimSetelah: sekarang,
-            kedaluwarsaPesan: kedaluwarsaWaPaket(tr.template, akhirSlot, sekarang),
-          })
-          .onConflictDoNothing({ target: outbox.kunciIdempotensi });
-        // G13: semua paket DITERIMA → grup SELESAI.
+        const template = tr.template;
+        if (template !== null) {
+          await tx
+            .insert(outbox)
+            .values({
+              grupId: a.grup_id,
+              jenis: "WA",
+              kunciIdempotensi: kunciWaPaket(template, m.paketId, pk.akun_id),
+              payload: {
+                template,
+                versi: 1,
+                peristiwa: "STATUS_KIRIM",
+                kritis: waPaketKritis(template),
+                akunId: pk.akun_id,
+                ref: { jenis: "paket", id: m.paketId },
+                parameter: { grupId: a.grup_id, dropPointId: dpTujuan },
+              },
+              kirimSetelah: sekarang,
+              kedaluwarsaPesan: kedaluwarsaWaPaket(template, akhirSlot, sekarang),
+            })
+            .onConflictDoNothing({ target: outbox.kunciIdempotensi });
+        }
+        // G13: semua paket berstatus akhir (DITERIMA / TIDAK_DIAMBIL F-28) → grup SELESAI. Tanpa uang.
         let grupSelesai = false;
-        if (tr.ke === "DITERIMA") {
+        if (tr.ke === "DITERIMA" || tr.ke === "TIDAK_DIAMBIL") {
           const st = await tx.execute<{ paket: string[]; peserta: string[] }>(sql`
             SELECT (SELECT coalesce(array_agg(status), '{}') FROM paket WHERE grup_id = ${a.grup_id}) AS paket,
                    (SELECT coalesce(array_agg(status), '{}') FROM peserta_grup WHERE grup_id = ${a.grup_id})
@@ -988,7 +1003,9 @@ export function buatRepoAdminPengiriman(db: Db): RepoAdminPengiriman {
                WHERE id = ${a.grup_id} AND status = 'DIPROSES'`);
             grupSelesai = (u.rowCount ?? 0) === 1;
             if (grupSelesai)
-              await audit(tx, "GRUP_SELESAI", "grup", a.grup_id, { sumber: "PAKET_DITERIMA" });
+              await audit(tx, "GRUP_SELESAI", "grup", a.grup_id, {
+                sumber: tr.ke === "DITERIMA" ? "PAKET_DITERIMA" : "PAKET_TIDAK_DIAMBIL",
+              });
           }
         }
         await catatAdmin(
@@ -997,7 +1014,12 @@ export function buatRepoAdminPengiriman(db: Db): RepoAdminPengiriman {
           "paket",
           m.paketId,
           { status: tr.dari },
-          { status: tr.ke, antarGagal: tr.antarGagal, statusPeserta: STATUS_PESERTA_PAKET[tr.ke] },
+          {
+            status: tr.ke,
+            antarGagal: tr.antarGagal,
+            statusPeserta: STATUS_PESERTA_PAKET[tr.ke],
+            totp: tr.butuhTotp,
+          },
         );
         await tx.insert(logAudit).values({
           jenis: "PAKET_STATUS",

@@ -626,6 +626,117 @@ describe.skipIf(!URL_ADMIN)("T-040 picking & daftar antar (PostgreSQL nyata)", (
     ).toBeGreaterThanOrEqual(7);
   });
 
+  it("tidak diambil (F-28): wajib TOTP, peserta DITERIMA, tanpa WA & tanpa uang, paralel → efek sekali, G13", async () => {
+    const slot = await fx.buatSlot();
+    const g = await grupTerkunciUji(fx, slot, [{}, {}]);
+    await kirimOutboxPicking({
+      inventory: inventoriUji(),
+      repo: buatRepoOutboxPicking(db),
+      sekarang: () => nanti(),
+    });
+    const versiDari = async (paketId: string) =>
+      String(
+        (
+          await q(
+            `SELECT (extract(epoch from diubah_pada) * 1000000)::bigint::text AS v FROM paket WHERE id = $1`,
+            [paketId],
+          )
+        )[0]?.["v"],
+      );
+    const ubah = async (paketId: string, ke: string, totpLolos?: boolean, versi?: string) =>
+      admin.ubahStatusPaket({
+        slotId: slot,
+        paketId,
+        ke,
+        versiSebelum: versi ?? (await versiDari(paketId)),
+        log: log("tidak diambil sampai batas"),
+        ...(totpLolos === undefined ? {} : { totpLolos }),
+      });
+    const [a, b] = await paketGrup(g.grupId);
+    const idA = String(a?.["id"]);
+    const idB = String(b?.["id"]);
+    // Belum di drop point → tidak bisa "tidak diambil" (domain + trigger).
+    const e0 = await ubah(idA, "TIDAK_DIAMBIL", true).then(
+      () => null,
+      (x: unknown) => x,
+    );
+    expect((e0 as GalatRepoAdmin).kode).toBe("DITOLAK");
+    const eTrig = await q(
+      `UPDATE paket SET status = 'TIDAK_DIAMBIL', tidak_diambil_pada = now() WHERE id = $1`,
+      [idA],
+    ).then(
+      () => null,
+      (x: unknown) => x,
+    );
+    expect(kodePg(eTrig)).toBe("23514");
+
+    await ubah(idA, "SIAP_DIAMBIL");
+    await ubah(idB, "SIAP_DIAMBIL");
+    // Lapis kedua: repo menolak bila TOTP tidak dinyatakan lolos.
+    const eTotp = await ubah(idA, "TIDAK_DIAMBIL").then(
+      () => null,
+      (x: unknown) => x,
+    );
+    expect((eTotp as GalatRepoAdmin).kode).toBe("DITOLAK");
+
+    const uang = () =>
+      fx.angka(
+        `SELECT ((SELECT count(*) FROM ledger_saldo) + (SELECT count(*) FROM pembayaran)
+                 + (SELECT count(*) FROM pencairan_saldo))::int AS v`,
+      );
+    const uangAwal = await uang();
+    const waAwal = await fx.angka(
+      `SELECT count(*)::int AS v FROM outbox WHERE grup_id = $1 AND jenis = 'WA'`,
+      [g.grupId],
+    );
+
+    // Paralel ×4 dengan versi sama → tepat satu berhasil; efek (log, audit) sekali.
+    const versiA = await versiDari(idA);
+    const hasil = await Promise.allSettled(
+      Array.from({ length: 4 }, () => ubah(idA, "TIDAK_DIAMBIL", true, versiA)),
+    );
+    expect(hasil.filter((h) => h.status === "fulfilled")).toHaveLength(1);
+    const [pa] = await q(
+      `SELECT p.status, p.tidak_diambil_pada IS NOT NULL AS ada_waktu, p.diterima_pada, pg.status AS sp
+         FROM paket p JOIN peserta_grup pg ON pg.id = p.peserta_id WHERE p.id = $1`,
+      [idA],
+    );
+    expect(pa).toMatchObject({
+      status: "TIDAK_DIAMBIL",
+      ada_waktu: true,
+      diterima_pada: null,
+      sp: "DITERIMA",
+    });
+    expect(
+      await fx.angka(
+        `SELECT count(*)::int AS v FROM log_audit WHERE jenis = 'PAKET_STATUS' AND ref_id = $1
+            AND data->>'ke' = 'TIDAK_DIAMBIL'`,
+        [idA],
+      ),
+    ).toBe(1);
+    // Status akhir: tidak bisa diubah lagi.
+    const eLagi = await ubah(idA, "DITERIMA").then(
+      () => null,
+      (x: unknown) => x,
+    );
+    expect((eLagi as GalatRepoAdmin).kode).toBe("DITOLAK");
+
+    expect(await statusGrup(g.grupId)).toBe("DIPROSES");
+    expect(await ubah(idB, "TIDAK_DIAMBIL", true)).toEqual({
+      status: "TIDAK_DIAMBIL",
+      grupSelesai: true,
+    });
+    expect(await statusGrup(g.grupId)).toBe("SELESAI");
+    expect(await audit("GRUP_SELESAI", g.grupId)).toBe(1);
+    // Tanpa WA (belum ada template, PK-13) dan tanpa perpindahan uang (F-28: dianggap diterima).
+    expect(
+      await fx.angka(`SELECT count(*)::int AS v FROM outbox WHERE grup_id = $1 AND jenis = 'WA'`, [
+        g.grupId,
+      ]),
+    ).toBe(waAwal);
+    expect(await uang()).toBe(uangAwal);
+  });
+
   it("IDOR: paket dari slot lain → TIDAK_ADA tanpa efek", async () => {
     const slotA = await fx.buatSlot();
     const slotB = await fx.buatSlot();
