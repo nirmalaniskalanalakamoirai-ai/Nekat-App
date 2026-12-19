@@ -140,13 +140,13 @@ describe("field kosong → tidak tayang (PG-5)", () => {
     expect(h.sku[0]?.satuan[0]?.tabel.alasanTidakTayang.map((m) => m.kode)).toContain(
       "MODAL_KOSONG",
     );
-    expect(galatSimpanHarga(h, K)).toEqual([]);
+    expect(galatSimpanHarga(h)).toEqual([]);
   });
 
   it("modal ada tetapi Harga Satuan kosong → SEL_KOSONG, tidak tayang, bukan galat", () => {
     const { h } = nilai(data([satuan("s1", "PCS_1", 1, 1000)]), [ubah("s1", {})]);
     expect(h.sku[0]?.satuan[0]?.tabel.alasanTidakTayang.map((m) => m.kode)).toEqual(["SEL_KOSONG"]);
-    expect(galatSimpanHarga(h, K)).toEqual([]);
+    expect(galatSimpanHarga(h)).toEqual([]);
   });
 
   it("Harga Satuan valid → tayang; Mitra kosong → KURANG_LENGKAP (K-27)", () => {
@@ -168,7 +168,7 @@ describe("validasi simpan: ≥ modal, pagar KETAT, tanpa pembulatan", () => {
       [rp(1000), "MARGIN_NOL"],
     ] as const) {
       const { h } = nilai(d, [ubah("s1", { SATUAN: isi })]);
-      const g = galatSimpanHarga(h, K);
+      const g = galatSimpanHarga(h);
       expect(g.map((x) => x.kode)).toEqual([kode]);
       expect(g[0]).toMatchObject({ satuanJualId: "s1", level: "SATUAN", bidang: "sel" });
     }
@@ -178,7 +178,7 @@ describe("validasi simpan: ≥ modal, pagar KETAT, tanpa pembulatan", () => {
     const { h } = nilai(d, [
       ubah("s1", { SATUAN: rp(1200), MITRA_GROSIR: rp(900), FRANCHISE: rp(800) }),
     ]);
-    const g = galatSimpanHarga(h, K);
+    const g = galatSimpanHarga(h);
     expect(g.map((x) => `${String(x.level)}:${x.kode}`).sort()).toEqual([
       "FRANCHISE:MARGIN_NEGATIF",
       "MITRA_GROSIR:MARGIN_NEGATIF",
@@ -187,28 +187,32 @@ describe("validasi simpan: ≥ modal, pagar KETAT, tanpa pembulatan", () => {
 
   it("pagar Satuan ≥ Mitra Grosir ditolak; sama besar boleh (K-14)", () => {
     const tolak = nilai(d, [ubah("s1", { SATUAN: rp(1100), MITRA_GROSIR: rp(1200) })]).h;
-    expect(galatSimpanHarga(tolak, K).map((x) => x.kode)).toContain("PAGAR_LEVEL_DILANGGAR");
+    expect(galatSimpanHarga(tolak).map((x) => x.kode)).toContain("PAGAR_LEVEL_DILANGGAR");
     expect(tolak.sku[0]?.satuan[0]?.tayang).toBe(false);
     const sama = nilai(d, [ubah("s1", { SATUAN: rp(1200), MITRA_GROSIR: rp(1200) })]).h;
-    expect(galatSimpanHarga(sama, K)).toEqual([]);
+    expect(galatSimpanHarga(sama)).toEqual([]);
     expect(sama.sku[0]?.satuan[0]?.tampilan).toEqual({
       hargaSatuan: 1200,
       hargaBelanjaBareng: 1200,
     });
   });
 
-  it("pagar Mitra ≥ Franchise (level nonaktif): peringatan, bukan galat", () => {
+  it("pagar Mitra ≥ Franchise (level belum aktif) tetap DITOLAK di panel (P-22 ketat, AH-02)", () => {
     const h = nilai(d, [
       ubah("s1", { SATUAN: rp(1300), MITRA_GROSIR: rp(1100), FRANCHISE: rp(1200) }),
     ]).h;
-    expect(galatSimpanHarga(h, K)).toEqual([]);
-    expect(peringatanHarga(h).konfirmasi.map((x) => x.kode)).toContain("PAGAR_LEVEL_NONAKTIF");
+    expect(galatSimpanHarga(h).map((x) => x.kode)).toEqual(["PAGAR_LEVEL_NONAKTIF"]);
+    expect(peringatanHarga(h).konfirmasi.map((x) => x.kode)).not.toContain("PAGAR_LEVEL_NONAKTIF");
+    const ok = nilai(d, [
+      ubah("s1", { SATUAN: rp(1300), MITRA_GROSIR: rp(1200), FRANCHISE: rp(1200) }),
+    ]).h;
+    expect(galatSimpanHarga(ok)).toEqual([]);
   });
 
   it("persen menghasilkan pecahan → HARGA_PECAHAN ditolak, tidak dibulatkan (H6/K-28)", () => {
     const d3 = data([satuan("s1", "PCS_1", 1, 333)]);
     const h = nilai(d3, [ubah("s1", { SATUAN: persen("10") })]).h;
-    expect(galatSimpanHarga(h, K).map((x) => x.kode)).toEqual(["HARGA_PECAHAN"]);
+    expect(galatSimpanHarga(h).map((x) => x.kode)).toEqual(["HARGA_PECAHAN"]);
     const ok = nilai(data([satuan("s1", "PCS_1", 1, 1000)]), [
       ubah("s1", { SATUAN: persen("12,5") }),
     ]).h;
@@ -224,7 +228,7 @@ describe("validasi simpan: ≥ modal, pagar KETAT, tanpa pembulatan", () => {
   it("modal kosong + isian RUPIAH melanggar pagar level tetap ditolak", () => {
     const d0 = data([satuan("s1", "PCS_1", 1, null)]);
     const h = nilai(d0, [ubah("s1", { SATUAN: rp(1000), MITRA_GROSIR: rp(2000) })]).h;
-    expect(galatSimpanHarga(h, K)).toEqual([
+    expect(galatSimpanHarga(h)).toEqual([
       expect.objectContaining({ kode: "PAGAR_LEVEL_DILANGGAR", level: "MITRA_GROSIR" }),
     ]);
   });
@@ -232,14 +236,14 @@ describe("validasi simpan: ≥ modal, pagar KETAT, tanpa pembulatan", () => {
   it("pagar kemasan (P-14): per pcs dus lebih mahal dari 1 pcs ditolak", () => {
     const d2 = data([satuan("s1", "PCS_1", 1, 1000), satuan("s2", "LUSIN", 12, 11000)]);
     const h = nilai(d2, [ubah("s1", { SATUAN: rp(1100) }), ubah("s2", { SATUAN: rp(14000) })]).h;
-    expect(galatSimpanHarga(h, K).map((x) => x.kode)).toContain("PAGAR_KEMASAN_DILANGGAR");
+    expect(galatSimpanHarga(h).map((x) => x.kode)).toContain("PAGAR_KEMASAN_DILANGGAR");
   });
 
   it("PPN belum dikonfigurasi (K-46): produk kena PPN tidak tayang, bukan galat simpan", () => {
     const d4 = data([satuan("s1", "PCS_1", 1, 1000)], { bebasPpn: false });
     const h = nilai(d4, [ubah("s1", { SATUAN: rp(1200) })]).h;
     expect(h.sku[0]?.satuan[0]?.tayang).toBe(false);
-    expect(galatSimpanHarga(h, K)).toEqual([]);
+    expect(galatSimpanHarga(h)).toEqual([]);
   });
 });
 
@@ -278,7 +282,7 @@ describe("mode sumber modal", () => {
       "gudang",
     ).h;
     expect(h.sku[0]?.satuan[0]?.sumberModal).toBe("TIMPAAN");
-    expect(galatSimpanHarga(h, K).map((x) => x.kode)).toEqual(["MARGIN_NEGATIF"]);
+    expect(galatSimpanHarga(h).map((x) => x.kode)).toEqual(["MARGIN_NEGATIF"]);
   });
 
   it("satuan bukan milik produk / ganda ditolak", () => {
@@ -450,5 +454,102 @@ describe("status tayang di luar engine (sama dengan katalog)", () => {
     };
     const h2 = nilai(rokok, [ubah("s1", { SATUAN: rp(1200) })]).h;
     expect(h2.sku[0]?.satuan[0]?.tayang).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Tes properti (PRNG berbenih, tanpa dependensi baru): untuk isian ACAK apa pun, simpan yang LOLOS
+// `galatSimpanHarga` tidak pernah punya harga ≤ modal dan selalu urut Satuan ≥ Mitra Grosir ≥ Franchise.
+// ---------------------------------------------------------------------------------------------
+describe("properti: tidak ada harga di bawah modal & pagar urut (T-037)", () => {
+  function prng(benih: number) {
+    let x = benih >>> 0 || 1;
+    return () => {
+      x ^= x << 13;
+      x >>>= 0;
+      x ^= x >>> 17;
+      x ^= x << 5;
+      x >>>= 0;
+      return x / 0x100000000;
+    };
+  }
+  const LEVEL = ["SATUAN", "MITRA_GROSIR", "FRANCHISE"] as const;
+
+  it("2.000 kombinasi acak: lolos ⇒ semua harga > modal dan urut; kartu = harga Satuan/Mitra", () => {
+    const acak = prng(20261219);
+    const int = (a: number, b: number) => a + Math.floor(acak() * (b - a + 1));
+    let lolos = 0;
+    let ditolak = 0;
+    for (let n = 0; n < 2000; n++) {
+      const modal = acak() < 0.15 ? null : int(1, 50) * 100;
+      const isian = (): IsianSelAdmin | null => {
+        const r = acak();
+        if (r < 0.25) return null;
+        if (r < 0.6) return rp(int(1, 7000));
+        const bulat = int(1, 80);
+        const desimal = acak() < 0.5 ? "" : `,${String(int(0, 99)).padStart(2, "0")}`;
+        return persen(`${String(bulat)}${desimal}`);
+      };
+      const sel = { SATUAN: isian(), MITRA_GROSIR: isian(), FRANCHISE: isian() };
+      const t = terapkanUbahHarga(
+        data([satuan("s1", "PCS_1", 1, modal)]),
+        { satuan: [ubah("s1", sel)] },
+        "local",
+      );
+      if (!t.ok) {
+        ditolak++;
+        continue;
+      }
+      const h = nilaiPanelHarga(t.data, K, KINI);
+      if (galatSimpanHarga(h).length > 0) {
+        ditolak++;
+        continue;
+      }
+      lolos++;
+      const s = wajib(h.sku[0]?.satuan[0]);
+      const harga = LEVEL.map((l) => s.tabel.sel[l].hargaTerhitung);
+      if (modal !== null) {
+        for (const hl of harga) if (hl !== null) expect(hl).toBeGreaterThan(modal);
+      }
+      for (let i = 0; i < LEVEL.length; i++) {
+        for (let j = i + 1; j < LEVEL.length; j++) {
+          const a = harga[i];
+          const b = harga[j];
+          if (a != null && b != null) expect(a).toBeGreaterThanOrEqual(b);
+        }
+      }
+      // Tanpa modal: isian sejenis tetap urut (sama dengan lapis DB 0018).
+      if (modal === null) {
+        const isi = LEVEL.map((l) => sel[l]);
+        for (let i = 0; i < 3; i++) {
+          for (let j = i + 1; j < 3; j++) {
+            const a = isi[i];
+            const b = isi[j];
+            if (a?.mode === "RUPIAH" && b?.mode === "RUPIAH") {
+              expect(a.rupiah).toBeGreaterThanOrEqual(b.rupiah);
+            }
+          }
+        }
+      }
+      if (s.tampilan) {
+        expect(modal).not.toBeNull();
+        expect(s.tampilan.hargaSatuan).toBeGreaterThan(modal ?? Infinity);
+        if (s.tampilan.hargaBelanjaBareng !== null) {
+          expect(s.tampilan.hargaSatuan).toBeGreaterThanOrEqual(s.tampilan.hargaBelanjaBareng);
+          expect(s.tampilan.hargaBelanjaBareng).toBeGreaterThan(modal ?? Infinity);
+        }
+      }
+    }
+    // Pastikan kedua cabang benar-benar teruji.
+    expect(lolos).toBeGreaterThan(100);
+    expect(ditolak).toBeGreaterThan(100);
+  });
+
+  it("modal kosong + dua PERSEN terbalik → ditolak (urutan persen tidak bergantung modal)", () => {
+    const d0 = data([satuan("s1", "PCS_1", 1, null)]);
+    const h = nilai(d0, [ubah("s1", { SATUAN: persen("5"), FRANCHISE: persen("8") })]).h;
+    expect(galatSimpanHarga(h)).toEqual([
+      expect.objectContaining({ kode: "PAGAR_LEVEL_DILANGGAR", level: "FRANCHISE" }),
+    ]);
   });
 });

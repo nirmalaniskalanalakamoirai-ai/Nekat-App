@@ -55,6 +55,63 @@ export class GalatSimpanHarga extends GalatRepoAdmin {
   }
 }
 
+/** Galat PostgreSQL (langsung atau dibungkus drizzle sebagai `cause`). */
+function galatPg(
+  err: unknown,
+): { code: string; constraint: string | null; message: string } | null {
+  for (let e: unknown = err, i = 0; e && typeof e === "object" && i < 4; i++) {
+    const g = e as { code?: unknown; constraint?: unknown; message?: unknown; cause?: unknown };
+    if (typeof g.code === "string") {
+      return {
+        code: g.code,
+        constraint: typeof g.constraint === "string" ? g.constraint : null,
+        message: typeof g.message === "string" ? g.message : "",
+      };
+    }
+    e = g.cause;
+  }
+  return null;
+}
+
+const POLA_UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+
+/**
+ * Jalankan constraint trigger `harga_level_pagar` (0018) sekarang. Pelanggaran → `GalatSimpanHarga` DITOLAK
+ * dengan galat per satuan jual (kode domain yang setara), transaksi dibatalkan oleh pemanggil.
+ */
+async function periksaPagarDb(tx: Pick<Tx, "execute">): Promise<void> {
+  try {
+    await tx.execute(sql`SET CONSTRAINTS harga_level_pagar IMMEDIATE`);
+  } catch (err) {
+    const g = galatPg(err);
+    if (g?.code !== "23514") throw err;
+    const pesanDb = g.message;
+    const kode =
+      g.constraint === "harga_level_di_atas_modal"
+        ? "HARGA_DI_BAWAH_MODAL"
+        : "PAGAR_LEVEL_DILANGGAR";
+    const level = /harga (SATUAN|MITRA_GROSIR|FRANCHISE)/.exec(pesanDb)?.[1] ?? null;
+    throw new GalatSimpanHarga(
+      "DITOLAK",
+      "Harga ditolak pagar database: perbaiki isian yang ditandai.",
+      {
+        galat: [
+          {
+            satuanJualId: POLA_UUID.exec(pesanDb)?.[0] ?? null,
+            level,
+            bidang: "sel",
+            kode,
+            pesan:
+              kode === "HARGA_DI_BAWAH_MODAL"
+                ? "Harga tidak lebih dari modal (pagar database). Tidak boleh menjual di bawah modal."
+                : "Urutan harga salah (pagar database): wajib Harga Satuan ≥ Harga Mitra Grosir ≥ Harga Franchise.",
+          },
+        ],
+      },
+    );
+  }
+}
+
 export type HasilCekSimpanHarga =
   | {
       readonly ok: true;
@@ -434,6 +491,8 @@ export function buatRepoAdminHarga(db: Db): RepoAdminHarga {
           .where(eq(produk.id, produkId))
           .for("update");
         if (!p) throw new GalatRepoAdmin("TIDAK_ADA", "Produk tidak ditemukan.");
+        // Pelaku untuk `riwayat_harga_level` (trigger 0018); berlaku sampai akhir transaksi ini saja.
+        await tx.execute(sql`SELECT set_config('nekat.admin_id', ${log.adminId}, true)`);
         if ((await bacaVersi(tx, produkId)) !== versiSebelum) {
           throw new GalatRepoAdmin(
             "KONFLIK",
@@ -485,6 +544,10 @@ export function buatRepoAdminHarga(db: Db): RepoAdminHarga {
               .where(eq(satuanJual.id, s.id));
           }
         }
+
+        // Lapis DB (0018): periksa pagar harga SEKARANG (bukan saat commit) agar pelanggaran menjadi
+        // penolakan per satuan jual yang jelas, bukan galat commit. Domain seharusnya sudah menolak lebih dulu.
+        await periksaPagarDb(tx);
 
         const sesudahLog = { ...logSesudah, dikonfirmasi: [...h.dikonfirmasi] };
         await tx.insert(logAdmin).values({

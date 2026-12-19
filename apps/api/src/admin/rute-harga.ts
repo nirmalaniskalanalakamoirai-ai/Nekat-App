@@ -260,7 +260,7 @@ export function daftarRuteHargaAdmin(r: Router, dep: DepRuteHargaAdmin): void {
     return {
       sesudah: t.data,
       hasilSesudah: hSesudah,
-      galat: galatSimpanHarga(hSesudah, k),
+      galat: galatSimpanHarga(hSesudah),
       peringatan: peringatanBaru,
       info: [...p.info, ...p.konfirmasi.filter((x) => !peringatanBaru.includes(x))],
       tayang,
@@ -388,7 +388,7 @@ export function daftarRuteHargaAdmin(r: Router, dep: DepRuteHargaAdmin): void {
         hasil: dtoHasil(h, d.data),
         peringatan: p.konfirmasi,
         info: p.info,
-        galat: galatSimpanHarga(h, dep.konfigurasiHarga),
+        galat: galatSimpanHarga(h),
       };
     },
   );

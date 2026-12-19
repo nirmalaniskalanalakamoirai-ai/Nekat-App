@@ -488,6 +488,23 @@ export const KODE_TOLAK_SIMPAN: ReadonlySet<KodeMasalah> = new Set<KodeMasalah>(
   "ANGKA_OVERFLOW",
 ]);
 
+/**
+ * P-22 pagar KETAT (T-037 AH-02): di panel, urutan Satuan ≥ Mitra Grosir ≥ Franchise juga MENOLAK simpan
+ * untuk level yang belum aktif (engine katalog menandainya PERINGATAN `PAGAR_LEVEL_NONAKTIF`). Sama dengan
+ * lapis DB `harga_level_pagar` (migrasi 0018) yang memeriksa semua level.
+ */
+const KODE_TOLAK_WALAU_PERINGATAN: ReadonlySet<KodeMasalah> = new Set<KodeMasalah>([
+  "PAGAR_LEVEL_NONAKTIF",
+]);
+
+/** Apakah masalah engine ini menolak simpan di panel. */
+export function menolakSimpan(m: Masalah): boolean {
+  return (
+    (KODE_TOLAK_SIMPAN.has(m.kode) && m.jenis === "ERROR") ||
+    KODE_TOLAK_WALAU_PERINGATAN.has(m.kode)
+  );
+}
+
 function bidangMasalah(m: Masalah): GalatIsianHarga["bidang"] {
   if (m.level !== null) return "sel";
   if (m.kode.startsWith("MODAL_") || m.kode === "ANGKA_OVERFLOW") return "modal";
@@ -504,20 +521,30 @@ function keGalat(m: Masalah): GalatIsianHarga {
   };
 }
 
-/** Pagar level atas isian RUPIAH saat modal belum ada (engine tidak bisa menghitung tanpa modal). */
-function pagarRupiahTanpaModal(s: SatuanPanelHarga, konfig: KonfigurasiHarga): GalatIsianHarga[] {
+/**
+ * Pagar level saat modal belum ada (engine tidak bisa menghitung harga tanpa modal): dua isian RUPIAH
+ * dibandingkan rupiahnya, dua isian PERSEN dibandingkan persennya (urutan tidak bergantung modal). Semua
+ * level (P-22 ketat), sama dengan lapis DB 0018.
+ */
+function pagarTanpaModal(s: SatuanPanelHarga): GalatIsianHarga[] {
   if (s.modalEfektifRp !== null) return [];
   const galat: GalatIsianHarga[] = [];
-  const rp = (l: LevelHarga) => {
+  const nilaiSel = (l: LevelHarga): { mode: "RUPIAH" | "PERSEN"; n: number } | null => {
     const isi = s.tabel.sel[l].isi;
-    return isi?.mode === "RUPIAH" && Number.isSafeInteger(isi.hargaRp) ? isi.hargaRp : null;
+    if (isi?.mode === "RUPIAH" && Number.isSafeInteger(isi.hargaRp)) {
+      return { mode: "RUPIAH", n: isi.hargaRp };
+    }
+    if (isi?.mode === "PERSEN" && Number.isSafeInteger(isi.markupBp)) {
+      return { mode: "PERSEN", n: isi.markupBp };
+    }
+    return null;
   };
   for (const [i, atas] of LEVEL_HARGA.entries()) {
     for (const bawah of LEVEL_HARGA.slice(i + 1)) {
-      const a = rp(atas);
-      const b = rp(bawah);
-      if (a === null || b === null || a >= b) continue;
-      if (!konfig.levelAktif.includes(atas) || !konfig.levelAktif.includes(bawah)) continue;
+      const a = nilaiSel(atas);
+      const b = nilaiSel(bawah);
+      if (a === null || b === null) continue;
+      if (a.mode !== b.mode || a.n >= b.n) continue;
       galat.push({
         satuanJualId: s.id,
         level: bawah,
@@ -535,7 +562,7 @@ function pagarRupiahTanpaModal(s: SatuanPanelHarga, konfig: KonfigurasiHarga): G
 }
 
 /** Galat yang menolak simpan (unik per satuan+level+kode). */
-export function galatSimpanHarga(h: HasilPanelHarga, konfig: KonfigurasiHarga): GalatIsianHarga[] {
+export function galatSimpanHarga(h: HasilPanelHarga): GalatIsianHarga[] {
   const hasil: GalatIsianHarga[] = [];
   const kunci = new Set<string>();
   const tambah = (g: GalatIsianHarga) => {
@@ -547,16 +574,16 @@ export function galatSimpanHarga(h: HasilPanelHarga, konfig: KonfigurasiHarga): 
   for (const k of h.sku) {
     for (const s of k.satuan) {
       for (const m of s.tabel.alasanTidakTayang) {
-        if (KODE_TOLAK_SIMPAN.has(m.kode) && m.jenis === "ERROR") tambah(keGalat(m));
+        if (menolakSimpan(m)) tambah(keGalat(m));
       }
       for (const level of LEVEL_HARGA) {
         for (const m of s.tabel.sel[level].masalah) {
-          if (KODE_TOLAK_SIMPAN.has(m.kode) && m.jenis === "ERROR") {
+          if (menolakSimpan(m)) {
             tambah(keGalat({ ...m, idSatuanJual: m.idSatuanJual ?? s.id }));
           }
         }
       }
-      for (const g of pagarRupiahTanpaModal(s, konfig)) tambah(g);
+      for (const g of pagarTanpaModal(s)) tambah(g);
     }
   }
   return hasil;
@@ -614,6 +641,7 @@ export function peringatanHarga(h: HasilPanelHarga): {
         ...LEVEL_HARGA.flatMap((l) => s.tabel.sel[l].masalah.filter((m) => m.jenis !== "ERROR")),
       ];
       for (const m of semua) {
+        if (menolakSimpan(m)) continue; // sudah menjadi galat simpan, bukan peringatan
         const id = m.idSatuanJual ?? s.id;
         const kk = `${id}|${m.level ?? ""}|${m.kode}`;
         if (kunci.has(kk)) continue;

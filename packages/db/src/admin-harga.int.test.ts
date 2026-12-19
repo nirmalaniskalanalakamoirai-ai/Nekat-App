@@ -23,6 +23,11 @@ import { GalatRepoAdmin } from "./repo/admin-katalog.js";
 import { buatFixturPesanan, type FixturPesanan } from "./repo/fixture-pesanan.test-util.js";
 
 const URL_ADMIN = process.env["DATABASE_URL_TEST"];
+
+function wajibData(d: DataHargaProduk | undefined): DataHargaProduk {
+  if (!d) throw new Error("produk tidak ada");
+  return d;
+}
 const KINI = new Date();
 
 /** Cek simpan minimal (sama dengan rute): domain T-037 → galat menolak, tayang per satuan. */
@@ -32,7 +37,7 @@ function cek(ubah: UbahHargaProduk, sumber: "local" | "gudang") {
     if (!t.ok)
       return { ok: false, kode: "DITOLAK", pesan: "struktur", rincian: { galat: t.galat } };
     const h = nilaiPanelHarga(t.data, KONFIGURASI_HARGA_BAWAAN, KINI);
-    const g = galatSimpanHarga(h, KONFIGURASI_HARGA_BAWAAN);
+    const g = galatSimpanHarga(h);
     if (g.length > 0) return { ok: false, kode: "DITOLAK", pesan: "galat", rincian: { galat: g } };
     return {
       ok: true,
@@ -291,5 +296,218 @@ describe.skipIf(!URL_ADMIN)("repo panel harga (PostgreSQL nyata)", () => {
       [produkId],
     );
     expect(Number(audit[0]?.["n"])).toBeGreaterThanOrEqual(4);
+  });
+
+  // -------------------------------------------------------------------------------------------
+  // Lapis DB 0018: constraint trigger `harga_level_pagar` + riwayat append-only.
+  // -------------------------------------------------------------------------------------------
+  describe("pagar harga di DB (migrasi 0018)", () => {
+    const kodePg = async (p: Promise<unknown>) => {
+      try {
+        await p;
+        return "LOLOS";
+      } catch (e) {
+        const g = e as {
+          code?: string;
+          constraint?: string;
+          cause?: { code?: string; constraint?: string };
+        };
+        return `${g.code ?? g.cause?.code ?? "?"}:${g.constraint ?? g.cause?.constraint ?? "?"}`;
+      }
+    };
+    const sisip = (level: string, mode: "RUPIAH" | "PERSEN", nilai: number) =>
+      mode === "RUPIAH"
+        ? `INSERT INTO harga_level (satuan_jual_id, level, mode, harga_jual_rp) VALUES ('${f.id.sj}', '${level}', 'RUPIAH', ${String(nilai)})`
+        : `INSERT INTO harga_level (satuan_jual_id, level, mode, margin_persen) VALUES ('${f.id.sj}', '${level}', 'PERSEN', ${String(nilai)})`;
+    /** Satu transaksi berisi beberapa pernyataan (simple query protocol), commit di akhir. */
+    const txn = (...pernyataan: string[]) => f.q(`BEGIN; ${pernyataan.join("; ")}; COMMIT;`);
+
+    beforeAll(async () => {
+      await f.q(
+        `UPDATE modal_timpaan SET dicabut_oleh = $2, dicabut_pada = now()
+                 WHERE satuan_jual_id = $1 AND dicabut_pada IS NULL`,
+        [f.id.sj, adminId],
+      );
+      await f.q(`DELETE FROM harga_level WHERE satuan_jual_id = $1`, [f.id.sj]);
+      await f.q(
+        `INSERT INTO modal_satuan_jual (satuan_jual_id, modal_rp, sumber) VALUES ($1, 1000, 'MANUAL')
+         ON CONFLICT (satuan_jual_id) DO UPDATE SET modal_rp = 1000, sumber = 'MANUAL'`,
+        [f.id.sj],
+      );
+    });
+
+    it("harga RUPIAH ≤ modal ditolak DB walau domain dilewati (P-16, K-41)", async () => {
+      expect(await kodePg(f.q(sisip("SATUAN", "RUPIAH", 1000)))).toBe(
+        "23514:harga_level_di_atas_modal",
+      );
+      expect(await kodePg(f.q(sisip("FRANCHISE", "RUPIAH", 900)))).toBe(
+        "23514:harga_level_di_atas_modal",
+      );
+      expect(
+        await f.q(`SELECT 1 FROM harga_level WHERE satuan_jual_id = $1`, [f.id.sj]),
+      ).toHaveLength(0);
+    });
+
+    it("urutan Satuan ≥ Mitra ≥ Franchise ditolak DB: RUPIAH, PERSEN (tanpa modal pun), campuran", async () => {
+      expect(
+        await kodePg(txn(sisip("SATUAN", "RUPIAH", 1500), sisip("MITRA_GROSIR", "RUPIAH", 1600))),
+      ).toBe("23514:harga_level_pagar_urutan");
+      expect(
+        await kodePg(txn(sisip("SATUAN", "PERSEN", 20), sisip("FRANCHISE", "PERSEN", 30))),
+      ).toBe("23514:harga_level_pagar_urutan");
+      // Campuran: 1.200 vs modal 1.000 + 25 % = 1.250.
+      expect(
+        await kodePg(txn(sisip("SATUAN", "RUPIAH", 1200), sisip("FRANCHISE", "PERSEN", 25))),
+      ).toBe("23514:harga_level_pagar_urutan");
+      // Level belum aktif (Franchise) tetap diperiksa (P-22 ketat).
+      expect(
+        await kodePg(
+          txn(
+            sisip("SATUAN", "RUPIAH", 1500),
+            sisip("MITRA_GROSIR", "RUPIAH", 1400),
+            sisip("FRANCHISE", "RUPIAH", 1450),
+          ),
+        ),
+      ).toBe("23514:harga_level_pagar_urutan");
+      expect(
+        await f.q(`SELECT 1 FROM harga_level WHERE satuan_jual_id = $1`, [f.id.sj]),
+      ).toHaveLength(0);
+    });
+
+    it("diperiksa saat commit: urutan tulis bebas dalam satu transaksi; sama besar boleh (K-14)", async () => {
+      expect(
+        await kodePg(
+          txn(
+            sisip("FRANCHISE", "RUPIAH", 1300),
+            sisip("MITRA_GROSIR", "RUPIAH", 1400),
+            sisip("SATUAN", "RUPIAH", 1400),
+          ),
+        ),
+      ).toBe("LOLOS");
+      // Tukar nilai lewat dua UPDATE (keadaan antara melanggar, keadaan akhir sah).
+      expect(
+        await kodePg(
+          txn(
+            `UPDATE harga_level SET harga_jual_rp = 1200 WHERE satuan_jual_id = '${f.id.sj}' AND level = 'MITRA_GROSIR'`,
+            `UPDATE harga_level SET harga_jual_rp = 1350 WHERE satuan_jual_id = '${f.id.sj}' AND level = 'FRANCHISE'`,
+            `UPDATE harga_level SET harga_jual_rp = 1500 WHERE satuan_jual_id = '${f.id.sj}' AND level = 'MITRA_GROSIR'`,
+            `UPDATE harga_level SET harga_jual_rp = 1500 WHERE satuan_jual_id = '${f.id.sj}' AND level = 'SATUAN'`,
+          ),
+        ),
+      ).toBe("LOLOS");
+      expect(
+        await kodePg(
+          f.q(
+            `UPDATE harga_level SET harga_jual_rp = 1600 WHERE satuan_jual_id = $1 AND level = 'FRANCHISE'`,
+            [f.id.sj],
+          ),
+        ),
+      ).toBe("23514:harga_level_pagar_urutan");
+    });
+
+    it("perubahan MODAL (job sinkron) tidak diblokir; produk menjadi gagal tertutup di engine", async () => {
+      expect(
+        await kodePg(
+          f.q(
+            `UPDATE modal_satuan_jual SET modal_rp = 5000, sumber = 'GUDANG' WHERE satuan_jual_id = $1`,
+            [f.id.sj],
+          ),
+        ),
+      ).toBe("LOLOS");
+      const a = await repo().ambil(produkId);
+      const h = nilaiPanelHarga(wajibData(a?.data), KONFIGURASI_HARGA_BAWAAN, KINI);
+      expect(h.sku[0]?.satuan[0]?.tayang).toBe(false);
+      // Mengubah harga saat modal sudah di atasnya tetap ditolak DB.
+      expect(
+        await kodePg(
+          f.q(
+            `UPDATE harga_level SET harga_jual_rp = 1450 WHERE satuan_jual_id = $1 AND level = 'SATUAN'`,
+            [f.id.sj],
+          ),
+        ),
+      ).toBe("23514:harga_level_di_atas_modal");
+      await f.q(
+        `UPDATE modal_satuan_jual SET modal_rp = 1000, sumber = 'MANUAL' WHERE satuan_jual_id = $1`,
+        [f.id.sj],
+      );
+    });
+
+    it("repo: bila domain terlewati, pagar DB menolak dengan galat per satuan jual (bukan galat commit)", async () => {
+      const a = await repo().ambil(produkId);
+      const ubah = u({
+        SATUAN: { mode: "RUPIAH", rupiah: 1500 },
+        MITRA_GROSIR: { mode: "RUPIAH", rupiah: 1500 },
+        FRANCHISE: { mode: "RUPIAH", rupiah: 1700 },
+      });
+      // Cek palsu yang MELEWATI domain (mensimulasikan bug/jalur lain).
+      const cekLonggar = (sebelum: DataHargaProduk): HasilCekSimpanHarga => {
+        const t = terapkanUbahHarga(sebelum, ubah, "local");
+        if (!t.ok) throw new Error("struktur");
+        return { ok: true, sesudah: t.data, tayang: new Map(), dikonfirmasi: [] };
+      };
+      const galat = await repo()
+        .simpan(produkId, a?.versi ?? "", ubah, cekLonggar, log("lewati domain"))
+        .then(
+          () => null,
+          (e: unknown) => e,
+        );
+      expect(galat).toBeInstanceOf(GalatSimpanHarga);
+      expect(galat).toMatchObject({
+        kodeSimpan: "DITOLAK",
+        rincian: {
+          galat: [
+            expect.objectContaining({
+              satuanJualId: f.id.sj,
+              level: "FRANCHISE",
+              kode: "PAGAR_LEVEL_DILANGGAR",
+            }),
+          ],
+        },
+      });
+      const b = await repo().ambil(produkId);
+      expect(b?.versi).toBe(a?.versi); // tidak ada yang tertulis
+      expect(await f.q(`SELECT 1 FROM log_admin WHERE alasan = 'lewati domain'`)).toHaveLength(0);
+    });
+
+    it("riwayat_harga_level: setiap perubahan tercatat (dengan admin dari panel) dan append-only", async () => {
+      const awal = await f.q(
+        `SELECT count(*)::int AS n FROM riwayat_harga_level WHERE satuan_jual_id = $1`,
+        [f.id.sj],
+      );
+      const a = await repo().ambil(produkId);
+      const ubah = u({
+        SATUAN: { mode: "RUPIAH", rupiah: 1600 },
+        MITRA_GROSIR: null,
+        FRANCHISE: { mode: "PERSEN", persen: "10" },
+      });
+      await repo().simpan(produkId, a?.versi ?? "", ubah, cek(ubah, "local"), log("riwayat"));
+      const r = await f.q(
+        `SELECT level, operasi, harga_jual_rp_lama, harga_jual_rp_baru, mode_baru, admin_id
+           FROM riwayat_harga_level WHERE satuan_jual_id = $1 ORDER BY dibuat_pada, id OFFSET $2`,
+        [f.id.sj, awal[0]?.["n"]],
+      );
+      const ringkas = r.map((x) => `${String(x["level"])}:${String(x["operasi"])}`).sort();
+      expect(ringkas).toEqual(["FRANCHISE:UPDATE", "MITRA_GROSIR:DELETE", "SATUAN:UPDATE"]);
+      expect(new Set(r.map((x) => x["admin_id"]))).toEqual(new Set([adminId]));
+      expect(r.find((x) => x["level"] === "SATUAN")).toMatchObject({
+        harga_jual_rp_lama: "1500",
+        harga_jual_rp_baru: "1600",
+      });
+      // Penulisan di luar panel tetap tercatat (admin_id kosong).
+      await f.q(
+        `UPDATE harga_level SET harga_jual_rp = 1700 WHERE satuan_jual_id = $1 AND level = 'SATUAN'`,
+        [f.id.sj],
+      );
+      const [akhir] = await f.q(
+        `SELECT admin_id, harga_jual_rp_baru FROM riwayat_harga_level WHERE satuan_jual_id = $1
+          ORDER BY dibuat_pada DESC, id DESC LIMIT 1`,
+        [f.id.sj],
+      );
+      expect(akhir).toEqual({ admin_id: null, harga_jual_rp_baru: "1700" });
+      expect(await kodePg(f.q(`UPDATE riwayat_harga_level SET harga_jual_rp_baru = 1`))).toMatch(
+        /^42501:/,
+      );
+      expect(await kodePg(f.q(`DELETE FROM riwayat_harga_level`))).toMatch(/^42501:/);
+    });
   });
 });
