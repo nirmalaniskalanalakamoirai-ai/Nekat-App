@@ -227,6 +227,7 @@ const KONTEKS: KonteksWa = {
   cutOffPada: wib(12),
   batasTerbit: wib(11),
   slotMulai: new Date(Date.UTC(2031, 2, 4, 2)),
+  batasTahan: null,
   jadwalBaru: null,
   namaDropPoint: "Warung Bu Sari",
   namaProduk: null,

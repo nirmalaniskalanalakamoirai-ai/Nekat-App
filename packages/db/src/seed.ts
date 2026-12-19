@@ -114,6 +114,13 @@ export const SEED_IZIN: readonly (readonly [
   ["saldo.koreksi", "Ajukan koreksi saldo (alasan wajib)", false],
   ["pencairan.proses", "Proses pencairan saldo (alasan wajib)", false],
   ["pii.lihat", "Lihat nomor HP & alamat penuh per pesanan (tercatat)", false],
+  // T-039 (migrasi 0016): izin terpisah per tindakan admin grup & pesanan.
+  ["grup.lihat", "Lihat grup, slot & antrean tinjauan grup (tersamar)", false],
+  ["grup.lepas_tahan", "Minta evaluasi ulang grup DITAHAN (lepas tahanan, alasan wajib)", false],
+  ["grup.batalkan", "Batalkan grup DITAHAN + refund ke saldo (alasan wajib)", false],
+  ["slot.batalkan", "Batalkan slot kirim + pindahkan grup (F-21, alasan wajib)", false],
+  ["pesanan.lihat", "Lihat daftar pesanan/tagihan (tanpa PII)", false],
+  ["pesanan.ekspor", "Ekspor ringkas pesanan (tanpa PII, tercatat)", false],
   ["admin.kelola", "Kelola admin", true],
   ["admin.reset_totp", "Reset TOTP admin lain", true],
   ["laporan.keuangan", "Lihat laporan keuangan", true],

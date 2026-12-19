@@ -331,3 +331,10 @@
 .adm-ringkas dd {
   margin: 0;
 }
+
+/* T-039: daftar kartu tanpa butir. */
+.adm-daftar {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}

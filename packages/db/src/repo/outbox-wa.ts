@@ -191,6 +191,7 @@ export function buatRepoOutboxWa(db: Db, opsi: OpsiRepoOutboxWa = {}): RepoPengi
         cutOffPada: null,
         batasTerbit: null,
         slotMulai: null,
+        batasTahan: null,
         jadwalBaru: null,
         namaDropPoint: null,
         namaProduk,
@@ -200,12 +201,17 @@ export function buatRepoOutboxWa(db: Db, opsi: OpsiRepoOutboxWa = {}): RepoPengi
         kode_link: string;
         cut_off_pada: Date | string;
         slot_mulai: Date | string;
+        batas_tahan: Date | string | null;
         ttl: unknown;
         peserta_id: string | null;
         drop_point_id: string | null;
       }>(sql`
         SELECT g.kode_link, s.cut_off_pada,
                ((s.tanggal + s.mulai) AT TIME ZONE 'Asia/Jakarta') AS slot_mulai,
+               -- T-039: batas tahan F-13 (WA-09 waktuKabar) = mulai − menit_siap_picking bila terisi.
+               CASE WHEN s.menit_siap_picking IS NULL THEN NULL
+                    ELSE ((s.tanggal + s.mulai) AT TIME ZONE 'Asia/Jakarta')
+                         - make_interval(mins => s.menit_siap_picking) END AS batas_tahan,
                (SELECT nilai FROM konfigurasi WHERE kunci = 'invoice.ttl_menit') AS ttl,
                p.id AS peserta_id, p.drop_point_id
           FROM grup g
@@ -248,6 +254,7 @@ export function buatRepoOutboxWa(db: Db, opsi: OpsiRepoOutboxWa = {}): RepoPengi
         cutOffPada: cutOff,
         batasTerbit: cutOff && ttl !== null ? new Date(cutOff.getTime() - ttl * 60_000) : null,
         slotMulai: tanggal(g.slot_mulai),
+        batasTahan: g.batas_tahan === null ? null : tanggal(g.batas_tahan),
         jadwalBaru,
         namaDropPoint,
         namaProduk,

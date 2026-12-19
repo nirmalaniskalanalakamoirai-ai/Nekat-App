@@ -294,5 +294,8 @@ export const TEKS_ALASAN_BATAL_WA: Readonly<Record<string, string>> = {
   DIBATALKAN_ADMIN: "dibatalkan admin",
   TERBIT_OTOMATIS_GAGAL: "pesanan tidak dapat diproses",
   TIDAK_DAPAT_DIPROSES: "pesanan tidak dapat diproses",
+  // T-039 / AG-14: J-10 batas tahan F-13 habis (grup DITAHAN → BATAL). Teks tetap T-010 §1.5 yang terdekat;
+  // `grup.alasan_status` tetap DITAHAN_KEDALUWARSA. Teks menunggu persetujuan Randy.
+  DITAHAN_KEDALUWARSA: "pesanan tidak dapat diproses",
   SLOT_DIBATALKAN: "jadwal kirim dibatalkan",
 };

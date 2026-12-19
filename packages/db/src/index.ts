@@ -7,7 +7,16 @@
 export const NAMA_PAKET = "@nekat/db";
 
 export * as skema from "./skema/index.js";
-export { buatDb, jalankanMigrasi, FOLDER_MIGRASI, type Db, type OpsiDb } from "./koneksi.js";
+export {
+  bacaJurnalMigrasi,
+  buatDb,
+  jalankanMigrasi,
+  periksaJurnalMigrasi,
+  FOLDER_MIGRASI,
+  type Db,
+  type EntriJurnal,
+  type OpsiDb,
+} from "./koneksi.js";
 export { jalankanSeed, SEED_KATEGORI, SEED_ARMADA, KATA_TERLARANG } from "./seed.js";
 // T-016c: tutup pool dengan aman (teardown tes / shutdown).
 export { tutupDb } from "./koneksi.js";
@@ -202,6 +211,43 @@ export {
   type RepoCheckout,
   type TagihanRingkas,
 } from "./repo/checkout.js";
+// T-039: admin grup & pesanan (bacaan tersamar, batal slot F-21, tinjauan) + jalan keluar DITAHAN (G7/G8, J-10).
+export {
+  buatRepoAdminGrup,
+  type DetailGrupAdmin,
+  type FilterGrupAdmin,
+  type FilterPesananAdmin,
+  type FilterSlotAdmin,
+  type FilterTinjauanAdmin,
+  type GrupRingkasAdmin,
+  type HasilBatalSlot,
+  type LedgerAdmin,
+  type PembayaranAdmin,
+  type PermintaanLepasTahanAdmin,
+  type PesananAdmin,
+  type PesertaAdmin,
+  type RepoAdminGrup,
+  type SlotAdmin,
+  type SlotRingkas,
+  type TagihanAdmin,
+  type TinjauanAdmin,
+} from "./repo/admin-grup.js";
+export {
+  ajukanLepasTahan,
+  batalkanGrupDitahanAdmin,
+  batalkanGrupDitahanDalamTx,
+  buatAksiGrupAdmin,
+  buatRepoBatasTahan,
+  buatRepoLepasTahan,
+  JENIS_AUDIT_TAHANAN,
+  type AlasanBatalDitahan,
+  type HasilBatalDitahan,
+  type HasilLepasTahan,
+  type OpsiBatalDitahan,
+  type PermintaanLepasTahanSiap,
+  type RepoBatasTahan,
+  type RepoLepasTahan,
+} from "./repo/tahanan-grup.js";
 export { buatRepoOutboxWa, type OpsiRepoOutboxWa } from "./repo/outbox-wa.js";
 export { buatRepoPengingatWa, type RepoPengingatWa } from "./repo/pengingat-wa.js";
 export {
