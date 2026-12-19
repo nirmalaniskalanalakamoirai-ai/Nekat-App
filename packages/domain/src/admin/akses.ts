@@ -5,6 +5,11 @@
 export const IZIN = {
   PRODUK_UBAH: "produk.ubah",
   STOK_UBAH: "stok.ubah",
+  /**
+   * T-038 (migrasi 0019): impor CSV produk/SKU/satuan jual (TOTP ulang + alasan). Kolom modal/harga/MOQ/bebas PPN
+   * di CSV tetap butuh `harga.ubah` (diperiksa per baris).
+   */
+  PRODUK_IMPOR: "produk.impor",
   /** T-037: modal, timpaan modal, margin/harga per level, MOQ, tier grup, bebas PPN (seed T-013). */
   HARGA_UBAH: "harga.ubah",
   /** T-031: armada & tarif ongkir fallback panel admin. */

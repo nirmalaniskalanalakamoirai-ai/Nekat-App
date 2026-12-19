@@ -50,6 +50,9 @@ export const IZIN_PERAN: Record<string, string[]> = {
   cs_uji: ["produk.ubah"],
   // T-037: peran uji pemegang harga.ubah (seed DB: owner & admin).
   harga_uji: ["harga.ubah", "produk.ubah"],
+  // T-038: impor CSV (dengan / tanpa harga.ubah).
+  impor_uji: ["produk.impor"],
+  impor_harga_uji: ["produk.impor", "harga.ubah"],
 };
 
 export class RepoAuthPalsu implements RepoAuthAdmin {

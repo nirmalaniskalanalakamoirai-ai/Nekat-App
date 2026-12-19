@@ -611,6 +611,8 @@ export const LABEL_ENTITAS: Record<string, string> = {
   paket: "Paket kirim",
   daftar_antar: "Daftar antar",
   daftar_picking: "Daftar picking",
+  harga_produk: "Harga produk",
+  impor_produk: "Impor CSV produk",
 };
 
 // ---------- Picking & daftar antar (T-040; selaras apps/api/src/admin/rute-pengiriman.ts) ----------

@@ -17,6 +17,7 @@ import {
   buatDb,
   buatPembacaSnapshotInventori,
   buatRepoAdminHarga,
+  buatRepoImporProduk,
   buatRepoAdminKatalog,
   buatRepoAdminOngkir,
   buatAksiGrupAdmin,
@@ -276,6 +277,8 @@ if (db && konfigAdmin) {
     konfigurasiHarga: KONFIGURASI_HARGA_BAWAAN,
     promoHarga: buatRepoPromoKatalog(db),
     setelahSimpanHarga: () => katalog?.kosongkanCache(),
+    // T-038: impor CSV produk (izin produk.impor + TOTP ulang; kolom harga butuh harga.ubah).
+    imporProduk: buatRepoImporProduk(db),
   };
 }
 
