@@ -1,0 +1,318 @@
+// Tes integrasi T-040 panel "Picking & antar" terhadap PostgreSQL NYATA lewat HTTP (login kata sandi + TOTP,
+// izin dari seed + migrasi 0017): IDOR paket lintas slot, kontak/alamat hanya untuk pii.lihat dan setiap
+// unduhan tercatat, status kirim maju + WA + log. SEMUA DATA FIKTIF.
+import { randomBytes } from "node:crypto";
+import {
+  buatDb,
+  buatRepoAdminKatalog,
+  buatRepoAdminPengiriman,
+  buatRepoAuthAdmin,
+  buatRepoPengirimanWorker,
+  jalankanMigrasi,
+  jalankanSeed,
+  tutupDb,
+  type Db,
+} from "@nekat/db";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+  siapkanFixtureGrupAdmin,
+  type FixtureGrupAdmin,
+} from "../../../../packages/db/src/repo/fixture-grup-admin.test-util.js";
+import {
+  ALAMAT_UJI,
+  grupTerkunciUji,
+  terimaSemuaPicking,
+} from "../../../../packages/db/src/repo/fixture-pengiriman.test-util.js";
+import { buatApp } from "../app.js";
+import { buatAdminBaru } from "./buat-admin.js";
+import { COOKIE_PRA, COOKIE_SESI } from "./http-util.js";
+import { buatRahasiaTotp, kodeTotp, langkahTotp } from "./kripto.js";
+import { LayananAuthAdmin } from "./layanan-auth.js";
+import { KONFIG_UJI } from "./palsu.test-util.js";
+
+const URL_ADMIN = process.env["DATABASE_URL_TEST"];
+const SCRYPT_UJI = { logN: 10, r: 8, p: 1 };
+const SANDI = "kata-sandi-integrasi-kirim";
+const ORIGIN = "https://nekat.contoh";
+
+function cookieDari(setCookie: string | string[] | undefined, nama: string): string {
+  const daftar = Array.isArray(setCookie) ? setCookie : setCookie ? [setCookie] : [];
+  for (const c of daftar) {
+    const m = new RegExp(`^${nama}=([^;]*)`).exec(c);
+    if (m?.[1]) return m[1];
+  }
+  return "";
+}
+
+describe.skipIf(!URL_ADMIN)("panel picking & antar T-040 (PostgreSQL nyata)", () => {
+  let db: Db;
+  let fx: FixtureGrupAdmin;
+  const namaDb = `nekat_uji_kirim_api_${randomBytes(4).toString("hex")}`;
+  let jam = new Date();
+  let app: ReturnType<typeof buatApp>;
+  const rahasiaOwner = buatRahasiaTotp();
+  const rahasiaAdmin = buatRahasiaTotp();
+  type Header = Record<string, string>;
+  let owner: Header = {};
+  let adm: Header = {};
+  let slotA = "";
+  let slotB = "";
+  let grupA = "";
+
+  const totp = (rahasia: Buffer) => {
+    jam = new Date(jam.getTime() + 31_000);
+    return kodeTotp(rahasia, langkahTotp(jam));
+  };
+
+  async function masuk(hp: string, rahasia: Buffer): Promise<Header> {
+    const r1 = await app.inject({
+      method: "POST",
+      url: "/api/admin/masuk",
+      headers: { origin: ORIGIN },
+      payload: { nomorHp: hp, kataSandi: SANDI },
+    });
+    const r2 = await app.inject({
+      method: "POST",
+      url: "/api/admin/masuk/totp",
+      headers: {
+        cookie: `${COOKIE_PRA}=${cookieDari(r1.headers["set-cookie"], COOKIE_PRA)}`,
+        "x-csrf-token": r1.json<{ csrfToken: string }>().csrfToken,
+        origin: ORIGIN,
+      },
+      payload: { kode: totp(rahasia) },
+    });
+    expect(r2.statusCode).toBe(200);
+    return {
+      cookie: `${COOKIE_SESI}=${cookieDari(r2.headers["set-cookie"], COOKIE_SESI)}`,
+      "x-csrf-token": r2.json<{ csrfToken: string }>().csrfToken,
+      origin: ORIGIN,
+    };
+  }
+
+  const paket = (grupId: string) =>
+    fx.q(
+      `SELECT id, status, cara_kirim, (extract(epoch from diubah_pada) * 1000000)::bigint::text AS versi
+         FROM paket WHERE grup_id = $1 ORDER BY nomor`,
+      [grupId],
+    );
+
+  beforeAll(async () => {
+    const a = buatDb(URL_ADMIN ?? "");
+    await a.$client.query(`CREATE DATABASE ${namaDb}`);
+    await tutupDb(a);
+    const u = new URL(URL_ADMIN ?? "");
+    u.pathname = `/${namaDb}`;
+    db = buatDb(u.toString());
+    await jalankanMigrasi(db);
+    await jalankanSeed(db);
+    fx = await siapkanFixtureGrupAdmin(db, {
+      cutOff: new Date(Date.now() - 86_400_000),
+      awalan: randomBytes(3).toString("hex"),
+    });
+    for (const [hp, peran, rahasia] of [
+      ["+6281300000840", "owner", rahasiaOwner],
+      ["+6281300000841", "admin", rahasiaAdmin],
+    ] as const) {
+      await buatAdminBaru(
+        buatRepoAuthAdmin(db),
+        KONFIG_UJI,
+        {
+          nama: `Uji ${peran}`,
+          nomorHpE164: hp,
+          peran,
+          kataSandi: SANDI,
+          rahasiaTotp: rahasia,
+          kodeKonfirmasi: kodeTotp(rahasia, langkahTotp(jam)),
+        },
+        { sekarang: jam, scrypt: SCRYPT_UJI },
+      );
+    }
+    // Peran `admin` uji TANPA pii.lihat: daftar antar hanya tanpa kontak.
+    await fx.q(`DELETE FROM peran_izin WHERE peran_kode = 'admin' AND izin_kode = 'pii.lihat'`);
+    await fx.q(`UPDATE armada SET kapasitas_gram = 50000, aktif = true WHERE kode = 'PICKUP'`);
+    slotA = await fx.buatSlot();
+    slotB = await fx.buatSlot();
+    grupA = (await grupTerkunciUji(fx, slotA, [{}, {}, {}], { antarRumah: [0] })).grupId;
+    await grupTerkunciUji(fx, slotB, [{}, {}, {}]);
+    await terimaSemuaPicking(db);
+    await buatRepoPengirimanWorker(db).bangunDaftarAntar(slotA, new Date());
+    app = buatApp({
+      logger: false,
+      admin: {
+        auth: new LayananAuthAdmin({
+          repo: buatRepoAuthAdmin(db),
+          konfig: KONFIG_UJI,
+          sekarang: () => jam,
+          scrypt: SCRYPT_UJI,
+        }),
+        katalog: buatRepoAdminKatalog(db),
+        pengiriman: buatRepoAdminPengiriman(db),
+        sumberInventori: "local",
+        originDiizinkan: KONFIG_UJI.originDiizinkan,
+      },
+    });
+    owner = await masuk("+6281300000840", rahasiaOwner);
+    adm = await masuk("+6281300000841", rahasiaAdmin);
+  }, 60_000);
+
+  afterAll(async () => {
+    await app.close();
+    await tutupDb(db);
+    const a = buatDb(URL_ADMIN ?? "");
+    await a.$client.query(`DROP DATABASE IF EXISTS ${namaDb} WITH (FORCE)`);
+    await tutupDb(a);
+  });
+
+  it("izin dari migrasi/seed: owner & admin punya pengiriman.*; tanpa sesi → 401", async () => {
+    const izin = await fx.q(
+      `SELECT peran_kode, izin_kode FROM peran_izin WHERE izin_kode LIKE 'pengiriman.%' ORDER BY 1, 2`,
+    );
+    expect(izin.map((r) => `${String(r["peran_kode"])}:${String(r["izin_kode"])}`)).toEqual([
+      "admin:pengiriman.lihat",
+      "admin:pengiriman.ubah_status",
+      "owner:pengiriman.lihat",
+      "owner:pengiriman.ubah_status",
+    ]);
+    const r = await app.inject({
+      method: "GET",
+      url: `/api/admin/pengiriman/slot/${slotA}`,
+      headers: { origin: ORIGIN },
+    });
+    expect(r.statusCode).toBe(401);
+  });
+
+  it("detail slot tanpa PII; unduh kontak hanya pii.lihat (admin 403, owner 200) dan tercatat", async () => {
+    const d = await app.inject({
+      method: "GET",
+      url: `/api/admin/pengiriman/slot/${slotA}`,
+      headers: adm,
+    });
+    expect(d.statusCode).toBe(200);
+    expect(d.body).not.toContain(ALAMAT_UJI.alamatTeks);
+    expect(d.body).not.toMatch(/\+62\d/);
+    const isi = d.json<{
+      paket: unknown[];
+      daftarAntar: { versi: number } | null;
+      bolehKontak: boolean;
+    }>();
+    expect(isi.paket).toHaveLength(3);
+    expect(isi.daftarAntar?.versi).toBe(1);
+    expect(isi.bolehKontak).toBe(false);
+
+    const tolak = await app.inject({
+      method: "POST",
+      url: `/api/admin/pengiriman/slot/${slotA}/antar/unduh`,
+      headers: adm,
+      payload: { format: "csv", kontak: true },
+    });
+    expect(tolak.statusCode).toBe(403);
+    const tanpa = await app.inject({
+      method: "POST",
+      url: `/api/admin/pengiriman/slot/${slotA}/antar/unduh`,
+      headers: adm,
+      payload: { format: "csv" },
+    });
+    expect(tanpa.statusCode).toBe(200);
+    expect(tanpa.body).not.toContain(ALAMAT_UJI.alamatTeks);
+    const dengan = await app.inject({
+      method: "POST",
+      url: `/api/admin/pengiriman/slot/${slotA}/antar/unduh`,
+      headers: owner,
+      payload: { format: "csv", kontak: true },
+    });
+    expect(dengan.statusCode).toBe(200);
+    expect(dengan.body).toContain(ALAMAT_UJI.alamatTeks);
+    // Hanya satu baris (antar rumah) memuat HP; serah drop point tidak.
+    expect(dengan.body.match(/\+62\d+/g)).toHaveLength(1);
+    const log = await fx.q(
+      `SELECT izin_kode, sesudah->>'kontak' AS kontak FROM log_admin
+        WHERE entitas_jenis = 'daftar_antar' AND entitas_id = $1 ORDER BY id`,
+      [slotA],
+    );
+    expect(log).toEqual([
+      { izin_kode: "pengiriman.lihat", kontak: "false" },
+      { izin_kode: "pii.lihat", kontak: "true" },
+    ]);
+    // Log tidak menyimpan isi kontak.
+    expect(JSON.stringify(await fx.q(`SELECT sesudah FROM log_admin`))).not.toContain(
+      ALAMAT_UJI.alamatTeks,
+    );
+  });
+
+  it("IDOR: paket slot A lewat URL slot B → 404 tanpa efek; slot tak dikenal → 404", async () => {
+    const [p] = await paket(grupA);
+    const r = await app.inject({
+      method: "POST",
+      url: `/api/admin/pengiriman/slot/${slotB}/paket/${String(p?.["id"])}/status`,
+      headers: owner,
+      payload: { ke: "DIKIRIM", versiSebelum: String(p?.["versi"]), alasan: "uji idor" },
+    });
+    expect(r.statusCode).toBe(404);
+    expect((await paket(grupA))[0]?.["status"]).toBe("DIKEMAS");
+    const acak = "0190f1a2-0000-7000-8000-00000000dead";
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: `/api/admin/pengiriman/slot/${acak}`,
+          headers: owner,
+        })
+      ).statusCode,
+    ).toBe(404);
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: `/api/admin/pengiriman/slot/${acak}/antar/unduh`,
+          headers: owner,
+          payload: { format: "csv" },
+        })
+      ).statusCode,
+    ).toBe(404);
+  });
+
+  it("ubah status lewat HTTP: maju 200 + WA + log; mundur 422; versi lama 409", async () => {
+    const [p] = await paket(grupA);
+    const url = `/api/admin/pengiriman/slot/${slotA}/paket/${String(p?.["id"])}/status`;
+    const ok = await app.inject({
+      method: "POST",
+      url,
+      headers: adm,
+      payload: { ke: "DIKIRIM", versiSebelum: String(p?.["versi"]), alasan: "kurir berangkat" },
+    });
+    expect(ok.statusCode).toBe(200);
+    const lama = await app.inject({
+      method: "POST",
+      url,
+      headers: adm,
+      payload: { ke: "DITERIMA", versiSebelum: String(p?.["versi"]), alasan: "uji versi" },
+    });
+    expect(lama.statusCode).toBe(409);
+    const [p2] = await paket(grupA);
+    const mundur = await app.inject({
+      method: "POST",
+      url,
+      headers: adm,
+      payload: { ke: "DIKEMAS", versiSebelum: String(p2?.["versi"]), alasan: "uji mundur" },
+    });
+    expect(mundur.statusCode).toBe(422);
+    expect(
+      await fx.angka(
+        `SELECT count(*)::int AS v FROM outbox WHERE jenis = 'WA' AND payload->>'template' = 'pesanan_diantar'
+           AND payload->'ref'->>'id' = $1`,
+        [String(p?.["id"])],
+      ),
+    ).toBe(1);
+    const [l] = await fx.q(
+      `SELECT izin_kode, alasan, sebelum->>'status' AS dari, sesudah->>'status' AS ke FROM log_admin
+        WHERE entitas_jenis = 'paket' AND entitas_id = $1`,
+      [String(p?.["id"])],
+    );
+    expect(l).toEqual({
+      izin_kode: "pengiriman.ubah_status",
+      alasan: "kurir berangkat",
+      dari: "DIKEMAS",
+      ke: "DIKIRIM",
+    });
+  });
+});

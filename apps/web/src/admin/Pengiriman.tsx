@@ -1,0 +1,652 @@
+// Picking & antar (T-040): per slot kirim — status permintaan picking ke gudang, daftar picking per barang
+// (tanpa PII), daftar antar per armada (versi terakhir, urutan sederhana), dan status kirim paket.
+// Unduh/cetak daftar antar BERISI kontak & alamat hanya untuk izin `pii.lihat`; setiap unduhan tercatat.
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
+import { Link, useParams } from "react-router";
+import {
+  apiPengiriman,
+  LABEL_CARA_KIRIM,
+  LABEL_STATUS_GRUP,
+  LABEL_STATUS_PAKET,
+  nilaiForm,
+  type BarisAntarCetak,
+  type BarisPickingWeb,
+  type DetailPengirimanWeb,
+  type PaketWeb,
+} from "./api";
+import { jadwalSlot, pesanGalat, waktu } from "./GrupUmum";
+import { Paginasi } from "./Paginasi";
+import { formatBerat, namaBerkas, peringatanSlot, ringkasHitungan } from "./pengiriman";
+
+const LABEL_PICKING: Record<string, string> = {
+  MENUNGGU: "Menunggu",
+  TERKIRIM: "Terkirim",
+  GAGAL: "Gagal",
+};
+
+function unduhCsv(isi: string, nama: string) {
+  const url = URL.createObjectURL(new Blob([isi], { type: "text/csv;charset=utf-8" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = nama;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+export function HalamanPengiriman() {
+  const [dariTanggal, setDariTanggal] = useState("");
+  const [halaman, setHalaman] = useState(1);
+  const q = useQuery({
+    queryKey: ["admin", "pengiriman", dariTanggal, halaman],
+    queryFn: () => apiPengiriman.slot({ dariTanggal, halaman }),
+  });
+  return (
+    <section className="l-stack" aria-labelledby="judul-kirim">
+      <h1 id="judul-kirim">Picking & antar</h1>
+      <p className="adm-catatan">
+        Slot yang sudah lewat cut-off. Permintaan picking dikirim otomatis ke gudang; paket dibuat
+        saat gudang menerima permintaan. Daftar antar disusun otomatis per armada (urutan sederhana,
+        rute diatur kurir).
+      </p>
+      <label className="adm-field">
+        <span>Jadwal mulai tanggal</span>
+        <input
+          className="input"
+          type="date"
+          value={dariTanggal}
+          onChange={(e) => {
+            setDariTanggal(e.target.value);
+            setHalaman(1);
+          }}
+        />
+      </label>
+      {q.isPending && <div className="skeleton adm-skeleton" aria-label="Memuat" />}
+      {q.error && (
+        <p className="adm-galat" role="alert">
+          {pesanGalat(q.error, "Gagal memuat slot.")}
+        </p>
+      )}
+      {q.data && q.data.slot.length > 0 && (
+        <table className="adm-tabel">
+          <thead>
+            <tr>
+              <th scope="col">Jadwal</th>
+              <th scope="col">Zona</th>
+              <th scope="col">Grup</th>
+              <th scope="col">Picking</th>
+              <th scope="col">Paket</th>
+              <th scope="col">Daftar antar</th>
+            </tr>
+          </thead>
+          <tbody>
+            {q.data.slot.map((s) => (
+              <tr key={s.id}>
+                <td data-label="Jadwal">
+                  <Link className="adm-tautan" to={`/admin/pengiriman/${s.id}`}>
+                    {jadwalSlot(s)}
+                  </Link>
+                </td>
+                <td data-label="Zona">{s.zona.nama}</td>
+                <td data-label="Grup">{ringkasHitungan(s.grupPerStatus, LABEL_STATUS_GRUP)}</td>
+                <td data-label="Picking">{ringkasHitungan(s.pickingPerStatus, LABEL_PICKING)}</td>
+                <td data-label="Paket">{ringkasHitungan(s.paketPerStatus)}</td>
+                <td data-label="Daftar antar">
+                  {s.versiDaftarAntar === null
+                    ? "Belum dibuat"
+                    : `Versi ${String(s.versiDaftarAntar)}`}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {q.data?.slot.length === 0 && <p>Belum ada slot dengan grup berharga terkunci.</p>}
+      {q.data && <Paginasi halaman={halaman} total={q.data.total} onGanti={setHalaman} />}
+    </section>
+  );
+}
+
+type Cetak =
+  | { jenis: "picking"; baris: BarisPickingWeb[] }
+  | { jenis: "antar"; kontak: boolean; versi: number; baris: BarisAntarCetak[] };
+
+export function DetailPengiriman() {
+  const { id = "" } = useParams();
+  const q = useQuery({
+    queryKey: ["admin", "pengiriman", "detail", id],
+    queryFn: () => apiPengiriman.detail(id),
+  });
+  const [cetak, setCetak] = useState<Cetak | null>(null);
+
+  // Cetak: render bagian cetak, panggil dialog cetak browser, lalu buang data (kontak tidak tinggal di layar).
+  useEffect(() => {
+    if (!cetak) return;
+    const selesai = () => {
+      setCetak(null);
+    };
+    window.addEventListener("afterprint", selesai);
+    const t = window.setTimeout(() => {
+      window.print();
+    }, 50);
+    return () => {
+      window.clearTimeout(t);
+      window.removeEventListener("afterprint", selesai);
+    };
+  }, [cetak]);
+
+  if (q.isPending) return <div className="skeleton adm-skeleton" aria-label="Memuat" />;
+  if (q.error) {
+    return (
+      <p className="adm-galat" role="alert">
+        {pesanGalat(q.error, "Gagal memuat slot.")}
+      </p>
+    );
+  }
+  const d = q.data;
+  return (
+    <>
+      <section className="l-stack adm-layar" aria-labelledby="judul-kirim-slot">
+        <p>
+          <Link className="adm-tautan" to="/admin/pengiriman">
+            ← Semua slot
+          </Link>
+        </p>
+        <div className="adm-judul">
+          <h1 id="judul-kirim-slot">Slot {jadwalSlot(d.slot)}</h1>
+          <span className="chip">{d.slot.zona.nama}</span>
+        </div>
+        {peringatanSlot(d).map((p) => (
+          <p key={p} className="adm-peringatan" role="status">
+            {p}
+          </p>
+        ))}
+        <BagianPicking d={d} onCetak={setCetak} />
+        <BagianAntar d={d} onCetak={setCetak} />
+        <BagianPaket d={d} />
+      </section>
+      {cetak && <LembarCetak d={d} cetak={cetak} />}
+    </>
+  );
+}
+
+function BagianPicking({ d, onCetak }: { d: DetailPengirimanWeb; onCetak: (c: Cetak) => void }) {
+  const unduh = useMutation({
+    mutationFn: () => apiPengiriman.unduhPicking(d.slot.id),
+    onSuccess: ({ isi }) => {
+      unduhCsv(isi, namaBerkas("picking", d.slot.tanggal));
+    },
+  });
+  const cetak = useMutation({
+    mutationFn: () => apiPengiriman.cetakPicking(d.slot.id),
+    onSuccess: (r) => {
+      onCetak({ jenis: "picking", baris: r.daftarPicking });
+    },
+  });
+  const galat = unduh.error ?? cetak.error;
+  return (
+    <section className="card l-stack adm-kartu" aria-labelledby="judul-picking">
+      <div className="adm-judul">
+        <h2 id="judul-picking">Daftar picking gudang</h2>
+        <div className="l-cluster">
+          <button
+            type="button"
+            className="btn btn--secondary"
+            disabled={unduh.isPending || d.daftarPicking.length === 0}
+            onClick={() => {
+              unduh.mutate();
+            }}
+          >
+            Unduh CSV
+          </button>
+          <button
+            type="button"
+            className="btn btn--secondary"
+            disabled={cetak.isPending || d.daftarPicking.length === 0}
+            onClick={() => {
+              cetak.mutate();
+            }}
+          >
+            Cetak
+          </button>
+        </div>
+      </div>
+      <p className="adm-catatan">
+        Tanpa nama, nomor HP, atau alamat pembeli. Jumlah dalam satuan dasar barang.
+      </p>
+      {galat && (
+        <p className="adm-galat" role="alert">
+          {pesanGalat(galat, "Gagal mengunduh daftar picking.")}
+        </p>
+      )}
+      {d.picking.length > 0 && (
+        <table className="adm-tabel">
+          <thead>
+            <tr>
+              <th scope="col">Grup</th>
+              <th scope="col">Permintaan ke gudang</th>
+              <th scope="col">Percobaan</th>
+              <th scope="col">Keterangan</th>
+            </tr>
+          </thead>
+          <tbody>
+            {d.picking.map((p) => (
+              <tr key={p.kunci}>
+                <td data-label="Grup">
+                  <span className="adm-kode">{p.kodeGrup}</span> ·{" "}
+                  {LABEL_STATUS_GRUP[p.statusGrup] ?? p.statusGrup}
+                </td>
+                <td data-label="Permintaan ke gudang">
+                  <span className={p.status === "GAGAL" ? "chip chip--danger" : "chip"}>
+                    {LABEL_PICKING[p.status] ?? p.status}
+                  </span>
+                </td>
+                <td data-label="Percobaan">{p.percobaan}</td>
+                <td data-label="Keterangan">
+                  {p.status === "TERKIRIM"
+                    ? `Diterima gudang ${waktu(p.terkirimPada)}`
+                    : p.galatTerakhir
+                      ? `Galat: ${p.galatTerakhir}${p.status === "MENUNGGU" ? ` · coba lagi ${waktu(p.kirimSetelah)}` : ""}`
+                      : "Menunggu dikirim"}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {d.daftarPicking.length > 0 ? (
+        <table className="adm-tabel">
+          <thead>
+            <tr>
+              <th scope="col">Barang</th>
+              <th scope="col">Total</th>
+              <th scope="col">Per paket</th>
+            </tr>
+          </thead>
+          <tbody>
+            {d.daftarPicking.map((b) => (
+              <tr key={b.skuId}>
+                <td data-label="Barang">
+                  {b.nama} <span className="adm-kode">{b.kodeSku}</span>
+                </td>
+                <td data-label="Total">
+                  {b.qty} {b.satuanDasar}
+                </td>
+                <td data-label="Per paket">
+                  {b.rincian.map((r) => `${r.kode} × ${String(r.qty)}`).join(", ")}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : (
+        <p>Belum ada permintaan picking di slot ini.</p>
+      )}
+    </section>
+  );
+}
+
+function BagianAntar({ d, onCetak }: { d: DetailPengirimanWeb; onCetak: (c: Cetak) => void }) {
+  const [kontak, setKontak] = useState(false);
+  const unduh = useMutation({
+    mutationFn: (k: boolean) => apiPengiriman.unduhAntar(d.slot.id, k),
+    onSuccess: ({ isi }, k) => {
+      unduhCsv(isi, namaBerkas("daftar-antar", d.slot.tanggal, k));
+    },
+  });
+  const cetak = useMutation({
+    mutationFn: (k: boolean) => apiPengiriman.cetakAntar(d.slot.id, k),
+    onSuccess: (r) => {
+      onCetak({ jenis: "antar", kontak: r.kontak, versi: r.versi, baris: r.baris });
+    },
+  });
+  const da = d.daftarAntar;
+  const galat = unduh.error ?? cetak.error;
+  return (
+    <section className="card l-stack adm-kartu" aria-labelledby="judul-antar">
+      <div className="adm-judul">
+        <h2 id="judul-antar">Daftar antar{da ? ` · versi ${String(da.versi)}` : ""}</h2>
+        {da && (
+          <div className="l-cluster">
+            <button
+              type="button"
+              className="btn btn--secondary"
+              disabled={unduh.isPending}
+              onClick={() => {
+                unduh.mutate(kontak);
+              }}
+            >
+              Unduh CSV
+            </button>
+            <button
+              type="button"
+              className="btn btn--secondary"
+              disabled={cetak.isPending}
+              onClick={() => {
+                cetak.mutate(kontak);
+              }}
+            >
+              Cetak
+            </button>
+          </div>
+        )}
+      </div>
+      {da && d.bolehKontak && (
+        <label className="adm-centang">
+          <input
+            type="checkbox"
+            checked={kontak}
+            onChange={(e) => {
+              setKontak(e.target.checked);
+            }}
+          />
+          <span>
+            Sertakan nama, nomor HP & alamat penerima antar rumah (untuk kurir). Unduhan tercatat
+            atas namamu; jangan diteruskan lewat grup WA.
+          </span>
+        </label>
+      )}
+      {da && !d.bolehKontak && (
+        <p className="adm-catatan">
+          Kontak & alamat penerima hanya bisa diunduh admin berizin data pribadi.
+        </p>
+      )}
+      {galat && (
+        <p className="adm-galat" role="alert">
+          {pesanGalat(galat, "Gagal mengunduh daftar antar.")}
+        </p>
+      )}
+      {!da && <p>Daftar antar dibuat otomatis setelah gudang menerima permintaan picking.</p>}
+      {da?.unit.map((u) => (
+        <div key={u.unitKe} className="l-stack">
+          <h3>
+            Unit {u.unitKe} · {u.armadaKode} · {formatBerat(u.muatanGram)}
+          </h3>
+          <TabelStop stop={u.stop} />
+        </div>
+      ))}
+      {da && da.tanpaArmada.length > 0 && (
+        <div className="l-stack">
+          <h3>Belum mendapat armada</h3>
+          <TabelStop stop={da.tanpaArmada} />
+        </div>
+      )}
+    </section>
+  );
+}
+
+function TabelStop({ stop }: { stop: readonly StopLike[] }) {
+  return (
+    <table className="adm-tabel">
+      <thead>
+        <tr>
+          <th scope="col">Urutan</th>
+          <th scope="col">Paket</th>
+          <th scope="col">Tujuan</th>
+          <th scope="col">Berat</th>
+          <th scope="col">Status</th>
+        </tr>
+      </thead>
+      <tbody>
+        {stop.map((s) => (
+          <tr key={s.paketId}>
+            <td data-label="Urutan">{s.urutan}</td>
+            <td data-label="Paket">
+              <span className="adm-kode">{s.kode}</span>
+            </td>
+            <td data-label="Tujuan">
+              {s.caraKirim === "DROP_POINT" || s.dropPoint
+                ? `Drop point ${s.dropPoint ?? ""}`
+                : "Antar ke rumah"}
+            </td>
+            <td data-label="Berat">{formatBerat(s.beratGram)}</td>
+            <td data-label="Status">{LABEL_STATUS_PAKET[s.status] ?? s.status}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+interface StopLike {
+  paketId: string;
+  kode: string;
+  urutan: number;
+  caraKirim: string;
+  dropPoint: string | null;
+  beratGram: number;
+  status: string;
+}
+
+function BagianPaket({ d }: { d: DetailPengirimanWeb }) {
+  const [dipilih, setDipilih] = useState<string | null>(null);
+  const paket = d.paket.find((p) => p.id === dipilih) ?? null;
+  return (
+    <section className="card l-stack adm-kartu" aria-labelledby="judul-paket">
+      <h2 id="judul-paket">Status kirim paket</h2>
+      {d.paket.length === 0 ? (
+        <p>Belum ada paket.</p>
+      ) : (
+        <table className="adm-tabel">
+          <thead>
+            <tr>
+              <th scope="col">Paket</th>
+              <th scope="col">Cara kirim</th>
+              <th scope="col">Berat</th>
+              <th scope="col">Status</th>
+              {d.bolehUbahStatus && <th scope="col">Tindakan</th>}
+            </tr>
+          </thead>
+          <tbody>
+            {d.paket.map((p) => (
+              <tr key={p.id}>
+                <td data-label="Paket">
+                  <span className="adm-kode">{p.kode}</span>
+                </td>
+                <td data-label="Cara kirim">
+                  {LABEL_CARA_KIRIM[p.caraKirim] ?? p.caraKirim}
+                  {p.dropPoint ? ` · ${p.dropPoint}` : ""}
+                  {p.antarGagal ? " (antar gagal)" : ""}
+                </td>
+                <td data-label="Berat">
+                  {formatBerat(p.beratGram)}
+                  {p.beratTidakLengkap ? " (belum lengkap)" : ""}
+                </td>
+                <td data-label="Status">
+                  <span className="chip">{LABEL_STATUS_PAKET[p.status] ?? p.status}</span>
+                </td>
+                {d.bolehUbahStatus && (
+                  <td data-label="Tindakan">
+                    {p.statusBerikut.length > 0 && (
+                      <button
+                        type="button"
+                        className="btn btn--secondary"
+                        onClick={() => {
+                          setDipilih(p.id);
+                        }}
+                      >
+                        Ubah status
+                      </button>
+                    )}
+                  </td>
+                )}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {paket && d.bolehUbahStatus && (
+        <FormStatus
+          key={`${paket.id}:${paket.versi}`}
+          slotId={d.slot.id}
+          paket={paket}
+          onTutup={() => {
+            setDipilih(null);
+          }}
+        />
+      )}
+    </section>
+  );
+}
+
+const PENJELASAN_KE: Record<string, string> = {
+  DIKIRIM: 'Paket dibawa kurir. Penerima mendapat WA "sedang diantar".',
+  SIAP_DIAMBIL: 'Paket ada di drop point. Penerima mendapat WA "siap diambil".',
+  DITERIMA: "Paket sudah diterima penerima. Tidak bisa dibatalkan.",
+};
+
+function FormStatus({
+  slotId,
+  paket,
+  onTutup,
+}: {
+  slotId: string;
+  paket: PaketWeb;
+  onTutup: () => void;
+}) {
+  const qc = useQueryClient();
+  const [ke, setKe] = useState(paket.statusBerikut[0] ?? "");
+  const m = useMutation({
+    mutationFn: (alasan: string) =>
+      apiPengiriman.ubahStatus(slotId, paket.id, { ke, versiSebelum: paket.versi, alasan }),
+    onSuccess: async () => {
+      await qc.invalidateQueries({ queryKey: ["admin", "pengiriman"] });
+      onTutup();
+    },
+  });
+  const antarGagal =
+    paket.caraKirim === "ANTAR_RUMAH" && paket.status === "DIKIRIM" && ke === "SIAP_DIAMBIL";
+  return (
+    <form
+      className="card l-stack adm-kartu"
+      aria-labelledby="judul-ubah-status"
+      onSubmit={(e) => {
+        e.preventDefault();
+        m.mutate(nilaiForm(new FormData(e.currentTarget), "alasan"));
+      }}
+    >
+      <h3 id="judul-ubah-status">Ubah status paket {paket.kode}</h3>
+      <label className="adm-field">
+        <span>Status baru (hanya maju)</span>
+        <select
+          className="input"
+          value={ke}
+          onChange={(e) => {
+            setKe(e.target.value);
+          }}
+        >
+          {paket.statusBerikut.map((s) => (
+            <option key={s} value={s}>
+              {s === "SIAP_DIAMBIL" && paket.status === "DIKIRIM"
+                ? "Antar gagal → siap diambil di drop point"
+                : (LABEL_STATUS_PAKET[s] ?? s)}
+            </option>
+          ))}
+        </select>
+      </label>
+      <p className="adm-catatan">
+        {antarGagal
+          ? "Penerima tidak bisa dihubungi: paket dibawa ke drop point zona, penerima mendapat WA tempat ambil. Tanpa ongkir tambahan."
+          : PENJELASAN_KE[ke]}
+      </p>
+      <label className="adm-field">
+        <span>Alasan / catatan (wajib, tercatat di log)</span>
+        <textarea
+          className="input adm-textarea"
+          name="alasan"
+          required
+          minLength={3}
+          maxLength={500}
+        />
+      </label>
+      {m.error && (
+        <p className="adm-galat" role="alert">
+          {pesanGalat(m.error, "Gagal mengubah status.")}
+        </p>
+      )}
+      <div className="l-cluster">
+        <button className="btn btn--primary" disabled={m.isPending || ke === ""}>
+          {m.isPending ? "Menyimpan…" : "Simpan status"}
+        </button>
+        <button type="button" className="btn btn--ghost" onClick={onTutup}>
+          Batal
+        </button>
+      </div>
+    </form>
+  );
+}
+
+/** Lembar cetak (hanya tampil saat mencetak; disembunyikan di layar oleh CSS). */
+function LembarCetak({ d, cetak }: { d: DetailPengirimanWeb; cetak: Cetak }) {
+  return (
+    <section className="adm-cetak" aria-hidden="true">
+      <h1>
+        {cetak.jenis === "picking" ? "Daftar picking" : `Daftar antar versi ${String(cetak.versi)}`}{" "}
+        · {jadwalSlot(d.slot)} · {d.slot.zona.nama}
+      </h1>
+      {cetak.jenis === "picking" ? (
+        <table>
+          <thead>
+            <tr>
+              <th>Barang</th>
+              <th>Kode SKU</th>
+              <th>Total</th>
+              <th>Per paket</th>
+            </tr>
+          </thead>
+          <tbody>
+            {cetak.baris.map((b) => (
+              <tr key={b.skuId}>
+                <td>{b.nama}</td>
+                <td>{b.kodeSku}</td>
+                <td>
+                  {b.qty} {b.satuanDasar}
+                </td>
+                <td>{b.rincian.map((r) => `${r.kode} × ${String(r.qty)}`).join(", ")}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : (
+        <table>
+          <thead>
+            <tr>
+              <th>Unit</th>
+              <th>No.</th>
+              <th>Paket</th>
+              <th>Tujuan</th>
+              <th>Berat</th>
+              {cetak.kontak && (
+                <>
+                  <th>Penerima</th>
+                  <th>HP</th>
+                  <th>Alamat</th>
+                </>
+              )}
+            </tr>
+          </thead>
+          <tbody>
+            {cetak.baris.map((b) => (
+              <tr key={b.kodePaket}>
+                <td>{b.unitKe === null ? "—" : `${String(b.unitKe)} ${b.armadaKode ?? ""}`}</td>
+                <td>{b.urutan}</td>
+                <td>{b.kodePaket}</td>
+                <td>{b.dropPoint ? `Drop point ${b.dropPoint}` : "Antar ke rumah"}</td>
+                <td>{formatBerat(b.beratGram)}</td>
+                {cetak.kontak && (
+                  <>
+                    <td>{b.penerima ?? ""}</td>
+                    <td>{b.hp ?? ""}</td>
+                    <td>
+                      {[b.alamat, b.patokan, b.catatanKurir].filter((x) => x !== null).join(" · ")}
+                    </td>
+                  </>
+                )}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </section>
+  );
+}

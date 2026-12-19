@@ -608,4 +608,144 @@ export const LABEL_ENTITAS: Record<string, string> = {
   slot_kirim: "Slot kirim",
   antrean_tinjauan: "Antrean tinjauan",
   pesanan_ekspor: "Ekspor pesanan",
+  paket: "Paket kirim",
+  daftar_antar: "Daftar antar",
+  daftar_picking: "Daftar picking",
+};
+
+// ---------- Picking & daftar antar (T-040; selaras apps/api/src/admin/rute-pengiriman.ts) ----------
+
+export interface SlotPengirimanWeb {
+  id: string;
+  tanggal: string;
+  mulai: string;
+  selesai: string;
+  status: string;
+  zona: { id: string; nama: string };
+  menitSiapPicking: number | null;
+  grupPerStatus: Record<string, number>;
+  pickingPerStatus: Record<string, number>;
+  paketPerStatus: Record<string, number>;
+  versiDaftarAntar: number | null;
+}
+
+export interface BarisPickingWeb {
+  skuId: string;
+  kodeSku: string;
+  nama: string;
+  satuanDasar: string;
+  qty: number;
+  rincian: { kode: string; qty: number; caraKirim: string; dropPoint: string | null }[];
+}
+
+export interface StopWeb {
+  paketId: string;
+  kode: string;
+  urutan: number;
+  caraKirim: string;
+  dropPoint: string | null;
+  beratGram: number;
+  status: string;
+}
+
+export interface PaketWeb {
+  id: string;
+  kode: string;
+  grupId: string;
+  kodeGrup: string;
+  caraKirim: string;
+  dropPoint: string | null;
+  status: string;
+  antarGagal: boolean;
+  beratGram: number;
+  beratTidakLengkap: boolean;
+  jumlahUnit: number;
+  versi: string;
+  statusBerikut: string[];
+}
+
+export interface DetailPengirimanWeb {
+  slot: SlotPengirimanWeb;
+  picking: {
+    grupId: string;
+    kodeGrup: string;
+    statusGrup: string;
+    kunci: string;
+    status: string;
+    percobaan: number;
+    galatTerakhir: string | null;
+    terkirimPada: string | null;
+    kirimSetelah: string | null;
+    jadwalBeda: boolean;
+  }[];
+  daftarPicking: BarisPickingWeb[];
+  paket: PaketWeb[];
+  daftarAntar: {
+    versi: number;
+    sumber: string;
+    dibuatPada: string | null;
+    unit: { unitKe: number; armadaKode: string; muatanGram: number; stop: StopWeb[] }[];
+    tanpaArmada: (StopWeb & { alasan: string })[];
+  } | null;
+  bolehUbahStatus: boolean;
+  bolehKontak: boolean;
+}
+
+export interface BarisAntarCetak {
+  unitKe: number | null;
+  armadaKode: string | null;
+  urutan: number;
+  kodePaket: string;
+  caraKirim: string;
+  dropPoint: string | null;
+  status: string;
+  beratGram: number;
+  jumlahUnit: number;
+  penerima: string | null;
+  hp: string | null;
+  alamat: string | null;
+  patokan: string | null;
+  catatanKurir: string | null;
+}
+
+export const apiPengiriman = {
+  slot: (f: { dariTanggal?: string; halaman: number }) =>
+    minta<{ total: number; slot: SlotPengirimanWeb[] }>("GET", `/pengiriman/slot${qs(f)}`),
+  detail: (id: string) => minta<DetailPengirimanWeb>("GET", `/pengiriman/slot/${id}`),
+  unduhPicking: (id: string) =>
+    mintaTeks(`/pengiriman/slot/${id}/picking/unduh`, { format: "csv" }),
+  cetakPicking: (id: string) =>
+    minta<{ daftarPicking: BarisPickingWeb[] }>("POST", `/pengiriman/slot/${id}/picking/unduh`, {
+      format: "cetak",
+    }),
+  unduhAntar: (id: string, kontak: boolean) =>
+    mintaTeks(`/pengiriman/slot/${id}/antar/unduh`, { format: "csv", kontak }),
+  cetakAntar: (id: string, kontak: boolean) =>
+    minta<{ versi: number; kontak: boolean; baris: BarisAntarCetak[] }>(
+      "POST",
+      `/pengiriman/slot/${id}/antar/unduh`,
+      { format: "cetak", kontak },
+    ),
+  ubahStatus: (
+    slotId: string,
+    paketId: string,
+    d: { ke: string; versiSebelum: string; alasan: string },
+  ) =>
+    minta<{ status: string; grupSelesai: boolean }>(
+      "POST",
+      `/pengiriman/slot/${slotId}/paket/${paketId}/status`,
+      d,
+    ),
+};
+
+export const LABEL_STATUS_PAKET: Record<string, string> = {
+  DIKEMAS: "Dikemas",
+  DIKIRIM: "Diantar",
+  SIAP_DIAMBIL: "Siap diambil",
+  DITERIMA: "Diterima",
+};
+
+export const LABEL_CARA_KIRIM: Record<string, string> = {
+  ANTAR_RUMAH: "Antar ke rumah",
+  DROP_POINT: "Ambil di drop point",
 };

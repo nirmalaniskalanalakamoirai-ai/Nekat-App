@@ -21,6 +21,7 @@ import {
   buatRepoAdminOngkir,
   buatAksiGrupAdmin,
   buatRepoAdminGrup,
+  buatRepoAdminPengiriman,
   buatRepoAdminPromo,
   buatRepoAuthAdmin,
   buatRepoCheckout,
@@ -264,6 +265,8 @@ if (db && konfigAdmin) {
     // T-039: grup, slot, tinjauan, pesanan + tindakan G7/G8 (izin terpisah + TOTP ulang).
     grup: buatRepoAdminGrup(db),
     aksiGrup: buatAksiGrupAdmin(db),
+    // T-040: picking & daftar antar per slot + status kirim (izin pengiriman.*, kontak: pii.lihat).
+    pengiriman: buatRepoAdminPengiriman(db),
     sumberInventori: konfigInventory.sumber,
     originDiizinkan: konfigAdmin.originDiizinkan,
     batasMasukGlobalPerMenit: konfigAdmin.masukGlobalPerMenit,

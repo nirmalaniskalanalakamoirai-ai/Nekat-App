@@ -529,6 +529,25 @@ Rincian di `docs/spec/T-039-admin-grup-pesanan.md`. Agen tidak mengisi angka bis
 | AG-13 | Template WA-16 `slot_dipindah` ditulis ke outbox (kunci T-010 §2.1) dan dipetakan pengirim WA T-035 (katalog `slot_dipindah_v1`, parameter `slotTujuanId`) | Joseph | putaran 1: T-035 sudah di-merge ke branch ini; katalog memuat `slot_dipindah`. Tetap perlu persetujuan template di Meta |
 | AG-14 | Teks `{{alasan}}` WA-08/08b saat grup DITAHAN dibatalkan otomatis oleh batas tahan F-13 (J-10, `alasan_status = DITAHAN_KEDALUWARSA`) | Randy | belum — DEFAULT: memakai teks tetap T-010 §1.5 "pesanan tidak dapat diproses" (`TEKS_ALASAN_BATAL_WA`); tanpa teks baru. Mohon persetujuan teks |
 
+## Dari T-040 (picking & daftar antar pasca cut-off, branch `task/T-040-picking-daftar-antar`) — 14 Des
+
+Dokumen diam soal butir di bawah; agen memakai DEFAULT agar kode berjalan, keputusan tetap di manusia. Rincian: `docs/spec/T-040-picking-daftar-antar.md` §9.
+
+| ID | Pertanyaan | Pemilik | Status |
+|---|---|---|---|
+| PK-01 | Kapan grup HARGA_TERKUNCI → DIPROSES (G12 "picking diterima INV"): saat InventorySource menjawab DITERIMA/DUPLIKAT (permintaan diterima), atau menunggu konfirmasi "selesai dipicking" dari Gudang (belum ada di kontrak T-009)? | Joseph (+ tim Gudang, I-01) | belum — DEFAULT: saat permintaan diterima (DITERIMA/DUPLIKAT), di transaksi yang sama dengan outbox TERKIRIM. Mode lokal sama (daftar picking internal dibuat = diterima) |
+| PK-02 | Status paket: dokumen hanya memuat DIPROSES → DIKIRIM / SIAP_DIAMBIL → DITERIMA. Agen menambah status paket awal `DIKEMAS` (= peserta DIPROSES, langkah "Disiapkan" H-11). Perlu status terpisah "sudah dikemas" vs "sedang dipicking"? | Randy (+ Operations) | belum — DEFAULT: satu status DIKEMAS sejak picking diterima |
+| PK-03 | Paket per peserta (satu penerima = satu paket) walau mode HOST bayar semua; nomor paket = urut bergabung di grup (`{kode_grup}-{n}`) | Randy | belum — DEFAULT seperti tertulis |
+| PK-04 | Status DITOLAK / TIDAK_DIAMBIL (ada di skema peserta) dan "paket drop point tidak diambil" (F-28) belum punya alur; panel tidak menyediakannya | Randy | belum — DEFAULT: tidak ada tombol; F-28 tetap manual (admin menandai DITERIMA setelah serah) |
+| PK-05 | Muatan armada daftar antar: first-fit-decreasing per PAKET (paket tidak dibelah antar unit); paket > armada terbesar → "belum mendapat armada" untuk diatur manual. Barang drop point ikut dimuat (dari gudang ke drop point) | Efan (Operations) | belum — DEFAULT seperti tertulis |
+| PK-06 | Penugasan ulang daftar antar oleh admin (versi `sumber = ADMIN`) belum dibangun; tabel sudah mendukung versi | Efan (+ Joseph) | belum — rekomendasi: task lanjutan bila pilot butuh |
+| PK-07 | Izin baru `pengiriman.lihat` & `pengiriman.ubah_status` dipetakan ke owner & admin (seperti AG-01). Unduh/cetak berisi nama, HP & alamat memakai izin `pii.lihat` yang sudah ada, tanpa TOTP ulang (sesi sudah ber-TOTP); ubah status juga tanpa TOTP ulang (tidak menggerakkan uang) | Joseph (+ hukum, O-12) | belum — DEFAULT seperti tertulis |
+| PK-08 | Isi unduhan berkontak (O-12 "data minimum"): antar rumah = nama panggilan, HP, alamat teks, patokan, catatan kurir; serah drop point / antar gagal = nama samaran saja tanpa HP. Koordinat tidak disertakan | Joseph + Randy (+ hukum) | belum — DEFAULT seperti tertulis |
+| PK-09 | Antar gagal (O-11 DEFAULT) memindah paket ke drop point **pusat zona** grup (`zona.drop_point_pusat_id`); zona tanpa drop point → admin tidak bisa menandai antar gagal | Randy (+ Operations) | belum — DEFAULT seperti tertulis |
+| PK-10 | Daftar antar disusun setelah slot DITUTUP; selama masih ada picking yang diulang (MENUNGGU), penyusunan menunggu sampai waktu siap picking (`menit_siap_picking`, kosong → awal slot). Grup yang menyusul (mis. lepas tahanan G7, picking pulih) menambah versi baru | Efan (Operations) | belum — DEFAULT seperti tertulis |
+| PK-11 | Kode ambil drop point (ongkir-slot §8: acak per paket, disimpan hash, dicocokkan saat serah) BELUM dibangun: hash saja tidak bisa ditampilkan ulang ke pembeli (N-10: kode hanya di aplikasi) sehingga perlu penyimpanan terenkripsi + halaman pembeli. WA-13 menyebut "kode ambil dari aplikasi" | Randy + Joseph | belum — rekomendasi: task terpisah (enkripsi AES-GCM seperti `daftar_tunggu.hp_enc` + tampilan H-11 + pencocokan di panel); sampai itu teks WA-13 perlu disesuaikan atau ditahan |
+| PK-12 | Permintaan picking v2 untuk grup yang dipindah slot (AG-05) tidak dibuat; panel hanya menandai "jadwal di permintaan gudang masih jadwal lama" | Joseph (+ tim Gudang) | belum — mengikuti AG-05 |
+
 ## Dari T-037 (panel admin Harga & Margin, branch `task/T-037-admin-harga`) — 14 Des
 
 Rincian di `docs/spec/T-037-admin-harga.md`. Agen tidak mengisi angka harga/margin/modal; semua isian kosong sampai pemilik mengisi. Tanpa migrasi. **Merge setelah #58 (T-039)**.

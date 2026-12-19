@@ -83,6 +83,32 @@ export async function daftarkanJobTahanan(
   }
 }
 
+/** Antrean pasca cut-off T-040: J-08 daftar antar & alert PICKING_BELUM_TERKIRIM (J-06 tambahan). */
+export const ANTREAN_PENGIRIMAN = {
+  daftarAntar: "pengiriman-daftar-antar",
+  alertPicking: "pengiriman-alert-picking",
+} as const;
+
+/** Tiap menit, antrean `singleton`; daftar antar idempoten per himpunan paket, alert sekali per jam per grup. */
+export async function daftarkanJobPengiriman(
+  boss: BossJob,
+  job: {
+    readonly daftarAntar: () => Promise<unknown>;
+    readonly alertPicking: () => Promise<unknown>;
+  },
+): Promise<void> {
+  for (const [nama, kerja] of [
+    [ANTREAN_PENGIRIMAN.daftarAntar, job.daftarAntar],
+    [ANTREAN_PENGIRIMAN.alertPicking, job.alertPicking],
+  ] as const) {
+    if ((await boss.getQueue(nama)) === null) await boss.createQueue(nama, { policy: "singleton" });
+    await boss.schedule(nama, "* * * * *");
+    await boss.work(nama, async () => {
+      await kerja();
+    });
+  }
+}
+
 /** Antrean job cut-off J-05 (T-023, T-010 §4.2). */
 export const ANTREAN_CUTOFF = "slot-cutoff";
 

@@ -73,6 +73,24 @@ export {
   uuidDariTeks,
 } from "./repo/snapshot-inventori.js";
 export { buatRepoOutboxPicking } from "./repo/outbox-picking.js";
+export {
+  buatRepoAdminPengiriman,
+  buatRepoPengirimanWorker,
+  type BarisPickingAdmin,
+  type BarisUnduhAntar,
+  type DaftarAntarAdmin,
+  type DetailPengirimanSlot,
+  type FilterSlotPengiriman,
+  type HasilUbahStatusPaket,
+  type PaketAdmin,
+  type PickingBelumTerkirim,
+  type PickingGrupAdmin,
+  type RepoAdminPengiriman,
+  type RepoPengirimanWorker,
+  type SlotCalonDaftarAntar,
+  type SlotPengirimanAdmin,
+  type StopAdmin,
+} from "./repo/pengiriman.js";
 // T-016: login OTP WhatsApp pembeli (OTP, penghitung harian, akun 1 per nomor, sesi).
 export {
   buatRepoMasukPembeli,
