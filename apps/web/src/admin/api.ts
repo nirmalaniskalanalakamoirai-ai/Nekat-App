@@ -7,6 +7,8 @@ export class GalatAdmin extends Error {
     readonly kode: string,
     pesan: string,
     readonly isian: readonly string[] = [],
+    /** Isi respons galat apa adanya (mis. daftar galat per isian T-037). */
+    readonly rincian: unknown = null,
   ) {
     super(pesan);
   }
@@ -39,7 +41,7 @@ export function aturSaatSesiHabis(fn: (() => void) | null): void {
   saatSesiHabis = fn;
 }
 
-async function minta<T>(
+export async function minta<T>(
   method: "GET" | "POST" | "PATCH" | "PUT",
   path: string,
   body?: unknown,
@@ -64,6 +66,7 @@ async function minta<T>(
       isi?.kode ?? `HTTP_${String(r.status)}`,
       isi?.pesan ?? "Terjadi gangguan. Coba lagi.",
       isi?.isian ?? [],
+      isi,
     );
   }
   return isi as T;

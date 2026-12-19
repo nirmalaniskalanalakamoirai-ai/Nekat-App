@@ -48,6 +48,8 @@ export const IZIN_PERAN: Record<string, string[]> = {
   admin: ["produk.ubah", "stok.ubah", "ongkir.ubah", "promo.ubah"],
   // Peran uji tanpa izin stok (RBAC).
   cs_uji: ["produk.ubah"],
+  // T-037: peran uji pemegang harga.ubah (seed DB: owner & admin).
+  harga_uji: ["harga.ubah", "produk.ubah"],
 };
 
 export class RepoAuthPalsu implements RepoAuthAdmin {

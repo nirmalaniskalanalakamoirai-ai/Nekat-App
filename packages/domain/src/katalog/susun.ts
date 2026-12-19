@@ -63,7 +63,28 @@ export function persenKeBp(teks: string): number {
   return Number(bulat) * (BP_PER_SATU / 100) + Number(duaDigit);
 }
 
-function keTinjauan(nilai: string): TinjauanKategori {
+/**
+ * Baris `harga_level` (DB) → isian sel engine. SATU-SATUNYA konversi: dipakai katalog (kartu/detail) DAN
+ * pratinjau panel admin harga (T-037), sehingga pratinjau = kartu = detail (PG-6).
+ */
+export function selDariBarisHarga(
+  baris: readonly MasukanKatalog["data"]["hargaLevel"][number][],
+): Partial<Record<LevelHarga, IsiSel | null>> {
+  const sel: Partial<Record<LevelHarga, IsiSel | null>> = {};
+  for (const h of baris) {
+    if (!(LEVEL_HARGA as readonly string[]).includes(h.level)) continue;
+    const level = h.level as LevelHarga;
+    if (h.mode === "PERSEN" && h.marginPersen !== null) {
+      sel[level] = { mode: "PERSEN", markupBp: persenKeBp(h.marginPersen) };
+    } else if (h.mode === "RUPIAH" && h.hargaJualRp !== null) {
+      sel[level] = { mode: "RUPIAH", hargaRp: h.hargaJualRp };
+    }
+  }
+  return sel;
+}
+
+/** Nilai `produk.tinjauan_kategori` → status tinjauan engine (selain dua nilai lolos = MENUNGGU). */
+export function keTinjauan(nilai: string): TinjauanKategori {
   return nilai === "TIDAK_PERLU" || nilai === "DISETUJUI" ? nilai : "MENUNGGU";
 }
 
@@ -301,16 +322,7 @@ function inputSatuan(
   const sumber = m.modal.get(kunciModal(sj.skuId, sj.jenis));
   // P-25/K-03: timpaan aktif menggantikan modal sumber sampai dicabut admin.
   const modalTimpaan = timpaan.get(sj.id);
-  const sel: Partial<Record<LevelHarga, IsiSel | null>> = {};
-  for (const h of hargaPerSj.get(sj.id) ?? []) {
-    if (!(LEVEL_HARGA as readonly string[]).includes(h.level)) continue;
-    const level = h.level as LevelHarga;
-    if (h.mode === "PERSEN" && h.marginPersen !== null) {
-      sel[level] = { mode: "PERSEN", markupBp: persenKeBp(h.marginPersen) };
-    } else if (h.mode === "RUPIAH" && h.hargaJualRp !== null) {
-      sel[level] = { mode: "RUPIAH", hargaRp: h.hargaJualRp };
-    }
-  }
+  const sel = selDariBarisHarga(hargaPerSj.get(sj.id) ?? []);
   return {
     idSatuanJual: sj.id,
     kode: sj.jenis,

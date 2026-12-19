@@ -16,6 +16,7 @@ import {
   bacaStatusLokasiDb,
   buatDb,
   buatPembacaSnapshotInventori,
+  buatRepoAdminHarga,
   buatRepoAdminKatalog,
   buatRepoAdminOngkir,
   buatAksiGrupAdmin,
@@ -269,6 +270,12 @@ if (db && konfigAdmin) {
     sumberInventori: konfigInventory.sumber,
     originDiizinkan: konfigAdmin.originDiizinkan,
     batasMasukGlobalPerMenit: konfigAdmin.masukGlobalPerMenit,
+    // T-037: harga & margin per level (izin harga.ubah + TOTP ulang). Engine & konfigurasi SAMA dengan
+    // katalog (pratinjau = kartu = detail); simpan mengosongkan cache katalog.
+    harga: buatRepoAdminHarga(db),
+    konfigurasiHarga: KONFIGURASI_HARGA_BAWAAN,
+    promoHarga: buatRepoPromoKatalog(db),
+    setelahSimpanHarga: () => katalog?.kosongkanCache(),
   };
 }
 

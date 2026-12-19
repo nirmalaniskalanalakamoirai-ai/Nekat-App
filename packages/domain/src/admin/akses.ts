@@ -5,6 +5,8 @@
 export const IZIN = {
   PRODUK_UBAH: "produk.ubah",
   STOK_UBAH: "stok.ubah",
+  /** T-037: modal, timpaan modal, margin/harga per level, MOQ, tier grup, bebas PPN (seed T-013). */
+  HARGA_UBAH: "harga.ubah",
   /** T-031: armada & tarif ongkir fallback panel admin. */
   ONGKIR_UBAH: "ongkir.ubah",
   /** T-032: aturan diskon & gratis ongkir. */

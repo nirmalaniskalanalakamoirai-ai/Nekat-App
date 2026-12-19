@@ -1,5 +1,6 @@
 // T-004 §3.5–§3.7: katalog, SKU, satuan jual, stok, modal & harga per level.
-// Pagar lintas baris SATUAN ≥ MITRA_GROSIR ≥ FRANCHISE ditegakkan domain (M9), bukan di sini.
+// Pagar lintas baris SATUAN ≥ MITRA_GROSIR ≥ FRANCHISE ditegakkan domain (M9) DAN, sejak 0018 (T-037), constraint
+// trigger `harga_level_pagar` saat commit (harga RUPIAH > modal efektif + urutan level). Lihat migrasi 0018.
 import { sql } from "drizzle-orm";
 import {
   bigint,
@@ -238,6 +239,34 @@ export const hargaLevel = pgTable(
       "harga_level_mode_konsisten",
       sql`(mode = 'PERSEN' AND harga_jual_rp IS NULL) OR (mode = 'RUPIAH' AND margin_persen IS NULL)`,
     ),
+  ],
+);
+
+/**
+ * Riwayat perubahan `harga_level` (T-037, migrasi 0018): diisi trigger `harga_level_riwayat`, append-only.
+ * Aplikasi hanya membaca; `admin_id` dari `set_config('nekat.admin_id', …, true)` di transaksi panel.
+ */
+export const riwayatHargaLevel = pgTable(
+  "riwayat_harga_level",
+  {
+    id: idUuid(),
+    hargaLevelId: uuid("harga_level_id").notNull(),
+    satuanJualId: uuid("satuan_jual_id").notNull(),
+    level: text("level").notNull(),
+    operasi: text("operasi").notNull(),
+    modeLama: text("mode_lama"),
+    marginPersenLama: numeric("margin_persen_lama", { precision: 9, scale: 4 }),
+    hargaJualRpLama: rupiah("harga_jual_rp_lama"),
+    modeBaru: text("mode_baru"),
+    marginPersenBaru: numeric("margin_persen_baru", { precision: 9, scale: 4 }),
+    hargaJualRpBaru: rupiah("harga_jual_rp_baru"),
+    adminId: uuid("admin_id"),
+    txid: bigint("txid", { mode: "number" }).notNull(),
+    dibuatPada: ts("dibuat_pada").notNull().defaultNow(),
+  },
+  (t) => [
+    index("riwayat_harga_satuan_idx").on(t.satuanJualId, t.dibuatPada),
+    check("riwayat_harga_operasi", sql`operasi IN ('INSERT', 'UPDATE', 'DELETE')`),
   ],
 );
 

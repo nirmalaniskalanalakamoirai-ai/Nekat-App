@@ -274,3 +274,12 @@ export {
   type DetailPesananMentah,
   type RepoStatusPesanan,
 } from "./repo/status-pesanan.js";
+// T-037 panel admin "Harga & Margin".
+export {
+  buatRepoAdminHarga,
+  GalatSimpanHarga,
+  MAKS_PRODUK_PANEL_HARGA,
+  type DataHargaTersimpan,
+  type HasilCekSimpanHarga,
+  type RepoAdminHarga,
+} from "./repo/admin-harga.js";
