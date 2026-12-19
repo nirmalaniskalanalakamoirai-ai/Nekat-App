@@ -718,18 +718,23 @@ export const apiPengiriman = {
     minta<{ daftarPicking: BarisPickingWeb[] }>("POST", `/pengiriman/slot/${id}/picking/unduh`, {
       format: "cetak",
     }),
-  unduhAntar: (id: string, kontak: boolean) =>
-    mintaTeks(`/pengiriman/slot/${id}/antar/unduh`, { format: "csv", kontak }),
-  cetakAntar: (id: string, kontak: boolean) =>
+  /** `kodeTotp` wajib bila `kontak` (TOTP ulang, PK-07); tanpa kontak tidak dikirim. */
+  unduhAntar: (id: string, kontak: boolean, kodeTotp?: string) =>
+    mintaTeks(`/pengiriman/slot/${id}/antar/unduh`, {
+      format: "csv",
+      kontak,
+      ...(kontak && kodeTotp ? { kodeTotp } : {}),
+    }),
+  cetakAntar: (id: string, kontak: boolean, kodeTotp?: string) =>
     minta<{ versi: number; kontak: boolean; baris: BarisAntarCetak[] }>(
       "POST",
       `/pengiriman/slot/${id}/antar/unduh`,
-      { format: "cetak", kontak },
+      { format: "cetak", kontak, ...(kontak && kodeTotp ? { kodeTotp } : {}) },
     ),
   ubahStatus: (
     slotId: string,
     paketId: string,
-    d: { ke: string; versiSebelum: string; alasan: string },
+    d: { ke: string; versiSebelum: string; alasan: string; kodeTotp?: string },
   ) =>
     minta<{ status: string; grupSelesai: boolean }>(
       "POST",
@@ -743,6 +748,7 @@ export const LABEL_STATUS_PAKET: Record<string, string> = {
   DIKIRIM: "Diantar",
   SIAP_DIAMBIL: "Siap diambil",
   DITERIMA: "Diterima",
+  TIDAK_DIAMBIL: "Tidak diambil",
 };
 
 export const LABEL_CARA_KIRIM: Record<string, string> = {

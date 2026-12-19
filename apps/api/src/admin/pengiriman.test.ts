@@ -71,7 +71,10 @@ function repoPalsu(galat?: GalatRepoAdmin): RepoAdminPengiriman & { panggilan: s
       });
     },
     ubahStatusPaket: (m) => {
-      panggilan.push(`status:${m.slotId}:${m.paketId}:${m.ke}:${m.versiSebelum}:${m.log.alasan}`);
+      panggilan.push(
+        `status:${m.slotId}:${m.paketId}:${m.ke}:${m.versiSebelum}:${m.log.alasan}` +
+          (m.totpLolos ? ":totp" : ""),
+      );
       return galat
         ? Promise.reject(galat)
         : Promise.resolve({ status: "DIKIRIM", grupSelesai: false });
@@ -146,7 +149,12 @@ async function siapkan(o: { peran: string; repo?: RepoAdminPengiriman | null }) 
     "x-csrf-token": r2.json<{ csrfToken: string }>().csrfToken,
     origin: ORIGIN,
   };
-  return { app, h, repo };
+  /** Kode TOTP langkah berikutnya (jam dimajukan 31 dtk agar langkah belum terpakai). */
+  const totp = () => {
+    jam = new Date(jam.getTime() + 31_000);
+    return kodeTotp(rahasia, langkahTotp(jam));
+  };
+  return { app, h, repo, totp };
 }
 
 const status = { ke: "DIKIRIM", versiSebelum: "123", alasan: "kurir berangkat" };
@@ -282,7 +290,7 @@ describe("panel picking & antar T-040: izin & body", () => {
       method: "POST",
       url: `/api/admin/pengiriman/slot/${SLOT}/antar/unduh`,
       headers: l.h,
-      payload: { format: "cetak", kontak: true },
+      payload: { format: "cetak", kontak: true, kodeTotp: l.totp() },
     });
     expect(r.statusCode).toBe(200);
     expect(r.json<{ versi: number; kontak: boolean }>()).toMatchObject({ versi: 2, kontak: true });
@@ -311,5 +319,104 @@ describe("CSV picking & antar", () => {
     expect(csvPicking([]).split("\r\n")[0]).toBe(
       "kode_sku,nama_barang,satuan_dasar,qty_total,kode_paket,qty_paket,cara_kirim,drop_point",
     );
+  });
+});
+
+describe("TOTP ulang T-040: unduhan berkontak & tidak diambil (F-28)", () => {
+  const urlAntar = `/api/admin/pengiriman/slot/${SLOT}/antar/unduh`;
+  const panggilanDari = (repo: RepoAdminPengiriman | null) =>
+    (repo as ReturnType<typeof repoPalsu>).panggilan;
+
+  it("unduh berkontak tanpa kode → 403 TOTP_WAJIB; kode salah → 403; kode dipakai ulang → 403", async () => {
+    const l = await siapkan({ peran: "kirim_semua" });
+    const tanpa = await l.app.inject({
+      method: "POST",
+      url: urlAntar,
+      headers: l.h,
+      payload: { format: "csv", kontak: true },
+    });
+    expect(tanpa.statusCode).toBe(403);
+    expect(tanpa.json<{ kode: string }>().kode).toBe("TOTP_WAJIB");
+    const salah = await l.app.inject({
+      method: "POST",
+      url: urlAntar,
+      headers: l.h,
+      payload: { format: "csv", kontak: true, kodeTotp: "000000" },
+    });
+    expect(salah.statusCode).toBe(403);
+    expect(salah.json<{ kode: string }>().kode).toBe("TOTP_TIDAK_VALID");
+    expect(panggilanDari(l.repo)).toEqual([]);
+    const kode = l.totp();
+    const ok = await l.app.inject({
+      method: "POST",
+      url: urlAntar,
+      headers: l.h,
+      payload: { format: "csv", kontak: true, kodeTotp: kode },
+    });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.headers["content-disposition"]).toContain("-kontak-");
+    const ulang = await l.app.inject({
+      method: "POST",
+      url: urlAntar,
+      headers: l.h,
+      payload: { format: "csv", kontak: true, kodeTotp: kode },
+    });
+    expect(ulang.statusCode).toBe(403);
+    expect(panggilanDari(l.repo)).toEqual(["antar:true:csv:pii.lihat"]);
+  });
+
+  it("unduh tanpa kontak tidak butuh TOTP; kodeTotp berformat salah → 400", async () => {
+    const l = await siapkan({ peran: "kirim_semua" });
+    const r = await l.app.inject({
+      method: "POST",
+      url: urlAntar,
+      headers: l.h,
+      payload: { format: "csv" },
+    });
+    expect(r.statusCode).toBe(200);
+    const f = await l.app.inject({
+      method: "POST",
+      url: urlAntar,
+      headers: l.h,
+      payload: { format: "csv", kontak: true, kodeTotp: "12ab56" },
+    });
+    expect(f.statusCode).toBe(400);
+  });
+
+  it("TIDAK_DIAMBIL butuh TOTP; dengan kode → repo dipanggil dengan totpLolos", async () => {
+    const l = await siapkan({ peran: "kirim_status" });
+    const body = { ke: "TIDAK_DIAMBIL", versiSebelum: "9", alasan: "tidak diambil 3 hari" };
+    const tanpa = await l.app.inject({
+      method: "POST",
+      url: urlStatus,
+      headers: l.h,
+      payload: body,
+    });
+    expect(tanpa.statusCode).toBe(403);
+    expect(tanpa.json<{ kode: string }>().kode).toBe("TOTP_WAJIB");
+    const ok = await l.app.inject({
+      method: "POST",
+      url: urlStatus,
+      headers: l.h,
+      payload: { ...body, kodeTotp: l.totp() },
+    });
+    expect(ok.statusCode).toBe(200);
+    expect(panggilanDari(l.repo)).toEqual([
+      `status:${SLOT}:${PAKET}:TIDAK_DIAMBIL:9:tidak diambil 3 hari:totp`,
+    ]);
+  });
+
+  it("TIDAK_DIAMBIL tanpa CSRF → 403 sebelum TOTP diperiksa", async () => {
+    const l = await siapkan({ peran: "kirim_status" });
+    const tanpaCsrf: Record<string, string> = { ...l.h };
+    delete tanpaCsrf["x-csrf-token"];
+    const r = await l.app.inject({
+      method: "POST",
+      url: urlStatus,
+      headers: tanpaCsrf,
+      payload: { ke: "TIDAK_DIAMBIL", versiSebelum: "9", alasan: "uji", kodeTotp: l.totp() },
+    });
+    expect(r.statusCode).toBe(403);
+    expect(panggilanDari(l.repo)).toEqual([]);
   });
 });

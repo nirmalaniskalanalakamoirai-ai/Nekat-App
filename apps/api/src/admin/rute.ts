@@ -812,6 +812,10 @@ export const ruteAdmin: FastifyPluginCallbackZod<OpsiRuteAdmin> = (r, opsi, sele
     repo: opsi.pengiriman ?? null,
     konteks,
     izinSesi: (req) => new Set(sesiDari(req).izin),
+    verifikasiTotp: (req, kode) => {
+      const a = wajib(auth);
+      return a.verifikasiTotpTindakan(sesiDari(req).adminId, kode, a.ipHmac(req.ip));
+    },
   });
 
   // ---------- Log perubahan ----------

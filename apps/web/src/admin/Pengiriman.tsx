@@ -288,18 +288,24 @@ function BagianPicking({ d, onCetak }: { d: DetailPengirimanWeb; onCetak: (c: Ce
 
 function BagianAntar({ d, onCetak }: { d: DetailPengirimanWeb; onCetak: (c: Cetak) => void }) {
   const [kontak, setKontak] = useState(false);
+  // Kode authenticator BARU untuk setiap unduhan berkontak (satu langkah TOTP sekali pakai).
+  const [kodeTotp, setKodeTotp] = useState("");
+  const kodeSah = /^\d{6}$/.test(kodeTotp);
   const unduh = useMutation({
-    mutationFn: (k: boolean) => apiPengiriman.unduhAntar(d.slot.id, k),
+    mutationFn: (k: boolean) => apiPengiriman.unduhAntar(d.slot.id, k, kodeTotp),
     onSuccess: ({ isi }, k) => {
+      setKodeTotp("");
       unduhCsv(isi, namaBerkas("daftar-antar", d.slot.tanggal, k));
     },
   });
   const cetak = useMutation({
-    mutationFn: (k: boolean) => apiPengiriman.cetakAntar(d.slot.id, k),
+    mutationFn: (k: boolean) => apiPengiriman.cetakAntar(d.slot.id, k, kodeTotp),
     onSuccess: (r) => {
+      setKodeTotp("");
       onCetak({ jenis: "antar", kontak: r.kontak, versi: r.versi, baris: r.baris });
     },
   });
+  const terkunci = kontak && !kodeSah;
   const da = d.daftarAntar;
   const galat = unduh.error ?? cetak.error;
   return (
@@ -311,7 +317,7 @@ function BagianAntar({ d, onCetak }: { d: DetailPengirimanWeb; onCetak: (c: Ceta
             <button
               type="button"
               className="btn btn--secondary"
-              disabled={unduh.isPending}
+              disabled={unduh.isPending || terkunci}
               onClick={() => {
                 unduh.mutate(kontak);
               }}
@@ -321,7 +327,7 @@ function BagianAntar({ d, onCetak }: { d: DetailPengirimanWeb; onCetak: (c: Ceta
             <button
               type="button"
               className="btn btn--secondary"
-              disabled={cetak.isPending}
+              disabled={cetak.isPending || terkunci}
               onClick={() => {
                 cetak.mutate(kontak);
               }}
@@ -344,6 +350,23 @@ function BagianAntar({ d, onCetak }: { d: DetailPengirimanWeb; onCetak: (c: Ceta
             Sertakan nama, nomor HP & alamat penerima antar rumah (untuk kurir). Unduhan tercatat
             atas namamu; jangan diteruskan lewat grup WA.
           </span>
+        </label>
+      )}
+      {da && d.bolehKontak && kontak && (
+        <label className="adm-field">
+          <span>Kode authenticator (6 digit, kode baru untuk setiap unduhan berkontak)</span>
+          <input
+            className="input adm-angka"
+            name="kodeTotpKontak"
+            inputMode="numeric"
+            autoComplete="one-time-code"
+            pattern="\d{6}"
+            maxLength={6}
+            value={kodeTotp}
+            onChange={(e) => {
+              setKodeTotp(e.target.value.replace(/\D/g, "").slice(0, 6));
+            }}
+          />
         </label>
       )}
       {da && !d.bolehKontak && (
@@ -493,6 +516,8 @@ const PENJELASAN_KE: Record<string, string> = {
   DIKIRIM: 'Paket dibawa kurir. Penerima mendapat WA "sedang diantar".',
   SIAP_DIAMBIL: 'Paket ada di drop point. Penerima mendapat WA "siap diambil".',
   DITERIMA: "Paket sudah diterima penerima. Tidak bisa dibatalkan.",
+  TIDAK_DIAMBIL:
+    "Paket tidak diambil di drop point. Sesuai F-28 pesanan dianggap diterima: tanpa refund, tanpa WA ke pembeli. Status akhir, tidak bisa dibatalkan — butuh kode authenticator.",
 };
 
 function FormStatus({
@@ -507,8 +532,13 @@ function FormStatus({
   const qc = useQueryClient();
   const [ke, setKe] = useState(paket.statusBerikut[0] ?? "");
   const m = useMutation({
-    mutationFn: (alasan: string) =>
-      apiPengiriman.ubahStatus(slotId, paket.id, { ke, versiSebelum: paket.versi, alasan }),
+    mutationFn: (f: { alasan: string; kodeTotp: string }) =>
+      apiPengiriman.ubahStatus(slotId, paket.id, {
+        ke,
+        versiSebelum: paket.versi,
+        alasan: f.alasan,
+        ...(ke === "TIDAK_DIAMBIL" ? { kodeTotp: f.kodeTotp } : {}),
+      }),
     onSuccess: async () => {
       await qc.invalidateQueries({ queryKey: ["admin", "pengiriman"] });
       onTutup();
@@ -522,7 +552,8 @@ function FormStatus({
       aria-labelledby="judul-ubah-status"
       onSubmit={(e) => {
         e.preventDefault();
-        m.mutate(nilaiForm(new FormData(e.currentTarget), "alasan"));
+        const f = new FormData(e.currentTarget);
+        m.mutate({ alasan: nilaiForm(f, "alasan"), kodeTotp: nilaiForm(f, "kodeTotp") });
       }}
     >
       <h3 id="judul-ubah-status">Ubah status paket {paket.kode}</h3>
@@ -559,6 +590,20 @@ function FormStatus({
           maxLength={500}
         />
       </label>
+      {ke === "TIDAK_DIAMBIL" && (
+        <label className="adm-field">
+          <span>Kode authenticator (6 digit, kode baru)</span>
+          <input
+            className="input adm-angka"
+            name="kodeTotp"
+            inputMode="numeric"
+            autoComplete="one-time-code"
+            pattern="\d{6}"
+            maxLength={6}
+            required
+          />
+        </label>
+      )}
       {m.error && (
         <p className="adm-galat" role="alert">
           {pesanGalat(m.error, "Gagal mengubah status.")}

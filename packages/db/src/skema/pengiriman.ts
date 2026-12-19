@@ -23,7 +23,13 @@ import { grup, pesertaGrup } from "./grup.js";
 import { dropPoint, slotKirim } from "./lokasi.js";
 import { armada } from "./ongkir-promo-cod.js";
 
-export const STATUS_PAKET_DB = ["DIKEMAS", "DIKIRIM", "SIAP_DIAMBIL", "DITERIMA"] as const;
+export const STATUS_PAKET_DB = [
+  "DIKEMAS",
+  "DIKIRIM",
+  "SIAP_DIAMBIL",
+  "DITERIMA",
+  "TIDAK_DIAMBIL",
+] as const;
 
 export const paket = pgTable(
   "paket",
@@ -47,6 +53,7 @@ export const paket = pgTable(
     dikirimPada: ts("dikirim_pada"),
     siapDiambilPada: ts("siap_diambil_pada"),
     diterimaPada: ts("diterima_pada"),
+    tidakDiambilPada: ts("tidak_diambil_pada"),
     ...kolomAudit,
   },
   (t) => [

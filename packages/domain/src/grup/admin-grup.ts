@@ -118,7 +118,9 @@ export function selCsv(nilai: string | number | null): string {
   if (typeof nilai === "string" && /^[=+\-@\t\r\n\uFF1D\uFF0B\uFF0D\uFF20]/.test(s.trimStart())) {
     s = `'${s}`;
   }
-  return /[",\r\n']/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  // `;` & tab ikut dikutip: Excel berlokal id-ID memakai `;` sebagai pemisah daftar, sehingga
+  // sel tanpa kutip bisa terpecah dan potongan setelah `;` (mis. `=1+1`) dievaluasi sebagai formula.
+  return /[",;\t\r\n']/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
 /** Baris CSV (pemisah koma, akhir CRLF sesuai RFC 4180). */

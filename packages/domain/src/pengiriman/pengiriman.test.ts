@@ -29,6 +29,7 @@ describe("transisiPaket (status kirim hanya maju)", () => {
         pesertaDari: "DIPROSES",
         pesertaKe: "DIKIRIM",
         template: "pesanan_diantar",
+        butuhTotp: false,
         antarGagal: false,
       },
     });
@@ -58,6 +59,8 @@ describe("transisiPaket (status kirim hanya maju)", () => {
       "ANTAR_RUMAH:SIAP_DIAMBIL:DITERIMA",
       "DROP_POINT:DIKEMAS:SIAP_DIAMBIL",
       "DROP_POINT:SIAP_DIAMBIL:DITERIMA",
+      "ANTAR_RUMAH:SIAP_DIAMBIL:TIDAK_DIAMBIL",
+      "DROP_POINT:SIAP_DIAMBIL:TIDAK_DIAMBIL",
     ]);
     const urutan = (s: string) => STATUS_PAKET.indexOf(s as (typeof STATUS_PAKET)[number]);
     for (const cara of ["ANTAR_RUMAH", "DROP_POINT"]) {
@@ -85,6 +88,8 @@ describe("transisiPaket (status kirim hanya maju)", () => {
 
   it("statusBerikutPaket untuk tombol panel", () => {
     expect(statusBerikutPaket("ANTAR_RUMAH", "DIKIRIM")).toEqual(["DITERIMA", "SIAP_DIAMBIL"]);
+    expect(statusBerikutPaket("DROP_POINT", "SIAP_DIAMBIL")).toEqual(["DITERIMA", "TIDAK_DIAMBIL"]);
+    expect(statusBerikutPaket("ANTAR_RUMAH", "TIDAK_DIAMBIL")).toEqual([]);
     expect(statusBerikutPaket("DROP_POINT", "DIKEMAS")).toEqual(["SIAP_DIAMBIL"]);
     expect(statusBerikutPaket("DROP_POINT", "DITERIMA")).toEqual([]);
     expect(statusBerikutPaket("?", "DIKEMAS")).toEqual([]);
@@ -114,6 +119,37 @@ describe("transisiPaket (status kirim hanya maju)", () => {
     expect(kedaluwarsaWaPaket("pesanan_diantar", akhir, s)).toEqual(akhir);
     expect(kedaluwarsaWaPaket("pesanan_diantar", s, akhir).getTime()).toBe(akhir.getTime() + JAM);
     expect(kedaluwarsaWaPaket("pesanan_diterima", akhir, s).getTime()).toBe(s.getTime() + 72 * JAM);
+  });
+});
+
+describe("tidak diambil (F-28, PK-13)", () => {
+  it("SIAP_DIAMBIL → TIDAK_DIAMBIL: peserta DITERIMA (dianggap diterima), tanpa WA, wajib TOTP", () => {
+    for (const cara of ["DROP_POINT", "ANTAR_RUMAH"]) {
+      const t = transisiPaket(cara, "SIAP_DIAMBIL", "TIDAK_DIAMBIL");
+      expect(t.ok && t.transisi).toEqual({
+        dari: "SIAP_DIAMBIL",
+        ke: "TIDAK_DIAMBIL",
+        pesertaDari: "SIAP_DIAMBIL",
+        pesertaKe: "DITERIMA",
+        template: null,
+        butuhTotp: true,
+        antarGagal: false,
+      });
+    }
+    // Hanya dari drop point: paket yang masih dikemas / sedang diantar tidak bisa "tidak diambil".
+    expect(transisiPaket("ANTAR_RUMAH", "DIKIRIM", "TIDAK_DIAMBIL").ok).toBe(false);
+    expect(transisiPaket("DROP_POINT", "DIKEMAS", "TIDAK_DIAMBIL").ok).toBe(false);
+    expect(transisiPaket("DROP_POINT", "TIDAK_DIAMBIL", "DITERIMA").ok).toBe(false);
+    // Transisi lain tidak butuh TOTP.
+    const d = transisiPaket("DROP_POINT", "SIAP_DIAMBIL", "DITERIMA");
+    expect(d.ok && d.transisi.butuhTotp).toBe(false);
+  });
+
+  it("G13: TIDAK_DIAMBIL dihitung status akhir", () => {
+    expect(grupSelesaiKirim(["DITERIMA", "TIDAK_DIAMBIL"], ["DITERIMA", "DITERIMA"])).toBe(true);
+    expect(grupSelesaiKirim(["TIDAK_DIAMBIL", "SIAP_DIAMBIL"], ["DITERIMA", "SIAP_DIAMBIL"])).toBe(
+      false,
+    );
   });
 });
 

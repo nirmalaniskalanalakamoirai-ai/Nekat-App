@@ -4,9 +4,12 @@
 //   GET  /api/admin/pengiriman/slot/:id                          picking, paket, daftar antar (tanpa PII)
 //   POST /api/admin/pengiriman/slot/:id/picking/unduh            CSV / data cetak picking   pengiriman.lihat
 //   POST /api/admin/pengiriman/slot/:id/antar/unduh              CSV / data cetak antar     pengiriman.lihat
-//                                                                kontak=true → + pii.lihat (nama, HP, alamat)
+//                                                                kontak=true → + pii.lihat + TOTP ulang
 //   POST /api/admin/pengiriman/slot/:slotId/paket/:paketId/status  ubah status kirim       pengiriman.ubah_status
+//                                                                ke=TIDAK_DIAMBIL (F-28) → + TOTP ulang
 //
+// TOTP ulang (pola T-039: `kodeTotp`, satu langkah sekali pakai, jatah percobaan sama dengan login) untuk
+// dua hal berisiko: unduhan berisi nama/HP/alamat penerima, dan status akhir TIDAK_DIAMBIL (PK-07).
 // Unduh/cetak memakai POST (CSRF + setiap unduhan tercatat log_admin; daftar antar juga log_audit, O-12).
 // Status kirim: alasan WAJIB, kunci optimistik `versiSebelum`, paket wajib milik slot di URL (IDOR → 404).
 import type { BarisPickingAdmin, BarisUnduhAntar, RepoAdminPengiriman } from "@nekat/db";
@@ -22,6 +25,8 @@ export interface DepRutePengirimanAdmin {
   readonly repo: RepoAdminPengiriman | null;
   readonly konteks: (req: FastifyRequest, izinKode: string, alasan: string) => KonteksLog;
   readonly izinSesi: (req: FastifyRequest) => ReadonlySet<string>;
+  /** TOTP ulang per tindakan; false = kode salah / sudah dipakai / akun terkunci. */
+  readonly verifikasiTotp: (req: FastifyRequest, kode: string) => Promise<boolean>;
 }
 
 const GALAT = {
@@ -34,7 +39,18 @@ const GALAT = {
     kode: "TANPA_IZIN",
     pesan: "Peranmu tidak punya akses ke kontak & alamat penerima. Unduh tanpa kontak.",
   },
+  TOTP: {
+    kode: "TOTP_TIDAK_VALID",
+    pesan:
+      "Kode authenticator salah atau sudah dipakai. Tunggu kode berikutnya (30 detik) lalu coba lagi.",
+  },
+  TOTP_WAJIB: {
+    kode: "TOTP_WAJIB",
+    pesan: "Tindakan ini butuh kode authenticator (6 angka).",
+  },
 } as const;
+
+const kodeTotp = z.string().regex(/^\d{6}$/);
 
 function adaKontrol(v: string): boolean {
   for (let i = 0; i < v.length; i++) {
@@ -131,6 +147,16 @@ export function daftarRutePengirimanAdmin(r: Router, dep: DepRutePengirimanAdmin
     }
     return dep.repo;
   }
+  /** TOTP ulang; false = balasan 403 sudah dikirim (tanpa kode → TOTP_WAJIB tanpa memakai jatah). */
+  async function totpLolos(req: FastifyRequest, reply: FastifyReply, kode: string | undefined) {
+    if (kode === undefined) {
+      void reply.code(403).send(GALAT.TOTP_WAJIB);
+      return false;
+    }
+    if (await dep.verifikasiTotp(req, kode)) return true;
+    void reply.code(403).send(GALAT.TOTP);
+    return false;
+  }
 
   r.get(
     "/pengiriman/slot",
@@ -211,7 +237,11 @@ export function daftarRutePengirimanAdmin(r: Router, dep: DepRutePengirimanAdmin
       config: { izinAdmin: L },
       schema: {
         params: z.object({ id: z.uuid() }),
-        body: z.strictObject({ format, kontak: z.boolean().default(false) }),
+        body: z.strictObject({
+          format,
+          kontak: z.boolean().default(false),
+          kodeTotp: kodeTotp.optional(),
+        }),
       },
     },
     async (req, reply) => {
@@ -222,6 +252,7 @@ export function daftarRutePengirimanAdmin(r: Router, dep: DepRutePengirimanAdmin
       if (kontak && !punyaIzin(dep.izinSesi(req), IZIN.PII_LIHAT)) {
         return reply.code(403).send(GALAT.TANPA_IZIN_KONTAK);
       }
+      if (kontak && !(await totpLolos(req, reply, req.body.kodeTotp))) return reply;
       const h = await o.unduhDaftarAntar(
         req.params.id,
         { kontak, format: req.body.format },
@@ -247,12 +278,15 @@ export function daftarRutePengirimanAdmin(r: Router, dep: DepRutePengirimanAdmin
           ke: z.enum(STATUS_PAKET),
           versiSebelum: z.string().regex(/^\d{1,20}$/),
           alasan: alasanWajib,
+          kodeTotp: kodeTotp.optional(),
         }),
       },
     },
     async (req, reply) => {
       const o = repo(reply);
       if (!o) return reply;
+      const butuhTotp = req.body.ke === "TIDAK_DIAMBIL";
+      if (butuhTotp && !(await totpLolos(req, reply, req.body.kodeTotp))) return reply;
       const log = {
         ...dep.konteks(req, IZIN.PENGIRIMAN_UBAH_STATUS, req.body.alasan),
         alasan: req.body.alasan,
@@ -263,6 +297,7 @@ export function daftarRutePengirimanAdmin(r: Router, dep: DepRutePengirimanAdmin
         ke: req.body.ke,
         versiSebelum: req.body.versiSebelum,
         log,
+        totpLolos: butuhTotp,
       });
     },
   );

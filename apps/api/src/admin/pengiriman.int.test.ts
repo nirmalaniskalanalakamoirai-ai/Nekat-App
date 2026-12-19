@@ -214,11 +214,20 @@ describe.skipIf(!URL_ADMIN)("panel picking & antar T-040 (PostgreSQL nyata)", ()
     });
     expect(tanpa.statusCode).toBe(200);
     expect(tanpa.body).not.toContain(ALAMAT_UJI.alamatTeks);
-    const dengan = await app.inject({
+    // Owner ber-pii.lihat tetap butuh TOTP ulang (PK-07); tanpa kode → 403 tanpa log.
+    const tanpaTotp = await app.inject({
       method: "POST",
       url: `/api/admin/pengiriman/slot/${slotA}/antar/unduh`,
       headers: owner,
       payload: { format: "csv", kontak: true },
+    });
+    expect(tanpaTotp.statusCode).toBe(403);
+    expect(tanpaTotp.json<{ kode: string }>().kode).toBe("TOTP_WAJIB");
+    const dengan = await app.inject({
+      method: "POST",
+      url: `/api/admin/pengiriman/slot/${slotA}/antar/unduh`,
+      headers: owner,
+      payload: { format: "csv", kontak: true, kodeTotp: totp(rahasiaOwner) },
     });
     expect(dengan.statusCode).toBe(200);
     expect(dengan.body).toContain(ALAMAT_UJI.alamatTeks);
@@ -314,5 +323,47 @@ describe.skipIf(!URL_ADMIN)("panel picking & antar T-040 (PostgreSQL nyata)", ()
       dari: "DIKEMAS",
       ke: "DIKIRIM",
     });
+  });
+
+  it("tidak diambil (F-28) lewat HTTP: tanpa TOTP 403; TOTP sah → 200, peserta DITERIMA, tanpa WA", async () => {
+    const dp = (await paket(grupA)).find(
+      (x) => x["cara_kirim"] === "DROP_POINT" && x["status"] === "DIKEMAS",
+    );
+    const url = `/api/admin/pengiriman/slot/${slotA}/paket/${String(dp?.["id"])}/status`;
+    const kirim = async (ke: string, tambahan: object = {}) => {
+      const v = (await paket(grupA)).find((x) => x["id"] === dp?.["id"]);
+      return app.inject({
+        method: "POST",
+        url,
+        headers: adm,
+        payload: { ke, versiSebelum: String(v?.["versi"]), alasan: "uji F-28", ...tambahan },
+      });
+    };
+    expect((await kirim("SIAP_DIAMBIL")).statusCode).toBe(200);
+    const tanpa = await kirim("TIDAK_DIAMBIL");
+    expect(tanpa.statusCode).toBe(403);
+    const salah = await kirim("TIDAK_DIAMBIL", { kodeTotp: "000000" });
+    expect(salah.statusCode).toBe(403);
+    expect(salah.json<{ kode: string }>().kode).toBe("TOTP_TIDAK_VALID");
+    const ok = await kirim("TIDAK_DIAMBIL", { kodeTotp: totp(rahasiaAdmin) });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json<{ status: string }>().status).toBe("TIDAK_DIAMBIL");
+    const [r] = await fx.q(
+      `SELECT pg.status FROM paket p JOIN peserta_grup pg ON pg.id = p.peserta_id WHERE p.id = $1`,
+      [String(dp?.["id"])],
+    );
+    expect(r?.["status"]).toBe("DITERIMA");
+    expect(
+      await fx.angka(
+        `SELECT count(*)::int AS v FROM outbox WHERE jenis = 'WA' AND payload->'ref'->>'id' = $1`,
+        [String(dp?.["id"])],
+      ),
+    ).toBe(1); // hanya WA-13 siap diambil
+    const [l] = await fx.q(
+      `SELECT sesudah->>'totp' AS totp FROM log_admin
+        WHERE entitas_jenis = 'paket' AND entitas_id = $1 AND sesudah->>'status' = 'TIDAK_DIAMBIL'`,
+      [String(dp?.["id"])],
+    );
+    expect(l?.["totp"]).toBe("true");
   });
 });
