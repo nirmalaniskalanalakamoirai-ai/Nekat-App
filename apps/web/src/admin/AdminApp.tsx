@@ -1,5 +1,6 @@
 // H-14 Panel admin (T-036, T-007 §6): login + TOTP wajib (H9), produk/SKU/satuan, stok,
-// ongkir & armada (T-031), diskon & gratis ongkir (T-032), grup/tinjauan/slot/pesanan (T-039), log.
+// ongkir & armada (T-031), diskon & gratis ongkir (T-032), grup/tinjauan/slot/pesanan (T-039),
+// picking & antar (T-040), log.
 // Dimuat lazy dari main.tsx agar tidak menambah bundle pembeli.
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
@@ -8,8 +9,10 @@ import { apiAdmin, aturCsrf, aturSaatSesiHabis, type GalatAdmin, type Saya } fro
 import { DaftarGrup, DetailGrup } from "./Grup";
 import { HalamanLog } from "./Log";
 import { akhiriSesi, KUNCI_SAYA, mulaiSesi } from "./sesi";
+import { FormHargaProduk, HalamanHarga } from "./Harga";
 import { Masuk } from "./Masuk";
 import { HalamanOngkir } from "./Ongkir";
+import { DetailPengiriman, HalamanPengiriman } from "./Pengiriman";
 import { HalamanPesanan } from "./Pesanan";
 import { DaftarProduk, FormProduk } from "./Produk";
 import { HalamanPromo } from "./Promo";
@@ -20,6 +23,7 @@ import "./admin.css";
 
 const MENU = [
   { ke: "/admin/produk", label: "Produk", izin: "produk.ubah" },
+  { ke: "/admin/harga", label: "Harga & Margin", izin: "harga.ubah" },
   { ke: "/admin/stok", label: "Stok & Gudang", izin: "stok.ubah" },
   { ke: "/admin/ongkir", label: "Ongkir & Armada", izin: "ongkir.ubah" },
   { ke: "/admin/promo", label: "Diskon & Gratis Ongkir", izin: "promo.ubah" },
@@ -27,6 +31,7 @@ const MENU = [
   { ke: "/admin/tinjauan", label: "Antrean tinjauan", izin: "grup.lihat" },
   { ke: "/admin/slot", label: "Slot kirim", izin: "grup.lihat" },
   { ke: "/admin/pesanan", label: "Pesanan & tagihan", izin: "pesanan.lihat" },
+  { ke: "/admin/pengiriman", label: "Picking & antar", izin: "pengiriman.lihat" },
   { ke: "/admin/log", label: "Log perubahan", izin: null },
 ] as const;
 
@@ -204,6 +209,22 @@ export function AdminApp() {
               }
             />
             <Route
+              path="harga"
+              element={
+                <Jaga ok={boleh("harga.ubah")}>
+                  <HalamanHarga />
+                </Jaga>
+              }
+            />
+            <Route
+              path="harga/:id"
+              element={
+                <Jaga ok={boleh("harga.ubah")}>
+                  <FormHargaProduk />
+                </Jaga>
+              }
+            />
+            <Route
               path="stok"
               element={
                 <Jaga ok={boleh("stok.ubah")}>
@@ -264,6 +285,22 @@ export function AdminApp() {
               element={
                 <Jaga ok={boleh("pesanan.lihat")}>
                   <HalamanPesanan bolehEkspor={boleh("pesanan.ekspor")} />
+                </Jaga>
+              }
+            />
+            <Route
+              path="pengiriman"
+              element={
+                <Jaga ok={boleh("pengiriman.lihat")}>
+                  <HalamanPengiriman />
+                </Jaga>
+              }
+            />
+            <Route
+              path="pengiriman/:id"
+              element={
+                <Jaga ok={boleh("pengiriman.lihat")}>
+                  <DetailPengiriman />
                 </Jaga>
               }
             />

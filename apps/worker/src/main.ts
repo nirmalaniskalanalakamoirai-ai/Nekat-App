@@ -20,6 +20,7 @@ import {
   buatRepoLepasTahan,
   buatRepoKatalog,
   buatRepoOutboxPicking,
+  buatRepoPengirimanWorker,
   buatRepoSinkronInventori,
   buatPencatatAlert,
   buatRepoTtl,
@@ -42,6 +43,7 @@ import { jalankanBatasTahan, jalankanLepasTahan, type PeristiwaTahanan } from ".
 import { kirimOutboxPicking } from "./inventori/picking.js";
 import { PengumpulPeristiwaSinkron, sinkronInventori } from "./inventori/sinkron.js";
 import { daftarkanJobPembayaran, pengirimCek, sapuCek } from "./pembayaran/jobs.js";
+import { jalankanAlertPicking, jalankanDaftarAntar } from "./pengiriman/jobs.js";
 import { rekonsiliasiPembayaran } from "./pembayaran/rekonsiliasi.js";
 import { daftarkanJobAlertTertahan, daftarkanJobTtl, pengirimTtl } from "./ttl/jobs.js";
 import { daftarkanJobWa } from "./wa/jobs.js";
@@ -51,6 +53,7 @@ import {
   buatWorker,
   daftarkanJobCutoff,
   daftarkanJobInventori,
+  daftarkanJobPengiriman,
   daftarkanJobTahanan,
 } from "./worker.js";
 
@@ -201,6 +204,22 @@ const alertTtl = async (a: Parameters<typeof pencatatAlert>[0]) => {
 await daftarkanJobAlertTertahan(boss, () =>
   alertCutoffTertahan({ repo: repoTtl, alert: alertTtl, opsi: konfigurasi.cutoffTertahan }),
 );
+
+// T-040: J-08 daftar antar per slot (tanpa PII) + alert PICKING_BELUM_TERKIRIM. Transisi G12 (grup →
+// DIPROSES + paket) terjadi di job picking T-019 di atas. Log hanya kode & ID.
+const repoPengiriman = buatRepoPengirimanWorker(db);
+const alertPengiriman = async (a: Parameters<typeof pencatatAlert>[0]) => {
+  const baru = await pencatatAlert(a);
+  if (baru) alertOperasional(a.kode, a.ref, "pengiriman");
+  return baru;
+};
+await daftarkanJobPengiriman(boss, {
+  daftarAntar: async () => {
+    const h = await jalankanDaftarAntar({ repo: repoPengiriman, alert: alertPengiriman });
+    if (h.dibuat > 0 || h.galat > 0) console.info(JSON.stringify({ job: "daftar-antar", ...h }));
+  },
+  alertPicking: () => jalankanAlertPicking({ repo: repoPengiriman, alert: alertPengiriman }),
+});
 
 if (gatewayBayar) {
   const gw = gatewayBayar;

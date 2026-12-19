@@ -90,6 +90,14 @@ export class LayananKatalog {
   }
 
   /**
+   * T-037: kosongkan cache snapshot (dipanggil setelah admin menyimpan harga) agar kartu & detail langsung
+   * memakai harga baru. Kartu = detail tetap terjaga karena keduanya membaca snapshot yang sama.
+   */
+  kosongkanCache(): void {
+    this.#cache.clear();
+  }
+
+  /**
    * T-033b (putaran 1): snapshot TANPA cache untuk penerbitan tagihan (K-15/P-10). Pratinjau & kartu boleh
    * memakai cache; penerbitan tidak boleh memakai harga/modal yang lebih tua dari data DB saat ini.
    */

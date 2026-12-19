@@ -5,6 +5,8 @@
 export const IZIN = {
   PRODUK_UBAH: "produk.ubah",
   STOK_UBAH: "stok.ubah",
+  /** T-037: modal, timpaan modal, margin/harga per level, MOQ, tier grup, bebas PPN (seed T-013). */
+  HARGA_UBAH: "harga.ubah",
   /** T-031: armada & tarif ongkir fallback panel admin. */
   ONGKIR_UBAH: "ongkir.ubah",
   /** T-032: aturan diskon & gratis ongkir. */
@@ -27,8 +29,16 @@ export const IZIN = {
   PESANAN_LIHAT: "pesanan.lihat",
   /** Ekspor ringkas pesanan (CSV tanpa PII, tercatat). */
   PESANAN_EKSPOR: "pesanan.ekspor",
-  /** Lihat nama & nomor HP tersamar peserta (data minimum; tidak pernah nomor penuh di T-039). */
+  /**
+   * Lihat nama & nomor HP tersamar peserta (T-039). T-040: juga syarat unduh/cetak daftar antar BERISI
+   * nama, HP & alamat penerima (O-12 DEFAULT: hanya panel ber-TOTP, setiap unduhan tercatat).
+   */
   PII_LIHAT: "pii.lihat",
+  // T-040 (migrasi 0017): picking & daftar antar.
+  /** Daftar picking & daftar antar per slot (tanpa kontak/alamat), termasuk unduh/cetak tanpa kontak. */
+  PENGIRIMAN_LIHAT: "pengiriman.lihat",
+  /** Ubah status kirim paket (alasan wajib, log_admin + log_audit). */
+  PENGIRIMAN_UBAH_STATUS: "pengiriman.ubah_status",
 } as const;
 
 /** true bila admin memegang izin yang diminta (tidak ada wildcard; owner pun lewat tabel izin). */
