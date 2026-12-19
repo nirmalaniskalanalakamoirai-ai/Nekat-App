@@ -1,5 +1,11 @@
 # Progress
 
+**Update 14 Des WIB:**
+- Manusia: #54 (T-028), #55 (T-033b), #56 (T-033c), #57 (T-035) di-merge → **37/50 done (~74% per task)**. Alur belanja bareng utuh di kode: katalog → detail → grup → checkout → tagihan → bayar → cut-off → status pesanan + WA.
+- **T-039 admin grup & pesanan → PR #58**: Code Reviewer 2 putaran + Security Auditor LULUS (refund tepat sekali G8/J-10/J-05/G7, TOTP per tindakan, CSV aman). Migrasi 0016 + pagar urutan migrasi. AG-01–AG-14.
+- Butuh manusia: merge #58; AG-01, AG-14, SP-01, CK-11, CK-14; konfigurasi (`invoice.ttl_menit`, β K-16, tarif ongkir); X-01, N-03/W-04 (Meta), SK-04, server staging (K-19).
+- Berikutnya: T-040 picking & daftar antar, T-034 COD, T-037 admin harga, T-038 import CSV, T-041/T-042 laporan, T-043/T-044 tes.
+
 **Update 13 Des siang WIB:**
 - **T-033c UI checkout → PR #56** (merge setelah #54, #55): halaman checkout grup (simpan tempat ambil + konfirmasi, Siap dengan total dilihat, kartu 409, host terbitkan terikat total), tombol "Ikut grup"/"Buat grup" aktif di web (LG-01). Code Reviewer 2 putaran → LULUS. 1687 tes. CK-14 baru.
 - Pratinjau artifact diperbarui (tab Checkout).
