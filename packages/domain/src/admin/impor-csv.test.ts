@@ -359,7 +359,9 @@ describe("fuzz berkas rusak (PRNG berbenih)", () => {
       );
       const teks = `${sel.map((x) => `"${x.replace(/"/g, '""')}"`).join(",")}\r\n`;
       const u = uraiCsv(teks, ",", 10);
-      expect(u.ok && u.rekaman[0]?.sel).toEqual(sel);
+      // Rekaman yang semua selnya kosong/spasi = baris kosong → tidak dihitung (tidak ada rekaman).
+      const kosong = sel.every((x) => x.trim() === "");
+      expect(u.ok && u.rekaman[0]?.sel).toEqual(kosong ? undefined : sel);
     }
   });
 });
@@ -392,5 +394,21 @@ describe("putaran 1 review (parser)", () => {
     const c = ok(bacaBerkasImpor(b(templateCsvImpor(";"))));
     expect(c.pemisah).toBe(";");
     expect(c.baris).toEqual(a.baris);
+  });
+
+  it('baris kosong BERKUTIP (,,"" dan "","","") juga tidak dihitung ke batas', () => {
+    const kosong = Array.from({ length: 10 }, (_, i) => (i % 2 ? ',,""' : '"","","",""')).join(
+      "\n",
+    );
+    const data = Array.from(
+      { length: BATAS_IMPOR.maksBaris },
+      (_, i) => `S-${String(i)},PCS_1,N,`,
+    ).join("\n");
+    const h = ok(bacaBerkasImpor(b(`${JUDUL}\n${kosong}\n${data}\n`)));
+    expect(h.baris).toHaveLength(BATAS_IMPOR.maksBaris);
+    expect(h.baris.at(-1)?.sel.sku_sumber).toBe(`S-${String(BATAS_IMPOR.maksBaris - 1)}`);
+    expect(kodeBerkas(bacaBerkasImpor(b(`${JUDUL}\n${kosong}\n${data}\nS-X,PCS_1,N,\n`)))).toEqual([
+      "BARIS_TERLALU_BANYAK",
+    ]);
   });
 });

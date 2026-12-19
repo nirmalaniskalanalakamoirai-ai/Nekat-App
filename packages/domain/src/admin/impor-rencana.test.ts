@@ -638,4 +638,19 @@ describe("putaran 1 review", () => {
       { kolom: "berat_gram", sebelum: "1000", sesudah: "1100" },
     ]);
   });
+
+  it("IC-03: kode_satuan tidak sah (BOX) atau kosong → seluruh produk tidak diterapkan", () => {
+    for (const kode of ["BOX", ""]) {
+      const r = rencanakanImpor(
+        baris(
+          { sku_sumber: "LAMA-1", kode_satuan: "PCS_1", harga_individu: "Rp1.250" },
+          { sku_sumber: "LAMA-1", kode_satuan: kode, harga_individu: "Rp11.000" },
+        ),
+        konteks(),
+      );
+      expect(kodeGalat(r, 3)).toEqual([kode === "" ? "WAJIB_DIISI" : "SATUAN_TIDAK_VALID"]);
+      expect(kodeGalat(r, 2)).toEqual(["BARIS_LAIN_GALAT"]);
+      expect(r.produk).toHaveLength(0);
+    }
+  });
 });

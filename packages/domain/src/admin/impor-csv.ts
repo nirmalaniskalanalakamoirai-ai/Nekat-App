@@ -176,7 +176,8 @@ export function uraiCsv(teks: string, pemisah: "," | ";", maksRekaman: number): 
     sel.push(isi);
     // Rekaman yang semua selnya kosong (mis. `,,,` dari spreadsheet) tidak dihitung ke batas baris: tanpa ini
     // baris data sungguhan di ujung berkas bisa terpotong diam-diam oleh baris kosong.
-    if (selesaiSel || sel.some((x) => x.trim() !== "")) rekaman.push({ nomor: awalRekaman, sel });
+    // Sel berkutip kosong (`""`) juga dianggap kosong.
+    if (sel.some((x) => x.trim() !== "")) rekaman.push({ nomor: awalRekaman, sel });
     sel = [];
     isi = "";
     selesaiSel = false;

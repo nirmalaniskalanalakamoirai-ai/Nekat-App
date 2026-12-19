@@ -402,7 +402,9 @@ export function rencanakanImpor(
         });
       }
     }
-    if (b.skuSumber === null || b.kodeSatuan === null) continue;
+    // IC-03: dikelompokkan berdasarkan sku_sumber saja — baris dengan kode_satuan kosong/tidak sah (sudah bergalat)
+    // tetap masuk kelompok produknya sehingga seluruh produk tidak diterapkan.
+    if (b.skuSumber === null) continue;
     const kunci = kunciSkuImpor(b.skuSumber, k.sumber);
     const ada = k.skuAda.get(kunci) ?? null;
     if (!ada && k.sumber !== "local") {
