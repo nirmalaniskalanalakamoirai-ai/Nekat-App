@@ -1,5 +1,12 @@
 # Progress
 
+**Update 19 Des WIB:**
+- Manusia: #58 (T-039) di-merge → **38/50 done (~76%)**.
+- **T-040 picking & daftar antar → PR #59**: Code Reviewer LULUS; Security Auditor menemukan injeksi CSV lewat `;` (Excel id-ID) → diperbaiki (e17ec3e). Migrasi 0017. PK-01–PK-14 (PK-11 teks WA kode ambil, PK-13 F-28).
+- **T-037 panel harga & margin → PR #60** (merge setelah #59): pagar harga > modal & Satuan ≥ Mitra ≥ Franchise di domain + DB (trigger deferred, search_path aman), riwayat append-only. Code Reviewer + Security Auditor LULUS. Migrasi 0018. AH-01–AH-12 (AH-12: hardening DB sebelum production).
+- Urutan merge: **#59 → #60**.
+- Berikutnya: T-038 import CSV, T-034 COD, T-041/T-042 laporan, T-011/T-043/T-044 tes, T-046 gerbang rilis. T-045 tetap menunggu server (K-19).
+
 **Update 14 Des WIB:**
 - Manusia: #54 (T-028), #55 (T-033b), #56 (T-033c), #57 (T-035) di-merge → **37/50 done (~74% per task)**. Alur belanja bareng utuh di kode: katalog → detail → grup → checkout → tagihan → bayar → cut-off → status pesanan + WA.
 - **T-039 admin grup & pesanan → PR #58**: Code Reviewer 2 putaran + Security Auditor LULUS (refund tepat sekali G8/J-10/J-05/G7, TOTP per tindakan, CSV aman). Migrasi 0016 + pagar urutan migrasi. AG-01–AG-14.
