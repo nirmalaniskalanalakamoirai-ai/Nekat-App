@@ -9,6 +9,9 @@ import {
   apiImpor,
   jumlahDiterapkan,
   KELAS_AKSI,
+  labelAlasan,
+  laporanDitolakCsv,
+  perluPratinjauUlang,
   keBase64,
   LABEL_AKSI,
   laporanCsv,
@@ -49,9 +52,12 @@ export function HalamanImpor() {
   const [hasil, setHasil] = useState<HasilTerapkan | null>(null);
 
   const template = useMutation({
-    mutationFn: () => apiImpor.template(),
-    onSuccess: (isi) => {
-      unduhTeks(isi, "template-impor-produk.csv");
+    mutationFn: (pemisah: "koma" | "titik-koma") => apiImpor.template(pemisah),
+    onSuccess: (isi, pemisah) => {
+      unduhTeks(
+        isi,
+        pemisah === "koma" ? "template-impor-produk.csv" : "template-impor-produk-titik-koma.csv",
+      );
     },
   });
 
@@ -129,17 +135,25 @@ export function HalamanImpor() {
             className="btn btn--secondary"
             disabled={template.isPending}
             onClick={() => {
-              template.mutate();
+              template.mutate("koma");
             }}
           >
             {template.isPending ? "Menyiapkan…" : "Unduh template CSV"}
           </button>
-          <label className="btn btn--primary imp-pilih" htmlFor={idBerkas}>
-            Pilih berkas CSV
-          </label>
+          <button
+            type="button"
+            className="btn btn--ghost"
+            disabled={template.isPending}
+            onClick={() => {
+              template.mutate("titik-koma");
+            }}
+          >
+            Template untuk Excel (pemisah ;)
+          </button>
+          {/* Input DI DEPAN label agar `input:focus-visible + label` menampilkan cincin fokus (WCAG 2.4.7). */}
           <input
             id={idBerkas}
-            className="sr-only"
+            className="sr-only imp-berkas"
             type="file"
             accept=".csv,text/csv"
             onChange={(e) => {
@@ -147,6 +161,9 @@ export function HalamanImpor() {
               e.currentTarget.value = "";
             }}
           />
+          <label className="btn btn--primary imp-pilih" htmlFor={idBerkas}>
+            Pilih berkas CSV
+          </label>
         </div>
         {template.error && (
           <p className="adm-galat" role="alert">
@@ -198,6 +215,8 @@ export function HalamanImpor() {
             {p.sumberInventori === "local" ? "lokal" : "Gudang (modal = timpaan + alasan)"}.
             {!p.bolehUbahHarga &&
               " Peranmu tanpa izin harga: kolom modal/harga/MOQ/bebas PPN akan ditolak."}
+            {!p.bolehUbahProduk &&
+              " Peranmu tanpa izin produk: kolom nama/kategori/isi/berat/aktif akan ditolak."}
           </p>
           {p.pernahDiterapkan && (
             <p className="adm-peringatan" role="note">
@@ -306,7 +325,7 @@ export function HalamanImpor() {
           {terapkan.error && (
             <p className="adm-galat" role="alert">
               {terapkan.error.message}
-              {terapkan.error.kode === "PRATINJAU_BERUBAH" && berkas && (
+              {perluPratinjauUlang(terapkan.error.kode) && berkas && (
                 <>
                   {" "}
                   <button
@@ -326,33 +345,62 @@ export function HalamanImpor() {
         </form>
       )}
 
-      {hasil && (
-        <div className="adm-kartu l-stack imp-hasil" role="status">
-          <h2>Impor diterapkan</h2>
-          {hasil.diulang && (
-            <p className="adm-catatan">
-              Konfirmasi ini sudah diproses sebelumnya; tidak diterapkan dua kali.
-            </p>
+      {hasil && <HasilImpor hasil={hasil} />}
+    </section>
+  );
+}
+
+function HasilImpor({ hasil }: { hasil: HasilTerapkan }) {
+  const r = hasil.ringkasan.ringkas;
+  const ditolak = (hasil.ringkasan.baris ?? []).filter((b) => b.aksi === "DITOLAK_DB");
+  const nol = r?.produkDiterapkan === 0;
+  return (
+    <div className="adm-kartu l-stack imp-hasil" role="status">
+      <h2>{nol ? "Tidak ada produk yang diterapkan" : "Impor diterapkan"}</h2>
+      {hasil.diulang && (
+        <p className="adm-catatan">
+          Konfirmasi ini sudah diproses sebelumnya; tidak diterapkan dua kali.
+        </p>
+      )}
+      {r && (
+        <div className="l-cluster">
+          <span className="chip chip--success">{r.baru} baru</span>
+          <span className="chip chip--group">{r.ubah} ubah</span>
+          <span className="chip">{r.produkDiterapkan} produk</span>
+          {r.ditolakDb > 0 && (
+            <span className="chip chip--danger">{r.ditolakDb} ditolak database</span>
           )}
-          {hasil.ringkasan.ringkas && (
-            <div className="l-cluster">
-              <span className="chip chip--success">{hasil.ringkasan.ringkas.baru} baru</span>
-              <span className="chip chip--group">{hasil.ringkasan.ringkas.ubah} ubah</span>
-              <span className="chip">{hasil.ringkasan.ringkas.produkDiterapkan} produk</span>
-              {hasil.ringkasan.ringkas.ditolakDb > 0 && (
-                <span className="chip chip--danger">
-                  {hasil.ringkasan.ringkas.ditolakDb} ditolak database
-                </span>
-              )}
-            </div>
-          )}
-          <p className="adm-catatan">
-            Tercatat di log perubahan. Produk tanpa harga lengkap tetap tidak tayang; lengkapi di
-            menu Harga & Margin.
-          </p>
         </div>
       )}
-    </section>
+      {ditolak.length > 0 && (
+        <div className="adm-galat l-stack">
+          <p>
+            Baris berikut ditolak pagar database (harga &gt; modal, Satuan ≥ Mitra Grosir ≥
+            Franchise) atau bentrok dengan perubahan lain; produknya tidak diterapkan:
+          </p>
+          <ul className="imp-daftar">
+            {ditolak.slice(0, 50).map((b) => (
+              <li key={b.nomor}>
+                Baris {b.nomor}: <span className="imp-kode">{b.kodeGalat.join(", ")}</span>
+              </li>
+            ))}
+          </ul>
+          <button
+            type="button"
+            className="btn btn--secondary"
+            onClick={() => {
+              unduhTeks(laporanDitolakCsv(ditolak), "impor-ditolak-database.csv");
+            }}
+          >
+            Unduh daftar baris ditolak
+          </button>
+        </div>
+      )}
+      <p className="adm-catatan">
+        Tercatat di log perubahan. Produk tanpa harga lengkap tetap tidak tayang; lengkapi di menu
+        Harga & Margin.
+      </p>
+    </div>
   );
 }
 
@@ -399,8 +447,19 @@ function TabelBaris({ baris }: { baris: PratinjauImpor["baris"] }) {
                     ))}
                   </ul>
                 )}
-                {b.kolomBerubah.length > 0 && (
-                  <p className="imp-berubah">Berubah: {b.kolomBerubah.join(", ")}</p>
+                {b.perubahan.length > 0 ? (
+                  <ul className="imp-daftar imp-berubah" aria-label="Perubahan">
+                    {b.perubahan.map((x) => (
+                      <li key={x.kolom}>
+                        <span className="imp-kode">{x.kolom}</span>: {x.sebelum ?? "kosong"} →{" "}
+                        <strong>{x.sesudah ?? "kosong"}</strong>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  b.kolomBerubah.length > 0 && (
+                    <p className="imp-berubah">Berubah: {b.kolomBerubah.join(", ")}</p>
+                  )
                 )}
                 {b.peringatan.length > 0 && (
                   <ul className="imp-daftar imp-daftar--peringatan">
@@ -410,7 +469,9 @@ function TabelBaris({ baris }: { baris: PratinjauImpor["baris"] }) {
                   </ul>
                 )}
                 {b.galat.length === 0 && b.tayang === false && b.alasanTidakTayang.length > 0 && (
-                  <p className="imp-berubah">Belum tayang: {b.alasanTidakTayang.join(", ")}</p>
+                  <p className="imp-berubah">
+                    Belum tayang: {b.alasanTidakTayang.map(labelAlasan).join(", ")}
+                  </p>
                 )}
               </td>
             </tr>

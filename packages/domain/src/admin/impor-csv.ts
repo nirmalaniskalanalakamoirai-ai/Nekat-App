@@ -174,7 +174,9 @@ export function uraiCsv(teks: string, pemisah: "," | ";", maksRekaman: number): 
 
   const akhiriRekaman = () => {
     sel.push(isi);
-    rekaman.push({ nomor: awalRekaman, sel });
+    // Rekaman yang semua selnya kosong (mis. `,,,` dari spreadsheet) tidak dihitung ke batas baris: tanpa ini
+    // baris data sungguhan di ujung berkas bisa terpotong diam-diam oleh baris kosong.
+    if (selesaiSel || sel.some((x) => x.trim() !== "")) rekaman.push({ nomor: awalRekaman, sel });
     sel = [];
     isi = "";
     selesaiSel = false;
@@ -291,12 +293,17 @@ const KOLOM_ANGKA: ReadonlySet<KolomImpor> = new Set<KolomImpor>([
   "harga_franchise",
 ]);
 
+/**
+ * Karakter kontrol C0/DEL, pemisah baris/paragraf Unicode (U+2028/U+2029), dan karakter kontrol arah teks
+ * (bidi: U+061C, U+200E/F, U+202A–U+202E, U+2066–U+2069) — bisa memalsukan tampilan nama di panel/katalog.
+ */
+const POLA_ARAH_TEKS = /[\u2028\u2029\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/;
 function adaKontrol(v: string): boolean {
   for (let i = 0; i < v.length; i++) {
     const k = v.charCodeAt(i);
     if (k < 32 || k === 127) return true;
   }
-  return false;
+  return POLA_ARAH_TEKS.test(v);
 }
 
 /** Normalisasi judul kolom: trim, huruf kecil, spasi/strip → garis bawah. */
@@ -442,11 +449,12 @@ export function bacaBerkasImpor(bytes: Uint8Array): HasilBacaBerkas {
         return;
       }
       const v = mentah.trim();
-      if (adaKontrol(v)) {
+      // Diperiksa pada nilai MENTAH: trim() JS membuang U+2028/U+2029 di tepi sel tanpa jejak.
+      if (adaKontrol(v) || /[\u2028\u2029]/.test(mentah)) {
         galat.push({
           kolom: k,
           kode: "SEL_KARAKTER_KONTROL",
-          pesan: "Isian memuat karakter kontrol atau baris baru.",
+          pesan: "Isian memuat karakter kontrol, baris baru, atau karakter arah teks (bidi).",
         });
         return;
       }
@@ -784,7 +792,7 @@ export function uraiBarisImpor(b: BarisMentahImpor): BarisImpor {
  * `sku_sumber` berawalan `CONTOH-` (selalu ditolak saat impor), modal/harga/MOQ KOSONG (agen tidak mengisi
  * angka bisnis, keputusan #6). Kategori memakai kode seed T-013.
  */
-export function templateCsvImpor(): string {
+export function templateCsvImpor(pemisah: "," | ";" = ","): string {
   const contoh: readonly (readonly string[])[] = [
     [
       "CONTOH-001",
@@ -841,6 +849,6 @@ export function templateCsvImpor(): string {
       "",
     ],
   ];
-  const baris = [KOLOM_IMPOR.join(","), ...contoh.map((r) => r.join(","))];
+  const baris = [KOLOM_IMPOR.join(pemisah), ...contoh.map((r) => r.join(pemisah))];
   return `\uFEFF${baris.join("\r\n")}\r\n`;
 }

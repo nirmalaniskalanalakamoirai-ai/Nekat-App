@@ -9,6 +9,7 @@ import type { DataHargaProduk, SatuanHargaMentah } from "./harga.js";
 import { bacaBerkasImpor, KOLOM_IMPOR, uraiBarisImpor, type BarisImpor } from "./impor-csv.js";
 import {
   cariKategoriImpor,
+  daftarNomorBaris,
   rencanakanImpor,
   type KategoriImpor,
   type KonteksRencanaImpor,
@@ -118,6 +119,7 @@ function konteks(o: Partial<KonteksRencanaImpor> = {}, lama = produkLama()): Kon
     konfigurasiHarga: KONFIGURASI_HARGA_BAWAAN,
     sekarang: KINI,
     bolehUbahHarga: true,
+    bolehUbahProduk: true,
     kategori: KAT,
     skuAda: new Map([["LAMA-1", { skuId: "sku-lama", produkId: "p-lama" }]]),
     produkAda: new Map([["p-lama", lama]]),
@@ -417,7 +419,13 @@ describe("izin & mode modal", () => {
       konteks({ bolehUbahHarga: false }),
     );
     expect(kodeGalat(r, 2)).toEqual(["IZIN_HARGA_DIPERLUKAN"]);
-    expect(r.baris[1]?.aksi).toBe("UBAH");
+    // IC-03: baris lain produk yang sama ikut tidak diterapkan; produk lain tetap boleh.
+    expect(kodeGalat(r, 3)).toEqual(["BARIS_LAIN_GALAT"]);
+    const r2 = rencanakanImpor(
+      baris({ sku_sumber: "LAMA-1", kode_satuan: "DUS", berat_gram: "10500" }),
+      konteks({ bolehUbahHarga: false }),
+    );
+    expect(r2.baris[0]?.aksi).toBe("UBAH");
   });
 
   it("mode lokal: timpaan ditolak; mode Gudang: modal = timpaan + alasan wajib (P-25)", () => {
@@ -555,5 +563,79 @@ describe("tanda & sifat", () => {
         }
       }
     }
+  });
+});
+
+describe("putaran 1 review", () => {
+  it("IC-03: PCS sah + DUS FORMAT_HARGA (galat baris sendiri) → seluruh produk tidak diterapkan", () => {
+    const r = rencanakanImpor(
+      baris(
+        { sku_sumber: "LAMA-1", kode_satuan: "PCS_1", harga_individu: "Rp1.250" },
+        { sku_sumber: "LAMA-1", kode_satuan: "DUS", harga_individu: "11000" },
+      ),
+      konteks(),
+    );
+    expect(kodeGalat(r, 3)).toEqual(["FORMAT_HARGA"]);
+    expect(kodeGalat(r, 2)).toEqual(["BARIS_LAIN_GALAT"]);
+    expect(r.produk).toHaveLength(0);
+    // Produk baru: baris DUS dengan formula ikut menggagalkan baris PCS produk yang sama.
+    const r2 = rencanakanImpor(
+      baris(
+        {
+          sku_sumber: "N-9",
+          kode_satuan: "PCS_1",
+          nama: "X",
+          kategori: "sembako",
+          subkategori: "gula",
+          berat_gram: "1",
+        },
+        { sku_sumber: "N-9", kode_satuan: "DUS", isi: "10", berat_gram: "x" },
+      ),
+      konteks(),
+    );
+    expect(kodeGalat(r2, 2)).toEqual(["BARIS_LAIN_GALAT"]);
+    expect(r2.produk).toHaveLength(0);
+  });
+
+  it("CWE-770: pesan nomor baris dibatasi 10 nomor + 'dan N lainnya'", () => {
+    expect(daftarNomorBaris([2, 3])).toBe("2, 3");
+    const n = Array.from({ length: 5_000 }, (_, i) => i + 2);
+    expect(daftarNomorBaris(n)).toBe("2, 3, 4, 5, 6, 7, 8, 9, 10, 11 dan 4.990 lainnya");
+    const d = Array.from({ length: 5_000 }, () => ({ sku_sumber: "LAMA-1", kode_satuan: "PCS_1" }));
+    const r = rencanakanImpor(baris(...d), konteks());
+    expect(r.ringkas.galat).toBe(5_000);
+    expect(JSON.stringify(r.baris).length).toBeLessThan(2 * 1024 * 1024);
+  });
+
+  it("tanpa produk.ubah: kolom produk/satuan ditolak per baris (IC-08); kolom harga saja boleh", () => {
+    const r = rencanakanImpor(
+      baris(
+        { sku_sumber: "LAMA-1", kode_satuan: "PCS_1", berat_gram: "1100" },
+        { sku_sumber: "LAMA-1", kode_satuan: "DUS", harga_individu: "Rp11.000" },
+      ),
+      konteks({ bolehUbahProduk: false }),
+    );
+    expect(kodeGalat(r, 2)).toEqual(["IZIN_PRODUK_DIPERLUKAN"]);
+    const r2 = rencanakanImpor(
+      baris({ sku_sumber: "LAMA-1", kode_satuan: "DUS", harga_individu: "Rp11.000" }),
+      konteks({ bolehUbahProduk: false }),
+    );
+    expect(r2.baris[0]?.aksi).toBe("UBAH");
+  });
+
+  it("perubahan sebelum → sesudah per kolom (teks tampilan, tanpa pembulatan)", () => {
+    const r = rencanakanImpor(
+      baris({
+        sku_sumber: "LAMA-1",
+        kode_satuan: "PCS_1",
+        harga_individu: "12.5%",
+        berat_gram: "1100",
+      }),
+      konteks(),
+    );
+    expect(r.baris[0]?.perubahan).toEqual([
+      { kolom: "harga_individu", sebelum: "Rp1.200", sesudah: "12,5%" },
+      { kolom: "berat_gram", sebelum: "1000", sesudah: "1100" },
+    ]);
   });
 });

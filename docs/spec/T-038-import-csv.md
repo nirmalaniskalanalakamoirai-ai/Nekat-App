@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | Siap review (branch `task/T-038-import-csv`) |
+| Status | Siap review putaran 2 (branch `task/T-038-import-csv`; main dengan #59/#60 sudah di-merge ke branch) |
 | Dasar | CLAUDE.md (aturan harga), keputusan.md #1, #6, #7, P-01, P-03, P-11, P-14, P-16, P-22, P-24, P-25, K-01, K-03, K-28, H6; `docs/spec/engine-harga.md` §8.2–§8.3 (kolom, format, TC-HE-40..44); T-003 "netralisasi CSV" |
 | Bergantung | T-036 (pola panel, `cekProduk`, `tentukanIsiSatuan`), T-037 (domain harga `terapkanUbahHarga`/`nilaiPanelHarga`/`galatSimpanHarga`, pagar DB 0018 §4.1), T-039 (`verifikasiTotpTindakan`), T-025 (cache katalog) |
 | Migrasi | **0019** `0019_impor_produk_t038.sql` (`when` 1796900000000). **Merge setelah #59 (T-040, 0017) dan #60 (T-037, 0018)**; branch dibuat dari `task/T-037-admin-harga` (berisi #59) |
@@ -31,22 +31,22 @@ Kolom (engine-harga §8.2): `sku_sumber`, `kode_satuan` (wajib di judul) · `nam
 
 ### 2.1 Pembacaan aman (CWE-1236, CWE-400)
 
-- Batas: 2 MB, 5.000 baris data, 1.000 karakter per sel (batas keamanan, bukan angka bisnis; pilot: 3 berkas × 1.000 produk, keputusan #1).
+- Batas: 2 MB, 5.000 baris data **berisi** (rekaman yang semua selnya kosong, mis. `,,,`, tidak dihitung sehingga baris data di ujung berkas tidak pernah terpotong diam-diam; lebih dari batas → `BARIS_TERLALU_BANYAK`), 1.000 karakter per sel (batas keamanan, bukan angka bisnis; pilot: 3 berkas × 1.000 produk, keputusan #1).
 - UTF-8 wajib (decoder `fatal`), BOM boleh dan dibuang; byte NUL = biner → ditolak.
 - Pemisah `,` atau `;` dideteksi dari baris judul (di luar kutip). Kutip RFC 4180 ketat: kutip di tengah sel / teks setelah kutip penutup / kutip tidak ditutup → **seluruh berkas ditolak** (tidak ditebak).
-- **Injeksi formula DITOLAK saat membaca** (bukan dinetralisasi diam-diam, IC-02): sel yang setelah spasi awal (termasuk spasi lebar penuh/NBSP) diawali `= + - @` atau `＝ ＋ － ＠`, atau diawali tab/CR → galat `SEL_FORMULA`, nilainya tidak dipakai. Pengecualian sempit: angka negatif polos di kolom angka/harga dilaporkan sebagai galat angka (tetap ditolak). Karakter kontrol/baris baru di dalam sel → `SEL_KARAKTER_KONTROL`.
-- Laporan galat yang diunduh dari panel memakai netralisasi keluaran T-039 (`'` di depan sel berformula, kutip untuk `, ; " tab CR LF '`).
+- **Injeksi formula DITOLAK saat membaca** (bukan dinetralisasi diam-diam, IC-02): sel yang setelah spasi awal (termasuk spasi lebar penuh/NBSP) diawali `= + - @` atau `＝ ＋ － ＠`, atau diawali tab/CR → galat `SEL_FORMULA`, nilainya tidak dipakai. Pengecualian sempit: angka negatif polos di kolom angka/harga dilaporkan sebagai galat angka (tetap ditolak). Karakter kontrol/baris baru di dalam sel, U+2028/U+2029, dan karakter arah teks (bidi U+061C, U+200E/F, U+202A–U+202E, U+2066–U+2069; pemalsuan tampilan nama) → `SEL_KARAKTER_KONTROL`.
+- Laporan galat yang diunduh dari panel memakai `selCsv` yang SAMA dengan T-039 (dipindah ke `@nekat/shared`, diekspor ulang dari domain, karena web tidak boleh mengimpor domain), netralisasi keluaran (`'` di depan sel berformula, kutip untuk `, ; " tab CR LF '`).
 
 ## 3. Validasi per baris (domain, tanpa aturan baru)
 
 `packages/domain/src/admin/impor-csv.ts` (baca + urai) dan `impor-rencana.ts` (`rencanakanImpor`, murni).
 
-1. Galat baris sendiri: format kolom, `BARIS_CONTOH`, `BARIS_GANDA`, izin (`IZIN_HARGA_DIPERLUKAN` bila kolom modal/harga/MOQ/bebas PPN terisi tanpa `harga.ubah`), timpaan vs mode (`TIMPAAN_HANYA_GUDANG`, `ALASAN_TIMPAAN_WAJIB`, `TIMPAAN_TANPA_MODAL`), `SKU_DARI_GUDANG`.
+1. Galat baris sendiri: format kolom, `BARIS_CONTOH`, `BARIS_GANDA`, izin (`IZIN_HARGA_DIPERLUKAN` bila kolom modal/harga/MOQ/bebas PPN terisi tanpa `harga.ubah`; `IZIN_PRODUK_DIPERLUKAN` bila kolom nama/kategori/isi/berat/aktif terisi tanpa `produk.ubah`), timpaan vs mode (`TIMPAAN_HANYA_GUDANG`, `ALASAN_TIMPAAN_WAJIB`, `TIMPAAN_TANPA_MODAL`), `SKU_DARI_GUDANG`.
 2. Baris sah dikelompokkan **per produk**: nilai produk (nama, kategori, bebas PPN, aktif) harus sama antar baris (`KONFLIK_ANTAR_BARIS`); `cekProduk` (T-036); satuan baru `tentukanIsiSatuan` + berat wajib.
 3. Harga: isian dibentuk seperti panel T-037 (KOSONG = isian tersimpan, HAPUS = null, NILAI = isian) lalu `terapkanUbahHarga` → `nilaiPanelHarga` → `galatSimpanHarga` atas keadaan akhir **seluruh** produk: harga > modal di semua level, pagar KETAT Satuan ≥ Mitra Grosir ≥ Franchise termasuk level belum aktif (AH-02), pagar kemasan P-14, `HARGA_PECAHAN` (H6/K-28, AH-04). Diperiksa hanya bila harga produk berubah (baris yang hanya mengubah berat/nama tidak diblokir data lama).
-4. **Satu galat di kelompok → semua baris produk itu tidak diterapkan** (`BARIS_LAIN_GALAT`, IC-03); produk lain tetap.
+4. **Satu galat di kelompok → semua baris produk itu tidak diterapkan** (`BARIS_LAIN_GALAT`, IC-03), termasuk galat baris sendiri dari langkah 1 (baris bergalat tetap dikelompokkan per produk); produk lain tetap. Pesan yang menyebut nomor baris (`BARIS_GANDA`, `BARIS_LAIN_GALAT`) dibatasi 10 nomor + "dan N lainnya" (CWE-770: 5.000 baris ganda → respons < 2 MB).
 5. Peringatan (sama dengan panel): peringatan engine baru, mulai/berhenti tayang, dampak promo baru, tinjauan kategori. Dikonfirmasi lewat centang + `tandaPratinjau`.
-6. Aksi baris: `BARU` (satuan baru), `UBAH` (+ `kolomBerubah`), `TETAP`, `GALAT`; status tayang hasil engine.
+6. Aksi baris: `BARU` (satuan baru), `UBAH` (+ `kolomBerubah` dan `perubahan` sebelum → sesudah; nilai kolom harga/modal hanya dikirim ke pemegang `harga.ubah`), `TETAP`, `GALAT`; status tayang hasil engine.
 
 `tanda` = susunan deterministik (nomor, aksi, kode galat, kode peringatan, kolom berubah, tayang) tanpa id/nominal; `tandaPratinjau` = SHA-256(hash berkas + tanda).
 
@@ -54,7 +54,7 @@ Kolom (engine-harga §8.2): `sku_sumber`, `kode_satuan` (wajib di judul) · `nam
 
 | Metode | Rute | Isi |
 |---|---|---|
-| GET | `/impor-produk/template` | `text/csv` (BOM, CRLF), unduhan |
+| GET | `/impor-produk/template?pemisah=koma\|titik-koma` | `text/csv` (BOM, CRLF), unduhan; `titik-koma` untuk Excel id-ID |
 | POST | `/impor-produk/pratinjau` | `{berkasBase64, namaBerkas?}` → `{hashBerkas, pemisah, adaBom, ringkas, baris[], bisaDiterapkan, tandaPratinjau, kunci, pernahDiterapkan}`; 422 `BERKAS_DITOLAK` + `galatBerkas[]` |
 | POST | `/impor-produk/terapkan` | `{berkasBase64, namaBerkas?, hashBerkas, tandaPratinjau, kunci (uuid), alasan (3–500), kodeTotp}` → `{id, diulang, ringkasan}` |
 
@@ -83,7 +83,7 @@ Tagihan yang sudah terbit tidak tersentuh (snapshot `baris_invoice`, sama dengan
 
 ## 7. UI (`/admin/impor`, menu "Impor CSV", izin `produk.impor`)
 
-Kartu 1: unduh template, pilih berkas (cek 2 MB di klien). Kartu 2: ringkasan (baris/baru/ubah/tetap/galat), info pemisah & BOM, banner "pernah diterapkan", saringan per aksi, tabel per baris (desktop) / kartu bertumpuk (< 600 px) dengan galat per kolom, kolom berubah, peringatan, alasan belum tayang; tampil maks 500 baris, laporan lengkap bisa diunduh (CSV aman). Kartu 3: centang "sudah memeriksa", alasan, kode authenticator, tombol "Terapkan N baris"; 409 → tombol "Ulangi pratinjau". Hasil: ringkasan + jumlah ditolak database.
+Kartu 1: unduh template (koma / titik koma untuk Excel), pilih berkas (cek 2 MB di klien; cincin fokus keyboard pada tombol pemilih, WCAG 2.4.7). Kartu 2: ringkasan (baris/baru/ubah/tetap/galat), info pemisah & BOM, banner "pernah diterapkan", saringan per aksi, tabel per baris (desktop) / kartu bertumpuk (< 600 px) dengan galat per kolom, kolom berubah, peringatan, alasan belum tayang; tampil maks 500 baris, laporan lengkap bisa diunduh (CSV aman). Kartu 2 menampilkan nilai sebelum → sesudah dan alasan belum tayang berbahasa Indonesia. Kartu 3: centang "sudah memeriksa", alasan, kode authenticator, tombol "Terapkan N baris"; 409 `PRATINJAU_BERUBAH`/`KUNCI_DIPAKAI` → tombol "Ulangi pratinjau". Hasil: judul sesuai (0 produk → "Tidak ada produk yang diterapkan"), ringkasan, daftar + unduhan baris `DITOLAK_DB`.
 
 ## 8. Tes
 

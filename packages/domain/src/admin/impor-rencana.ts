@@ -76,6 +76,11 @@ export interface KonteksRencanaImpor {
   readonly sekarang: Date;
   /** Pemegang `harga.ubah`: boleh mengisi kolom modal/harga/MOQ/bebas PPN. */
   readonly bolehUbahHarga: boolean;
+  /**
+   * Pemegang `produk.ubah`: boleh mengisi kolom produk/satuan (nama, kategori, isi, berat, aktif) — membuat atau
+   * mengubah produk lewat impor tunduk pada izin yang sama dengan panel produk T-036 (IC-08).
+   */
+  readonly bolehUbahProduk: boolean;
   readonly kategori: readonly KategoriImpor[];
   /** Kunci SKU (lihat `kunciSkuImpor`) → SKU yang sudah ada. */
   readonly skuAda: ReadonlyMap<string, SkuAdaImpor>;
@@ -98,6 +103,13 @@ export interface PeringatanBarisImpor {
   readonly pesan: string;
 }
 
+/** Nilai sebelum → sesudah satu kolom (teks tampilan, tanpa pembulatan). Untuk pratinjau, tidak masuk tanda. */
+export interface PerubahanKolomImpor {
+  readonly kolom: KolomImpor;
+  readonly sebelum: string | null;
+  readonly sesudah: string | null;
+}
+
 export interface HasilBarisImpor {
   readonly nomor: number;
   readonly skuSumber: string | null;
@@ -109,6 +121,8 @@ export interface HasilBarisImpor {
   readonly tayang: boolean | null;
   readonly alasanTidakTayang: readonly string[];
   readonly kolomBerubah: readonly KolomImpor[];
+  /** Nilai sebelum → sesudah untuk `kolomBerubah` (kolom harga hanya boleh ditampilkan ke pemegang harga.ubah). */
+  readonly perubahan: readonly PerubahanKolomImpor[];
   readonly galat: readonly GalatBarisImpor[];
   readonly peringatan: readonly PeringatanBarisImpor[];
   /** Id entitas (terisi bila tidak GALAT). Untuk log; tidak masuk tanda. */
@@ -267,6 +281,34 @@ function samaIsian(a: IsianSelAdmin | null, b: IsianSelAdmin | null): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
+/** Maksimal nomor baris yang disebut dalam satu pesan (CWE-770: pesan tidak tumbuh kuadratik). */
+export const MAKS_NOMOR_DI_PESAN = 10;
+
+/** "2, 3, 4" atau "2, 3, … 11 dan 4.990 lainnya". */
+export function daftarNomorBaris(nomor: readonly number[]): string {
+  const awal = nomor.slice(0, MAKS_NOMOR_DI_PESAN).join(", ");
+  const sisa = nomor.length - MAKS_NOMOR_DI_PESAN;
+  return sisa > 0 ? `${awal} dan ${sisa.toLocaleString("id-ID")} lainnya` : awal;
+}
+
+/** Kolom produk/satuan (butuh `produk.ubah`). */
+export const KOLOM_BUTUH_IZIN_PRODUK: readonly KolomImpor[] = [
+  "nama",
+  "kategori",
+  "subkategori",
+  "isi",
+  "berat_gram",
+  "aktif",
+];
+
+function teksIsian(x: IsianSelAdmin | null): string | null {
+  if (x === null) return null;
+  return x.mode === "PERSEN"
+    ? `${x.persen.replace(".", ",")}%`
+    : `Rp${x.rupiah.toLocaleString("id-ID")}`;
+}
+const teksRp = (n: number | null) => (n === null ? null : `Rp${n.toLocaleString("id-ID")}`);
+
 // ---------------------------------------------------------------------------------------------------
 // Rencana
 // ---------------------------------------------------------------------------------------------------
@@ -306,7 +348,7 @@ export function rencanakanImpor(
       tambahGalat(n, {
         kolom: "sku_sumber",
         kode: "BARIS_GANDA",
-        pesan: `sku_sumber + kode_satuan yang sama muncul di baris ${nomor.join(", ")}. Semua salinan ditolak.`,
+        pesan: `Ganda (sku_sumber + kode_satuan) di baris ${daftarNomorBaris(nomor)}; semua ditolak.`,
       });
     }
   }
@@ -321,6 +363,16 @@ export function rencanakanImpor(
           kolom: kolomHarga[0] ?? null,
           kode: "IZIN_HARGA_DIPERLUKAN",
           pesan: `Kolom ${kolomHarga.join(", ")} butuh izin harga.ubah. Kosongkan kolom itu atau minta admin harga.`,
+        });
+      }
+    }
+    if (!k.bolehUbahProduk) {
+      const kolomProduk = b.terisi.filter((c) => KOLOM_BUTUH_IZIN_PRODUK.includes(c));
+      if (kolomProduk.length > 0) {
+        tambahGalat(b.nomor, {
+          kolom: kolomProduk[0] ?? null,
+          kode: "IZIN_PRODUK_DIPERLUKAN",
+          pesan: `Kolom ${kolomProduk.join(", ")} butuh izin produk.ubah. Kosongkan kolom itu atau minta admin produk.`,
         });
       }
     }
@@ -361,7 +413,7 @@ export function rencanakanImpor(
           "Sumber stok = Gudang: SKU baru harus berasal dari Gudang. sku_sumber ini belum ada di NEKAT.",
       });
     }
-    if (galatBaris.has(b.nomor)) continue;
+    // IC-03: baris bergalat TETAP dikelompokkan, agar produknya ikut tidak diterapkan.
     const kunciProduk = ada ? ada.produkId : `baru:${kunci}`;
     kelompok.set(kunciProduk, [...(kelompok.get(kunciProduk) ?? []), { b, kunci, ada }]);
   }
@@ -378,6 +430,7 @@ export function rencanakanImpor(
     tayang: null,
     alasanTidakTayang: [],
     kolomBerubah: [],
+    perubahan: [],
     galat: galatBaris.get(b.nomor) ?? [],
     peringatan: [],
     produkId: null,
@@ -386,7 +439,11 @@ export function rencanakanImpor(
   });
 
   for (const anggota of kelompok.values()) {
-    const r = rencanakanProduk(anggota, k);
+    const bergalat = anggota.filter(({ b }) => galatBaris.has(b.nomor)).map(({ b }) => b.nomor);
+    const r: ReturnType<typeof rencanakanProduk> =
+      bergalat.length > 0
+        ? { ok: false, galat: new Map(bergalat.map((n) => [n, galatBaris.get(n) ?? []])) }
+        : rencanakanProduk(anggota, k);
     if (r.ok) {
       for (const h of r.baris) hasilPer.set(h.nomor, h);
       if (r.rencana) rencanaProduk.push(r.rencana);
@@ -406,7 +463,7 @@ export function rencanakanImpor(
                   {
                     kolom: null,
                     kode: "BARIS_LAIN_GALAT",
-                    pesan: `Produk yang sama bermasalah di baris ${nomorGalat.join(", ")}; semua baris produk ini tidak diterapkan.`,
+                    pesan: `Produk yang sama bermasalah di baris ${daftarNomorBaris(nomorGalat)}; semua baris produk ini tidak diterapkan.`,
                   },
                 ],
         });
@@ -825,26 +882,54 @@ function rencanakanProduk(
     const sb = id ? sebelumPer.get(id) : undefined;
     const ss = id ? sesudahPer.get(id) : undefined;
     const berubah: KolomImpor[] = [];
+    const perubahan: PerubahanKolomImpor[] = [];
+    const catat = (kolom: KolomImpor, sebelum: string | null, sesudah: string | null) => {
+      berubah.push(kolom);
+      perubahan.push({ kolom, sebelum, sesudah });
+    };
+    const yaTidak = (v: boolean) => (v ? "ya" : "tidak");
     if (sb && ss) {
       const a = isianSatuan(sb);
       const c = isianSatuan(ss);
       for (const level of LEVEL_HARGA) {
-        if (!samaIsian(a[level], c[level])) berubah.push(KOLOM_HARGA[level]);
+        if (!samaIsian(a[level], c[level])) {
+          catat(KOLOM_HARGA[level], teksIsian(a[level]), teksIsian(c[level]));
+        }
       }
-      if (sb.moqMitraGrosir !== ss.moqMitraGrosir) berubah.push("moq_grosir");
+      if (sb.moqMitraGrosir !== ss.moqMitraGrosir) {
+        catat(
+          "moq_grosir",
+          sb.moqMitraGrosir === null ? null : String(sb.moqMitraGrosir),
+          ss.moqMitraGrosir === null ? null : String(ss.moqMitraGrosir),
+        );
+      }
       if (
         sb.modal.modalRp !== ss.modal.modalRp ||
         sb.modal.sumber !== ss.modal.sumber ||
         JSON.stringify(sb.timpaan) !== JSON.stringify(ss.timpaan)
       ) {
-        berubah.push("modal");
+        catat(
+          "modal",
+          teksRp(sb.timpaan?.modalRp ?? sb.modal.modalRp),
+          teksRp(ss.timpaan?.modalRp ?? ss.modal.modalRp),
+        );
       }
     }
-    if (id && ubahBerat.some((x) => x.satuanJualId === id)) berubah.push("berat_gram");
-    if (lama && b.nama !== null && namaBerubah) berubah.push("nama");
-    if (lama && b.kategori !== null && kategoriBerubah) berubah.push("kategori");
-    if (lama && b.bebasPpn !== null && bebasPpnBerubah) berubah.push("bebas_ppn");
-    if (b.aktif !== null && lama && aktifAkhir !== lama.produk.aktif) berubah.push("aktif");
+    const bb = id ? ubahBerat.find((x) => x.satuanJualId === id) : undefined;
+    if (id && bb) {
+      const l = k.beratSatuan.get(id);
+      catat("berat_gram", l === undefined ? null : String(l), String(bb.beratGram));
+    }
+    if (lama && b.nama !== null && namaBerubah) catat("nama", lama.produk.nama, namaAkhir);
+    if (lama && b.kategori !== null && kategoriBerubah) {
+      catat("kategori", lama.kategori.kode, kategoriBaru?.kode ?? null);
+    }
+    if (lama && b.bebasPpn !== null && bebasPpnBerubah) {
+      catat("bebas_ppn", yaTidak(sebelum.produk.bebasPpn), yaTidak(!sebelum.produk.bebasPpn));
+    }
+    if (b.aktif !== null && lama && aktifAkhir !== lama.produk.aktif) {
+      catat("aktif", yaTidak(lama.produk.aktif), yaTidak(aktifAkhir));
+    }
     const t2 = id ? tayangPer.get(id) : undefined;
     const peringatan = [...(peringatanPer.get(b.nomor) ?? [])];
     const lt = id ? lamaTayang.get(id) : undefined;
@@ -866,6 +951,7 @@ function rencanakanProduk(
       tayang: t2?.tayang ?? false,
       alasanTidakTayang: t2?.tayang ? [] : (t2?.alasan ?? []),
       kolomBerubah: berubah,
+      perubahan,
       galat: [],
       peringatan,
       produkId,

@@ -52,7 +52,7 @@ export const IZIN_PERAN: Record<string, string[]> = {
   harga_uji: ["harga.ubah", "produk.ubah"],
   // T-038: impor CSV (dengan / tanpa harga.ubah).
   impor_uji: ["produk.impor"],
-  impor_harga_uji: ["produk.impor", "harga.ubah"],
+  impor_harga_uji: ["produk.impor", "harga.ubah", "produk.ubah"],
 };
 
 export class RepoAuthPalsu implements RepoAuthAdmin {

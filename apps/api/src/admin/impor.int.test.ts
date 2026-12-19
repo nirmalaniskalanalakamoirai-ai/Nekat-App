@@ -212,12 +212,12 @@ describe.skipIf(!URL_ADMIN)("impor CSV produk (PostgreSQL nyata)", () => {
       );
       id[`admin-${k}`] = dibuat.id;
     }
-    // Peran uji: impor TANPA harga.ubah; cs hanya produk.ubah (tanpa produk.impor).
+    // Peran uji: impor (produk.impor + produk.ubah) TANPA harga.ubah; cs hanya produk.ubah (tanpa produk.impor).
     await q(
       `INSERT INTO peran (kode, nama) VALUES ('impor_uji', 'Impor Uji'), ('cs_uji', 'CS Uji')`,
     );
     await q(
-      `INSERT INTO peran_izin (peran_kode, izin_kode) VALUES ('impor_uji', 'produk.impor'), ('cs_uji', 'produk.ubah')`,
+      `INSERT INTO peran_izin (peran_kode, izin_kode) VALUES ('impor_uji', 'produk.impor'), ('impor_uji', 'produk.ubah'), ('cs_uji', 'produk.ubah')`,
     );
     for (const [k, peran] of [
       ["impor", "impor_uji"],
@@ -490,6 +490,7 @@ describe.skipIf(!URL_ADMIN)("impor CSV produk (PostgreSQL nyata)", () => {
           konfigurasiHarga: KONFIGURASI_HARGA_BAWAAN,
           sekarang: new Date(),
           bolehUbahHarga: true,
+          bolehUbahProduk: true,
           kategori: d.kategori,
           skuAda: d.skuAda,
           produkAda: d.produkAda,
@@ -611,6 +612,7 @@ describe.skipIf(!URL_ADMIN)("impor CSV produk (PostgreSQL nyata)", () => {
           konfigurasiHarga: KONFIGURASI_HARGA_BAWAAN,
           sekarang: new Date(),
           bolehUbahHarga: true,
+          bolehUbahProduk: true,
           kategori: d.kategori,
           skuAda: d.skuAda,
           produkAda: d.produkAda,

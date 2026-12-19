@@ -363,3 +363,34 @@ describe("fuzz berkas rusak (PRNG berbenih)", () => {
     }
   });
 });
+
+describe("putaran 1 review (parser)", () => {
+  it("rekaman kosong (,,,) tidak dihitung ke batas: 5.000 baris data berselang baris kosong diterima utuh", () => {
+    const isi = Array.from(
+      { length: BATAS_IMPOR.maksBaris },
+      (_, i) => `S-${String(i)},PCS_1,N,\n,,,`,
+    ).join("\n");
+    const h = ok(bacaBerkasImpor(b(`${JUDUL}\n${isi}\n`)));
+    expect(h.baris).toHaveLength(BATAS_IMPOR.maksBaris);
+    expect(h.baris.at(-1)?.sel.sku_sumber).toBe(`S-${String(BATAS_IMPOR.maksBaris - 1)}`);
+    const lebih = `${isi}\nS-X,PCS_1,N,\n`;
+    expect(kodeBerkas(bacaBerkasImpor(b(`${JUDUL}\n${lebih}`)))).toEqual(["BARIS_TERLALU_BANYAK"]);
+  });
+
+  it.each(["Gula\u2028Pasir", "Gula\u2029", "\u202EasraP aluG", "Gula\u2066x\u2069", "Gula\u200F"])(
+    "karakter bidi/pemisah baris Unicode %j di nama ditolak",
+    (nama) => {
+      const h = ok(bacaBerkasImpor(b(`${JUDUL}\nA,PCS_1,${nama},\n`)));
+      expect(h.baris[0]?.galat.map((g) => [g.kolom, g.kode])).toEqual([
+        ["nama", "SEL_KARAKTER_KONTROL"],
+      ]);
+    },
+  );
+
+  it("template pemisah ; (Excel id-ID) terbaca sama dengan versi koma", () => {
+    const a = ok(bacaBerkasImpor(b(templateCsvImpor(","))));
+    const c = ok(bacaBerkasImpor(b(templateCsvImpor(";"))));
+    expect(c.pemisah).toBe(";");
+    expect(c.baris).toEqual(a.baris);
+  });
+});

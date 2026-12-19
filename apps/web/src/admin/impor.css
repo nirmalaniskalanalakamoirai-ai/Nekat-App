@@ -2,9 +2,9 @@
 .imp-pilih {
   cursor: pointer;
 }
-input[type="file"]:focus-visible + .imp-pilih,
-.imp-pilih:focus-within {
-  outline: 2px solid var(--color-primary);
+/* Input file disembunyikan (sr-only); fokus keyboard ditampilkan pada label-tombolnya (WCAG 2.4.7). */
+.imp-berkas:focus-visible + .imp-pilih {
+  outline: 3px solid var(--color-focus, var(--color-primary));
   outline-offset: 2px;
 }
 .imp-filter--aktif {

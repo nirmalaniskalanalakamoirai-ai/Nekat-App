@@ -331,3 +331,47 @@ describe("rute impor produk", () => {
     expect(r.headers["retry-after"]).toBeDefined();
   });
 });
+
+describe("putaran 1 review (API)", () => {
+  it("CWE-770: 5.000 baris ganda → respons pratinjau < 2 MB", async () => {
+    const t = await siapkan({ batas: 100 });
+    const baris = Array.from({ length: 5_000 }, () => "DUP-1,PCS_1").join("\n");
+    const r = await t.app.inject({
+      method: "POST",
+      url: "/api/admin/impor-produk/pratinjau",
+      headers: t.h,
+      payload: {
+        berkasBase64: Buffer.from(`sku_sumber,kode_satuan\n${baris}\n`).toString("base64"),
+      },
+    });
+    expect(r.statusCode).toBe(200);
+    expect(r.body.length).toBeLessThan(2 * 1024 * 1024);
+    const j = r.json<{ ringkas: { galat: number }; baris: { galat: { pesan: string }[] }[] }>();
+    expect(j.ringkas.galat).toBe(5_000);
+    expect(j.baris[0]?.galat[0]?.pesan).toContain("dan 4.990 lainnya");
+  });
+
+  it("template pemisah titik koma untuk Excel id-ID", async () => {
+    const t = await siapkan();
+    const r = await t.app.inject({
+      method: "GET",
+      url: "/api/admin/impor-produk/template?pemisah=titik-koma",
+      headers: t.h,
+    });
+    expect(r.statusCode).toBe(200);
+    expect(r.body.split("\r\n")[0]).toBe(`\uFEFF${KOLOM_IMPOR.join(";")}`);
+    expect(r.headers["content-disposition"]).toContain("titik-koma");
+  });
+
+  it("tanpa produk.ubah: kolom produk (nama/kategori/berat) ditolak per baris", async () => {
+    const t = await siapkan({ peran: ["impor_uji"] });
+    const r = await t.app.inject({
+      method: "POST",
+      url: "/api/admin/impor-produk/pratinjau",
+      headers: t.h,
+      payload: { berkasBase64: B64 },
+    });
+    const j = r.json<{ baris: { galat: { kode: string }[] }[] }>();
+    expect(j.baris[0]?.galat.map((g) => g.kode)).toEqual(["IZIN_PRODUK_DIPERLUKAN"]);
+  });
+});

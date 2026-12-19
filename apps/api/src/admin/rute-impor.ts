@@ -15,6 +15,7 @@ import {
   bacaBerkasImpor,
   BATAS_IMPOR,
   IZIN,
+  KOLOM_BUTUH_IZIN_HARGA,
   kunciSkuImpor,
   punyaIzin,
   rencanakanImpor,
@@ -203,14 +204,15 @@ export function daftarRuteImporAdmin(r: Router, dep: DepRuteImporAdmin): void {
   function rencanakan(
     baris: readonly BarisImpor[],
     d: Awaited<ReturnType<RepoImporProduk["muatKonteks"]>>,
-    bolehUbahHarga: boolean,
+    izin: { harga: boolean; produk: boolean },
     promo: { aturan: AturanDiskon[]; batasBawahBp: number | null },
   ): RencanaImpor {
     return rencanakanImpor(baris, {
       sumber: dep.sumber,
       konfigurasiHarga: dep.konfigurasiHarga,
       sekarang: sekarang(),
-      bolehUbahHarga,
+      bolehUbahHarga: izin.harga,
+      bolehUbahProduk: izin.produk,
       kategori: d.kategori,
       skuAda: d.skuAda,
       produkAda: d.produkAda,
@@ -222,11 +224,25 @@ export function daftarRuteImporAdmin(r: Router, dep: DepRuteImporAdmin): void {
 
   const tandaDari = (hash: string, rencana: RencanaImpor) => sha256(`${hash}\n${rencana.tanda}`);
 
-  r.get("/impor-produk/template", { config: { izinAdmin: I } }, async (_req, reply) => {
-    void reply.header("content-type", "text/csv; charset=utf-8");
-    void reply.header("content-disposition", 'attachment; filename="template-impor-produk.csv"');
-    return reply.send(templateCsvImpor());
-  });
+  r.get(
+    "/impor-produk/template",
+    {
+      config: { izinAdmin: I },
+      schema: {
+        querystring: z.object({ pemisah: z.enum(["koma", "titik-koma"]).default("koma") }),
+      },
+    },
+    async (req, reply) => {
+      // `titik-koma` untuk Excel berlokal id-ID (pemisah daftar `;`).
+      const tk = req.query.pemisah === "titik-koma";
+      void reply.header("content-type", "text/csv; charset=utf-8");
+      void reply.header(
+        "content-disposition",
+        `attachment; filename="template-impor-produk${tk ? "-titik-koma" : ""}.csv"`,
+      );
+      return reply.send(templateCsvImpor(tk ? ";" : ","));
+    },
+  );
 
   r.post(
     "/impor-produk/pratinjau",
@@ -237,19 +253,22 @@ export function daftarRuteImporAdmin(r: Router, dep: DepRuteImporAdmin): void {
       if (lewatBatas(req, reply)) return reply;
       const t = bacaBerkas(req.body.berkasBase64);
       if (!t.ok) return reply.code(t.status).send(t.badan);
-      const bolehHarga = punyaIzin(dep.izinSesi(req), IZIN.HARGA_UBAH);
+      const izinSesi = dep.izinSesi(req);
+      const bolehHarga = punyaIzin(izinSesi, IZIN.HARGA_UBAH);
+      const izin = { harga: bolehHarga, produk: punyaIzin(izinSesi, IZIN.PRODUK_UBAH) };
       const [konteks, promo, pernah] = await Promise.all([
         o.muatKonteks(t.kunciSku, dep.sumber),
         bacaPromo(),
         o.terakhirDenganHash(t.hash),
       ]);
-      const rencana = rencanakan(t.baris, konteks, bolehHarga, promo);
+      const rencana = rencanakan(t.baris, konteks, izin, promo);
       return {
         hashBerkas: t.hash,
         pemisah: t.pemisah,
         adaBom: t.adaBom,
         sumberInventori: dep.sumber,
         bolehUbahHarga: bolehHarga,
+        bolehUbahProduk: izin.produk,
         ringkas: rencana.ringkas,
         baris: rencana.baris.map((b) => ({
           nomor: b.nomor,
@@ -261,6 +280,10 @@ export function daftarRuteImporAdmin(r: Router, dep: DepRuteImporAdmin): void {
           tayang: b.tayang,
           alasanTidakTayang: b.alasanTidakTayang,
           kolomBerubah: b.kolomBerubah,
+          // Nilai sebelum → sesudah kolom harga/modal hanya untuk pemegang harga.ubah (sama dengan panel T-037).
+          perubahan: b.perubahan.filter(
+            (x) => bolehHarga || !KOLOM_BUTUH_IZIN_HARGA.includes(x.kolom),
+          ),
           galat: b.galat,
           peringatan: b.peringatan,
         })),
@@ -295,14 +318,11 @@ export function daftarRuteImporAdmin(r: Router, dep: DepRuteImporAdmin): void {
       }
 
       // Pra-cek TANPA memakai kode TOTP.
-      const bolehHarga = punyaIzin(dep.izinSesi(req), IZIN.HARGA_UBAH);
+      const izinSesi = dep.izinSesi(req);
+      const bolehHarga = punyaIzin(izinSesi, IZIN.HARGA_UBAH);
+      const izin = { harga: bolehHarga, produk: punyaIzin(izinSesi, IZIN.PRODUK_UBAH) };
       const promo = await bacaPromo();
-      const pra = rencanakan(
-        t.baris,
-        await o.muatKonteks(t.kunciSku, dep.sumber),
-        bolehHarga,
-        promo,
-      );
+      const pra = rencanakan(t.baris, await o.muatKonteks(t.kunciSku, dep.sumber), izin, promo);
       if (tandaDari(t.hash, pra) !== b.tandaPratinjau) return reply.code(409).send(GALAT.BERUBAH);
       if (pra.produk.length === 0) return reply.code(422).send(GALAT.TANPA_PERUBAHAN);
 
@@ -317,7 +337,7 @@ export function daftarRuteImporAdmin(r: Router, dep: DepRuteImporAdmin): void {
           sumber: dep.sumber,
           rencanakan: (d) => {
             // Data segar DI DALAM transaksi (produk terkunci): harus sama persis dengan pratinjau.
-            const rencana = rencanakan(t.baris, d, bolehHarga, promo);
+            const rencana = rencanakan(t.baris, d, izin, promo);
             if (tandaDari(t.hash, rencana) !== b.tandaPratinjau) {
               throw new GalatImpor("PRATINJAU_BERUBAH", GALAT.BERUBAH.pesan);
             }

@@ -1,7 +1,15 @@
 // Tes logika halaman impor CSV (T-038): base64 byte apa adanya (BOM ikut), saringan, laporan galat aman dari
 // injeksi formula saat dibuka di spreadsheet. DATA FIKTIF.
 import { describe, expect, it } from "vitest";
-import { keBase64, laporanCsv, saringBaris, selCsvAman, type BarisPratinjau } from "./impor";
+import {
+  keBase64,
+  labelAlasan,
+  laporanCsv,
+  laporanDitolakCsv,
+  perluPratinjauUlang,
+  saringBaris,
+  type BarisPratinjau,
+} from "./impor";
 
 const baris = (o: Partial<BarisPratinjau>): BarisPratinjau => ({
   nomor: 2,
@@ -13,6 +21,7 @@ const baris = (o: Partial<BarisPratinjau>): BarisPratinjau => ({
   tayang: false,
   alasanTidakTayang: [],
   kolomBerubah: [],
+  perubahan: [],
   galat: [],
   peringatan: [],
   ...o,
@@ -33,11 +42,6 @@ describe("impor web", () => {
   });
 
   it("laporan CSV menetralkan sel berformula (termasuk spasi & lebar penuh) dan mengutip pemisah", () => {
-    expect(selCsvAman("=1+1")).toBe(`"'=1+1"`);
-    expect(selCsvAman("  @x")).toBe(`"'  @x"`);
-    expect(selCsvAman("＝1")).toBe(`"'＝1"`);
-    expect(selCsvAman("a;b")).toBe('"a;b"');
-    expect(selCsvAman('k"t')).toBe('"k""t"');
     const t = laporanCsv([
       baris({
         skuSumber: "-X",
@@ -47,5 +51,18 @@ describe("impor web", () => {
     ]);
     expect(t.startsWith("\uFEFF")).toBe(true);
     expect(t).toContain(`2,"'-X",PCS_1,GALAT,galat,nama,SEL_FORMULA,"Ditolak, rumus"\r\n`);
+  });
+
+  it("label alasan Indonesia, pratinjau ulang untuk 409 berubah/kunci, laporan DITOLAK_DB aman", () => {
+    expect(labelAlasan("MODAL_KOSONG")).toBe("Modal kosong");
+    expect(labelAlasan("KODE_LAIN")).toBe("KODE_LAIN");
+    expect(perluPratinjauUlang("KUNCI_DIPAKAI")).toBe(true);
+    expect(perluPratinjauUlang("PRATINJAU_BERUBAH")).toBe(true);
+    expect(perluPratinjauUlang("TOTP_TIDAK_VALID")).toBe(false);
+    const t = laporanDitolakCsv([
+      { nomor: 2, aksi: "DITOLAK_DB", kodeGalat: ["HARGA_DI_BAWAH_MODAL"] },
+      { nomor: 3, aksi: "BARU", kodeGalat: [] },
+    ]);
+    expect(t).toBe("\uFEFFbaris,hasil,kode\r\n2,DITOLAK_DB,HARGA_DI_BAWAH_MODAL\r\n");
   });
 });

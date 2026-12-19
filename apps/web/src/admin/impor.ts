@@ -1,6 +1,8 @@
 // Impor CSV produk (T-038): klien API + logika murni halaman (base64, ringkasan, laporan galat CSV aman).
 // Selaras apps/api/src/admin/rute-impor.ts. Validasi sebenarnya di server; di sini hanya kenyamanan.
+import { selCsv } from "@nekat/shared";
 import { GalatAdmin, minta } from "./api";
+import { LABEL_ALASAN } from "./harga";
 
 /** Sama dengan BATAS_IMPOR.maksByte di domain (server tetap memeriksa). */
 export const MAKS_BYTE_IMPOR = 2 * 1024 * 1024;
@@ -23,6 +25,8 @@ export interface BarisPratinjau {
   tayang: boolean | null;
   alasanTidakTayang: string[];
   kolomBerubah: string[];
+  /** Nilai sebelum → sesudah (kolom harga/modal hanya untuk pemegang harga.ubah; disaring server). */
+  perubahan: { kolom: string; sebelum: string | null; sesudah: string | null }[];
   galat: GalatBarisWeb[];
   peringatan: { kode: string; pesan: string }[];
 }
@@ -33,6 +37,7 @@ export interface PratinjauImpor {
   adaBom: boolean;
   sumberInventori: "local" | "gudang";
   bolehUbahHarga: boolean;
+  bolehUbahProduk: boolean;
   ringkas: { total: number; baru: number; ubah: number; tetap: number; galat: number };
   baris: BarisPratinjau[];
   bisaDiterapkan: boolean;
@@ -98,17 +103,14 @@ export function jumlahDiterapkan(r: PratinjauImpor["ringkas"]): number {
   return r.baru + r.ubah;
 }
 
-/**
- * Sel CSV aman untuk LAPORAN galat yang diunduh admin (CWE-1236): sel diawali = + - @ (termasuk spasi di depan
- * dan versi lebar penuh), tab, atau CR diberi awalan `'`; sel berisi pemisah/kutip/baris baru dikutip.
- */
-export function selCsvAman(nilai: string | number | null): string {
-  if (nilai === null) return "";
-  let s = typeof nilai === "number" ? String(nilai) : nilai;
-  if (typeof nilai === "string" && /^[=+\-@\t\r\n\uFF1D\uFF0B\uFF0D\uFF20]/.test(s.trimStart())) {
-    s = `'${s}`;
-  }
-  return /[",;\t\r\n']/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+/** Label alasan belum tayang (kode engine → teks admin); kode tak dikenal ditampilkan apa adanya. */
+export function labelAlasan(kode: string): string {
+  return LABEL_ALASAN[kode] ?? kode;
+}
+
+/** Kode galat yang membuat pratinjau harus diulang (data/berkas/kunci tidak lagi cocok). */
+export function perluPratinjauUlang(kode: string): boolean {
+  return kode === "PRATINJAU_BERUBAH" || kode === "KUNCI_DIPAKAI";
 }
 
 /** Laporan per baris (galat & peringatan) sebagai CSV aman, UTF-8 BOM, CRLF. */
@@ -121,7 +123,17 @@ export function laporanCsv(baris: readonly BarisPratinjau[]): string {
     for (const g of b.galat) isi.push([...dasar, "galat", g.kolom, g.kode, g.pesan]);
     for (const p of b.peringatan) isi.push([...dasar, "peringatan", null, p.kode, p.pesan]);
   }
-  return `\uFEFF${[kepala, ...isi].map((r) => r.map(selCsvAman).join(",")).join("\r\n")}\r\n`;
+  return `\uFEFF${[kepala, ...isi].map((r) => r.map(selCsv).join(",")).join("\r\n")}\r\n`;
+}
+
+/** Laporan baris yang ditolak database saat konfirmasi (`DITOLAK_DB`), CSV aman. */
+export function laporanDitolakCsv(
+  baris: readonly { nomor: number; aksi: string; kodeGalat: string[] }[],
+): string {
+  const isi = baris
+    .filter((b) => b.aksi === "DITOLAK_DB")
+    .map((b) => [b.nomor, b.aksi, b.kodeGalat.join(" ")].map(selCsv).join(","));
+  return `\uFEFF${["baris,hasil,kode", ...isi].join("\r\n")}\r\n`;
 }
 
 /** Unduh teks sebagai berkas (tanpa menyimpan di server). */
@@ -137,8 +149,8 @@ export function unduhTeks(isi: string, nama: string): void {
 }
 
 export const apiImpor = {
-  async template(): Promise<string> {
-    const r = await fetch("/api/admin/impor-produk/template", {
+  async template(pemisah: "koma" | "titik-koma" = "koma"): Promise<string> {
+    const r = await fetch(`/api/admin/impor-produk/template?pemisah=${pemisah}`, {
       headers: { accept: "text/csv" },
       credentials: "same-origin",
     });
