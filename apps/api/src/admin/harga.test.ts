@@ -357,6 +357,38 @@ describe("validasi & simpan", () => {
     }
   });
 
+  it("tanpa perubahan → 422 TIDAK_ADA_PERUBAHAN di pra-cek; kode TOTP tidak terpakai", async () => {
+    const t = await siapkan();
+    const kode = t.totpBaru();
+    const sama = await t.app.inject({
+      method: "PUT",
+      url: URL_PRODUK,
+      headers: t.h,
+      payload: BADAN(sel(null), "", kode),
+    });
+    expect(sama.statusCode).toBe(422);
+    expect(sama.json<{ kode: string }>().kode).toBe("TIDAK_ADA_PERUBAHAN");
+    expect(t.palsu.simpan).toHaveLength(0);
+    // Kode yang sama masih berlaku untuk simpan yang benar-benar mengubah.
+    const pr = await t.app.inject({
+      method: "POST",
+      url: `${URL_PRODUK}/pratinjau`,
+      headers: t.h,
+      payload: { satuan: satuan(sel({ mode: "RUPIAH", rupiah: 1200 })) },
+    });
+    const ok = await t.app.inject({
+      method: "PUT",
+      url: URL_PRODUK,
+      headers: t.h,
+      payload: BADAN(
+        sel({ mode: "RUPIAH", rupiah: 1200 }),
+        pr.json<{ tandaKonfirmasi: string }>().tandaKonfirmasi,
+        kode,
+      ),
+    });
+    expect(ok.statusCode).toBe(200);
+  });
+
   it("versi beda → 409 tanpa memakai TOTP", async () => {
     const t = await siapkan();
     const kode = t.totpBaru();

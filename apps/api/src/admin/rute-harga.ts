@@ -22,6 +22,7 @@ import {
   nilaiPanelHarga,
   perubahanTayang,
   peringatanHarga,
+  snapshotLogHarga,
   tandaKonfirmasi,
   terapkanUbahHarga,
   ALASAN_LUAR_HARGA,
@@ -430,7 +431,7 @@ export function daftarRuteHargaAdmin(r: Router, dep: DepRuteHargaAdmin): void {
       if (!d) return reply.code(404).send(GALAT.TIDAK_ADA);
       if (d.versi !== b.versiSebelum) return reply.code(409).send(GALAT.KONFLIK);
       const promo = await bacaPromo();
-      const tolak = (e: { struktur: GalatIsianHarga[] } | Evaluasi) => {
+      const tolak = (e: { struktur: GalatIsianHarga[] } | Evaluasi, sebelum: DataHargaProduk) => {
         if ("struktur" in e) {
           return {
             kode: "DITOLAK" as const,
@@ -443,6 +444,16 @@ export function daftarRuteHargaAdmin(r: Router, dep: DepRuteHargaAdmin): void {
             kode: "DITOLAK" as const,
             pesan: "Harga ditolak: perbaiki isian yang ditandai.",
             rincian: { galat: e.galat },
+          };
+        }
+        // Tanpa perubahan → ditolak di PRA-CEK (sebelum kode TOTP dipakai); repo memeriksa ulang di transaksi.
+        if (
+          JSON.stringify(snapshotLogHarga(sebelum)) === JSON.stringify(snapshotLogHarga(e.sesudah))
+        ) {
+          return {
+            kode: "TIDAK_ADA_PERUBAHAN" as const,
+            pesan: "Tidak ada perubahan untuk disimpan.",
+            rincian: {},
           };
         }
         if (e.tanda !== b.tandaKonfirmasi) {
@@ -459,7 +470,7 @@ export function daftarRuteHargaAdmin(r: Router, dep: DepRuteHargaAdmin): void {
         }
         return null;
       };
-      const pra = tolak(evaluasi(d.data, ubah, promo));
+      const pra = tolak(evaluasi(d.data, ubah, promo), d.data);
       if (pra) return reply.code(422).send({ kode: pra.kode, pesan: pra.pesan, ...pra.rincian });
 
       if (!(await dep.verifikasiTotp(req, b.kodeTotp))) return reply.code(403).send(GALAT.TOTP);
@@ -472,7 +483,7 @@ export function daftarRuteHargaAdmin(r: Router, dep: DepRuteHargaAdmin): void {
           (sebelum) => {
             // Validasi ulang atas data SEGAR di dalam transaksi (modal bisa berubah sejak pra-cek).
             const e = evaluasi(sebelum, ubah, promo);
-            const t = tolak(e);
+            const t = tolak(e, sebelum);
             if (t) return { ok: false, kode: t.kode, pesan: t.pesan, rincian: t.rincian };
             const ev = e as Evaluasi;
             const tayang = new Map(

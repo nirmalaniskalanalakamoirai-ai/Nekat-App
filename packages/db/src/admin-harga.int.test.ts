@@ -6,6 +6,10 @@
 // Jalan bila DATABASE_URL_TEST diisi. SEMUA ANGKA FIKTIF.
 import {
   galatSimpanHarga,
+  kunciModal,
+  susunKatalog,
+  type ModalKatalog,
+  type StokKatalog,
   KONFIGURASI_HARGA_BAWAAN,
   nilaiPanelHarga,
   terapkanUbahHarga,
@@ -20,6 +24,12 @@ import {
   type HasilCekSimpanHarga,
 } from "./repo/admin-harga.js";
 import { GalatRepoAdmin } from "./repo/admin-katalog.js";
+import { buatRepoKatalog } from "./repo/katalog.js";
+import {
+  buatPembacaSnapshotInventori,
+  buatRepoSinkronInventori,
+} from "./repo/snapshot-inventori.js";
+import { keRupiah } from "@nekat/shared";
 import { buatFixturPesanan, type FixturPesanan } from "./repo/fixture-pesanan.test-util.js";
 
 const URL_ADMIN = process.env["DATABASE_URL_TEST"];
@@ -508,6 +518,135 @@ describe.skipIf(!URL_ADMIN)("repo panel harga (PostgreSQL nyata)", () => {
         /^42501:/,
       );
       expect(await kodePg(f.q(`DELETE FROM riwayat_harga_level`))).toMatch(/^42501:/);
+    });
+
+    it("CWE-426: TEMP TABLE penyamar (modal_timpaan, riwayat_harga_level) tidak dipakai fungsi 0018", async () => {
+      const c = await f.db.$client.connect();
+      try {
+        await c.query("BEGIN");
+        // Penyamar: timpaan "aktif" bermodal Rp1 → bila dipakai, harga 900 akan lolos.
+        await c.query(
+          `CREATE TEMP TABLE modal_timpaan (satuan_jual_id uuid, modal_rp bigint, dicabut_pada timestamptz) ON COMMIT DROP`,
+        );
+        await c.query(`INSERT INTO pg_temp.modal_timpaan VALUES ($1, 1, NULL)`, [f.id.sj]);
+        await c.query(
+          `CREATE TEMP TABLE riwayat_harga_level (LIKE public.riwayat_harga_level INCLUDING DEFAULTS) ON COMMIT DROP`,
+        );
+        await c.query("SAVEPOINT s1");
+        const tolak = await c
+          .query(
+            `INSERT INTO public.harga_level (satuan_jual_id, level, mode, harga_jual_rp)
+             VALUES ($1, 'MITRA_GROSIR', 'RUPIAH', 900)`,
+            [f.id.sj],
+          )
+          .then(() => c.query("SET CONSTRAINTS harga_level_pagar IMMEDIATE"))
+          .then(
+            () => "LOLOS",
+            (e: unknown) => {
+              const g = e as { code?: string; constraint?: string };
+              return `${g.code ?? "?"}:${g.constraint ?? "?"}`;
+            },
+          );
+        expect(tolak).toBe("23514:harga_level_di_atas_modal");
+        await c.query("ROLLBACK TO SAVEPOINT s1");
+        const n0 = Number(
+          (
+            await f.q(
+              `SELECT count(*)::int AS n FROM riwayat_harga_level WHERE satuan_jual_id = $1`,
+              [f.id.sj],
+            )
+          )[0]?.["n"],
+        );
+        await c.query(
+          `UPDATE public.harga_level SET harga_jual_rp = 1750 WHERE satuan_jual_id = $1 AND level = 'SATUAN'`,
+          [f.id.sj],
+        );
+        const temp = await c.query(`SELECT count(*)::int AS n FROM pg_temp.riwayat_harga_level`);
+        expect(temp.rows[0]).toEqual({ n: 0 });
+        await c.query("COMMIT");
+        const n1 = Number(
+          (
+            await f.q(
+              `SELECT count(*)::int AS n FROM riwayat_harga_level WHERE satuan_jual_id = $1`,
+              [f.id.sj],
+            )
+          )[0]?.["n"],
+        );
+        expect(n1).toBe(n0 + 1); // riwayat masuk ke tabel public
+      } finally {
+        await c.query("ROLLBACK").catch(() => undefined);
+        c.release();
+      }
+    });
+
+    it("simpanModal (sinkron Gudang) & timpaan di atas harga RUPIAH: tidak diblokir, katalog menutup satuan", async () => {
+      const [skuBaris] = await f.q(`SELECT sku_id FROM satuan_jual WHERE id = $1`, [f.id.sj]);
+      const skuId = String(skuBaris?.["sku_id"]);
+      await f.q(`UPDATE produk SET bebas_ppn = true WHERE id = $1`, [produkId]);
+      await f.q(`DELETE FROM harga_level WHERE satuan_jual_id = $1 AND level <> 'SATUAN'`, [
+        f.id.sj,
+      ]);
+      await f.q(
+        `UPDATE harga_level SET harga_jual_rp = 1700 WHERE satuan_jual_id = $1 AND level = 'SATUAN'`,
+        [f.id.sj],
+      );
+      const tayang = async () => {
+        const data = await buatRepoKatalog(f.db).muatData();
+        const skuIds = data.sku.map((x) => x.id);
+        const modal = new Map<string, ModalKatalog>();
+        for (const m of await buatPembacaSnapshotInventori(f.db).modal(skuIds)) {
+          modal.set(kunciModal(m.skuId, m.jenis), { modal: m.modalRp, dataPada: m.dataPada });
+        }
+        const stok = new Map<string, StokKatalog>(
+          skuIds.map((id) => [id, { tersedia: 1000, dataPada: new Date() }]),
+        );
+        const snap = susunKatalog({
+          data,
+          stok,
+          modal,
+          reservasi: new Map(),
+          sumber: "gudang",
+          maksUmurDataMenit: 60,
+          konfigurasiHarga: KONFIGURASI_HARGA_BAWAAN,
+          sekarang: new Date(),
+        });
+        return snap.satuanPerId.has(f.id.sj);
+      };
+      const sinkron = buatRepoSinkronInventori(f.db);
+      const modalGudang = (rp: number) =>
+        sinkron.simpanModal(
+          [skuId],
+          [
+            {
+              skuId,
+              satuan: "PCS_1",
+              modalPerSatuan: keRupiah(rp),
+              dataPada: new Date(Date.now() + 1000).toISOString(),
+            },
+          ],
+          new Date(),
+        );
+      await modalGudang(1000);
+      expect(await tayang()).toBe(true);
+
+      // Modal Gudang naik melewati harga RUPIAH 1.700: sinkron TIDAK gagal (pagar DB hanya di harga_level).
+      const naik = await modalGudang(1800);
+      expect(naik).toMatchObject({ disimpan: 1, peringatanRupiah: 1 });
+      expect(await tayang()).toBe(false);
+
+      await modalGudang(1000);
+      expect(await tayang()).toBe(true);
+      // Timpaan modal di atas harga RUPIAH: tersimpan, katalog menutup satuan (gagal tertutup).
+      await f.q(
+        `INSERT INTO modal_timpaan (satuan_jual_id, modal_rp, catatan, dibuat_oleh) VALUES ($1, 1750, 'uji fiktif', $2)`,
+        [f.id.sj, adminId],
+      );
+      expect(await tayang()).toBe(false);
+      await f.q(
+        `UPDATE modal_timpaan SET dicabut_oleh = $2, dicabut_pada = now() WHERE satuan_jual_id = $1 AND dicabut_pada IS NULL`,
+        [f.id.sj, adminId],
+      );
+      expect(await tayang()).toBe(true);
     });
   });
 });

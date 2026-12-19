@@ -31,8 +31,10 @@ Body `satuan[]`: `{ id, sel: { SATUAN, MITRA_GROSIR, FRANCHISE }, moqMitraGrosir
 Lapis keamanan (warisan T-036): sesi penuh ber-TOTP (H9), CSRF untuk POST/PUT, Origin/`Sec-Fetch-Site`, JSON saja, batas laju, RBAC per rute. Tambahan T-037:
 
 - **TOTP ulang sekali pakai** per simpan (`verifikasiTotpTindakan`, sama persis dengan T-039: jatah percobaan & penguncian login, satu langkah hanya diterima sekali).
-- Pra-cek (produk ada, versi sama, tanpa galat, konfirmasi cocok) dilakukan **sebelum** TOTP dipakai, sehingga kode tidak terbuang karena isian salah.
+- Pra-cek (produk ada, versi sama, tanpa galat, ada perubahan, konfirmasi cocok) dilakukan **sebelum** TOTP dipakai, sehingga kode tidak terbuang karena isian salah.
 - `/log`: entri `harga_produk` (memuat modal & margin) hanya terbaca pemegang `harga.ubah`.
+
+`TIDAK_ADA_PERUBAHAN` diperiksa di pra-cek (sebelum kode TOTP dipakai) dan diulang di transaksi.
 
 Kode respons simpan: 200 `{versi}` · 400 skema · 403 `TANPA_IZIN`/`CSRF_TIDAK_VALID`/`ORIGIN_DITOLAK`/`TOTP_TIDAK_VALID` · 404 · 409 `KONFLIK` · 422 `DITOLAK` (+`galat[]`) / `PERLU_KONFIRMASI` (+`peringatan`, `perubahanTayang`, `dampakPromo`, `tandaKonfirmasi`) / `TIDAK_ADA_PERUBAHAN` · 503 belum dikonfigurasi.
 
@@ -67,6 +69,8 @@ Setelah simpan, API mengosongkan cache snapshot katalog (`LayananKatalog.kosongk
   - urutan Satuan ≥ Mitra Grosir ≥ Franchise untuk **semua** level (dua PERSEN dibandingkan persennya, dua RUPIAH rupiahnya, campuran dengan modal efektif tanpa pembulatan) → `23514` constraint `harga_level_pagar_urutan`.
   Karena diperiksa saat commit, satu transaksi boleh menulis level dalam urutan apa pun. PPN, pecahan, dan pagar kemasan tetap di domain. Perubahan modal (sinkron Gudang, timpaan) tidak diblokir: engine menutup produk (gagal tertutup), bukan job yang gagal (AH-01).
 - Transaksi panel menjalankan `SET CONSTRAINTS harga_level_pagar IMMEDIATE` sebelum menulis log, sehingga pelanggaran (bila domain terlewati) menjadi 422 `DITOLAK` dengan `galat[]` per satuan jual (`satuanJualId`, `level`, kode `HARGA_DI_BAWAH_MODAL`/`PAGAR_LEVEL_DILANGGAR`), bukan galat commit 500.
+- **Wajib untuk penulis lain (import CSV T-038):** pemeriksaan berjalan saat COMMIT, jadi pelanggaran satu baris menggagalkan seluruh transaksi di akhir. Import yang memakai SAVEPOINT per baris (agar baris salah dilaporkan dan baris lain tetap masuk) WAJIB menjalankan `SET CONSTRAINTS harga_level_pagar IMMEDIATE` (sekali di awal transaksi, atau sebelum `RELEASE SAVEPOINT` tiap baris) supaya pelanggaran muncul di baris itu dan bisa di-`ROLLBACK TO SAVEPOINT`. Dengan IMMEDIATE, urutan tulis level dalam satu baris harus sudah sah di setiap pernyataan (tulis semua level satu satuan jual dalam satu `INSERT … VALUES (…), (…)` atau hapus dulu lalu sisipkan).
+- **CWE-426:** ketiga fungsi 0018 memakai `SET search_path = pg_catalog, public, pg_temp` (pg_temp eksplisit di akhir), sehingga TEMP TABLE penyamar (`modal_timpaan`, `riwayat_harga_level`) tidak dipakai; diuji di tes integrasi. Fungsi lama: usulan T-045 (AH-12).
 - **`riwayat_harga_level`**: trigger `harga_level_riwayat` mencatat setiap INSERT/UPDATE (yang mengubah nilai)/DELETE `harga_level` dari jalur mana pun (lama/baru, `txid`, `admin_id` dari `set_config('nekat.admin_id', …, true)` yang dipasang transaksi panel; kosong bila di luar panel). Tabel append-only (`tolak_ubah_append_only`, seperti `tarif_armada` T-031).
 
 ## 5. UI (`/admin/harga`, `/admin/harga/:id`)
@@ -93,4 +97,4 @@ Pengembalian (rollback) maju: `DROP TRIGGER harga_level_pagar ON harga_level` me
 
 ## 8. Ditunda
 
-Lihat AH-01..AH-11 di `project-specs/keputusan-terbuka.md`: input PPN (K-46, AH-07), izin baca terpisah (AH-08), invalidasi cache lintas instance (AH-09), cache `harga_terhitung` & skala daftar (AH-10), salin/massal (AH-11).
+Lihat AH-01..AH-12 di `project-specs/keputusan-terbuka.md`: input PPN (K-46, AH-07), izin baca terpisah (AH-08), invalidasi cache lintas instance (AH-09), cache `harga_terhitung` & skala daftar (AH-10), salin/massal (AH-11).

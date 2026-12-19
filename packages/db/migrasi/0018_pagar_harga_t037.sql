@@ -15,10 +15,16 @@
 --      apa pun jalurnya (panel, import CSV T-038, SQL manual). Append-only seperti `tarif_armada` (T-031).
 --      `admin_id` dari `set_config('nekat.admin_id', …, true)` yang dipasang transaksi panel (boleh NULL).
 --
+--   3. CWE-426: ketiga fungsi memakai `SET search_path = pg_catalog, public, pg_temp` (pg_temp EKSPLISIT di
+--      akhir; tanpa itu pg_temp dicari PERTAMA untuk tabel), sehingga TEMP TABLE bernama `modal_timpaan`,
+--      `harga_level`, atau `riwayat_harga_level` tidak bisa menyamar. Semua fungsi lain: T-045 (AH-12).
+--
 -- URUTAN: 0017 dipakai T-040 (`when` 1796700000000). 0018 `when` 1796800000000. MERGE SETELAH T-040.
 -- Tanpa snapshot meta 0018 (sama dengan 0012–0017).
 CREATE OR REPLACE FUNCTION cek_pagar_harga_satuan(p_satuan_jual_id uuid) RETURNS void
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public, pg_temp
+AS $$
 DECLARE
   v_modal numeric;
   v_levels text[] := ARRAY['SATUAN', 'MITRA_GROSIR', 'FRANCHISE'];
@@ -79,7 +85,9 @@ END;
 $$;
 --> statement-breakpoint
 CREATE OR REPLACE FUNCTION cek_pagar_harga_level() RETURNS trigger
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public, pg_temp
+AS $$
 BEGIN
   PERFORM cek_pagar_harga_satuan(NEW.satuan_jual_id);
   RETURN NULL;
@@ -115,7 +123,9 @@ CREATE TRIGGER "riwayat_harga_level_append_only" BEFORE UPDATE OR DELETE ON "riw
   FOR EACH ROW EXECUTE FUNCTION tolak_ubah_append_only();
 --> statement-breakpoint
 CREATE OR REPLACE FUNCTION catat_riwayat_harga_level() RETURNS trigger
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public, pg_temp
+AS $$
 DECLARE
   v_admin uuid := NULLIF(current_setting('nekat.admin_id', true), '')::uuid;
 BEGIN

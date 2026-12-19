@@ -123,7 +123,7 @@ export type HasilCekSimpanHarga =
     }
   | {
       readonly ok: false;
-      readonly kode: "DITOLAK" | "PERLU_KONFIRMASI";
+      readonly kode: "DITOLAK" | "PERLU_KONFIRMASI" | "TIDAK_ADA_PERUBAHAN";
       readonly pesan: string;
       readonly rincian: Record<string, unknown>;
     };
