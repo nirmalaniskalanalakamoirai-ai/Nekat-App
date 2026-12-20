@@ -387,7 +387,7 @@ describe("harga baris grup (engine-harga §5.1/§5.2)", () => {
     }
   });
 
-  it("P-05 MOQ grosir terpenuhi walau syarat grup belum → GROSIR_MOQ", () => {
+  it("TC-GO-05: P-05 MOQ grosir terpenuhi walau syarat grup belum → GROSIR_MOQ", () => {
     expect(hargaBarisGrup(info(4), 10, false)).toMatchObject({
       hargaAktif: 1_100,
       jenisHarga: "GROSIR_MOQ",

@@ -148,7 +148,7 @@ describe.skipIf(!URL_ADMIN)("webhook Xendit (PostgreSQL nyata + mock Xendit)", (
     await kosong.close();
   });
 
-  it("token salah / kosong / panjang beda / ganda → 401 tanpa menyentuh DB (TC-PAY-08, TC-PAY-32)", async () => {
+  it("token salah / kosong / panjang beda / ganda → 401 tanpa menyentuh DB (TC-PAY-08, TC-PAY-32, TC-GO-59)", async () => {
     const t = await fx.buatTagihan();
     const { pid } = await bayarMenunggu(t);
     mock.bayar(pid);
@@ -235,7 +235,7 @@ describe.skipIf(!URL_ADMIN)("webhook Xendit (PostgreSQL nyata + mock Xendit)", (
     ).toBe(1);
   });
 
-  it("10 webhook PAID paralel → satu transisi (LUNAS) dan satu baris event", async () => {
+  it("TC-GO-41: 10 webhook PAID paralel → satu transisi (LUNAS) dan satu baris event", async () => {
     const t = await fx.buatTagihan();
     const { pid } = await bayarMenunggu(t);
     mock.bayar(pid);
@@ -274,7 +274,7 @@ describe.skipIf(!URL_ADMIN)("webhook Xendit (PostgreSQL nyata + mock Xendit)", (
     );
   });
 
-  it("bayar terlambat → LUNAS_TERLAMBAT, invoice & peserta tetap, saldo = jumlah pembayaran saja (§6.3, TC-PAY-15)", async () => {
+  it("bayar terlambat → LUNAS_TERLAMBAT, invoice & peserta tetap, saldo = jumlah pembayaran saja (§6.3, TC-PAY-15, TC-GO-15)", async () => {
     // Sebagian dibayar saldo: kredit hanya nominal pembayaran ini (dana tidak dihitung dua kali).
     const t = await fx.buatTagihan({ menitLalu: 90, totalRp: 200_000, saldoDipakaiRp: 50_000 });
     const { pid } = await bayarMenunggu(t);

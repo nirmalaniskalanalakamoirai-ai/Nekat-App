@@ -185,7 +185,7 @@ describe.skipIf(!URL_UJI)("rute pembeli dengan sesi login T-016 (PostgreSQL nyat
     expect(ok.json()).toMatchObject({ kode: "PEMBAYARAN_GANGGUAN" });
   });
 
-  it("akun DIBEKUKAN → 403 AKUN_DIBEKUKAN di saldo & tagihan; /api/saya tetap 200; aktif lagi → lolos", async () => {
+  it("TC-GO-48: akun DIBEKUKAN → 403 AKUN_DIBEKUKAN di saldo & tagihan; /api/saya tetap 200; aktif lagi → lolos", async () => {
     const t = rakit();
     const s = await t.masuk();
     await q(`UPDATE akun SET status = 'DIBEKUKAN', dibekukan_alasan = 'uji' WHERE id = $1`, [

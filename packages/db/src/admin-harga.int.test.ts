@@ -119,7 +119,7 @@ describe.skipIf(!URL_ADMIN)("repo panel harga (PostgreSQL nyata)", () => {
     expect(await repo().ambil("0190f1a2-0000-7000-8000-00000000dead")).toBeNull();
   });
 
-  it("tagihan yang sudah terbit TIDAK berubah saat harga & modal diubah (P-08/K-15, P-19)", async () => {
+  it("TC-GO-22: tagihan yang sudah terbit TIDAK berubah saat harga & modal diubah (P-08/K-15, P-19)", async () => {
     const akun = await Promise.all([f.akun(), f.akun(), f.akun()]);
     const g = await f.grup({
       cutOff: new Date(Date.now() + 3_600_000),

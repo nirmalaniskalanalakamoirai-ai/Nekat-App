@@ -1,0 +1,171 @@
+// T-044 / API-G12 (M10): inventaris SEMUA rute HTTP API beserta kelas aksesnya. Dipakai oleh:
+//   - `inventaris-rute.test.ts`  (tanpa DB): daftar ini HARUS sama persis dengan rute yang terdaftar di
+//     `buatApp`. Rute baru yang belum masuk inventaris → tes gagal (wajib diberi kelas + tes lintas akun).
+//   - `akses-lintas-akun.int.test.ts` (PostgreSQL nyata): setiap kelas diuji sesuai aturannya.
+// Kunci = "METHOD /path" persis seperti didaftarkan Fastify (HEAD otomatis untuk GET tidak ditulis).
+
+/** Kelas akses satu rute. */
+export type KelasRute =
+  /** Tanpa sesi by design. `alasan` wajib supaya rute publik baru tidak lolos tanpa dipikirkan. */
+  | { readonly jenis: "PUBLIK"; readonly alasan: string }
+  /** Webhook gateway: token callback, bukan sesi (API-E01). */
+  | { readonly jenis: "WEBHOOK" }
+  /** Sesi pembeli, tanpa id di path: data selalu milik akun sesi (daftar tidak memuat milik akun lain). */
+  | { readonly jenis: "PEMBELI" }
+  /** Sesi pembeli + id/kode milik akun tertentu: akun lain → 404 IDENTIK dengan id yang tidak ada. */
+  | { readonly jenis: "PEMBELI_ID"; readonly sumber: "TAGIHAN" | "PESANAN" | "GRUP" }
+  /** Kode grup = kapabilitas link undangan (T-024): non-anggota boleh melihat ringkasan / bergabung. */
+  | { readonly jenis: "PEMBELI_KAPABILITAS"; readonly alasan: string }
+  /** Langkah masuk admin (kata sandi, TOTP). */
+  | { readonly jenis: "ADMIN_PUBLIK" }
+  /** Sesi admin penuh tanpa izin khusus. */
+  | { readonly jenis: "ADMIN_SESI"; readonly alasan: string }
+  /** Sesi admin penuh + izin (`config.izinAdmin`). */
+  | { readonly jenis: "ADMIN_IZIN"; readonly izin: string };
+
+const publik = (alasan: string): KelasRute => ({ jenis: "PUBLIK", alasan });
+const izin = (i: string): KelasRute => ({ jenis: "ADMIN_IZIN", izin: i });
+
+export const INVENTARIS_RUTE: Readonly<Record<string, KelasRute>> = {
+  // ---- Publik ----
+  "GET /health": publik("liveness"),
+  "GET /api/zona": publik("H-01 daftar zona & drop point publik"),
+  "POST /api/zona/cek": publik("H-01 cek koordinat; koordinat tidak disimpan"),
+  "GET /api/katalog/kategori": publik("katalog publik (T-025)"),
+  "GET /api/katalog/produk": publik("katalog publik (T-025)"),
+  "GET /api/katalog/produk/:id": publik("detail produk publik (T-025)"),
+  "GET /api/legal/:jenis": publik("teks S&K / Kebijakan Privasi publik (T-017)"),
+  "POST /api/masuk/otp": publik("langkah login OTP (T-016)"),
+  "POST /api/masuk/verifikasi": publik("langkah login OTP (T-016)"),
+  "POST /api/keluar": publik("logout idempoten: tanpa sesi = 204, tidak menyentuh data akun"),
+  "POST /api/webhook/xendit": { jenis: "WEBHOOK" },
+
+  // ---- Pembeli tanpa id (data milik sesi) ----
+  "GET /api/saya": { jenis: "PEMBELI" },
+  "GET /api/saldo": { jenis: "PEMBELI" },
+  "GET /api/pesanan": { jenis: "PEMBELI" },
+  "GET /api/persetujuan": { jenis: "PEMBELI" },
+  "POST /api/persetujuan": { jenis: "PEMBELI" },
+  "POST /api/grup": { jenis: "PEMBELI" },
+  "GET /api/grup/saya": { jenis: "PEMBELI" },
+  "GET /api/grup/slot-kirim": { jenis: "PEMBELI" },
+  "POST /api/ongkir/pratinjau": { jenis: "PEMBELI" },
+
+  // ---- Pembeli ber-id (anti-IDOR) ----
+  "POST /api/tagihan/:id/bayar": { jenis: "PEMBELI_ID", sumber: "TAGIHAN" },
+  "GET /api/tagihan/:id/pembayaran": { jenis: "PEMBELI_ID", sumber: "TAGIHAN" },
+  "GET /api/pesanan/:id": { jenis: "PEMBELI_ID", sumber: "PESANAN" },
+  "PUT /api/grup/:kode/keranjang/:satuanJualId": { jenis: "PEMBELI_ID", sumber: "GRUP" },
+  "DELETE /api/grup/:kode/keranjang/:satuanJualId": { jenis: "PEMBELI_ID", sumber: "GRUP" },
+  "POST /api/grup/:kode/keluar": { jenis: "PEMBELI_ID", sumber: "GRUP" },
+  "GET /api/grup/:kode/checkout": { jenis: "PEMBELI_ID", sumber: "GRUP" },
+  "PUT /api/grup/:kode/tujuan": { jenis: "PEMBELI_ID", sumber: "GRUP" },
+  "PUT /api/grup/:kode/siap": { jenis: "PEMBELI_ID", sumber: "GRUP" },
+  "POST /api/grup/:kode/tagihan": { jenis: "PEMBELI_ID", sumber: "GRUP" },
+  "GET /api/grup/:kode": {
+    jenis: "PEMBELI_KAPABILITAS",
+    alasan: "link undangan: non-anggota hanya melihat ringkasan tanpa data peserta (K-32, API-G03)",
+  },
+  "POST /api/grup/:kode/gabung": {
+    jenis: "PEMBELI_KAPABILITAS",
+    alasan:
+      "link undangan: siapa pun yang memegang kode boleh bergabung (T-024); enumerasi = API-G06",
+  },
+
+  // ---- Admin ----
+  "POST /api/admin/masuk": { jenis: "ADMIN_PUBLIK" },
+  "POST /api/admin/masuk/totp": { jenis: "ADMIN_PUBLIK" },
+  "POST /api/admin/keluar": { jenis: "ADMIN_SESI", alasan: "keluar dari sesi sendiri" },
+  "GET /api/admin/saya": { jenis: "ADMIN_SESI", alasan: "profil sesi sendiri" },
+  "GET /api/admin/log": {
+    jenis: "ADMIN_SESI",
+    alasan: "semua admin boleh membaca log; log harga disaring untuk non-harga.ubah",
+  },
+  "GET /api/admin/kategori": izin("produk.ubah"),
+  "GET /api/admin/produk": izin("produk.ubah"),
+  "GET /api/admin/produk/:id": izin("produk.ubah"),
+  "POST /api/admin/produk": izin("produk.ubah"),
+  "PATCH /api/admin/produk/:id": izin("produk.ubah"),
+  "POST /api/admin/produk/:id/sku": izin("produk.ubah"),
+  "PATCH /api/admin/sku/:id": izin("produk.ubah"),
+  "POST /api/admin/sku/:id/satuan": izin("produk.ubah"),
+  "PATCH /api/admin/satuan/:id": izin("produk.ubah"),
+  "GET /api/admin/gudang": izin("stok.ubah"),
+  "GET /api/admin/stok": izin("stok.ubah"),
+  "PUT /api/admin/stok": izin("stok.ubah"),
+  "GET /api/admin/harga": izin("harga.ubah"),
+  "GET /api/admin/harga/produk/:id": izin("harga.ubah"),
+  "POST /api/admin/harga/produk/:id/pratinjau": izin("harga.ubah"),
+  "PUT /api/admin/harga/produk/:id": izin("harga.ubah"),
+  "GET /api/admin/ongkir": izin("ongkir.ubah"),
+  "PATCH /api/admin/ongkir/armada/:kode": izin("ongkir.ubah"),
+  "POST /api/admin/ongkir/armada/:kode/tarif": izin("ongkir.ubah"),
+  "GET /api/admin/promo": izin("promo.ubah"),
+  "PUT /api/admin/promo/konfigurasi": izin("konfigurasi.ubah"),
+  "POST /api/admin/promo/diskon/pratinjau": izin("promo.ubah"),
+  "POST /api/admin/promo/diskon": izin("promo.ubah"),
+  "PUT /api/admin/promo/diskon/:id": izin("promo.ubah"),
+  "PATCH /api/admin/promo/diskon/:id/status": izin("promo.ubah"),
+  "POST /api/admin/promo/gratis-ongkir": izin("promo.ubah"),
+  "PUT /api/admin/promo/gratis-ongkir/:id": izin("promo.ubah"),
+  "PATCH /api/admin/promo/gratis-ongkir/:id/status": izin("promo.ubah"),
+  "GET /api/admin/grup-opsi": izin("grup.lihat"),
+  "GET /api/admin/grup": izin("grup.lihat"),
+  "GET /api/admin/grup/:id": izin("grup.lihat"),
+  "POST /api/admin/grup/:id/lepas-tahan": izin("grup.lepas_tahan"),
+  "POST /api/admin/grup/:id/batalkan": izin("grup.batalkan"),
+  "GET /api/admin/slot": izin("grup.lihat"),
+  "POST /api/admin/slot/:id/batalkan": izin("slot.batalkan"),
+  "GET /api/admin/tinjauan": izin("grup.lihat"),
+  "POST /api/admin/tinjauan/:id/tutup": izin("tinjauan.tangani"),
+  "GET /api/admin/pesanan": izin("pesanan.lihat"),
+  "POST /api/admin/pesanan/ekspor": izin("pesanan.ekspor"),
+  "GET /api/admin/pengiriman/slot": izin("pengiriman.lihat"),
+  "GET /api/admin/pengiriman/slot/:id": izin("pengiriman.lihat"),
+  "POST /api/admin/pengiriman/slot/:id/picking/unduh": izin("pengiriman.lihat"),
+  "POST /api/admin/pengiriman/slot/:id/antar/unduh": izin("pengiriman.lihat"),
+  "POST /api/admin/pengiriman/slot/:slotId/paket/:paketId/status": izin("pengiriman.ubah_status"),
+};
+
+/** Rute yang terdaftar langsung di root `buatApp` (sebelum hook `onRoute` sempat dipasang). */
+export const RUTE_ROOT = ["GET /health", "GET /api/zona", "POST /api/zona/cek"] as const;
+
+export interface RuteTerdaftar {
+  readonly kunci: string;
+  readonly method: string;
+  readonly url: string;
+  readonly izinAdmin: string | undefined;
+  readonly publikAdmin: boolean;
+}
+
+/**
+ * Normalisasi path untuk perbandingan dengan `printRoutes`: nama parameter diabaikan (`:id`, `:slotId`
+ * → `:_`), karena pohon find-my-way menggabungkan parameter bersaudara (`/:id|:slotId`).
+ */
+export function normalPath(path: string): string {
+  return path.replace(/:[A-Za-z0-9_]+(\|:[A-Za-z0-9_]+)*/g, ":_");
+}
+
+/**
+ * Urai keluaran `app.printRoutes({ commonPrefix: false })` (pohon) menjadi himpunan "METHOD /path"
+ * ternormalisasi. Ini menangkap SEMUA rute, termasuk yang didaftarkan di root sebelum hook `onRoute`.
+ */
+export function uraiPohonRute(teks: string): Set<string> {
+  const hasil = new Set<string>();
+  const tumpukan: string[] = [];
+  for (const baris of teks.split("\n")) {
+    const m = /^([│ ]*)(?:├── |└── )(.*)$/u.exec(baris);
+    if (!m) continue;
+    const kedalaman = Math.floor((m[1] ?? "").length / 4);
+    const isi = (m[2] ?? "").trim();
+    const mm = /^(.*?)(?: \(([A-Z, ]+)\))?$/.exec(isi);
+    const segmen = mm?.[1] ?? isi;
+    tumpukan.length = kedalaman;
+    const path = (tumpukan[kedalaman - 1] ?? "") + segmen;
+    tumpukan[kedalaman] = path;
+    for (const method of (mm?.[2] ?? "").split(",").map((x) => x.trim())) {
+      if (method !== "") hasil.add(`${method} ${normalPath(path)}`);
+    }
+  }
+  return hasil;
+}

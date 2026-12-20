@@ -262,7 +262,7 @@ describe.skipIf(!URL_ADMIN)("engine grup T-022a (PostgreSQL nyata)", () => {
     expect((await gabung(a, kodeB)).json["kode"]).toBe("SUDAH_PUNYA_GRUP_DI_SLOT");
   });
 
-  it("slot ditutup / terlalu dekat cut-off / tidak ada", async () => {
+  it("TC-GO-33: slot ditutup / terlalu dekat cut-off / tidak ada", async () => {
     const a = await buatAkun();
     expect((await buatGrup(a, "slotTutup")).json["kode"]).toBe("SLOT_DITUTUP");
     expect((await buatGrup(a, "slotDekat")).json["kode"]).toBe("SLOT_TERLALU_DEKAT_CUTOFF");
@@ -319,7 +319,7 @@ describe.skipIf(!URL_ADMIN)("engine grup T-022a (PostgreSQL nyata)", () => {
     expect((await gabung(lain, kode, { jenis: "ALAMAT", alamatId: alamatDalam })).status).toBe(200);
   });
 
-  it("S&K belum disetujui / akun dibekukan / body memuat akunId → ditolak", async () => {
+  it("TC-GO-48: S&K belum disetujui / akun dibekukan / body memuat akunId → ditolak", async () => {
     const host = await buatAkun();
     const kode = kodeDari(await buatGrup(host));
     const belum = await buatAkun({ setuju: false });
@@ -347,7 +347,7 @@ describe.skipIf(!URL_ADMIN)("engine grup T-022a (PostgreSQL nyata)", () => {
     expect((await minta(a, "GET", `/api/grup/${kode.toLowerCase()}`)).status).toBe(200);
   });
 
-  it("anti enumerasi: hanya hasil 404 yang dihitung; setelah batas → 429", async () => {
+  it("TC-GO-60: anti enumerasi: hanya hasil 404 yang dihitung; setelah batas → 429", async () => {
     const a2 = buatAppUji({ batas: { enumerasiPerAkunPerMenit: 3 } });
     const a = await buatAkun();
     const kode = kodeDari(await buatGrup(a));
@@ -425,7 +425,7 @@ describe.skipIf(!URL_ADMIN)("engine grup T-022a (PostgreSQL nyata)", () => {
     expect(r1.teks).not.toMatch(/modal|margin/i);
   });
 
-  it("stok habis / produk tidak tayang / qty tidak valid / bukan anggota", async () => {
+  it("TC-GO-51: stok habis / produk tidak tayang / qty tidak valid / bukan anggota", async () => {
     const host = await buatAkun();
     const kode = kodeDari(await buatGrup(host));
     expect((await taruh(host, kode, "sjHabis", 1)).json["kode"]).toBe("STOK_TIDAK_TERSEDIA");
@@ -554,7 +554,7 @@ describe.skipIf(!URL_ADMIN)("engine grup T-022a (PostgreSQL nyata)", () => {
     expect(Math.max(...hasil.map((x) => syaratDari(x)["akunBerbarang"] as number))).toBe(3);
   });
 
-  it("K-32: anggota hanya melihat keranjang sendiri; bukan anggota hanya ringkasan", async () => {
+  it("TC-GO-46: K-32: anggota hanya melihat keranjang sendiri; bukan anggota hanya ringkasan", async () => {
     const [h, a] = [await buatAkun({ nama: "Rina" }), await buatAkun({ nama: "Budi" })];
     const kode = kodeDari(await buatGrup(h));
     await gabung(a, kode);
@@ -654,7 +654,7 @@ describe.skipIf(!URL_ADMIN)("engine grup T-022a (PostgreSQL nyata)", () => {
     expect((rl.json["grup"] as Record<string, unknown>)["bisaGabung"]).toBe(false);
   });
 
-  it("K-22: setelah tagihan terbit keranjang & anggota terkunci", async () => {
+  it("TC-GO-43: K-22: setelah tagihan terbit keranjang & anggota terkunci", async () => {
     const [h, a] = [await buatAkun(), await buatAkun()];
     const kode = kodeDari(await buatGrup(h));
     await gabung(a, kode);

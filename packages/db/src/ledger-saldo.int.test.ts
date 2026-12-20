@@ -416,7 +416,7 @@ describe.skipIf(!URL_ADMIN)("ledger saldo T-021 (PostgreSQL nyata)", () => {
       ).toBe("SUMBER_TIDAK_SESUAI");
     });
 
-    it("gagal di transaksi pemanggil → kredit ikut rollback", async () => {
+    it("TC-GO-50: gagal di transaksi pemanggil → kredit ikut rollback", async () => {
       const a = await buatAkun();
       const inv = await invoiceLunas(a, 1_000);
       await expect(

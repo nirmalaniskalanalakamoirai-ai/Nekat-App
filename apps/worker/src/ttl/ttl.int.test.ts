@@ -472,7 +472,7 @@ describe.skipIf(!URL_ADMIN)("T-033a J-01 TTL tagihan (PostgreSQL nyata)", () => 
     }
   });
 
-  it("kedaluwarsa dasar: tutup QR, invoice & pembayaran KEDALUWARSA, SALDO_BALIK, reservasi DILEPAS, DIKELUARKAN; rerun tanpa efek", async () => {
+  it("TC-GO-13: kedaluwarsa dasar: tutup QR, invoice & pembayaran KEDALUWARSA, SALDO_BALIK, reservasi DILEPAS, DIKELUARKAN; rerun tanpa efek", async () => {
     const { grupId, anggota } = await buatGrup([
       {},
       {},
@@ -949,7 +949,7 @@ describe.skipIf(!URL_ADMIN)("T-033a J-01 TTL tagihan (PostgreSQL nyata)", () => 
     expect((await layanan(nanti, "worker-hidup").proses(x.invoiceId)).hasil).toBe("KEDALUWARSA");
   });
 
-  it("race webhook PAID (dalam TTL) vs J-01: salah satu menang, uang tidak pernah ganda", async () => {
+  it("TC-GO-42: race webhook PAID (dalam TTL) vs J-01: salah satu menang, uang tidak pernah ganda", async () => {
     const repoK = buatRepoKonfirmasi(db);
     const hasilAkhir = new Set<string>();
     for (let i = 0; i < 8; i++) {
