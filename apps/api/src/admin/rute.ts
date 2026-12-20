@@ -14,6 +14,7 @@ import {
   type RepoAdminHarga,
   type RepoImporProduk,
   type RepoAdminPengiriman,
+  type RepoAdminLaporan,
   type RepoAdminPromo,
   type SesiAdminAktif,
 } from "@nekat/db";
@@ -50,6 +51,7 @@ import type { LayananAuthAdmin } from "./layanan-auth.js";
 import { daftarRuteGrupAdmin, type AksiGrupAdmin } from "./rute-grup.js";
 import { daftarRuteOngkirAdmin } from "./rute-ongkir.js";
 import { daftarRutePengirimanAdmin } from "./rute-pengiriman.js";
+import { daftarRuteLaporanAdmin } from "./rute-laporan.js";
 import { daftarRutePromoAdmin, type SatuanDampakBernama } from "./rute-promo.js";
 import { daftarRuteHargaAdmin, type SumberPromoHarga } from "./rute-harga.js";
 import { daftarRuteImporAdmin } from "./rute-impor.js";
@@ -79,6 +81,8 @@ export interface OpsiRuteAdmin {
   readonly aksiGrup?: AksiGrupAdmin | null;
   /** Picking & daftar antar per slot, status kirim paket (T-040); null/undefined = rute menjawab 503. */
   readonly pengiriman?: RepoAdminPengiriman | null;
+  /** Laporan harian owner (T-041); null/undefined = rute /laporan menjawab 503. */
+  readonly laporan?: RepoAdminLaporan | null;
   /** Satuan tayang untuk pratinjau dampak promo (T-032); null = aktivasi diskon 503. */
   readonly dampakPromo?: (() => Promise<readonly SatuanDampakBernama[]>) | null;
   readonly sumberInventori: NamaSumberInventory;
@@ -834,6 +838,18 @@ export const ruteAdmin: FastifyPluginCallbackZod<OpsiRuteAdmin> = (r, opsi, sele
 
   daftarRutePengirimanAdmin(r, {
     repo: opsi.pengiriman ?? null,
+    konteks,
+    izinSesi: (req) => new Set(sesiDari(req).izin),
+    verifikasiTotp: (req, kode) => {
+      const a = wajib(auth);
+      return a.verifikasiTotpTindakan(sesiDari(req).adminId, kode, a.ipHmac(req.ip));
+    },
+  });
+
+  // ---------- Laporan harian (T-041) ----------
+
+  daftarRuteLaporanAdmin(r, {
+    repo: opsi.laporan ?? null,
     konteks,
     izinSesi: (req) => new Set(sesiDari(req).izin),
     verifikasiTotp: (req, kode) => {

@@ -26,6 +26,7 @@ import {
   buatRepoTtl,
   buatRepoOutboxWa,
   buatRepoPengingatWa,
+  buatRepoLaporanHarian,
 } from "@nekat/db";
 import {
   alertCutoffTertahan,
@@ -44,6 +45,7 @@ import { kirimOutboxPicking } from "./inventori/picking.js";
 import { PengumpulPeristiwaSinkron, sinkronInventori } from "./inventori/sinkron.js";
 import { daftarkanJobPembayaran, pengirimCek, sapuCek } from "./pembayaran/jobs.js";
 import { jalankanAlertPicking, jalankanDaftarAntar } from "./pengiriman/jobs.js";
+import { daftarkanJobLaporan, jalankanLaporanHarian } from "./laporan/jobs.js";
 import { rekonsiliasiPembayaran } from "./pembayaran/rekonsiliasi.js";
 import { daftarkanJobAlertTertahan, daftarkanJobTtl, pengirimTtl } from "./ttl/jobs.js";
 import { daftarkanJobWa } from "./wa/jobs.js";
@@ -219,6 +221,20 @@ await daftarkanJobPengiriman(boss, {
     if (h.dibuat > 0 || h.galat > 0) console.info(JSON.stringify({ job: "daftar-antar", ...h }));
   },
   alertPicking: () => jalankanAlertPicking({ repo: repoPengiriman, alert: alertPengiriman }),
+});
+
+// T-041: J-16 laporan harian owner 06.07 WIB (N-09) → laporan_harian + outbox WA-30 (hitungan saja, N-11).
+// Didaftarkan walau WA_MODE kosong: laporan tetap ada di panel; outbox dikirim saat pengirim WA aktif.
+const repoLaporan = buatRepoLaporanHarian(db);
+await daftarkanJobLaporan(boss, async (data) => {
+  await jalankanLaporanHarian({
+    repo: repoLaporan,
+    data,
+    catat: (p) => {
+      if (p.kode === "LAPORAN_TANPA_PENERIMA") alertOperasional(p.kode, p.tanggal, "laporan");
+      else console.info(JSON.stringify({ job: "laporan-harian", ...p }));
+    },
+  });
 });
 
 if (gatewayBayar) {

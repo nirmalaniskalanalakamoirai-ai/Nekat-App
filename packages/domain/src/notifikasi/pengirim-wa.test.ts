@@ -6,6 +6,7 @@ import {
   akhirJamTenang,
   dalamJamTenang,
   evaluasiKirimWa,
+  evaluasiKirimWaAdmin,
   formatAngkaWa,
   formatJamWibWa,
   jedaUlangWaMs,
@@ -19,7 +20,13 @@ import {
   type PesanOutboxWa,
   type RepoPengirimWa,
 } from "./pengirim-wa.js";
-import { definisiTemplateWa, KATALOG_TEMPLATE_WA, type DefinisiTemplateWa } from "./templat.js";
+import {
+  definisiTemplateWa,
+  definisiTemplateWaPengirim,
+  KATALOG_TEMPLATE_WA,
+  KATALOG_TEMPLATE_WA_ADMIN,
+  type DefinisiTemplateWa,
+} from "./templat.js";
 import {
   WaGalat,
   type HasilKirimWa,
@@ -284,6 +291,8 @@ class RepoPalsu implements RepoPengirimWa {
   readonly hasil = new Map<string, string>();
   readonly dilepas: string[] = [];
   readonly nomorUji = "+6281299990000";
+  readonly nomorAdminUji = "+6281299990030";
+  statusAdmin: string | null = "AKTIF";
   jeda() {
     return Promise.resolve(this.jedaAktif);
   }
@@ -309,6 +318,12 @@ class RepoPalsu implements RepoPengirimWa {
   }
   nomor() {
     return Promise.resolve(this.nomorUji);
+  }
+  penerimaAdmin() {
+    return Promise.resolve(this.statusAdmin === null ? null : { status: this.statusAdmin });
+  }
+  nomorAdmin() {
+    return Promise.resolve(this.nomorAdminUji);
   }
   tidakDikirim(p: PesanOutboxWa, _x: string, alasan: string) {
     this.hasil.set(p.id, `KEDALUWARSA:${alasan}`);
@@ -464,5 +479,143 @@ describe("kirimBatchWa: penanganan galat per kelas", () => {
     expect(gw.dikirim[0]?.nomorE164).toBe(repo.nomorUji);
     const teks = JSON.stringify(catat);
     expect(teks).not.toContain("81299990000");
+  });
+});
+
+// ---------------------------------------------------------------- T-041: template penerima admin (WA-30)
+
+describe("WA-30 admin_laporan_harian (T-041)", () => {
+  const ADMIN = "33333333-3333-4333-8333-333333333333";
+  const pesanLaporan = (
+    id: string,
+    parameter: Record<string, unknown> = {
+      tanggal: "2031-03-02",
+      grupTutup: 4,
+      pesanan: 0,
+      butir: 2,
+    },
+    adminId: string | null = ADMIN,
+  ): PesanOutboxWa => ({
+    id,
+    kunci: `wa:admin_laporan_harian:laporan:20310302:${adminId ?? "-"}`,
+    akunId: null,
+    adminId,
+    template: "admin_laporan_harian",
+    percobaan: 0,
+    kedaluwarsaPesan: new Date(wib(6, 7).getTime() + 24 * 3_600_000),
+    parameter,
+    ref: { jenis: "laporan", id: "2031-03-02" },
+  });
+  const jalan = (repo: RepoPalsu, gw: GatewayGalat, jam = wib(10)) =>
+    kirimBatchWa({
+      repo,
+      gateway: gw,
+      pemegang: "uji",
+      jam: () => jam,
+      tidur: () => Promise.resolve(),
+      acak: () => 0.5,
+    });
+
+  it("katalog admin: teks persis T-010 §1.6, 4 parameter berurutan, tidak kritis, tanpa tombol dinamis", () => {
+    const d = KATALOG_TEMPLATE_WA_ADMIN.admin_laporan_harian;
+    expect(d.kodeWa).toBe("WA-30");
+    expect(d.nama).toBe("admin_laporan_harian_v1");
+    expect(d.teks).toBe(
+      "Laporan NEKAT tanggal {{1}} siap: {{2}} grup tutup, {{3}} pesanan, {{4}} butir perlu tindakan. Rincian di panel admin.",
+    );
+    const nomor = [...d.teks.matchAll(/\{\{(\d+)\}\}/g)].map((m) => Number(m[1]));
+    expect(nomor).toEqual([1, 2, 3, 4]);
+    expect(d.kritis).toBe(false);
+    expect(d.tombol).toBeNull();
+    // Tidak tercampur katalog pembeli; pengirim menemukan keduanya.
+    expect(definisiTemplateWa("admin_laporan_harian")).toBeNull();
+    expect(definisiTemplateWaPengirim("admin_laporan_harian")?.penerima).toBe("admin");
+    expect(definisiTemplateWaPengirim("tagihan_terbit")?.kodeWa).toBe("WA-04");
+  });
+
+  it('susun: tanggal "2 Mar 2031", hitungan 0 sah, tanpa Rupiah; nominal di payload diabaikan', () => {
+    const d = KATALOG_TEMPLATE_WA_ADMIN.admin_laporan_harian;
+    const kosong = {} as KonteksWa;
+    const h = susunParameterWa(
+      d,
+      { tanggal: "2031-03-02", grupTutup: 12, pesanan: 0, butir: 1250, totalRp: 999_000 },
+      kosong,
+    );
+    expect(h).toEqual({
+      ok: true,
+      parameterBody: ["2 Mar 2031", "12", "0", "1.250"],
+      parameterTombolUrl: undefined,
+    });
+    expect(JSON.stringify(h)).not.toContain("999");
+    expect(
+      susunParameterWa(d, { tanggal: "2031-02-30", grupTutup: 1, pesanan: 1, butir: 1 }, kosong),
+    ).toMatchObject({ ok: false, parameter: "tanggalLaporan" });
+    expect(
+      susunParameterWa(d, { tanggal: "2031-03-02", grupTutup: -1, pesanan: 1, butir: 1 }, kosong),
+    ).toMatchObject({ ok: false, parameter: "jumlahGrupTutup" });
+    expect(
+      susunParameterWa(d, { tanggal: "2031-03-02", grupTutup: 1, pesanan: 1.5, butir: 1 }, kosong),
+    ).toMatchObject({ ok: false, parameter: "jumlahPesanan" });
+  });
+
+  it("evaluasi admin: AKTIF tanpa opt-in → KIRIM; NONAKTIF/tidak ada → TIDAK_DIKIRIM; jam tenang → TUNDA 07.00", () => {
+    const d = KATALOG_TEMPLATE_WA_ADMIN.admin_laporan_harian;
+    const basi = { kedaluwarsaPesan: new Date(wib(6, 7).getTime() + 24 * 3_600_000) };
+    expect(evaluasiKirimWaAdmin(basi, d, { status: "AKTIF" }, wib(10), K)).toEqual({
+      jenis: "KIRIM",
+    });
+    expect(evaluasiKirimWaAdmin(basi, d, { status: "NONAKTIF" }, wib(10), K)).toEqual({
+      jenis: "TIDAK_DIKIRIM",
+      alasan: "PENERIMA_TIDAK_AKTIF",
+    });
+    expect(evaluasiKirimWaAdmin(basi, d, null, wib(10), K)).toMatchObject({
+      jenis: "TIDAK_DIKIRIM",
+    });
+    // 06.07 WIB (jadwal J-16, N-09) jatuh di jam tenang 21–07 → ditunda ke 07.00 WIB.
+    expect(evaluasiKirimWaAdmin(basi, d, { status: "AKTIF" }, wib(6, 7), K)).toEqual({
+      jenis: "TUNDA",
+      kirimSetelah: wib(7),
+    });
+    expect(
+      evaluasiKirimWaAdmin({ kedaluwarsaPesan: wib(6, 30) }, d, { status: "AKTIF" }, wib(6, 7), K),
+    ).toEqual({ jenis: "TIDAK_DIKIRIM", alasan: "JAM_TENANG_BASI" });
+    expect(
+      evaluasiKirimWaAdmin({ kedaluwarsaPesan: wib(9) }, d, { status: "AKTIF" }, wib(9), K),
+    ).toEqual({ jenis: "TIDAK_DIKIRIM", alasan: "BASI" });
+  });
+
+  it("kirimBatchWa: ke nomor ADMIN, parameter hitungan saja; admin nonaktif / adminId rusak → tidak dikirim", async () => {
+    const repo = new RepoPalsu();
+    const gw = new GatewayGalat();
+    repo.pesan = [pesanLaporan("l1")];
+    const h = await jalan(repo, gw);
+    expect(h).toMatchObject({ diklaim: 1, terkirim: 1 });
+    expect(repo.hasil.get("l1")).toBe("TERKIRIM");
+    expect(gw.dikirim[0]).toMatchObject({
+      nomorE164: repo.nomorAdminUji,
+      namaTemplate: "admin_laporan_harian_v1",
+      parameterBody: ["2 Mar 2031", "4", "0", "2"],
+    });
+    expect(gw.dikirim[0]?.parameterTombolUrl).toBeUndefined();
+
+    repo.statusAdmin = "NONAKTIF";
+    repo.pesan = [pesanLaporan("l2"), pesanLaporan("l3", undefined, "bukan-uuid")];
+    await jalan(repo, gw);
+    expect(repo.hasil.get("l2")).toBe("KEDALUWARSA:PENERIMA_TIDAK_AKTIF");
+    expect(repo.hasil.get("l3")).toBe("KEDALUWARSA:PENERIMA_TIDAK_AKTIF");
+    expect(gw.dikirim).toHaveLength(1);
+  });
+
+  it("kirimBatchWa: 06.07 WIB → TUNDA; galat SEMENTARA → ULANG (jalur galat sama dengan pembeli)", async () => {
+    const repo = new RepoPalsu();
+    const gw = new GatewayGalat();
+    repo.pesan = [pesanLaporan("p1")];
+    await jalan(repo, gw, wib(6, 7));
+    expect(repo.hasil.get("p1")).toBe("TUNDA");
+    repo.pesan = [pesanLaporan("p2")];
+    gw.galat.set(pesanLaporan("p2").kunci, new WaGalat("SEMENTARA", { statusHttp: 503 }));
+    const h = await jalan(repo, gw);
+    expect(repo.hasil.get("p2")).toBe("ULANG:SEMENTARA");
+    expect(h.diulang).toBe(1);
   });
 });

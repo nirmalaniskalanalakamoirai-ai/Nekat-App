@@ -296,3 +296,16 @@ export {
   type RepoImporProduk,
   type RingkasanImpor,
 } from "./repo/impor-produk.js";
+// T-041 laporan harian owner (J-16): snapshot per tanggal WIB + outbox WA-30; panel tanpa/dengan nominal.
+export {
+  buatRepoAdminLaporan,
+  buatRepoLaporanHarian,
+  kumpulkanAgregatLaporan,
+  penerimaLaporan,
+  JENIS_KREDIT_LAPORAN,
+  KUNCI_KONFIG_PENERIMA_LAPORAN,
+  type HasilBuatLaporan,
+  type RepoAdminLaporan,
+  type RepoLaporanHarian,
+  type RingkasLaporanAdmin,
+} from "./repo/laporan-harian.js";
