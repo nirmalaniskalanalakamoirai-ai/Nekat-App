@@ -1,6 +1,6 @@
 // H-14 Panel admin (T-036, T-007 §6): login + TOTP wajib (H9), produk/SKU/satuan, stok,
 // ongkir & armada (T-031), diskon & gratis ongkir (T-032), grup/tinjauan/slot/pesanan (T-039),
-// picking & antar (T-040), log.
+// picking & antar (T-040), impor CSV produk (T-038), log.
 // Dimuat lazy dari main.tsx agar tidak menambah bundle pembeli.
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
@@ -10,6 +10,7 @@ import { DaftarGrup, DetailGrup } from "./Grup";
 import { HalamanLog } from "./Log";
 import { akhiriSesi, KUNCI_SAYA, mulaiSesi } from "./sesi";
 import { FormHargaProduk, HalamanHarga } from "./Harga";
+import { HalamanImpor } from "./Impor";
 import { Masuk } from "./Masuk";
 import { HalamanOngkir } from "./Ongkir";
 import { DetailPengiriman, HalamanPengiriman } from "./Pengiriman";
@@ -23,6 +24,7 @@ import "./admin.css";
 
 const MENU = [
   { ke: "/admin/produk", label: "Produk", izin: "produk.ubah" },
+  { ke: "/admin/impor", label: "Impor CSV", izin: "produk.impor" },
   { ke: "/admin/harga", label: "Harga & Margin", izin: "harga.ubah" },
   { ke: "/admin/stok", label: "Stok & Gudang", izin: "stok.ubah" },
   { ke: "/admin/ongkir", label: "Ongkir & Armada", izin: "ongkir.ubah" },
@@ -205,6 +207,14 @@ export function AdminApp() {
               element={
                 <Jaga ok={boleh("produk.ubah")}>
                   <FormProduk sumber={s.sumberInventori} />
+                </Jaga>
+              }
+            />
+            <Route
+              path="impor"
+              element={
+                <Jaga ok={boleh("produk.impor")}>
+                  <HalamanImpor />
                 </Jaga>
               }
             />

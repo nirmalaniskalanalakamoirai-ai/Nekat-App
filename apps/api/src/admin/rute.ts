@@ -12,6 +12,7 @@ import {
   type RepoAdminKatalog,
   type RepoAdminOngkir,
   type RepoAdminHarga,
+  type RepoImporProduk,
   type RepoAdminPengiriman,
   type RepoAdminPromo,
   type SesiAdminAktif,
@@ -51,6 +52,7 @@ import { daftarRuteOngkirAdmin } from "./rute-ongkir.js";
 import { daftarRutePengirimanAdmin } from "./rute-pengiriman.js";
 import { daftarRutePromoAdmin, type SatuanDampakBernama } from "./rute-promo.js";
 import { daftarRuteHargaAdmin, type SumberPromoHarga } from "./rute-harga.js";
+import { daftarRuteImporAdmin } from "./rute-impor.js";
 
 declare module "fastify" {
   interface FastifyContextConfig {
@@ -86,8 +88,12 @@ export interface OpsiRuteAdmin {
   readonly konfigurasiHarga?: KonfigurasiHarga;
   /** Aturan diskon aktif + β untuk peringatan dampak promo di panel harga (T-037). */
   readonly promoHarga?: SumberPromoHarga | null;
-  /** Dipanggil setelah harga tersimpan (mis. kosongkan cache katalog). */
+  /** Dipanggil setelah harga tersimpan / impor diterapkan (mis. kosongkan cache katalog). */
   readonly setelahSimpanHarga?: (() => void) | null;
+  /** Impor CSV produk (T-038); null/undefined = rute /impor-produk menjawab 503. */
+  readonly imporProduk?: RepoImporProduk | null;
+  /** Batas pratinjau + konfirmasi impor per admin per menit (untuk tes). */
+  readonly batasImporPerMenit?: number;
   readonly originDiizinkan: readonly string[];
   /** Batas laju (untuk tes). */
   readonly batasMasukPerMenit?: number;
@@ -781,6 +787,24 @@ export const ruteAdmin: FastifyPluginCallbackZod<OpsiRuteAdmin> = (r, opsi, sele
     setelahSimpan: opsi.setelahSimpanHarga ?? undefined,
   });
 
+  // ---------- Impor CSV produk (T-038) ----------
+
+  daftarRuteImporAdmin(r, {
+    repo: opsi.imporProduk ?? null,
+    sumber: opsi.sumberInventori,
+    konfigurasiHarga: opsi.konfigurasiHarga ?? KONFIGURASI_HARGA_BAWAAN,
+    promo: opsi.promoHarga ?? null,
+    konteks,
+    izinSesi: (req) => new Set(sesiDari(req).izin),
+    adminId: (req) => sesiDari(req).adminId,
+    verifikasiTotp: (req, kode) => {
+      const a = wajib(auth);
+      return a.verifikasiTotpTindakan(sesiDari(req).adminId, kode, a.ipHmac(req.ip));
+    },
+    setelahTerapkan: opsi.setelahSimpanHarga ?? undefined,
+    batasPerMenit: opsi.batasImporPerMenit,
+  });
+
   // ---------- Ongkir: armada & tarif (T-031) ----------
 
   daftarRuteOngkirAdmin(r, { ongkir: opsi.ongkir ?? null, konteks });
@@ -838,6 +862,7 @@ export const ruteAdmin: FastifyPluginCallbackZod<OpsiRuteAdmin> = (r, opsi, sele
               "aturan_gratis_ongkir",
               "konfigurasi",
               "harga_produk",
+              "impor_produk",
             ])
             .optional(),
           entitasId: z.string().max(80).optional(),

@@ -104,6 +104,12 @@ export const SEED_IZIN: readonly (readonly [
 ])[] = [
   ["harga.ubah", "Ubah modal, timpaan modal, margin/harga, aturan promo", false],
   ["produk.ubah", "Ubah produk, SKU, satuan jual", false],
+  // T-038 (migrasi 0019): impor CSV; kolom modal/harga/MOQ/bebas PPN tetap butuh harga.ubah.
+  [
+    "produk.impor",
+    "Impor produk/SKU/satuan jual dari CSV (TOTP + alasan; kolom harga butuh harga.ubah)",
+    false,
+  ],
   ["stok.ubah", "Ubah stok", false],
   ["grup.kelola", "Tahan, lepas, batalkan grup", false],
   ["pesanan.kelola", "Kelola pesanan", false],
