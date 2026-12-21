@@ -148,7 +148,7 @@ describe.skipIf(!URL_ADMIN)("T-041 laporan harian (PostgreSQL nyata)", () => {
     const h = await jalankanLaporanHarian({
       repo,
       data: { tanggal: "2031-06-01" },
-      jam: () => wib(0, 6, 7),
+      jam: () => new Date("2031-06-01T23:07:00Z"),
     });
     expect(h).toMatchObject({ dibuat: true, penerima: 1, konfigurasiPenerimaTidakSah: false });
     const l = await laporan("2031-06-01");
@@ -235,7 +235,8 @@ describe.skipIf(!URL_ADMIN)("T-041 laporan harian (PostgreSQL nyata)", () => {
     await kredit(e, "REFUND", 250, wib(0, 11));
     await kredit(g1.anggota[0]?.akunId ?? "", "SELISIH_HARGA", 50, wib(0, 12));
     await kredit(e, "REFUND", 999, wib(1, 0, 1));
-    // Outbox PICKING GAGAL di D (dan satu di D−1, tidak dihitung).
+    // Outbox PICKING GAGAL di D dan D−1: keduanya dihitung (snapshot semua yang masih GAGAL); yang sudah
+    // TERKIRIM tidak.
     for (const pada of [wib(0, 9), wib(-1, 23, 59)]) {
       await q(
         `INSERT INTO outbox (jenis, kunci_idempotensi, payload, status, percobaan, diubah_pada)
@@ -270,10 +271,10 @@ describe.skipIf(!URL_ADMIN)("T-041 laporan harian (PostgreSQL nyata)", () => {
     expect(hit.operasional).toMatchObject({
       tinjauanTerbuka: { GRUP_DITAHAN: 1 },
       grupDitahanTerbuka: 1,
-      outboxGagal: { PICKING: 1 },
+      outboxGagal: { PICKING: 2 },
       rekonsiliasi: { status: "TIDAK_ADA" },
     });
-    expect(hit.wa).toEqual({ grupTutup: 5, pesanan: 11, butirPerluTindakan: 3, penerima: 1 });
+    expect(hit.wa).toEqual({ grupTutup: 5, pesanan: 11, butirPerluTindakan: 4, penerima: 1 });
     expect(l?.["nominal"]).toMatchObject({
       tagihanLunas: {
         totalRp: "11600",
@@ -294,13 +295,13 @@ describe.skipIf(!URL_ADMIN)("T-041 laporan harian (PostgreSQL nyata)", () => {
   it("job ganda (5 paralel + ulang berurutan) → satu laporan, satu WA per penerima", async () => {
     const tgl = "2030-02-01";
     const hasil = await Promise.all(
-      Array.from({ length: 5 }, () => repo.buatLaporan(tgl, wib(31, 6, 7))),
+      Array.from({ length: 5 }, () => repo.buatLaporan(tgl, wib(32, 6, 7))),
     );
     expect(hasil.filter((h) => h.dibuat)).toHaveLength(1);
     const lagi = await jalankanLaporanHarian({
       repo,
       data: { tanggal: tgl },
-      jam: () => wib(31, 9),
+      jam: () => wib(32, 9),
     });
     expect(lagi.dibuat).toBe(false);
     expect(
@@ -321,7 +322,7 @@ describe.skipIf(!URL_ADMIN)("T-041 laporan harian (PostgreSQL nyata)", () => {
       template: "admin_laporan_harian",
       adminId: admin["owner"],
       ref: { jenis: "laporan", id: D },
-      parameter: { tanggal: D, grupTutup: 5, pesanan: 11, butir: 3 },
+      parameter: { tanggal: D, grupTutup: 5, pesanan: 11, butir: 4 },
       kritis: false,
     });
     const teks = JSON.stringify(payload);
@@ -347,7 +348,7 @@ describe.skipIf(!URL_ADMIN)("T-041 laporan harian (PostgreSQL nyata)", () => {
       nomorE164: "+6281299990411",
       namaTemplate: "admin_laporan_harian_v1",
       bahasa: "id",
-      parameterBody: ["1 Jan 2030", "5", "11", "3"],
+      parameterBody: ["1 Jan 2030", "5", "11", "4"],
       kunciIdempotensi: ob[0]?.["kunci_idempotensi"],
     });
     expect(h.gagal).toBe(0);
@@ -372,13 +373,13 @@ describe.skipIf(!URL_ADMIN)("T-041 laporan harian (PostgreSQL nyata)", () => {
       `INSERT INTO konfigurasi (kunci, nilai) VALUES ('laporan.penerima_admin', $1::jsonb)`,
       [JSON.stringify([admin["biasa"], admin["ownerNonaktif"], admin["biasa"]?.toUpperCase()])],
     );
-    const h = await repo.buatLaporan("2030-03-01", wib(59, 6, 7));
+    const h = await repo.buatLaporan("2030-03-01", wib(60, 6, 7));
     expect(h).toMatchObject({ dibuat: true, penerima: 1 });
     const ob = await outboxLaporan("2030-03-01");
     expect(ob.map((o) => (o["payload"] as { adminId: string }).adminId)).toEqual([admin["biasa"]]);
 
     await q(`UPDATE konfigurasi SET nilai = '"semua"'::jsonb WHERE kunci = 'laporan.penerima_admin'`);
-    const h2 = await repo.buatLaporan("2030-03-02", wib(60, 6, 7));
+    const h2 = await repo.buatLaporan("2030-03-02", wib(61, 6, 7));
     expect(h2).toMatchObject({ dibuat: true, penerima: 0, konfigurasiPenerimaTidakSah: true });
     expect(await outboxLaporan("2030-03-02")).toHaveLength(0);
     expect(((await laporan("2030-03-02"))?.["hitungan"] as HitunganLaporanHarian).wa.penerima).toBe(
@@ -386,8 +387,107 @@ describe.skipIf(!URL_ADMIN)("T-041 laporan harian (PostgreSQL nyata)", () => {
     );
 
     await q(`UPDATE konfigurasi SET nilai = '[]'::jsonb WHERE kunci = 'laporan.penerima_admin'`);
-    const h3 = await repo.buatLaporan("2030-03-03", wib(61, 6, 7));
+    const h3 = await repo.buatLaporan("2030-03-03", wib(62, 6, 7));
     expect(h3).toMatchObject({ penerima: 0, konfigurasiPenerimaTidakSah: false });
+    await q(`DELETE FROM konfigurasi WHERE kunci = 'laporan.penerima_admin'`);
+  });
+
+  it("tagihan gabungan host (N peserta) + tagihan DIGANTI: tagihanLunas < pesananLunas, tanpa hitung dobel", async () => {
+    const tgl = "2030-05-01";
+    const cutOff = new Date("2030-05-01T03:00:00Z");
+    const fg = await siapkanFixtureGrupAdmin(db, { cutOff, awalan: hex(3) });
+    // 3 peserta tanpa tagihan (dibayar host lewat tagihan gabungan) + 1 peserta bertagihan sendiri LUNAS.
+    const g = await fg.buatGrup(await fg.buatSlot({ hari: 125 }), [
+      { status: "AKTIF" },
+      { status: "AKTIF" },
+      { status: "AKTIF" },
+      {},
+    ]);
+    const [p1, p2, p3] = g.anggota;
+    const terbit = new Date(cutOff.getTime() - 3_600_000);
+    const c = await db.$client.connect();
+    let gabungan: string;
+    try {
+      // Tagihan lama peserta 1 (DITERBITKAN) → DIGANTI oleh tagihan gabungan host (K-17/K-37), satu transaksi.
+      const lama = String(
+        (
+          await c.query<{ id: string }>(
+            `INSERT INTO invoice (nomor, grup_id, pembayar_akun_id, diterbitkan_pada, ttl_menit, kedaluwarsa_pada,
+               subtotal_barang_rp, total_rp, saldo_dipakai_rp, sisa_bayar_rp)
+             VALUES ($1, $2, $3, $4, 60, $4::timestamptz + interval '60 minutes', 1000, 1000, 0, 1000) RETURNING id`,
+            [`INV-L-${hex()}`, g.grupId, p1?.akunId, terbit],
+          )
+        ).rows[0]?.id,
+      );
+      await c.query(`INSERT INTO invoice_peserta (invoice_id, peserta_id, grup_id) VALUES ($1, $2, $3)`, [
+        lama,
+        p1?.pesertaId,
+        g.grupId,
+      ]);
+      await c.query("BEGIN");
+      await c.query(`UPDATE invoice_peserta SET aktif = false WHERE invoice_id = $1`, [lama]);
+      await c.query(`UPDATE invoice SET status = 'DIGANTI' WHERE id = $1`, [lama]);
+      gabungan = String(
+        (
+          await c.query<{ id: string }>(
+            `INSERT INTO invoice (nomor, grup_id, pembayar_akun_id, gabungan, diterbitkan_pada, ttl_menit,
+               kedaluwarsa_pada, menggantikan_invoice_ids, subtotal_barang_rp, total_rp, saldo_dipakai_rp,
+               sisa_bayar_rp)
+             VALUES ($1, $2, $3, true, $4, 60, $4::timestamptz + interval '60 minutes', ARRAY[$5]::uuid[],
+               3000, 3000, 0, 3000) RETURNING id`,
+            [`INV-G-${hex()}`, g.grupId, p1?.akunId, terbit, lama],
+          )
+        ).rows[0]?.id,
+      );
+      for (const p of [p1, p2, p3]) {
+        await c.query(
+          `INSERT INTO invoice_peserta (invoice_id, peserta_id, grup_id) VALUES ($1, $2, $3)`,
+          [gabungan, p?.pesertaId, g.grupId],
+        );
+      }
+      await c.query("COMMIT");
+    } catch (e) {
+      await c.query("ROLLBACK");
+      throw e;
+    } finally {
+      c.release();
+    }
+    await q(`UPDATE invoice SET status = 'LUNAS', lunas_pada = $2 WHERE id = $1`, [
+      gabungan,
+      new Date(cutOff.getTime() - 1_800_000),
+    ]);
+
+    await repo.buatLaporan(tgl, new Date("2030-05-01T23:07:00Z"));
+    const l = await laporan(tgl);
+    const hit = l?.["hitungan"] as HitunganLaporanHarian;
+    // 2 tagihan (gabungan + tagihan sendiri peserta 4) untuk 4 pesanan; tagihan DIGANTI tidak dihitung.
+    expect(hit.pesanan).toMatchObject({ tagihanLunas: 2, pesananLunas: 4, pembeliUnik: 4 });
+    expect(hit.pesanan.tagihanLunas).toBeLessThan(hit.pesanan.pesananLunas);
+    expect((l?.["nominal"] as { tagihanLunas: { totalRp: string } }).tagihanLunas.totalRp).toBe(
+      "4000",
+    );
+  });
+
+  it("repo menolak tanggal hari ini/sesudahnya (WIB) dan penerima > 50 entri", async () => {
+    await expect(repo.buatLaporan("2030-06-01", new Date("2030-05-31T17:00:00Z"))).rejects.toThrow(
+      /sebelum hari ini/,
+    );
+    expect(await laporan("2030-06-01")).toBeUndefined();
+    const banyak = Array.from(
+      { length: 51 },
+      (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`,
+    );
+    await q(
+      `INSERT INTO konfigurasi (kunci, nilai) VALUES ('laporan.penerima_admin', $1::jsonb)`,
+      [JSON.stringify([admin["owner"], ...banyak])],
+    );
+    const h = await repo.buatLaporan("2030-06-02", new Date("2030-06-02T23:07:00Z"));
+    expect(h).toMatchObject({ dibuat: true, penerima: 0, konfigurasiPenerimaTidakSah: true });
+    await q(`UPDATE konfigurasi SET nilai = $1::jsonb WHERE kunci = 'laporan.penerima_admin'`, [
+      JSON.stringify([admin["owner"], ...banyak.slice(0, 49)]),
+    ]);
+    const h2 = await repo.buatLaporan("2030-06-03", new Date("2030-06-03T23:07:00Z"));
+    expect(h2).toMatchObject({ penerima: 1, konfigurasiPenerimaTidakSah: false });
     await q(`DELETE FROM konfigurasi WHERE kunci = 'laporan.penerima_admin'`);
   });
 
@@ -419,7 +519,7 @@ describe.skipIf(!URL_ADMIN)("T-041 laporan harian (PostgreSQL nyata)", () => {
     const p = buatRepoAdminLaporan(db);
     const daftar = await p.daftar(1, 2);
     expect(daftar.total).toBeGreaterThanOrEqual(5);
-    expect(daftar.isi.map((x) => x.tanggal)).toEqual(["2031-06-01", "2030-03-03"]);
+    expect(daftar.isi.map((x) => x.tanggal)).toEqual(["2031-06-01", "2030-06-03"]);
     expect(JSON.stringify(daftar)).not.toContain("totalRp");
     const detail = await p.detail(D);
     expect(detail?.hitungan.wa.pesanan).toBe(11);

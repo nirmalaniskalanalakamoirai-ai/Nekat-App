@@ -79,12 +79,22 @@ export function daftarRuteLaporanAdmin(r: Router, dep: DepRuteLaporanAdmin): voi
     }
     return dep.repo;
   }
-  /** Izin keuangan + TOTP ulang; false = balasan 403 sudah dikirim (izin dicek DULU, tanpa memakai jatah). */
-  async function bolehNominal(req: FastifyRequest, reply: FastifyReply, kode: string | undefined) {
+  /**
+   * Izin keuangan + TOTP ulang; false = balasan 403 (atau 404) sudah dikirim. Urutan: izin → `sebelumTotp`
+   * (mis. laporan ada?) → TOTP, sehingga penolakan yang bisa dipastikan tanpa TOTP tidak memakai langkah
+   * authenticator sekali pakai maupun jatah percobaan.
+   */
+  async function bolehNominal(
+    req: FastifyRequest,
+    reply: FastifyReply,
+    kode: string | undefined,
+    sebelumTotp?: () => Promise<boolean>,
+  ) {
     if (!punyaIzin(dep.izinSesi(req), IZIN.LAPORAN_KEUANGAN)) {
       void reply.code(403).send(GALAT.TANPA_IZIN_NOMINAL);
       return false;
     }
+    if (sebelumTotp && !(await sebelumTotp())) return false;
     if (kode === undefined) {
       void reply.code(403).send(GALAT.TOTP_WAJIB);
       return false;
@@ -144,7 +154,13 @@ export function daftarRuteLaporanAdmin(r: Router, dep: DepRuteLaporanAdmin): voi
     async (req, reply) => {
       const o = repo(reply);
       if (!o) return reply;
-      if (!(await bolehNominal(req, reply, req.body.kodeTotp))) return reply;
+      const tanggal = req.params.tanggal;
+      const ada = async () => {
+        if ((await o.detail(tanggal)) !== null) return true;
+        void reply.code(404).send(GALAT.TIDAK_ADA);
+        return false;
+      };
+      if (!(await bolehNominal(req, reply, req.body.kodeTotp, ada))) return reply;
       const n = await o.nominal(req.params.tanggal, dep.konteks(req, IZIN.LAPORAN_KEUANGAN, ""));
       if (!n) return reply.code(404).send(GALAT.TIDAK_ADA);
       return { tanggal: req.params.tanggal, nominal: n };

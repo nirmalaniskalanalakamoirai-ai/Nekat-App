@@ -5,7 +5,7 @@
 //   - Idempoten per tanggal di repo (advisory lock + PK `laporan_harian`): run ganda → satu laporan, satu WA-30
 //     per penerima. Prasyarat J-12 belum selesai → laporan tetap dibuat dengan tanda (TC-NJ-33), tidak menunggu.
 import type { HasilBuatLaporan, RepoLaporanHarian } from "@nekat/db";
-import { tanggalLaporanBawaan, tanggalWibSah } from "@nekat/domain";
+import { tanggalLaporanBawaan, tanggalWibDari, tanggalWibSah } from "@nekat/domain";
 import type { PgBoss } from "pg-boss";
 
 export const ANTREAN_LAPORAN = "laporan-harian";
@@ -20,13 +20,19 @@ export const OPSI_ANTREAN_LAPORAN = {
   expireInSeconds: 300,
 } as const;
 
-/** Tanggal dari data job (run manual) atau kemarin WIB. Data rusak → galat (tidak menebak tanggal). */
+/**
+ * Tanggal dari data job (run manual) atau kemarin WIB. Data rusak → galat (tidak menebak tanggal). Tanggal
+ * hari ini atau sesudahnya (WIB) ditolak: hari itu belum selesai, snapshot akan terkunci dengan data parsial.
+ */
 export function tanggalDariData(data: unknown, sekarang: Date): string {
   if (data === null || data === undefined) return tanggalLaporanBawaan(sekarang);
   if (typeof data !== "object") throw new RangeError("data job laporan tidak sah");
   const t = (data as Record<string, unknown>)["tanggal"];
   if (t === undefined) return tanggalLaporanBawaan(sekarang);
   if (!tanggalWibSah(t)) throw new RangeError("tanggal job laporan tidak sah");
+  if (t >= tanggalWibDari(sekarang)) {
+    throw new RangeError("tanggal job laporan harus sebelum hari ini (WIB)");
+  }
   return t;
 }
 

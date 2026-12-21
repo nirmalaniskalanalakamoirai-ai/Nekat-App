@@ -702,13 +702,16 @@ interface HasilKirimAdmin {
 async function kirimAdmin(
   d: DependensiPengirimWa,
   k: KonfigPengirimWa,
-  p: PesanOutboxWa,
+  pesan: PesanOutboxWa,
   def: DefinisiTemplateWa,
   sekarang: Date,
   urutan: number,
   kirimTerakhirSebelum: number,
   jarakMs: number,
 ): Promise<HasilKirimAdmin> {
+  // Penerima admin bukan akun pembeli: `akun_id` apa pun di baris outbox diabaikan, sehingga `pesan_wa`
+  // (mulaiKirim) & jejak lain tidak pernah menautkan kiriman admin ke akun pembeli.
+  const p: PesanOutboxWa = { ...pesan, akunId: null };
   let kirimTerakhir = kirimTerakhirSebelum;
   const dasar = { outboxId: p.id, template: def.nama };
   const adminId =

@@ -17,6 +17,7 @@ import {
   periksaVersiLaporan,
   susunLaporanHarian,
   tanggalWibSah,
+  tanggalWibDari,
   jendelaHariWib,
   geserTanggalWib,
   JENDELA_REPEAT_HARI,
@@ -45,6 +46,8 @@ export const JENIS_KREDIT_LAPORAN = [
 export const KUNCI_KONFIG_PENERIMA_LAPORAN = "laporan.penerima_admin";
 /** Umur pesan WA-30 sebelum basi (T-010 §2.1 J-16: + 24 jam). */
 const BASI_WA_MS = 24 * 3_600_000;
+/** Batas entri `laporan.penerima_admin` (pengaman; lebih → konfigurasi tidak sah + alert). */
+export const MAKS_PENERIMA_LAPORAN = 50;
 const POLA_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const daftar = (nilai: readonly string[]) =>
@@ -153,8 +156,7 @@ export async function kumpulkanAgregatLaporan(
       'grupDitahanTerbuka', (SELECT count(*)::int FROM grup WHERE status = 'DITAHAN'),
       'outboxGagal', (SELECT json_agg(json_build_object('jenis', jenis, 'jumlah', n))
                         FROM (SELECT jenis, count(*)::int AS n FROM outbox
-                               WHERE status = 'GAGAL' AND diubah_pada >= ${mulai} AND diubah_pada < ${akhir}
-                               GROUP BY jenis) x),
+                               WHERE status = 'GAGAL' GROUP BY jenis) x),
       'rekonsiliasi', (SELECT json_build_object('selesai', selesai_pada IS NOT NULL, 'dicek', jumlah_dicek,
                                                 'beda', jumlah_beda, 'galat', jumlah_galat)
                          FROM rekonsiliasi_harian WHERE tanggal = ${tanggal}::date)
@@ -205,13 +207,17 @@ export async function penerimaLaporan(
     return { adminIds: r.rows.map((x) => x.id), tidakSah: false };
   }
   const nilai = baris.nilai;
-  if (!Array.isArray(nilai) || nilai.some((v) => typeof v !== "string" || !POLA_UUID.test(v))) {
+  if (
+    !Array.isArray(nilai) ||
+    nilai.length > MAKS_PENERIMA_LAPORAN ||
+    nilai.some((v) => typeof v !== "string" || !POLA_UUID.test(v))
+  ) {
     return { adminIds: [], tidakSah: true };
   }
   const ids = [...new Set((nilai as string[]).map((v) => v.toLowerCase()))];
   if (ids.length === 0) return { adminIds: [], tidakSah: false };
   const r = await db.execute<{ id: string }>(sql`
-    SELECT id FROM admin WHERE status = 'AKTIF' AND id IN (${daftar(ids)}) ORDER BY id`);
+    SELECT id FROM admin WHERE status = 'AKTIF' AND id = ANY(${`{${ids.join(",")}}`}::uuid[]) ORDER BY id`);
   return { adminIds: r.rows.map((x) => x.id), tidakSah: false };
 }
 
@@ -219,6 +225,10 @@ export function buatRepoLaporanHarian(db: Db): RepoLaporanHarian {
   return {
     async buatLaporan(tanggal, sekarang) {
       if (!tanggalWibSah(tanggal)) throw new RangeError("tanggal laporan tidak sah");
+      // Hari berjalan (WIB) belum selesai: snapshot tidak bisa diubah, jadi jangan kunci data parsial.
+      if (tanggal >= tanggalWibDari(sekarang)) {
+        throw new RangeError("tanggal laporan harus sebelum hari ini (WIB)");
+      }
       return db.transaction(async (tx) => {
         await tx.execute(
           sql`SELECT pg_advisory_xact_lock(hashtextextended(${`laporan:${tanggal}`}, 0))`,

@@ -304,6 +304,7 @@ export {
   penerimaLaporan,
   JENIS_KREDIT_LAPORAN,
   KUNCI_KONFIG_PENERIMA_LAPORAN,
+  MAKS_PENERIMA_LAPORAN,
   type HasilBuatLaporan,
   type RepoAdminLaporan,
   type RepoLaporanHarian,

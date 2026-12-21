@@ -273,14 +273,35 @@ describe("nominal uang: laporan.keuangan + TOTP ulang (N-11)", () => {
     });
     expect(ulang.statusCode).toBe(403);
     expect(l.repo.panggilan).toEqual(["nominal:2026-12-19:laporan.keuangan"]);
-    // Tanggal tanpa laporan → 404 (TOTP baru).
+  });
+
+  it("tanggal tanpa laporan → 404 SEBELUM TOTP diverifikasi: kode yang sama masih bisa dipakai sesudahnya", async () => {
+    const l = await siapkan({ peran: "lap_owner" });
+    const kode = l.totp();
     const kosong = await l.app.inject({
       method: "POST",
       url: "/api/admin/laporan/2026-12-01/nominal",
       headers: l.h,
-      payload: { kodeTotp: l.totp() },
+      payload: { kodeTotp: kode },
     });
     expect(kosong.statusCode).toBe(404);
+    // Tanpa kode pun 404 (bukan TOTP_WAJIB): keberadaan dicek lebih dulu.
+    const tanpaKode = await l.app.inject({
+      method: "POST",
+      url: "/api/admin/laporan/2026-12-01/nominal",
+      headers: l.h,
+      payload: {},
+    });
+    expect(tanpaKode.statusCode).toBe(404);
+    // Langkah TOTP belum terpakai → kode yang sama diterima untuk tanggal yang ada.
+    const ok = await l.app.inject({
+      method: "POST",
+      url: "/api/admin/laporan/2026-12-19/nominal",
+      headers: l.h,
+      payload: { kodeTotp: kode },
+    });
+    expect(ok.statusCode).toBe(200);
+    expect(l.repo.panggilan).toEqual(["nominal:2026-12-19:laporan.keuangan"]);
   });
 
   it("body ketat & CSRF wajib untuk nominal", async () => {

@@ -56,12 +56,21 @@ describe("tanggalDariData", () => {
     expect(tanggalDariData(null, new Date("2026-12-19T23:07:00Z"))).toBe("2026-12-19");
     expect(tanggalDariData(undefined, new Date("2026-12-19T16:59:59Z"))).toBe("2026-12-18");
     expect(tanggalDariData({}, new Date("2026-12-19T23:07:00Z"))).toBe("2026-12-19");
-    expect(tanggalDariData({ tanggal: "2026-11-30" }, new Date())).toBe("2026-11-30");
+    expect(tanggalDariData({ tanggal: "2026-11-30" }, new Date("2026-12-21T00:00:00Z"))).toBe(
+      "2026-11-30",
+    );
   });
   it("data rusak ditolak (tidak menebak)", () => {
     expect(() => tanggalDariData({ tanggal: "2026-02-30" }, new Date())).toThrow(RangeError);
     expect(() => tanggalDariData({ tanggal: 20261201 }, new Date())).toThrow(RangeError);
     expect(() => tanggalDariData("2026-12-01", new Date())).toThrow(RangeError);
+  });
+  it("run manual: tanggal hari ini atau sesudahnya (WIB) ditolak; kemarin boleh", () => {
+    // 21 Des 00.30 WIB = 20 Des 17.30 UTC.
+    const jam = new Date("2026-12-20T17:30:00Z");
+    expect(() => tanggalDariData({ tanggal: "2026-12-21" }, jam)).toThrow(/sebelum hari ini/);
+    expect(() => tanggalDariData({ tanggal: "2027-01-01" }, jam)).toThrow(RangeError);
+    expect(tanggalDariData({ tanggal: "2026-12-20" }, jam)).toBe("2026-12-20");
   });
 });
 

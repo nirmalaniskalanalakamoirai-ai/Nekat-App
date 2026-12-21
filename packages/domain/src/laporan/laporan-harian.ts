@@ -317,7 +317,7 @@ export function susunLaporanHarian(tanggal: string, m: MentahLaporanHarian): Lap
 
   const tinjauanTotal = jumlahkan(tinjauan);
   const outboxTotal = jumlahkan(outbox);
-  // Butir perlu tindakan (WA-30 {{4}}): tinjauan terbuka + outbox GAGAL hari itu + 1 bila rekonsiliasi tidak
+  // Butir perlu tindakan (WA-30 {{4}}): tinjauan terbuka + SEMUA outbox yang masih GAGAL (snapshot) + 1 bila rekonsiliasi tidak
   // SELESAI (spes §3.6). Grup DITAHAN sudah tercakup tinjauan GRUP_DITAHAN.
   const butir = tinjauanTotal + outboxTotal + (rekonsiliasi.status === "SELESAI" ? 0 : 1);
   const u = m.uangTagihanLunas;

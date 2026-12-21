@@ -333,7 +333,9 @@ class RepoPalsu implements RepoPengirimWa {
     this.hasil.set(p.id, "TUNDA");
     return Promise.resolve();
   }
-  mulaiKirim() {
+  readonly akunMulaiKirim: (string | null)[] = [];
+  mulaiKirim(p: PesanOutboxWa) {
+    this.akunMulaiKirim.push(p.akunId);
     return Promise.resolve("LANJUT" as const);
   }
   selesaiKirim(p: PesanOutboxWa) {
@@ -604,6 +606,15 @@ describe("WA-30 admin_laporan_harian (T-041)", () => {
     expect(repo.hasil.get("l2")).toBe("KEDALUWARSA:PENERIMA_TIDAK_AKTIF");
     expect(repo.hasil.get("l3")).toBe("KEDALUWARSA:PENERIMA_TIDAK_AKTIF");
     expect(gw.dikirim).toHaveLength(1);
+  });
+
+  it("akun_id di baris outbox diabaikan: mulaiKirim (pesan_wa) menerima akunId null", async () => {
+    const repo = new RepoPalsu();
+    const gw = new GatewayGalat();
+    repo.pesan = [{ ...pesanLaporan("a1"), akunId: "22222222-2222-4222-8222-222222222222" }];
+    await jalan(repo, gw);
+    expect(repo.akunMulaiKirim).toEqual([null]);
+    expect(gw.dikirim[0]?.nomorE164).toBe(repo.nomorAdminUji);
   });
 
   it("kirimBatchWa: 06.07 WIB → TUNDA; galat SEMENTARA → ULANG (jalur galat sama dengan pembeli)", async () => {

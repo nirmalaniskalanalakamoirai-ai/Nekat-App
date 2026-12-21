@@ -344,16 +344,21 @@ function KartuNominal({ tanggal, boleh }: { tanggal: string; boleh: boolean }) {
       setData(r.nominal);
     },
   });
-  // Sembunyikan lagi saat tab tidak terlihat (layar dibiarkan terbuka).
+  // Sembunyikan lagi saat tab tidak terlihat (layar dibiarkan terbuka). `reset()` juga membuang hasil
+  // mutasi (nominal) dari cache React Query, bukan hanya dari state tampilan.
+  const reset = m.reset;
   useEffect(() => {
     const tutup = () => {
-      if (document.visibilityState === "hidden") setData(null);
+      if (document.visibilityState === "hidden") {
+        setData(null);
+        reset();
+      }
     };
     document.addEventListener("visibilitychange", tutup);
     return () => {
       document.removeEventListener("visibilitychange", tutup);
     };
-  }, []);
+  }, [reset]);
   return (
     <section className="card adm-kartu l-stack lap-nominal" aria-labelledby="k-nominal">
       <div className="adm-judul">
@@ -364,6 +369,7 @@ function KartuNominal({ tanggal, boleh }: { tanggal: string; boleh: boolean }) {
             className="btn btn--secondary"
             onClick={() => {
               setData(null);
+              m.reset();
             }}
           >
             Sembunyikan
