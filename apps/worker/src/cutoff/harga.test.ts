@@ -1,6 +1,7 @@
 // Tes unit port harga cut-off (T-023): engine harga atas snapshot katalog yang sama dengan kartu/detail.
 // Angka fiktif dari fixture katalog (bukan harga/modal NEKAT).
 import { KONFIGURASI_HARGA_BAWAAN, type PembacaSnapshotInventori } from "@nekat/domain";
+import type { NamaSumberInventory } from "@nekat/shared";
 import { describe, expect, it } from "vitest";
 // Fixture katalog khusus tes (tidak diekspor paket domain, tidak ikut build).
 import {
@@ -13,7 +14,13 @@ import { buatPortHargaCutoff } from "./harga.js";
 
 const GUDANG = uid(9);
 
-function port(produk = [produkSederhana(1)], gagal = false) {
+interface OpsiUji {
+  readonly sumber?: NamaSumberInventory;
+  readonly maksUmurDataMenit?: number;
+  readonly batasKonfigMenit?: number | null;
+}
+
+function port(produk = [produkSederhana(1)], gagal = false, u: OpsiUji = {}) {
   const { data, stok, modal } = dataDari(produk);
   const snapshot: PembacaSnapshotInventori = {
     stok: (ids) =>
@@ -41,9 +48,12 @@ function port(produk = [produkSederhana(1)], gagal = false) {
       idGudang: () => Promise.resolve(GUDANG),
     },
     snapshot,
-    sumber: "local",
-    konfigurasiHarga: KONFIGURASI_HARGA_BAWAAN,
-    maksUmurDataMenit: 15,
+    sumber: u.sumber ?? "local",
+    konfigurasiHarga: {
+      ...KONFIGURASI_HARGA_BAWAAN,
+      batasUsiaModalMenit: u.batasKonfigMenit ?? null,
+    },
+    maksUmurDataMenit: u.maksUmurDataMenit ?? 15,
   });
 }
 
@@ -88,5 +98,44 @@ describe("buatPortHargaCutoff", () => {
       sekarang: SEKARANG,
     });
     expect(r.harga).toBeNull();
+  });
+
+  // T-023b (TEMUAN T-044 #1): batas usia modal P-10 diturunkan dari sumber + maksUmurDataMenit, sama
+  // dengan checkout. Data modal fixture berumur tepat 60 menit terhadap SEKARANG.
+  describe("kesegaran modal P-10", () => {
+    const tanya = (u: OpsiUji) =>
+      port(
+        undefined,
+        false,
+        u,
+      )({ gudangId: GUDANG, satuanJualIds: [uid(3001)], sekarang: SEKARANG });
+
+    it("mode gudang, modal 60 mnt > P-10 15 mnt → modal null walau konfigurasi harga bawaan null", async () => {
+      const r = await tanya({ sumber: "gudang", maksUmurDataMenit: 15 });
+      expect(r.harga?.get(uid(3001))).toEqual({ modalRp: null, hargaPerLevel: {} });
+    });
+
+    it("mode gudang, umur tepat sama dengan P-10 → masih segar, modal dipakai", async () => {
+      const r = await tanya({ sumber: "gudang", maksUmurDataMenit: 60 });
+      expect(r.harga?.get(uid(3001))?.modalRp).toBe(1_000);
+    });
+
+    it("mode gudang, konfigurasi harga lebih ketat dari P-10 → yang lebih ketat dipakai", async () => {
+      const r = await tanya({ sumber: "gudang", maksUmurDataMenit: 120, batasKonfigMenit: 30 });
+      expect(r.harga?.get(uid(3001))?.modalRp).toBeNull();
+    });
+
+    it("mode local → P-10 tidak berlaku (sama dengan checkout), modal dipakai", async () => {
+      const r = await tanya({ sumber: "local", maksUmurDataMenit: 15 });
+      expect(r.harga?.get(uid(3001))?.modalRp).toBe(1_000);
+    });
+
+    it.each([0, -1, Number.NaN, 1.5])(
+      "mode gudang, P-10 tidak sah (%s) → harga null (gagal tertutup)",
+      async (maks) => {
+        const r = await tanya({ sumber: "gudang", maksUmurDataMenit: maks });
+        expect(r.harga).toBeNull();
+      },
+    );
   });
 });

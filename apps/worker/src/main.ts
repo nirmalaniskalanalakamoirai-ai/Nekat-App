@@ -143,6 +143,9 @@ const portStokCutoff = buatPortStokCutoff({
   repo: repoCutoff,
   maksUmurDataMenit: konfigurasi.inventory.maksUmurDataMenit,
 });
+// Batas usia modal P-10 diturunkan di dalam port dari `sumber` + `maksUmurDataMenit` (`batasUsiaModalP10`,
+// sumber yang SAMA dengan checkout API); `KONFIGURASI_HARGA_BAWAAN.batasUsiaModalMenit` (null) tidak
+// melemahkannya (T-023b, TEMUAN T-044 #1).
 const portHargaCutoff = buatPortHargaCutoff({
   repo: buatRepoKatalog(db),
   snapshot: buatPembacaSnapshotInventori(db),

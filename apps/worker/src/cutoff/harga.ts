@@ -2,10 +2,16 @@
 // jual dari engine harga atas snapshot katalog yang SAMA dengan kartu/detail (PG-6, `susunKatalog`).
 // Modal kosong/kedaluwarsa (P-10) atau satuan tidak tayang → modal null → grup DITAHAN
 // `HARGA_TIDAK_TERSEDIA` bila baris itu mendapat alokasi (gagal tertutup, tidak menjual di bawah modal).
+// Kesegaran modal (T-023b, TEMUAN T-044 #1): batas diturunkan dari `sumber` + `maksUmurDataMenit` lewat
+// `batasUsiaModalP10` — sumber yang SAMA dengan checkout (apps/api server.ts) — lalu diperiksa dengan
+// `cekKesegaranModal`. Tidak bergantung pada `konfigurasiHarga.batasUsiaModalMenit` (bawaan null); bila
+// keduanya terisi, dipakai yang lebih ketat. Konfigurasi P-10 tidak sah → setiap panggilan `harga: null`.
 //
 // Catatan: pemuatan snapshot sama dengan `LayananKatalog#susun` (apps/api); menyatukan keduanya ke
 // satu modul bersama dicatat sebagai utang teknis di spes T-023 §9 (CO-08).
 import {
+  batasUsiaModalP10,
+  cekKesegaranModal,
   kunciModal,
   LEVEL_HARGA,
   pecahBatch,
@@ -37,6 +43,20 @@ export interface OpsiPortHarga {
 
 export function buatPortHargaCutoff(o: OpsiPortHarga): PortHargaCutoff {
   const cacheMs = o.cacheMs ?? 30_000;
+  const batasP10 = batasUsiaModalP10(o.sumber, o.maksUmurDataMenit);
+  const batasKonfig = o.konfigurasiHarga.batasUsiaModalMenit;
+  const batasModal =
+    batasP10 === undefined
+      ? undefined
+      : batasP10 === null
+        ? batasKonfig
+        : batasKonfig === null
+          ? batasP10
+          : Math.min(batasP10, batasKonfig);
+  const konfigKesegaran: KonfigurasiHarga | null =
+    batasModal === undefined || batasModal === null
+      ? null
+      : { ...o.konfigurasiHarga, batasUsiaModalMenit: batasModal };
   const cache = new Map<string, { sampai: number; janji: Promise<SnapshotKatalog> }>();
   const susun = async (gudangId: string, sekarang: Date): Promise<SnapshotKatalog> => {
     const data = await o.repo.muatData();
@@ -79,12 +99,19 @@ export function buatPortHargaCutoff(o: OpsiPortHarga): PortHargaCutoff {
   };
   return async ({ gudangId, satuanJualIds, sekarang }) => {
     const ppnFaktor = o.konfigurasiHarga.ppnFaktor;
+    // P-10 tidak sah (mode non-local) → gagal tertutup: grup DITAHAN HARGA_TIDAK_TERSEDIA.
+    if (batasModal === undefined) return { harga: null, ppnFaktor };
     try {
       const snapshot = await ambil(gudangId, sekarang);
       const harga = new Map<string, HargaCutoffSatuan>();
       for (const id of satuanJualIds) {
         const t = snapshot.satuanPerId.get(id)?.tabel;
         if (!t?.tayang) {
+          harga.set(id, { modalRp: null, hargaPerLevel: {} });
+          continue;
+        }
+        // Modal lebih tua dari P-10 / waktu data kosong / di masa depan → modal null (H14).
+        if (konfigKesegaran && cekKesegaranModal(t, konfigKesegaran, sekarang).length > 0) {
           harga.set(id, { modalRp: null, hargaPerLevel: {} });
           continue;
         }
