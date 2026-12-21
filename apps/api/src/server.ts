@@ -45,6 +45,7 @@ import {
   type RepoSaldo,
 } from "@nekat/db";
 import {
+  batasUsiaModalP10,
   KONFIGURASI_HARGA_BAWAAN,
   LayananBayar,
   LayananKonfirmasi,
@@ -463,10 +464,12 @@ const ongkir: OpsiRuteOngkir = {
 };
 
 // T-033b: checkout grup / penerbitan tagihan. Butuh DB + katalog + config lokasi (ongkir antar) + kunci
-// versi harga (env). Salah satu kosong → 503 setelah login.
+// versi harga (env). Salah satu kosong → 503 setelah login. Batas usia modal P-10 dari sumber yang SAMA
+// dengan worker cut-off (`batasUsiaModalP10`); tidak sah → 503 (gagal tertutup).
+const batasModalP10 = batasUsiaModalP10(konfigInventory.sumber, konfigInventory.maksUmurDataMenit);
 const checkout: OpsiRuteCheckout = {
   layanan:
-    db && katalog && lokasi && env.data.VERSI_HARGA_KUNCI
+    db && katalog && lokasi && env.data.VERSI_HARGA_KUNCI && batasModalP10 !== undefined
       ? new LayananCheckout({
           repo: buatRepoCheckout(db, {
             sumberStok: konfigInventory.sumber,
@@ -477,8 +480,7 @@ const checkout: OpsiRuteCheckout = {
           lokasi,
           jarak: sumberJarakGarisLurus,
           kunciVersiHarga: env.data.VERSI_HARGA_KUNCI,
-          batasUsiaModalMenit:
-            konfigInventory.sumber === "local" ? null : konfigInventory.maksUmurDataMenit,
+          batasUsiaModalMenit: batasModalP10,
         })
       : null,
   ...autentikasiPembeli,
