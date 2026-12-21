@@ -1,5 +1,12 @@
 # Progress
 
+**Update 20 Des WIB:**
+- Manusia: #59 (T-040), #60 (T-037) di-merge → **40/50 done (80%)**.
+- **T-038 impor CSV produk → PR #61**: 3 putaran; Code Reviewer + Security Auditor LULUS (amplifikasi respons 146 MB → 1,8 MB ditutup; IC-03 per produk; baris kosong; pagar harga tak bisa dilewati). Migrasi 0019. IC-01–IC-09.
+- **T-011 rencana tes → PR #62** (non-kode): matriks E2E 28 skenario (20 siap), matriks API/harga 103 baris (81 tercakup), gerbang rilis GR-01–GR-20, prasyarat staging PL-01–PL-17. RT-01–RT-09.
+- #61 dan #62 bebas urutan (konflik hanya keputusan-terbuka.md, pertahankan keduanya).
+- Sisa: T-034 COD, T-041 laporan harian, T-042 KPI COD, T-043 E2E, T-044 tes API, T-046 gerbang rilis, T-045 staging (menunggu server).
+
 **Update 19 Des WIB:**
 - Manusia: #58 (T-039) di-merge → **38/50 done (~76%)**.
 - **T-040 picking & daftar antar → PR #59**: Code Reviewer LULUS; Security Auditor menemukan injeksi CSV lewat `;` (Excel id-ID) → diperbaiki (e17ec3e). Migrasi 0017. PK-01–PK-14 (PK-11 teks WA kode ambil, PK-13 F-28).

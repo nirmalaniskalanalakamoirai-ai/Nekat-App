@@ -110,23 +110,9 @@ export function labelPeserta(urutan: number, host: boolean): string {
   return host ? `Host (Anggota ${String(urutan)})` : `Anggota ${String(urutan)}`;
 }
 
-/** Sel CSV aman: kutip ganda, dan cegah injeksi formula spreadsheet (=, +, -, @, tab, CR). */
-export function selCsv(nilai: string | number | null): string {
-  if (nilai === null) return "";
-  let s = typeof nilai === "number" ? String(nilai) : nilai;
-  // Spreadsheet mengabaikan spasi awal & mengenali tanda lebar penuh (＝＋－＠) sebagai formula.
-  if (typeof nilai === "string" && /^[=+\-@\t\r\n\uFF1D\uFF0B\uFF0D\uFF20]/.test(s.trimStart())) {
-    s = `'${s}`;
-  }
-  // `;` & tab ikut dikutip: Excel berlokal id-ID memakai `;` sebagai pemisah daftar, sehingga
-  // sel tanpa kutip bisa terpecah dan potongan setelah `;` (mis. `=1+1`) dievaluasi sebagai formula.
-  return /[",;\t\r\n']/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-}
-
-/** Baris CSV (pemisah koma, akhir CRLF sesuai RFC 4180). */
-export function barisCsv(sel: readonly (string | number | null)[]): string {
-  return `${sel.map(selCsv).join(",")}\r\n`;
-}
+// Sel/baris CSV aman (CWE-1236) dipindah ke @nekat/shared (T-038) agar dipakai juga oleh web; tetap diekspor dari
+// sini untuk pemanggil lama.
+export { barisCsv, selCsv } from "@nekat/shared";
 
 /** Kolom ekspor ringkas pesanan: TANPA nama/HP/alamat/akun (AG-07). */
 export const KOLOM_EKSPOR_PESANAN = [
