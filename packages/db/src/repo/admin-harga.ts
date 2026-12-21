@@ -55,8 +55,8 @@ export class GalatSimpanHarga extends GalatRepoAdmin {
   }
 }
 
-/** Galat PostgreSQL (langsung atau dibungkus drizzle sebagai `cause`). */
-function galatPg(
+/** Galat PostgreSQL (langsung atau dibungkus drizzle sebagai `cause`). Dipakai juga impor CSV (T-038). */
+export function galatPg(
   err: unknown,
 ): { code: string; constraint: string | null; message: string } | null {
   for (let e: unknown = err, i = 0; e && typeof e === "object" && i < 4; i++) {
@@ -342,6 +342,18 @@ async function muat(
   });
 }
 
+/** Muat data harga lengkap produk per id (dipakai impor CSV T-038). */
+export async function muatDataHargaPerId(
+  p: Pembaca,
+  ids: readonly string[],
+): Promise<DataHargaProduk[]> {
+  const hasil: DataHargaProduk[] = [];
+  for (const potongan of potong([...new Set(ids)])) {
+    hasil.push(...(await muat(p, inArray(produk.id, potongan), potongan.length)));
+  }
+  return hasil;
+}
+
 function kelompok<T>(d: readonly T[], k: (x: T) => string): Map<string, T[]> {
   const h = new Map<string, T[]>();
   for (const x of d) {
@@ -397,7 +409,11 @@ async function tulisHargaSatuan(
   }
 }
 
-async function tulisModal(tx: Tx, lama: SatuanHargaMentah, baru: SatuanHargaMentah): Promise<void> {
+export async function tulisModal(
+  tx: Tx,
+  lama: SatuanHargaMentah,
+  baru: SatuanHargaMentah,
+): Promise<void> {
   if (baru.modal.sumber !== "MANUAL") return;
   if (lama.modal.sumber === "MANUAL" && lama.modal.modalRp === baru.modal.modalRp) return;
   await tx
@@ -429,7 +445,7 @@ function samaTimpaan(a: TimpaanModalAdmin | null, b: TimpaanModalAdmin | null): 
   );
 }
 
-async function tulisTimpaan(
+export async function tulisTimpaan(
   tx: Tx,
   lama: SatuanHargaMentah,
   baru: SatuanHargaMentah,

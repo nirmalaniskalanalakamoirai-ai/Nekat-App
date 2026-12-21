@@ -283,3 +283,16 @@ export {
   type HasilCekSimpanHarga,
   type RepoAdminHarga,
 } from "./repo/admin-harga.js";
+// T-038 impor CSV produk (pratinjau → konfirmasi, idempoten, savepoint per produk + pagar DB IMMEDIATE).
+export {
+  buatRepoImporProduk,
+  GalatImpor,
+  type BarisRingkasImpor,
+  type DataKonteksImpor,
+  type HasilTerapkanImpor,
+  type ImporTersimpan,
+  type KodeGalatImpor,
+  type PerintahTerapkanImpor,
+  type RepoImporProduk,
+  type RingkasanImpor,
+} from "./repo/impor-produk.js";
