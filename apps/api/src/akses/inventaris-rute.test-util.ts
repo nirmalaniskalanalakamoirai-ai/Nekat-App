@@ -49,6 +49,7 @@ export const INVENTARIS_RUTE: Readonly<Record<string, KelasRute>> = {
   // ---- Pembeli tanpa id (data milik sesi) ----
   "GET /api/saya": { jenis: "PEMBELI" },
   "GET /api/saldo": { jenis: "PEMBELI" },
+  "GET /api/cod/saya": { jenis: "PEMBELI" },
   "GET /api/pesanan": { jenis: "PEMBELI" },
   "GET /api/persetujuan": { jenis: "PEMBELI" },
   "POST /api/persetujuan": { jenis: "PEMBELI" },
@@ -140,6 +141,12 @@ export const INVENTARIS_RUTE: Readonly<Record<string, KelasRute>> = {
   "GET /api/admin/laporan/:tanggal": izin("laporan.lihat"),
   "POST /api/admin/laporan/:tanggal/nominal": izin("laporan.lihat", "laporan.keuangan"),
   "POST /api/admin/laporan/unduh": izin("laporan.lihat", "laporan.keuangan"),
+  // T-034 COD: HP tersamar hanya dengan pii.lihat (tanpa itu disembunyikan; cari HP → 403, dites di cod.int).
+  "GET /api/admin/cod": izin("cod.lihat"),
+  "GET /api/admin/cod/akun/:id": izin("cod.lihat"),
+  "POST /api/admin/cod/akun/:id/cabut": izin("cod.cabut"),
+  "GET /api/admin/cod/ambang": izin("cod.lihat"),
+  "POST /api/admin/cod/ambang": izin("cod.ambang_ubah"),
 };
 
 /** Rute yang terdaftar langsung di root `buatApp` (sebelum hook `onRoute` sempat dipasang). */

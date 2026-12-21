@@ -642,9 +642,20 @@ describe.skipIf(!URL_ADMIN)("skema database T-013b (PostgreSQL nyata)", () => {
           ),
         ),
       ).toMatch(/status_cod_aktif_tiga_minggu/);
-      await q(
-        `INSERT INTO status_cod (akun_id, minggu_lolos_berturut, aktif) VALUES ('${a}', 3, true)`,
-      );
+      // T-034 (0021): perubahan status COD wajib punya log_status_cod di transaksi yang sama.
+      expect(
+        await gagal(
+          q(
+            `INSERT INTO status_cod (akun_id, minggu_lolos_berturut, aktif) VALUES ('${a}', 3, true)`,
+          ),
+        ),
+      ).toMatch(/status_cod_wajib_log/);
+      await q(`BEGIN;
+        INSERT INTO log_status_cod (akun_id, jenis, aktif_sebelum, aktif_sesudah, minggu_sebelum, minggu_sesudah, minggu_mulai, ambang_id)
+          SELECT '${a}', 'EVALUASI_MINGGUAN', false, true, 2, 3, '2026-12-07', id
+            FROM ambang_kpi_cod WHERE sumber = 'BAWAAN_KEPUTUSAN';
+        INSERT INTO status_cod (akun_id, minggu_lolos_berturut, aktif) VALUES ('${a}', 3, true);
+        COMMIT;`);
       expect(
         await gagal(
           q(

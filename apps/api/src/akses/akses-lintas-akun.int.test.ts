@@ -17,6 +17,7 @@ import {
   buatPembacaSnapshotInventori,
   buatRepoAdminGrup,
   buatRepoAdminHarga,
+  buatRepoAdminCod,
   buatRepoAdminKatalog,
   buatRepoAdminLaporan,
   buatRepoAdminOngkir,
@@ -24,6 +25,7 @@ import {
   buatRepoAdminPromo,
   buatRepoAuthAdmin,
   buatRepoCheckout,
+  buatRepoCodPembeli,
   buatRepoGrup,
   buatRepoImporProduk,
   buatRepoKatalog,
@@ -508,6 +510,7 @@ describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQ
       masuk: { layanan: masuk, originDiizinkan: [] },
       legal: new LayananLegalPg({ repo: buatRepoPersetujuanLegal(db), berkas }),
       saldo: { repo: buatRepoSaldo(db), ...auth },
+      cod: { repo: buatRepoCodPembeli(db), ...auth },
       pesanan: { repo: buatRepoStatusPesanan(db), ...auth },
       tagihan: {
         repoBaca: repoBayar,
@@ -568,6 +571,7 @@ describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQ
         aksiGrup: buatAksiGrupAdmin(db),
         pengiriman: buatRepoAdminPengiriman(db),
         laporan: buatRepoAdminLaporan(db),
+        cod: buatRepoAdminCod(db),
         imporProduk: buatRepoImporProduk(db),
         harga: buatRepoAdminHarga(db),
         konfigurasiHarga: KONFIGURASI_HARGA_BAWAAN,
@@ -793,6 +797,7 @@ describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQ
       "/api/saldo",
       "/api/persetujuan",
       "/api/saya",
+      "/api/cod/saya",
     ]) {
       const r = await minta(B, "GET", url);
       expect(r.status, url).toBe(200);

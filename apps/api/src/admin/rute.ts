@@ -8,6 +8,7 @@
 //   "Harga & Margin" (T-037, `rute-harga.ts`, izin harga.ubah + TOTP ulang).
 import {
   GalatRepoAdmin,
+  type RepoAdminCod,
   type RepoAdminGrup,
   type RepoAdminKatalog,
   type RepoAdminOngkir,
@@ -48,6 +49,7 @@ import {
 } from "./http-util.js";
 import { samaConstantTime } from "./kripto.js";
 import type { LayananAuthAdmin } from "./layanan-auth.js";
+import { daftarRuteCodAdmin } from "./rute-cod.js";
 import { daftarRuteGrupAdmin, type AksiGrupAdmin } from "./rute-grup.js";
 import { daftarRuteOngkirAdmin } from "./rute-ongkir.js";
 import { daftarRutePengirimanAdmin } from "./rute-pengiriman.js";
@@ -83,6 +85,8 @@ export interface OpsiRuteAdmin {
   readonly pengiriman?: RepoAdminPengiriman | null;
   /** Laporan harian owner (T-041); null/undefined = rute /laporan menjawab 503. */
   readonly laporan?: RepoAdminLaporan | null;
+  /** COD: status akun, cabut manual, nilai KPI (T-034); null/undefined = rute /cod menjawab 503. */
+  readonly cod?: RepoAdminCod | null;
   /** Satuan tayang untuk pratinjau dampak promo (T-032); null = aktivasi diskon 503. */
   readonly dampakPromo?: (() => Promise<readonly SatuanDampakBernama[]>) | null;
   readonly sumberInventori: NamaSumberInventory;
@@ -858,6 +862,18 @@ export const ruteAdmin: FastifyPluginCallbackZod<OpsiRuteAdmin> = (r, opsi, sele
     },
   });
 
+  // ---------- COD (T-034) ----------
+
+  daftarRuteCodAdmin(r, {
+    repo: opsi.cod ?? null,
+    konteks,
+    izinSesi: (req) => new Set(sesiDari(req).izin),
+    verifikasiTotp: (req, kode) => {
+      const a = wajib(auth);
+      return a.verifikasiTotpTindakan(sesiDari(req).adminId, kode, a.ipHmac(req.ip));
+    },
+  });
+
   // ---------- Log perubahan ----------
   // Semua admin bersesi penuh boleh membaca (izin baca khusus menunggu keputusan, lihat laporan).
 
@@ -879,6 +895,8 @@ export const ruteAdmin: FastifyPluginCallbackZod<OpsiRuteAdmin> = (r, opsi, sele
               "konfigurasi",
               "harga_produk",
               "impor_produk",
+              "status_cod",
+              "ambang_kpi_cod",
             ])
             .optional(),
           entitasId: z.string().max(80).optional(),

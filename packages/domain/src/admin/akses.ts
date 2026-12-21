@@ -52,6 +52,13 @@ export const IZIN = {
    * tampilan/unduhan (N-11: angka uang hanya di panel ber-TOTP; LH-02).
    */
   LAPORAN_KEUANGAN: "laporan.keuangan",
+  // T-034 (migrasi 0021): COD, izin terpisah per tindakan.
+  /** Lihat status COD akun (tersamar; HP tersamar hanya dengan pii.lihat), riwayat, nilai KPI & batas. */
+  COD_LIHAT: "cod.lihat",
+  /** Cabut COD akun secara manual (§10.5): alasan wajib, TOTP ulang, log_admin + log_audit + log_status_cod. */
+  COD_CABUT: "cod.cabut",
+  /** Simpan versi baru nilai KPI COD (keputusan §2: bisa diubah admin): alasan wajib, TOTP ulang. */
+  COD_AMBANG_UBAH: "cod.ambang_ubah",
 } as const;
 
 /** true bila admin memegang izin yang diminta (tidak ada wildcard; owner pun lewat tabel izin). */

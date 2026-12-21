@@ -381,6 +381,18 @@ describe.skipIf(!URL_ADMIN)("bayar tagihan QRIS/VA (PostgreSQL nyata + mock Xend
     expect(hidup[0]?.["kanal"]).toBe("BNI");
   });
 
+  it("T-034/K-31: metode COD → 404 untuk tagihan akun lain, 422 COD_TIDAK_UNTUK_GRUP untuk tagihan sendiri; tanpa efek", async () => {
+    const pemilik = await buatAkun();
+    const lain = await buatAkun();
+    const inv = await buatTagihan(pemilik);
+    expect((await bayar(lain, inv, { metode: "COD" })).status).toBe(404);
+    const r = await bayar(pemilik, inv, { metode: "COD" });
+    expect(r.status).toBe(422);
+    expect(r.json).toMatchObject({ kode: "COD_TIDAK_UNTUK_GRUP" });
+    expect((await bayar(pemilik, inv, { metode: "COD", kanal: "BNI" })).status).toBe(400);
+    expect(await pembayaranDb(inv)).toEqual([]);
+  });
+
   it("akses akun lain → 404 (POST & GET); tagihan lewat TTL → 409; tagihan LUNAS → 409", async () => {
     const pemilik = await buatAkun();
     const lain = await buatAkun();

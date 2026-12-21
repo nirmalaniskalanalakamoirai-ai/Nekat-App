@@ -310,3 +310,23 @@ export {
   type RepoLaporanHarian,
   type RingkasLaporanAdmin,
 } from "./repo/laporan-harian.js";
+// T-034 COD: kelayakan per akun (cek di dalam transaksi penerbitan), status pembeli, panel admin
+// (cabut manual, nilai KPI append-only) + port T-042 (`ambangBerlakuPada`).
+export {
+  buatRepoAdminCod,
+  buatRepoCodPembeli,
+  cekKelayakanCodDalamTx,
+  KATEGORI_COD,
+  kategoriCod,
+  type AmbangCodTersimpan,
+  type BarisCodAdmin,
+  type DetailCodAdmin,
+  type FilterCodAdmin,
+  type KategoriCod,
+  type LogCodAdmin,
+  type MasukanCekCodTx,
+  type PanelAmbangCod,
+  type RepoAdminCod,
+  type RepoCodPembeli,
+  type StatusCodPembeli,
+} from "./repo/cod.js";
