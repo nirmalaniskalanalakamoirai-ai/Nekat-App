@@ -617,7 +617,7 @@ describe.skipIf(!URL_ADMIN)("checkout T-033b (PostgreSQL nyata)", () => {
     ).toBe(400);
   });
 
-  it("pilih tujuan: alamat milik sendiri di zona grup; alamat zona lain → 403; alamat akun lain → 422", async () => {
+  it("TC-GO-57: pilih tujuan: alamat milik sendiri di zona grup; alamat zona lain → 403; alamat akun lain → 422", async () => {
     const { kode, akun } = await grupSiap({ siap: false });
     const a1 = akun[1] ?? "";
     const alamatZona2 = await alamatUntuk(a1, "zona2");
@@ -678,7 +678,7 @@ describe.skipIf(!URL_ADMIN)("checkout T-033b (PostgreSQL nyata)", () => {
     expect(bs.totalRp).toBeGreaterThan(total);
   });
 
-  it("terbit SENDIRI: guard (bukan host, belum Siap, body harga) lalu 201; invarian DB; ulang 200; kunci lain 409; keranjang terkunci", async () => {
+  it("TC-GO-44, TC-GO-45: terbit SENDIRI: guard (bukan host, belum Siap, body harga) lalu 201; invarian DB; ulang 200; kunci lain 409; keranjang terkunci", async () => {
     const { kode, grupId, akun, host } = await grupSiap({ siap: false, antar: [1] });
     expect((await terbit(akun[1] ?? "", kode)).status).toBe(403);
     const belum = await terbit(host, kode);
@@ -1014,7 +1014,7 @@ describe.skipIf(!URL_ADMIN)("checkout T-033b (PostgreSQL nyata)", () => {
     }
   });
 
-  it("alur penuh: terbit → bayar QRIS (mock Xendit T-029) → webhook PAID (T-030) → cut-off T-023 (harga turun) → selisih ke saldo pembayar", async () => {
+  it("TC-GO-23: alur penuh: terbit → bayar QRIS (mock Xendit T-029) → webhook PAID (T-030) → cut-off T-023 (harga turun) → selisih ke saldo pembayar", async () => {
     const { kode, grupId, akun, host } = await grupSiap({ slot: "slotAlur" });
     expect((await terbit(host, kode)).status).toBe(201);
     for (const a of akun) {
@@ -1257,7 +1257,7 @@ describe.skipIf(!URL_ADMIN)("checkout T-033b (PostgreSQL nyata)", () => {
     }
   });
 
-  it("CK-11/P11: harga GRUP → SATUAN setelah Siap → saldo anggota tidak didebit melebihi total yang disetujui", async () => {
+  it("TC-GO-04: CK-11/P11: harga GRUP → SATUAN setelah Siap → saldo anggota tidak didebit melebihi total yang disetujui", async () => {
     const { kode, grupId, akun, host } = await grupSiap({ pakaiSaldo: [1, 2] });
     const a1 = akun[1] ?? "";
     const a2 = akun[2] ?? "";
@@ -1329,7 +1329,7 @@ describe.skipIf(!URL_ADMIN)("checkout T-033b (PostgreSQL nyata)", () => {
     expect((await terbit(g2.host, g2.kode)).json["kode"]).toBe("ANGGOTA_BELUM_SIAP");
   });
 
-  it("R-3: HOST tanpa saldo → bayar gabungan (webhook PAID) → cut-off → selisih ke host", async () => {
+  it("TC-GO-12: R-3: HOST tanpa saldo → bayar gabungan (webhook PAID) → cut-off → selisih ke host", async () => {
     const { kode, grupId, akun, host } = await grupSiap({ slot: "slotHost" });
     expect(
       (

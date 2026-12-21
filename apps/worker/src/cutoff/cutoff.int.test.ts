@@ -402,7 +402,7 @@ describe.skipIf(!URL_ADMIN)("T-023 cut-off grup J-05 (PostgreSQL nyata)", () => 
     );
   });
 
-  it("akun lunas < 3 → BATAL + REFUND seluruh dana (barang + biaya admin + ongkir) ke pembayar", async () => {
+  it("TC-GO-10: akun lunas < 3 → BATAL + REFUND seluruh dana (barang + biaya admin + ongkir) ke pembayar", async () => {
     const slot = await buatSlot();
     const { grupId, anggota } = await buatGrup(slot, [
       { qty: 2, admin: 300, ongkir: 400 },
@@ -473,7 +473,7 @@ describe.skipIf(!URL_ADMIN)("T-023 cut-off grup J-05 (PostgreSQL nyata)", () => 
     ).toBe(1);
   });
 
-  it("3 lunas, harga turun → HARGA_TERKUNCI; selisih tepat ke saldo; picking & WA sekali", async () => {
+  it("TC-GO-23: 3 lunas, harga turun → HARGA_TERKUNCI; selisih tepat ke saldo; picking & WA sekali", async () => {
     const slot = await buatSlot();
     const { grupId, anggota } = await buatGrup(slot, [{ qty: 3 }, { qty: 2 }, { qty: 1 }]);
     hargaUji = { modalRp: 500, hargaPerLevel: { MITRA_GROSIR: 900 } };
@@ -524,7 +524,7 @@ describe.skipIf(!URL_ADMIN)("T-023 cut-off grup J-05 (PostgreSQL nyata)", () => 
     hargaUji = { modalRp: 500, hargaPerLevel: { MITRA_GROSIR: 1_000 } };
   });
 
-  it("stok kurang → alokasi FIFO, refund ALOKASI per baris + A8 (ongkir kembali), total tepat", async () => {
+  it("TC-GO-29, TC-GO-30: stok kurang → alokasi FIFO, refund ALOKASI per baris + A8 (ongkir kembali), total tepat", async () => {
     const slot = await buatSlot();
     const { grupId, anggota } = await buatGrup(slot, [
       { qty: 3, lunasMenit: 1 },
@@ -588,7 +588,7 @@ describe.skipIf(!URL_ADMIN)("T-023 cut-off grup J-05 (PostgreSQL nyata)", () => 
     );
   });
 
-  it("modal cut-off > harga dibayar → DITAHAN; tanpa ledger/picking; tinjauan + WA-09", async () => {
+  it("TC-GO-24: modal cut-off > harga dibayar → DITAHAN; tanpa ledger/picking; tinjauan + WA-09", async () => {
     const slot = await buatSlot();
     const { grupId } = await buatGrup(slot, [{}, {}, {}]);
     hargaUji = { modalRp: 1_200, hargaPerLevel: { MITRA_GROSIR: 1_300 } };
@@ -680,7 +680,7 @@ describe.skipIf(!URL_ADMIN)("T-023 cut-off grup J-05 (PostgreSQL nyata)", () => 
     expect(await statusGrup(grupId)).toBe("HARGA_TERKUNCI");
   });
 
-  it("paralel: 8 transaksi terapkan + 4 worker (lease habis) serentak → efek tepat sekali", async () => {
+  it("TC-GO-31: paralel: 8 transaksi terapkan + 4 worker (lease habis) serentak → efek tepat sekali", async () => {
     const slot = await buatSlot();
     const grupA = await buatGrup(slot, [{ qty: 2 }, { qty: 2 }, { qty: 2 }]);
     const grupB = await buatGrup(slot, [{ qty: 1 }, { qty: 1 }]); // gagal → refund

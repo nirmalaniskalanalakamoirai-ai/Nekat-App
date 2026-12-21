@@ -1,0 +1,952 @@
+// T-044 / API-G12 (M10): tes akses lintas akun SISTEMATIS untuk SEMUA rute di INVENTARIS_RUTE, di atas
+// PostgreSQL NYATA dengan app yang dirangkai seperti server.ts (sesi login OTP T-016 sungguhan, sesi admin
+// kata sandi + TOTP sungguhan, izin dari tabel peran_izin).
+//   - PEMBELI / PEMBELI_ID / PEMBELI_KAPABILITAS: tanpa sesi → 401; cookie admin → 401.
+//   - PEMBELI_ID: akun B memakai id/kode milik A → 404 yang IDENTIK (status + body) dengan id yang tidak
+//     ada; data A tidak berubah; A sendiri (kontrol positif) tidak mendapat 404.
+//   - PEMBELI: respons B tidak memuat id milik A. Id milik A di BODY (alamat) ditolak.
+//   - ADMIN_SESI / ADMIN_IZIN: tanpa sesi → 401; cookie pembeli → 401; ADMIN_IZIN: admin yang memegang
+//     SEMUA izin kecuali izin rute itu → 403 TANPA_IZIN; ADMIN_SESI: admin tanpa izin apa pun tetap lolos.
+// Tabel permintaan per rute di bawah WAJIB mencakup setiap rute PEMBELI_ID di inventaris (dicek), jadi rute
+// ber-id baru tanpa skenario lintas akun membuat tes gagal.
+// Jalan bila DATABASE_URL_TEST diisi. SEMUA DATA FIKTIF (harga/modal/tarif = angka uji, bukan angka NEKAT).
+import { GatewayPalsu, LogGateway } from "@nekat/adapters";
+import {
+  buatAksiGrupAdmin,
+  buatDb,
+  buatPembacaSnapshotInventori,
+  buatRepoAdminGrup,
+  buatRepoAdminHarga,
+  buatRepoAdminKatalog,
+  buatRepoAdminLaporan,
+  buatRepoAdminOngkir,
+  buatRepoAdminPengiriman,
+  buatRepoAdminPromo,
+  buatRepoAuthAdmin,
+  buatRepoCheckout,
+  buatRepoGrup,
+  buatRepoImporProduk,
+  buatRepoKatalog,
+  buatRepoMasukPembeli,
+  buatRepoPembayaran,
+  buatRepoPersetujuanLegal,
+  buatRepoPratinjauOngkir,
+  buatRepoPromoKatalog,
+  buatRepoSaldo,
+  buatRepoStatusPesanan,
+  hashIsiLegal,
+  jalankanMigrasi,
+  jalankanSeed,
+  tutupDb,
+  type Db,
+  type DokumenLegalBerkas,
+} from "@nekat/db";
+import {
+  KEBIJAKAN_OTP_BAWAAN,
+  KONFIGURASI_HARGA_BAWAAN,
+  LayananBayar,
+  sumberJarakGarisLurus,
+} from "@nekat/domain";
+import type { KonfigLokasi } from "@nekat/shared";
+import { randomBytes, randomUUID } from "node:crypto";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { buatAdminBaru } from "../admin/buat-admin.js";
+import { COOKIE_PRA, COOKIE_SESI } from "../admin/http-util.js";
+import { buatRahasiaTotp, kodeTotp, langkahTotp } from "../admin/kripto.js";
+import { LayananAuthAdmin } from "../admin/layanan-auth.js";
+import { KONFIG_UJI } from "../admin/palsu.test-util.js";
+import { buatApp } from "../app.js";
+import { LayananCheckout } from "../checkout/layanan.js";
+import { LayananGrup } from "../grup/layanan.js";
+import { LayananKatalog } from "../katalog/layanan.js";
+import { LayananLegalPg } from "../legal/layanan.js";
+import { buatAutentikasiPembeli, COOKIE_SESI_PEMBELI } from "../masuk/autentikasi.js";
+import type { KonfigMasuk } from "../masuk/konfig.js";
+import { LayananMasukPembeli } from "../masuk/layanan.js";
+import { LayananOngkir } from "../ongkir/layanan.js";
+import { INVENTARIS_RUTE, type KelasRute } from "./inventaris-rute.test-util.js";
+
+const URL_UJI = process.env["DATABASE_URL_TEST"];
+const ORIGIN = "https://nekat.contoh";
+const SCRYPT_UJI = { logN: 10, r: 8, p: 1 };
+const SANDI = "kata-sandi-uji-akses-lintas";
+const KUNCI_VERSI = "kunci-versi-uji-akses-" + "k".repeat(32);
+/** Kode grup berformat sah yang tidak pernah dibuat (alfabet kode tanpa I/O/0/1). */
+const KODE_TIDAK_ADA = "ZZ9ZZ9";
+
+const LOKASI: KonfigLokasi = {
+  versi: 1,
+  uji: true,
+  gudang: [{ kode: "g-akses", nama: "Gudang Uji Akses", jenis: "PUSAT", lat: -6.2, lng: 106.8 }],
+  zona: [
+    {
+      kode: "z-akses",
+      namaKelurahan: "Kelurahan Uji Akses",
+      gudang: "g-akses",
+      dropPoint: [
+        { kode: "dp-akses", nama: "DP Uji Akses", lat: -6.2, lng: 106.8, radiusMeter: 2500 },
+      ],
+    },
+  ],
+};
+
+const KONFIG_MASUK: KonfigMasuk = {
+  kunciHp: new Map([[1, Buffer.alloc(32, 51)]]),
+  kunciHpVersi: 1,
+  kunciKode: Buffer.alloc(32, 52),
+  kunciKodeVersi: 1,
+  kunciSesi: Buffer.alloc(32, 53),
+  kebijakan: {
+    ...KEBIJAKAN_OTP_BAWAAN,
+    maksKirimPerIpPerJam: 10_000,
+    maksVerifikasiPerIpPerMenit: 10_000,
+  },
+  sesiHari: 30,
+  sesiIdleHari: 14,
+  originDiizinkan: [],
+};
+
+function cookieDari(setCookie: string | string[] | undefined, nama: string): string {
+  const daftar = Array.isArray(setCookie) ? setCookie : setCookie ? [setCookie] : [];
+  for (const c of daftar) {
+    const m = new RegExp(`^${nama}=([^;]*)`).exec(c);
+    if (m?.[1]) return m[1];
+  }
+  return "";
+}
+
+interface SesiPembeli {
+  readonly cookie: string;
+  readonly csrf: string;
+  readonly akunId: string;
+}
+interface Jawab {
+  readonly status: number;
+  readonly body: string;
+  readonly json: unknown;
+}
+type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+
+/** Id milik akun A yang dipakai B dalam serangan lintas akun. */
+interface MilikA {
+  readonly kodeTerbuka: string; // grup A belum terbit (A host, keranjang terisi)
+  readonly kodeTerbit: string; // grup A sudah terbit tagihan
+  readonly sj: string; // satuan jual yang ada di keranjang A
+  readonly tagihanId: string;
+  readonly pesertaId: string; // id pesanan A (peserta grup terbit)
+  readonly alamatId: string;
+}
+
+/**
+ * Permintaan per rute PEMBELI_ID. `ctx` = id milik A, atau id yang tidak ada (pembanding 404).
+ * `kontrolA` = status yang diharapkan bila A sendiri mengirim permintaan yang sama. Rute yang merusak
+ * fixture memakai `kontrolSekali`: dijalankan A di grup SEKALI PAKAI miliknya (TC-G12-13), urut sesuai
+ * `urutan` agar langkah berikutnya tetap bermakna.
+ */
+interface SpekIdor {
+  readonly minta: (ctx: MilikA) => { url: string; payload?: Record<string, unknown> };
+  readonly kontrolA: number | null;
+  readonly kontrolSekali?: { readonly urutan: number; readonly status: number };
+}
+
+const BUKAN_ID: MilikA = {
+  kodeTerbuka: KODE_TIDAK_ADA,
+  kodeTerbit: KODE_TIDAK_ADA,
+  sj: "0190f1a2-0000-7000-8000-00000000a0a0",
+  tagihanId: "0190f1a2-0000-7000-8000-00000000a0a1",
+  pesertaId: "0190f1a2-0000-7000-8000-00000000a0a2",
+  alamatId: "0190f1a2-0000-7000-8000-00000000a0a3",
+};
+
+const IDOR: Readonly<Record<string, SpekIdor>> = {
+  "POST /api/tagihan/:id/bayar": {
+    minta: (c) => ({ url: `/api/tagihan/${c.tagihanId}/bayar`, payload: { metode: "QRIS" } }),
+    kontrolA: 200,
+  },
+  "GET /api/tagihan/:id/pembayaran": {
+    minta: (c) => ({ url: `/api/tagihan/${c.tagihanId}/pembayaran` }),
+    kontrolA: 200,
+  },
+  "GET /api/pesanan/:id": { minta: (c) => ({ url: `/api/pesanan/${c.pesertaId}` }), kontrolA: 200 },
+  "PUT /api/grup/:kode/keranjang/:satuanJualId": {
+    minta: (c) => ({ url: `/api/grup/${c.kodeTerbuka}/keranjang/${c.sj}`, payload: { qty: 7 } }),
+    // Kontrol A memakai qty yang sama dengan isi keranjang sekarang (lihat tes), bukan 7.
+    kontrolA: null,
+    kontrolSekali: { urutan: 1, status: 200 },
+  },
+  "DELETE /api/grup/:kode/keranjang/:satuanJualId": {
+    minta: (c) => ({ url: `/api/grup/${c.kodeTerbuka}/keranjang/${c.sj}` }),
+    kontrolA: null,
+    kontrolSekali: { urutan: 4, status: 200 },
+  },
+  "POST /api/grup/:kode/keluar": {
+    minta: (c) => ({ url: `/api/grup/${c.kodeTerbuka}/keluar` }),
+    kontrolA: null,
+    kontrolSekali: { urutan: 5, status: 200 },
+  },
+  "GET /api/grup/:kode/checkout": {
+    minta: (c) => ({ url: `/api/grup/${c.kodeTerbuka}/checkout` }),
+    kontrolA: 200,
+  },
+  "PUT /api/grup/:kode/tujuan": {
+    minta: (c) => ({
+      url: `/api/grup/${c.kodeTerbuka}/tujuan`,
+      payload: { tujuan: { jenis: "DROP_POINT", dropPointKode: "dp-akses" } },
+    }),
+    kontrolA: 204,
+  },
+  "PUT /api/grup/:kode/siap": {
+    minta: (c) => ({ url: `/api/grup/${c.kodeTerbuka}/siap`, payload: { siap: false } }),
+    kontrolA: null,
+    kontrolSekali: { urutan: 2, status: 204 },
+  },
+  "POST /api/grup/:kode/tagihan": {
+    minta: (c) => ({
+      url: `/api/grup/${c.kodeTerbuka}/tagihan`,
+      payload: { caraBayar: "SENDIRI", pakaiSaldo: false },
+    }),
+    kontrolA: null,
+    // Grup 1 akun → 409 KURANG_AKUN: lolos lapis akses, ditolak aturan domain.
+    kontrolSekali: { urutan: 3, status: 409 },
+  },
+};
+
+describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQL nyata)", () => {
+  let db: Db;
+  const namaDb = `nekat_uji_akses_${randomBytes(4).toString("hex")}`;
+  let app: ReturnType<typeof buatApp>;
+  let gw: LogGateway;
+  let jamAdmin = new Date();
+  let nomorKe = 0;
+  const id: Record<string, string> = {};
+  const v = (k: string) => id[k] ?? "";
+  const q = async (s: string, p: unknown[] = []) =>
+    (await db.$client.query<Record<string, unknown>>(s, p)).rows;
+  const satu = async (s: string, p: unknown[] = []) => String((await q(s, p))[0]?.["id"]);
+
+  let A: SesiPembeli;
+  let B: SesiPembeli;
+  let milikA: MilikA;
+  let kodeB = "";
+  const rahasiaOwner = buatRahasiaTotp();
+  const rahasiaRbac = buatRahasiaTotp();
+  let adminRbac: Record<string, string> = {};
+
+  // ---------- Pembantu HTTP ----------
+
+  const minta = async (
+    sesi: { cookie: string; csrf?: string } | null,
+    method: Method,
+    url: string,
+    payload?: Record<string, unknown>,
+  ): Promise<Jawab> => {
+    const r = await app.inject({
+      method,
+      url,
+      headers: {
+        ...(payload !== undefined ? { "content-type": "application/json" } : {}),
+        ...(sesi ? { cookie: sesi.cookie } : {}),
+        ...(sesi?.csrf ? { "x-csrf-token": sesi.csrf } : {}),
+      },
+      ...(payload !== undefined ? { payload } : {}),
+    });
+    let json: unknown;
+    try {
+      json = r.body === "" ? null : JSON.parse(r.body);
+    } catch {
+      json = null;
+    }
+    return { status: r.statusCode, body: r.body, json };
+  };
+
+  async function masukPembeli(nama: string): Promise<SesiPembeli> {
+    const nomor = `+62812880${String(++nomorKe).padStart(5, "0")}`;
+    await app.inject({
+      method: "POST",
+      url: "/api/masuk/otp",
+      headers: { "content-type": "application/json" },
+      payload: { nomorHp: nomor },
+    });
+    const r = await app.inject({
+      method: "POST",
+      url: "/api/masuk/verifikasi",
+      headers: { "content-type": "application/json" },
+      payload: { nomorHp: nomor, kode: gw.ambilKodeTerakhir(nomor) ?? "" },
+    });
+    expect(r.statusCode).toBe(200);
+    const token = cookieDari(r.headers["set-cookie"], COOKIE_SESI_PEMBELI);
+    const [a] = await q("SELECT id FROM akun WHERE nomor_hp_e164 = $1", [nomor]);
+    const akunId = String(a?.["id"]);
+    await q(`UPDATE akun SET nama_panggilan = $2 WHERE id = $1`, [akunId, nama]);
+    // Gerbang S&K grup (T-017): setujui versi berlaku.
+    await q(
+      `INSERT INTO persetujuan_legal (akun_id, dokumen_legal_id, disetujui_pada, kanal)
+       SELECT $1, id, now(), 'PWA' FROM dokumen_legal`,
+      [akunId],
+    );
+    return {
+      cookie: `${COOKIE_SESI_PEMBELI}=${token}`,
+      csrf: r.json<{ csrfToken: string }>().csrfToken,
+      akunId,
+    };
+  }
+
+  async function masukAdmin(hp: string, rahasia: Buffer): Promise<Record<string, string>> {
+    jamAdmin = new Date(jamAdmin.getTime() + 31_000);
+    const r1 = await app.inject({
+      method: "POST",
+      url: "/api/admin/masuk",
+      headers: { origin: ORIGIN },
+      payload: { nomorHp: hp, kataSandi: SANDI },
+    });
+    expect(r1.statusCode).toBe(200);
+    const pra = cookieDari(r1.headers["set-cookie"], COOKIE_PRA);
+    const r2 = await app.inject({
+      method: "POST",
+      url: "/api/admin/masuk/totp",
+      headers: {
+        cookie: `${COOKIE_PRA}=${pra}`,
+        "x-csrf-token": r1.json<{ csrfToken: string }>().csrfToken,
+        origin: ORIGIN,
+      },
+      payload: { kode: kodeTotp(rahasia, langkahTotp(jamAdmin)) },
+    });
+    expect(r2.statusCode).toBe(200);
+    return {
+      cookie: `${COOKIE_SESI}=${cookieDari(r2.headers["set-cookie"], COOKIE_SESI)}`,
+      "x-csrf-token": r2.json<{ csrfToken: string }>().csrfToken,
+      origin: ORIGIN,
+    };
+  }
+
+  /** Path inventaris → URL konkret dengan id acak (rute admin: id tidak perlu ada, ditolak sebelum handler). */
+  const isiParam = (path: string) =>
+    path
+      .replace(/:kode\b/g, "MOTOR")
+      .replace(/:jenis\b/g, "syarat-ketentuan")
+      .replace(/:[A-Za-z]+/g, () => randomUUID());
+
+  const mintaAdmin = (h: Record<string, string> | null, method: Method, url: string) =>
+    app.inject({
+      method,
+      url,
+      headers: {
+        origin: ORIGIN,
+        ...(method === "GET" ? {} : { "content-type": "application/json" }),
+        ...(h ?? {}),
+      },
+      ...(method === "GET" ? {} : { payload: {} }),
+    });
+
+  /** Jejak data milik A yang tidak boleh berubah oleh permintaan B. */
+  const jejakA = async () =>
+    JSON.stringify(
+      await q(
+        `SELECT
+           (SELECT json_agg(json_build_object('sj', ik.satuan_jual_id, 'qty', ik.qty) ORDER BY ik.satuan_jual_id)
+              FROM item_keranjang ik JOIN keranjang k ON k.id = ik.keranjang_id WHERE k.akun_id = $1) AS item,
+           (SELECT json_agg(json_build_object('id', p.id, 'status', p.status, 'cara', p.cara_kirim,
+                    'dp', p.drop_point_id, 'alamat', p.alamat_id) ORDER BY p.id)
+              FROM peserta_grup p WHERE p.akun_id = $1) AS peserta,
+           (SELECT json_agg(json_build_object('id', k.id, 'siap', k.siap_pada, 'status', k.status) ORDER BY k.id)
+              FROM keranjang k WHERE k.akun_id = $1) AS keranjang,
+           (SELECT json_agg(json_build_object('id', g.id, 'status', g.status, 'terbit', g.tagihan_diterbitkan_pada,
+                    'host', g.host_akun_id) ORDER BY g.id)
+              FROM grup g WHERE g.id IN (SELECT grup_id FROM peserta_grup WHERE akun_id = $1)) AS grup,
+           (SELECT json_agg(json_build_object('id', i.id, 'status', i.status) ORDER BY i.id)
+              FROM invoice i WHERE i.pembayar_akun_id = $1) AS invoice,
+           (SELECT count(*) FROM pembayaran pb JOIN invoice i ON i.id = pb.invoice_id
+              WHERE i.pembayar_akun_id = $1) AS pembayaran,
+           (SELECT count(*) FROM peserta_grup WHERE grup_id IN
+              (SELECT grup_id FROM peserta_grup WHERE akun_id = $1)) AS anggota`,
+        [A.akunId],
+      ),
+    );
+
+  beforeAll(async () => {
+    const a = buatDb(URL_UJI ?? "");
+    await a.$client.query(`CREATE DATABASE ${namaDb}`);
+    await tutupDb(a);
+    const u = new URL(URL_UJI ?? "");
+    u.pathname = `/${namaDb}`;
+    db = buatDb(u.toString());
+    await jalankanMigrasi(db);
+    await jalankanSeed(db);
+
+    // ---- Lokasi, slot, produk, konfigurasi (fiktif) ----
+    id["g"] = await satu(
+      `INSERT INTO gudang (kode_konfig, nama, jenis) VALUES ('g-akses', 'Gudang Uji Akses', 'PUSAT') RETURNING id`,
+    );
+    id["zona"] = await satu(
+      `INSERT INTO zona (kode_konfig, nama_kelurahan, gudang_id) VALUES ('z-akses', 'Kelurahan Uji Akses', $1) RETURNING id`,
+      [v("g")],
+    );
+    id["dp"] = await satu(
+      `INSERT INTO drop_point (kode_konfig, zona_id, gudang_id, nama, jam_ambil)
+       VALUES ('dp-akses', $1, $2, 'DP Uji Akses', '08.00–17.00') RETURNING id`,
+      [v("zona"), v("g")],
+    );
+    await q(`UPDATE zona SET drop_point_pusat_id = $1, aktif = true WHERE id = $2`, [
+      v("dp"),
+      v("zona"),
+    ]);
+    for (const [k, mulai] of [
+      ["slotA", "09:00"],
+      ["slotTerbit", "10:00"],
+      ["slotB", "11:00"],
+      ["slotSekali", "12:00"],
+    ] as const) {
+      id[k] = await satu(
+        `INSERT INTO slot_kirim (zona_id, tanggal, mulai, selesai, cut_off_pada)
+         VALUES ($1, '2099-01-02', $2, '23:00', '2099-01-01T00:00:00Z') RETURNING id`,
+        [v("zona"), mulai],
+      );
+    }
+    const p = await satu(
+      `INSERT INTO produk (kategori_id, nama, bebas_ppn) SELECT id, 'Produk Uji Akses', true FROM kategori WHERE kode = 'gula' RETURNING id`,
+    );
+    const sku = await satu(
+      `INSERT INTO sku (produk_id, kode_sku, satuan_dasar) VALUES ($1, 'AKS-1', 'pcs') RETURNING id`,
+      [p],
+    );
+    id["sj"] = await satu(
+      `INSERT INTO satuan_jual (sku_id, jenis, isi_satuan_dasar, berat_gram, tayang)
+       VALUES ($1, 'PCS_1', 1, 500, true) RETURNING id`,
+      [sku],
+    );
+    await q(
+      `INSERT INTO modal_satuan_jual (satuan_jual_id, modal_rp, sumber, data_pada, disinkron_pada)
+       VALUES ($1, 1000, 'MANUAL', now(), now())`,
+      [v("sj")],
+    );
+    await q(
+      `INSERT INTO harga_level (satuan_jual_id, level, mode, harga_jual_rp) VALUES
+         ($1, 'SATUAN', 'RUPIAH', 1200), ($1, 'MITRA_GROSIR', 'RUPIAH', 1100)`,
+      [v("sj")],
+    );
+    await q(
+      `INSERT INTO stok_lokasi (sku_id, gudang_id, tersedia, data_pada, disinkron_pada)
+       VALUES ($1, $2, 100000, now(), now())`,
+      [sku, v("g")],
+    );
+    const berkas: DokumenLegalBerkas[] = (["SYARAT_KETENTUAN", "KEBIJAKAN_PRIVASI"] as const).map(
+      (jenis) => {
+        const isi = `# ${jenis}\n\nTeks fiktif uji akses.`;
+        return {
+          jenis,
+          versi: "uji-1",
+          berkas: "x.md",
+          berlakuMulai: new Date(Date.now() - 86_400_000),
+          wajibSetujuUlang: true,
+          draf: false,
+          isi,
+          hashIsi: hashIsiLegal(isi),
+        };
+      },
+    );
+    for (const b of berkas) {
+      await q(
+        `INSERT INTO dokumen_legal (jenis, versi, hash_isi, berlaku_mulai) VALUES ($1, $2, $3, $4)`,
+        [b.jenis, b.versi, b.hashIsi, b.berlakuMulai],
+      );
+    }
+    await q(`INSERT INTO konfigurasi (kunci, nilai) VALUES
+      ('grup.minimum_belanja_rp', '5000'), ('invoice.ttl_menit', '60'),
+      ('pembayaran.tenggang_detik', '0')`);
+    await q(`UPDATE armada SET kapasitas_gram = 100000, aktif = true WHERE kode = 'MOTOR'`);
+    await q(`INSERT INTO tarif_armada (armada_kode, tarif_dasar_rp, tarif_per_kg_rp, tarif_per_km_rp,
+               sumber_adapter, berlaku_mulai) VALUES ('MOTOR', 5000, 1000, 2000, 'ADMIN', now() - interval '1 minute')`);
+
+    // ---- Admin: owner (wajib pertama) + admin RBAC berperan uji yang izinnya diatur per tes ----
+    const repoAuth = buatRepoAuthAdmin(db);
+    for (const [hp, peran, rahasia] of [
+      ["+6281300004401", "owner", rahasiaOwner],
+      ["+6281300004402", "admin", rahasiaRbac],
+    ] as const) {
+      const dibuat = await buatAdminBaru(
+        repoAuth,
+        KONFIG_UJI,
+        {
+          nama: `Uji ${peran}`,
+          nomorHpE164: hp,
+          peran,
+          kataSandi: SANDI,
+          rahasiaTotp: rahasia,
+          kodeKonfirmasi: kodeTotp(rahasia, langkahTotp(jamAdmin)),
+        },
+        { sekarang: jamAdmin, scrypt: SCRYPT_UJI },
+      );
+      id[`admin-${peran}`] = dibuat.id;
+    }
+    await q(`INSERT INTO peran (kode, nama) VALUES ('uji_rbac', 'Uji RBAC')`);
+    await q(`DELETE FROM admin_peran WHERE admin_id = $1`, [v("admin-admin")]);
+    await q(`INSERT INTO admin_peran (admin_id, peran_kode) VALUES ($1, 'uji_rbac')`, [
+      v("admin-admin"),
+    ]);
+
+    // ---- App dirangkai seperti server.ts ----
+    gw = new LogGateway({ ttlKodeMs: 5 * 60_000 });
+    const masuk = new LayananMasukPembeli({
+      repo: buatRepoMasukPembeli(db),
+      gateway: gw,
+      konfig: KONFIG_MASUK,
+    });
+    const auth = { autentikasi: buatAutentikasiPembeli(masuk) };
+    const katalog = new LayananKatalog({
+      repo: buatRepoKatalog(db),
+      snapshot: buatPembacaSnapshotInventori(db),
+      sumber: "local",
+      konfigurasiHarga: KONFIGURASI_HARGA_BAWAAN,
+      maksUmurDataMenit: 15,
+      cacheMs: 0,
+    });
+    const repoBayar = buatRepoPembayaran(db);
+    app = buatApp({
+      logger: false,
+      lokasi: LOKASI,
+      katalog,
+      masuk: { layanan: masuk, originDiizinkan: [] },
+      legal: new LayananLegalPg({ repo: buatRepoPersetujuanLegal(db), berkas }),
+      saldo: { repo: buatRepoSaldo(db), ...auth },
+      pesanan: { repo: buatRepoStatusPesanan(db), ...auth },
+      tagihan: {
+        repoBaca: repoBayar,
+        layanan: new LayananBayar({
+          repo: repoBayar,
+          gateway: new GatewayPalsu({ kanalVa: ["BNI"] }),
+          namaMerchant: "PT Uji Merchant",
+        }),
+        ...auth,
+        batasBayarPerAkunPerMenit: 1_000,
+      },
+      grup: {
+        layanan: new LayananGrup({ repo: buatRepoGrup(db), katalog }),
+        ...auth,
+        batas: {
+          enumerasiPerAkunPerMenit: 10_000,
+          enumerasiPerIpPerMenit: 10_000,
+          permintaanPerAkunPerMenit: 10_000,
+          permintaanPerIpPerMenit: 100_000,
+          buatPerAkunPerJam: 10_000,
+        },
+      },
+      ongkir: {
+        layanan: new LayananOngkir({
+          repo: buatRepoPratinjauOngkir(db),
+          lokasi: LOKASI,
+          jarak: sumberJarakGarisLurus,
+        }),
+        ...auth,
+        batasPerAkunPerMenit: 10_000,
+        batasPerIpPerMenit: 100_000,
+      },
+      checkout: {
+        layanan: new LayananCheckout({
+          repo: buatRepoCheckout(db, { sumberStok: "local", maksUmurDataMenit: 15 }),
+          katalog,
+          konfigurasiHarga: KONFIGURASI_HARGA_BAWAAN,
+          lokasi: LOKASI,
+          jarak: sumberJarakGarisLurus,
+          kunciVersiHarga: KUNCI_VERSI,
+          batasUsiaModalMenit: null,
+          jedaUlangMs: 0,
+        }),
+        ...auth,
+        batas: { permintaanPerAkunPerMenit: 10_000, terbitPerAkunPerMenit: 10_000 },
+      },
+      admin: {
+        auth: new LayananAuthAdmin({
+          repo: repoAuth,
+          konfig: KONFIG_UJI,
+          sekarang: () => jamAdmin,
+          scrypt: SCRYPT_UJI,
+        }),
+        katalog: buatRepoAdminKatalog(db),
+        ongkir: buatRepoAdminOngkir(db),
+        promo: buatRepoAdminPromo(db),
+        grup: buatRepoAdminGrup(db),
+        aksiGrup: buatAksiGrupAdmin(db),
+        pengiriman: buatRepoAdminPengiriman(db),
+        laporan: buatRepoAdminLaporan(db),
+        imporProduk: buatRepoImporProduk(db),
+        harga: buatRepoAdminHarga(db),
+        konfigurasiHarga: KONFIGURASI_HARGA_BAWAAN,
+        promoHarga: buatRepoPromoKatalog(db),
+        sumberInventori: "local",
+        originDiizinkan: KONFIG_UJI.originDiizinkan,
+        batasMasukPerMenit: 1_000,
+        batasUmumPerMenit: 100_000,
+      },
+    });
+
+    // ---- Pembeli A, B, C, D ----
+    A = await masukPembeli("Ayu");
+    B = await masukPembeli("Bima");
+    const C = await masukPembeli("Citra");
+    const D = await masukPembeli("Dewi");
+    const dp = { jenis: "DROP_POINT", dropPointKode: "dp-akses" };
+
+    // Grup terbuka milik A (A host, 1 item).
+    const g1 = await minta(A, "POST", "/api/grup", { slotKirimId: v("slotA"), tujuan: dp });
+    expect(g1.status).toBe(201);
+    const kodeTerbuka = (g1.json as { grup: { kode: string } }).grup.kode;
+    expect(
+      (await minta(A, "PUT", `/api/grup/${kodeTerbuka}/keranjang/${v("sj")}`, { qty: 2 })).status,
+    ).toBe(200);
+
+    // Grup A yang sudah terbit tagihan: A host + C + D, semua siap, mode SENDIRI.
+    const g2 = await minta(A, "POST", "/api/grup", { slotKirimId: v("slotTerbit"), tujuan: dp });
+    expect(g2.status).toBe(201);
+    const kodeTerbit = (g2.json as { grup: { kode: string } }).grup.kode;
+    for (const s of [C, D]) {
+      expect(
+        (await minta(s, "POST", `/api/grup/${kodeTerbit}/gabung`, { tujuan: dp })).status,
+      ).toBe(200);
+    }
+    for (const s of [A, C, D]) {
+      expect(
+        (await minta(s, "PUT", `/api/grup/${kodeTerbit}/keranjang/${v("sj")}`, { qty: 2 })).status,
+      ).toBe(200);
+    }
+    for (const s of [C, D]) {
+      const pr = await minta(s, "GET", `/api/grup/${kodeTerbit}/checkout`);
+      const total = (pr.json as { tagihanSaya: { totalRp: number } }).tagihanSaya.totalRp;
+      expect(
+        (
+          await minta(s, "PUT", `/api/grup/${kodeTerbit}/siap`, {
+            siap: true,
+            totalDilihatRp: total,
+          })
+        ).status,
+      ).toBe(204);
+    }
+    const terbit = await minta(A, "POST", `/api/grup/${kodeTerbit}/tagihan`, {
+      caraBayar: "SENDIRI",
+      pakaiSaldo: false,
+    });
+    expect(terbit.status).toBe(201);
+    const [inv] = await q(
+      `SELECT i.id, ip.peserta_id FROM invoice i JOIN invoice_peserta ip ON ip.invoice_id = i.id
+        JOIN grup g ON g.id = i.grup_id WHERE g.kode_link = $1 AND i.pembayar_akun_id = $2`,
+      [kodeTerbit, A.akunId],
+    );
+    const alamatId = await satu(
+      `INSERT INTO alamat (akun_id, zona_id, label, alamat_teks, lat, lng)
+       VALUES ($1, $2, 'Rumah', 'Jalan Fiktif A 1', -6.2010, 106.8010) RETURNING id`,
+      [A.akunId, v("zona")],
+    );
+    milikA = {
+      kodeTerbuka,
+      kodeTerbit,
+      sj: v("sj"),
+      tagihanId: String(inv?.["id"]),
+      pesertaId: String(inv?.["peserta_id"]),
+      alamatId,
+    };
+
+    // B punya grup sendiri (untuk uji id milik A di body).
+    const g3 = await minta(B, "POST", "/api/grup", { slotKirimId: v("slotB"), tujuan: dp });
+    expect(g3.status).toBe(201);
+    kodeB = (g3.json as { grup: { kode: string } }).grup.kode;
+    expect(
+      (await minta(B, "PUT", `/api/grup/${kodeB}/keranjang/${v("sj")}`, { qty: 1 })).status,
+    ).toBe(200);
+
+    adminRbac = await masukAdmin("+6281300004402", rahasiaRbac);
+  }, 120_000);
+
+  afterAll(async () => {
+    await app.close();
+    await tutupDb(db);
+    const a = buatDb(URL_UJI ?? "");
+    await a.$client.query(`DROP DATABASE IF EXISTS ${namaDb} WITH (FORCE)`);
+    await tutupDb(a);
+  });
+
+  const rute = (f: (k: KelasRute) => boolean) =>
+    Object.entries(INVENTARIS_RUTE)
+      .filter(([, k]) => f(k))
+      .map(([kunci]) => {
+        const [method = "", path = ""] = kunci.split(" ");
+        return { kunci, method: method as Method, path };
+      });
+
+  it("TC-G12-10: tabel skenario IDOR mencakup SETIAP rute PEMBELI_ID di inventaris", () => {
+    const wajib = rute((k) => k.jenis === "PEMBELI_ID").map((r) => r.kunci);
+    expect(Object.keys(IDOR).sort()).toEqual(wajib.sort());
+  });
+
+  it("TC-G12-11: semua rute pembeli tanpa sesi → 401; dengan cookie sesi admin → 401", async () => {
+    const pembeli = rute(
+      (k) => k.jenis === "PEMBELI" || k.jenis === "PEMBELI_ID" || k.jenis === "PEMBELI_KAPABILITAS",
+    );
+    expect(pembeli.length).toBeGreaterThan(15);
+    const gagal: string[] = [];
+    for (const r of pembeli) {
+      const spek = IDOR[r.kunci];
+      const { url, payload } = spek
+        ? spek.minta(milikA)
+        : {
+            url: r.path.replace(":kode", milikA.kodeTerbuka),
+            payload: r.method === "GET" ? undefined : {},
+          };
+      const urlFinal = r.kunci === "GET /api/grup/slot-kirim" ? `${url}?zona=z-akses` : url;
+      const tanpa = await minta(null, r.method, urlFinal, payload);
+      if (tanpa.status !== 401) gagal.push(`${r.kunci} tanpa sesi → ${String(tanpa.status)}`);
+      const admin = await minta(
+        { cookie: adminRbac["cookie"] ?? "", csrf: adminRbac["x-csrf-token"] ?? "" },
+        r.method,
+        urlFinal,
+        payload,
+      );
+      if (admin.status !== 401) gagal.push(`${r.kunci} cookie admin → ${String(admin.status)}`);
+    }
+    expect(gagal).toEqual([]);
+  });
+
+  it("TC-G12-12 (M10, TC-PAY-24, TC-GO-46): B memakai id milik A → 404 identik dengan id tidak ada; data A tetap", async () => {
+    const sebelum = await jejakA();
+    const beda: string[] = [];
+    for (const [kunci, spek] of Object.entries(IDOR)) {
+      const method = kunci.split(" ")[0] as Method;
+      const a = spek.minta(milikA);
+      const n = spek.minta(BUKAN_ID);
+      const serang = await minta(B, method, a.url, a.payload);
+      const pembanding = await minta(B, method, n.url, n.payload);
+      if (serang.status !== 404)
+        beda.push(`${kunci}: milik A → ${String(serang.status)} ${serang.body}`);
+      if (serang.status !== pembanding.status || serang.body !== pembanding.body) {
+        beda.push(
+          `${kunci}: tidak identik (A: ${String(serang.status)} ${serang.body} | tidak ada: ${String(pembanding.status)} ${pembanding.body})`,
+        );
+      }
+    }
+    expect(beda).toEqual([]);
+    expect(await jejakA()).toBe(sebelum);
+  });
+
+  it("TC-G12-13: kontrol positif — A sendiri dengan permintaan yang sama tidak mendapat 404", async () => {
+    const hasil: string[] = [];
+    for (const [kunci, spek] of Object.entries(IDOR)) {
+      if (spek.kontrolA === null) continue;
+      const method = kunci.split(" ")[0] as Method;
+      const a = spek.minta(milikA);
+      const r = await minta(A, method, a.url, a.payload);
+      if (r.status !== spek.kontrolA) hasil.push(`${kunci}: A → ${String(r.status)} ${r.body}`);
+    }
+    // Keranjang: A mengirim qty yang sama dengan isinya (tanpa mengubah fixture).
+    const put = await minta(A, "PUT", `/api/grup/${milikA.kodeTerbuka}/keranjang/${milikA.sj}`, {
+      qty: 2,
+    });
+    if (put.status !== 200) hasil.push(`PUT keranjang: A → ${String(put.status)}`);
+
+    // Rute yang merusak fixture: A menjalankannya di grup sekali pakai miliknya sendiri.
+    const g = await minta(A, "POST", "/api/grup", {
+      slotKirimId: v("slotSekali"),
+      tujuan: { jenis: "DROP_POINT", dropPointKode: "dp-akses" },
+    });
+    expect(g.status).toBe(201);
+    const sekali: MilikA = {
+      ...milikA,
+      kodeTerbuka: (g.json as { grup: { kode: string } }).grup.kode,
+    };
+    const urut = Object.entries(IDOR)
+      .filter(([, x]) => x.kontrolSekali !== undefined)
+      .sort(([, a], [, b]) => (a.kontrolSekali?.urutan ?? 0) - (b.kontrolSekali?.urutan ?? 0));
+    for (const [kunci, spek] of urut) {
+      const method = kunci.split(" ")[0] as Method;
+      const a = spek.minta(sekali);
+      const r = await minta(A, method, a.url, a.payload);
+      if (r.status !== spek.kontrolSekali?.status) {
+        hasil.push(`${kunci} (grup sekali pakai): A → ${String(r.status)} ${r.body}`);
+      }
+    }
+    // Setiap rute PEMBELI_ID punya kontrol positif.
+    for (const [kunci, spek] of Object.entries(IDOR)) {
+      if (spek.kontrolA === null && spek.kontrolSekali === undefined)
+        hasil.push(`${kunci}: tanpa kontrol`);
+    }
+    expect(hasil).toEqual([]);
+  });
+
+  it("TC-G12-14 (TC-GO-46, K-32): GET /api/grup/:kode oleh non-anggota hanya ringkasan, tanpa data peserta A", async () => {
+    const r = await minta(B, "GET", `/api/grup/${milikA.kodeTerbuka}`);
+    expect(r.status).toBe(200);
+    const j = r.json as { jenis: string };
+    expect(j.jenis).toBe("BUKAN_ANGGOTA");
+    for (const rahasia of [A.akunId, "Ayu", milikA.alamatId]) expect(r.body).not.toContain(rahasia);
+    expect(r.body).not.toMatch(/keranjang|peserta|qty/i);
+  });
+
+  it("TC-G12-15: rute daftar (pesanan, grup saya, saldo, persetujuan, saya) milik B tidak memuat id A", async () => {
+    const rahasia = [
+      A.akunId,
+      milikA.kodeTerbuka,
+      milikA.kodeTerbit,
+      milikA.tagihanId,
+      milikA.pesertaId,
+      milikA.alamatId,
+    ];
+    for (const url of [
+      "/api/pesanan",
+      "/api/grup/saya",
+      "/api/saldo",
+      "/api/persetujuan",
+      "/api/saya",
+    ]) {
+      const r = await minta(B, "GET", url);
+      expect(r.status, url).toBe(200);
+      for (const x of rahasia) expect(r.body, `${url} memuat ${x}`).not.toContain(x);
+    }
+    // Kontrol: daftar milik A memang memuat kode grupnya.
+    expect((await minta(A, "GET", "/api/grup/saya")).body).toContain(milikA.kodeTerbuka);
+  });
+
+  it("TC-G12-16 (TC-OS-29, TC-GO-57): id alamat milik A di body B (tujuan grup B, pratinjau ongkir) ditolak, alamat A tidak terpakai", async () => {
+    const sebelum = await jejakA();
+    const tujuan = await minta(B, "PUT", `/api/grup/${kodeB}/tujuan`, {
+      tujuan: { jenis: "ALAMAT", alamatId: milikA.alamatId },
+    });
+    expect([400, 403, 404, 409, 422]).toContain(tujuan.status);
+    const tidakAda = await minta(B, "PUT", `/api/grup/${kodeB}/tujuan`, {
+      tujuan: { jenis: "ALAMAT", alamatId: BUKAN_ID.alamatId },
+    });
+    expect(tujuan.status).toBe(tidakAda.status);
+    expect(tujuan.body).toBe(tidakAda.body);
+    const ongkir = await minta(B, "POST", "/api/ongkir/pratinjau", {
+      tujuan: { jenis: "ALAMAT", alamatId: milikA.alamatId },
+      zonaKode: "z-akses",
+      keranjang: [{ satuanJualId: v("sj"), qty: 1 }],
+    });
+    const ongkirTidakAda = await minta(B, "POST", "/api/ongkir/pratinjau", {
+      tujuan: { jenis: "ALAMAT", alamatId: BUKAN_ID.alamatId },
+      zonaKode: "z-akses",
+      keranjang: [{ satuanJualId: v("sj"), qty: 1 }],
+    });
+    expect(ongkir.status).not.toBe(200);
+    expect(ongkir.status).toBe(ongkirTidakAda.status);
+    expect(ongkir.body).toBe(ongkirTidakAda.body);
+    const [pb] = await q(
+      `SELECT cara_kirim, alamat_id FROM peserta_grup p JOIN grup g ON g.id = p.grup_id
+      WHERE g.kode_link = $1 AND p.akun_id = $2`,
+      [kodeB, B.akunId],
+    );
+    expect(pb?.["alamat_id"]).toBeNull();
+    expect(await jejakA()).toBe(sebelum);
+  });
+
+  it("TC-G12-20: semua rute admin bersesi tanpa sesi → 401; dengan cookie pembeli → 401", async () => {
+    const admin = rute((k) => k.jenis === "ADMIN_SESI" || k.jenis === "ADMIN_IZIN");
+    expect(admin.length).toBeGreaterThan(40);
+    const gagal: string[] = [];
+    for (const r of admin) {
+      const url = isiParam(r.path);
+      const tanpa = await mintaAdmin(null, r.method, url);
+      if (tanpa.statusCode !== 401)
+        gagal.push(`${r.kunci} tanpa sesi → ${String(tanpa.statusCode)}`);
+      const pembeli = await mintaAdmin({ cookie: A.cookie, "x-csrf-token": A.csrf }, r.method, url);
+      if (pembeli.statusCode !== 401) {
+        gagal.push(`${r.kunci} cookie pembeli → ${String(pembeli.statusCode)}`);
+      }
+    }
+    expect(gagal).toEqual([]);
+  });
+
+  it("TC-G12-21: tiap rute ADMIN_IZIN → 403 TANPA_IZIN bagi admin yang memegang SEMUA izin kecuali izin rute itu", async () => {
+    const admin = rute((k) => k.jenis === "ADMIN_IZIN");
+    const semuaIzin = (await q(`SELECT kode FROM izin ORDER BY kode`)).map((x) =>
+      String(x["kode"]),
+    );
+    const perIzin = new Map<string, typeof admin>();
+    for (const r of admin) {
+      const k = INVENTARIS_RUTE[r.kunci];
+      if (k?.jenis !== "ADMIN_IZIN") continue;
+      perIzin.set(k.izin, [...(perIzin.get(k.izin) ?? []), r]);
+    }
+    const gagal: string[] = [];
+    try {
+      for (const [izinRute, daftar] of perIzin) {
+        expect(semuaIzin, `izin ${izinRute} ada di seed`).toContain(izinRute);
+        await q(`DELETE FROM peran_izin WHERE peran_kode = 'uji_rbac'`);
+        await q(
+          `INSERT INTO peran_izin (peran_kode, izin_kode) SELECT 'uji_rbac', kode FROM izin WHERE kode <> $1`,
+          [izinRute],
+        );
+        for (const r of daftar) {
+          const res = await mintaAdmin(adminRbac, r.method, isiParam(r.path));
+          const kode = res.json<{ kode?: string }>().kode;
+          if (res.statusCode !== 403 || kode !== "TANPA_IZIN") {
+            gagal.push(`${r.kunci} tanpa ${izinRute} → ${String(res.statusCode)} ${String(kode)}`);
+          }
+        }
+      }
+    } finally {
+      await q(`DELETE FROM peran_izin WHERE peran_kode = 'uji_rbac'`);
+    }
+    expect(gagal).toEqual([]);
+  });
+
+  it("TC-G12-23: izin di dalam handler (izinHandler, mis. nominal laporan) → 403 TANPA_IZIN bagi admin yang memegang izin rute tetapi tidak izin handler", async () => {
+    const BODI: Readonly<Record<string, { url: string; payload: Record<string, unknown> }>> = {
+      "POST /api/admin/laporan/:tanggal/nominal": {
+        url: "/api/admin/laporan/2030-01-02/nominal",
+        payload: {},
+      },
+      "POST /api/admin/laporan/unduh": {
+        url: "/api/admin/laporan/unduh",
+        payload: { dari: "2030-01-01", sampai: "2030-01-02", nominal: true },
+      },
+    };
+    const daftar = Object.entries(INVENTARIS_RUTE).flatMap(([kunci, k]) =>
+      k.jenis === "ADMIN_IZIN" && k.izinHandler !== undefined
+        ? [{ kunci, izinHandler: k.izinHandler }]
+        : [],
+    );
+    expect(daftar.map((d) => d.kunci).sort()).toEqual(Object.keys(BODI).sort());
+    const gagal: string[] = [];
+    try {
+      for (const d of daftar) {
+        await q(`DELETE FROM peran_izin WHERE peran_kode = 'uji_rbac'`);
+        await q(
+          `INSERT INTO peran_izin (peran_kode, izin_kode) SELECT 'uji_rbac', kode FROM izin WHERE kode <> $1`,
+          [d.izinHandler],
+        );
+        const b = BODI[d.kunci];
+        if (!b) continue;
+        const res = await app.inject({
+          method: "POST",
+          url: b.url,
+          headers: { ...adminRbac, "content-type": "application/json" },
+          payload: b.payload,
+        });
+        const kode = res.json<{ kode?: string }>().kode;
+        if (res.statusCode !== 403 || kode !== "TANPA_IZIN") {
+          gagal.push(
+            `${d.kunci} tanpa ${d.izinHandler} → ${String(res.statusCode)} ${String(kode)}`,
+          );
+        }
+      }
+    } finally {
+      await q(`DELETE FROM peran_izin WHERE peran_kode = 'uji_rbac'`);
+    }
+    expect(gagal).toEqual([]);
+  });
+
+  it("TC-G12-22: rute ADMIN_SESI tetap bisa dipakai admin TANPA izin apa pun (bukan 401/403)", async () => {
+    await q(`DELETE FROM peran_izin WHERE peran_kode = 'uji_rbac'`);
+    const daftar = rute((k) => k.jenis === "ADMIN_SESI").filter(
+      (r) => r.kunci !== "POST /api/admin/keluar",
+    );
+    for (const r of daftar) {
+      const res = await mintaAdmin(adminRbac, r.method, isiParam(r.path));
+      expect(res.statusCode, r.kunci).toBe(200);
+    }
+    // log harga (memuat modal) disaring bagi non-harga.ubah.
+    const log = await mintaAdmin(adminRbac, "GET", "/api/admin/log?entitasJenis=harga_produk");
+    expect(log.json<{ log: unknown[] }>().log).toEqual([]);
+    // keluar terakhir: sesi dicabut → rute sesi berikutnya 401.
+    const keluar = await mintaAdmin(adminRbac, "POST", "/api/admin/keluar");
+    expect([200, 204]).toContain(keluar.statusCode);
+    expect((await mintaAdmin(adminRbac, "GET", "/api/admin/saya")).statusCode).toBe(401);
+  });
+});

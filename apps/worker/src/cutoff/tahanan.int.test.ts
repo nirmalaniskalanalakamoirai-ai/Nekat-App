@@ -200,7 +200,7 @@ describe.skipIf(!URL_ADMIN)("T-039 jalan keluar DITAHAN & batal slot (PostgreSQL
   // G8
   // ---------------------------------------------------------------------------------------------
 
-  it("G8 batal admin: refund penuh (barang + biaya admin + ongkir) ke pembayar, tinjauan & log tercatat", async () => {
+  it("TC-GO-28: G8 batal admin: refund penuh (barang + biaya admin + ongkir) ke pembayar, tinjauan & log tercatat", async () => {
     const { grupId, anggota } = await grupDitahan();
     const [a, b, c] = anggota;
     if (!a || !b || !c) throw new Error("fixture");
@@ -339,7 +339,7 @@ describe.skipIf(!URL_ADMIN)("T-039 jalan keluar DITAHAN & batal slot (PostgreSQL
   // G7
   // ---------------------------------------------------------------------------------------------
 
-  it("G7 lepas tahanan: pagar masih gagal → TIDAK_LOLOS (tetap DITAHAN); modal dikoreksi → HARGA_TERKUNCI", async () => {
+  it("TC-GO-27: G7 lepas tahanan: pagar masih gagal → TIDAK_LOLOS (tetap DITAHAN); modal dikoreksi → HARGA_TERKUNCI", async () => {
     const { grupId } = await grupDitahan();
     // Modal belum dikoreksi: evaluasi ulang tetap DI_BAWAH_MODAL, tanpa uang.
     const p1 = await ajukanLepasTahan(db, grupId, await versiGrup(grupId), log("modal dicek"));

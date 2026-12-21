@@ -311,7 +311,7 @@ describe.skipIf(!URL_UJI)("login OTP pembeli (PostgreSQL nyata)", () => {
     expect(n?.["n"]).toBe(1);
   });
 
-  it("batas gagal harian per nomor TIDAK di-reset oleh kirim ulang", async () => {
+  it("TC-GO-61: batas gagal harian per nomor TIDAK di-reset oleh kirim ulang", async () => {
     const t = rakit({ maksPercobaan: 5, maksGagalPerHari: 3 });
     const nomor = nomorBaru();
     await t.minta(nomor);

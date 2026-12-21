@@ -181,7 +181,7 @@ describe("susunTagihanGrup — snapshot harga & syarat", () => {
     expect(r.peserta[0]?.baris[0]?.jenisHarga).toBe("GROSIR_MOQ");
   });
 
-  it("kurang akun berbarang → KURANG_AKUN; peserta tanpa barang tidak ditagih", () => {
+  it("TC-GO-03: kurang akun berbarang → KURANG_AKUN; peserta tanpa barang tidak ditagih", () => {
     expect(
       kodeGagal(
         masukanUji({ peserta: [peserta(1, [[1, 1]]), peserta(2, [[2, 1]]), peserta(3, [])] }),
@@ -288,7 +288,7 @@ describe("susunTagihanGrup — ongkir, biaya admin", () => {
     expect(kodeGagal(masukanUji({ ongkirGrupRp: 5 }))).toBe("ONGKIR_TIDAK_TERSEDIA");
   });
 
-  it("biaya admin per akun peserta berbarang (K-06/K-26); kosong = tidak ditagih", () => {
+  it("TC-GO-39: biaya admin per akun peserta berbarang (K-06/K-26); kosong = tidak ditagih", () => {
     const r = rencana(
       masukanUji({ konfig: { ...masukanUji().konfig, biayaAdminRp: keRupiah(500) } }),
     );
