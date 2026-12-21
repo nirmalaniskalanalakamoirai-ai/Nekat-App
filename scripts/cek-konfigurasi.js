@@ -146,7 +146,9 @@ if (konfigAdmin) {
 }
 try {
   const wa = adapters.bacaKonfigWhatsApp(env, { versiKunciHp: kunciHp });
-  ok(`WhatsApp mode ${wa.mode} (pesan tidak dikirim keluar; kode OTP tampil di halaman dev)`);
+  ok(
+    `WhatsApp mode ${wa.mode} (pesan tidak dikirim keluar; kode OTP lewat terminal: bash scripts/codespace-mulai.sh otp 08…)`,
+  );
 } catch (e) {
   salah(`WhatsApp: ${pesanGalat(e)}`);
 }
@@ -156,6 +158,16 @@ try {
 } catch (e) {
   salah(`Inventori: ${pesanGalat(e)}`);
 }
+const tokenDev = env["DEV_OTP_TOKEN"] ?? "";
+if (/^[A-Za-z0-9_+/=.-]{24,512}$/.test(tokenDev))
+  ok(
+    `DEV_OTP_TOKEN terisi (${String(tokenDev.length)} karakter): endpoint kode OTP dev tertutup tanpa token`,
+  );
+else if (tokenDev === "")
+  salah(
+    "DEV_OTP_TOKEN kosong: siapa pun yang punya alamat bisa membaca kode OTP (jalankan ulang skrip mulai)",
+  );
+else salah("DEV_OTP_TOKEN tidak sah (24–512 karakter A-Z a-z 0-9 _ + / = . -)");
 if ((env["VERSI_HARGA_KUNCI"] ?? "").length >= 32) ok("VERSI_HARGA_KUNCI terisi (checkout aktif)");
 else salah("VERSI_HARGA_KUNCI kosong / < 32 karakter (checkout 503)");
 
@@ -184,6 +196,15 @@ if (sWeb === 200) {
     headers: { "content-type": "application/json" },
     body: "{}",
   });
+  // Endpoint kode OTP dev lewat alamat publik TANPA token: harus 404 (B1 review T-050).
+  const sDev = await coba(`http://127.0.0.1:${portWeb}/api/dev/otp-terakhir`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ nomorHp: "081200000000" }),
+  });
+  if (sDev === 404) ok(`Kode OTP dev tidak bisa dibaca lewat port ${portWeb} tanpa token (404)`);
+  else
+    salah(`Endpoint kode OTP dev lewat port ${portWeb} menjawab ${String(sDev)}, seharusnya 404`);
   const harap = env["PEMBAYARAN_GATEWAY"] === "xendit" ? 401 : 503;
   if (sHook === harap)
     ok(`Webhook lewat port ${portWeb} menolak permintaan tanpa token (${String(sHook)}) — sesuai`);

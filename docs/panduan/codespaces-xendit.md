@@ -17,9 +17,12 @@ worker, web) dan punya satu alamat https yang bisa dibuka dari HP dan bisa mener
    aplikasi, dan memang tidak boleh dipakai di sini.
 3. **Port Public = siapa pun yang tahu alamatnya bisa membuka aplikasi uji ini.** Karena itu: hanya data
    palsu (bukan nomor HP/alamat pelanggan sungguhan), hanya kunci test, dan **hentikan codespace setelah selesai uji**.
-   Di lingkungan uji ini kode OTP login tidak dikirim ke WhatsApp dan bisa dilihat lewat terminal, jadi
-   siapa pun yang punya alamatnya bisa login dengan nomor apa saja.
-4. Jangan pernah membuat port **3000** menjadi Public. Yang boleh Public hanya port **5173**.
+   Di lingkungan uji ini kode OTP login tidak dikirim ke WhatsApp. Kode hanya bisa dibaca dari **terminal
+   codespace** (`bash scripts/codespace-mulai.sh otp …`), yang memakai token rahasia acak `DEV_OTP_TOKEN`
+   di `.env.codespace`. Lewat alamat publik, endpoint kode OTP menjawab 404 tanpa token itu. Token ini
+   jangan disalin ke mana pun.
+4. Yang boleh Public hanya port **5173**. Port 3000 (API langsung) sengaja tidak diteruskan; jangan
+   menambahkannya di tab PORTS.
 
 ## 1. Persiapan sekali saja
 
@@ -106,7 +109,7 @@ Kalau di bagian Pembayaran ada ✗, lihat bagian **Masalah umum** di bawah.
 Di panel bawah buka tab **PORTS**. Baris **5173** (label "NEKAT web + API") → ikon globe 🌐 **Open in Browser**.
 Selama port masih Private, hanya Anda (yang sedang login GitHub) yang bisa membukanya.
 
-Satu alamat (port 5173) melayani halaman, API (`/api/...`), dan webhook. Port 3000 hanya untuk diagnosa.
+Satu alamat (port 5173) melayani halaman, API (`/api/...`), dan webhook.
 
 ## 6. Jadikan port 5173 Public (wajib agar webhook Xendit sampai)
 
@@ -117,7 +120,25 @@ Xendit tidak bisa login ke GitHub, jadi port harus Public saat menguji webhook.
 
 ⚠️ **Selama Public, siapa pun yang tahu alamatnya bisa membuka aplikasi uji ini.** Setelah selesai menguji:
 `bash scripts/codespace-mulai.sh privat` lalu hentikan codespace (langkah 10).
-Jangan ubah port **3000** menjadi Public (cek-konfigurasi akan memberi ✗ bila itu terjadi).
+Jangan menambahkan/membuat Public port **3000** (cek-konfigurasi memberi ✗ bila itu terjadi).
+
+### 6a. Penguji pertama: cek perilaku X-Forwarded-For (sekali saja)
+
+Batas laju webhook & OTP dihitung per IP klien yang dibaca dari header `X-Forwarded-For`. Belum diketahui
+apakah penerus port Codespaces menambahkan IP asli ke header itu. Setelah port 5173 Public dan secret
+Xendit terpasang (gateway xendit), jalankan sekali:
+
+```bash
+bash scripts/codespace-mulai.sh cek-xff
+```
+
+- `✓ HASIL XFF: AMAN` — IP asli dipakai; header palsu tidak bisa menghindari batas laju.
+- `✗ HASIL XFF: BISA DIPALSUKAN` — klien bisa menghindari batas laju per IP. Untuk lingkungan uji ini
+  diterima (kunci test, data palsu), tetapi **catat hasilnya di issue T-050**.
+
+Apa pun hasilnya, pola ini (API di belakang proxy Vite + penerus port Codespaces) **tidak boleh dipakai
+ulang untuk staging/production**; di sana `TRUST_PROXY` harus menunjuk reverse proxy sungguhan.
+Sesudah cek ini webhook bertoken salah dari IP codespace tertahan ±1 menit; tunggu sebelum uji pembayaran.
 
 ## 7. Daftarkan Webhook URL di Xendit (mode Test)
 
@@ -155,7 +176,9 @@ Alur uji:
 
 1. Buka **Aplikasi** di HP → pilih zona **secara manual** → "Kelurahan Pilot" (data lokasi contoh, koordinat
    fiktif; deteksi GPS tidak akan cocok) → login dengan nomor HP uji.
-   Kode OTP tidak dikirim ke WhatsApp; lihat di terminal: `bash scripts/codespace-mulai.sh otp 08xxxxxxxxxx`
+   Kode OTP tidak dikirim ke WhatsApp; setelah menekan "kirim kode" di aplikasi, lihat kodenya di terminal
+   codespace: `bash scripts/codespace-mulai.sh otp 08xxxxxxxxxx` (hanya bisa dari terminal; lewat alamat
+   publik endpoint ini menjawab 404).
 2. Ikut/buat grup → checkout → pilih **QRIS** atau **Virtual Account** → tagihan tampil.
 3. Dashboard Xendit, **Test Mode** → menu transaksi / **Payments** → buka payment request yang baru dibuat →
    tombol **Simulate payment** (nama tombol bisa sedikit berbeda). Untuk VA, simulasi juga bisa dari halaman
@@ -177,6 +200,7 @@ lingkungan ini justru untuk membuktikannya.
 | `bash scripts/codespace-mulai.sh otp 08…` | Kode OTP login terakhir untuk nomor itu |
 | `bash scripts/codespace-mulai.sh admin` | Buat akun admin owner |
 | `bash scripts/codespace-mulai.sh publik` / `privat` | Ubah visibilitas port 5173 |
+| `bash scripts/codespace-mulai.sh cek-xff` | Uji sekali perilaku X-Forwarded-For (langkah 6a) |
 | `bash scripts/codespace-mulai.sh berhenti` | Hentikan app (codespace tetap menyala) |
 
 Setelah `git pull` (kode baru), jalankan `bash scripts/codespace-mulai.sh` lagi.
@@ -219,8 +243,13 @@ Setelah `git pull` (kode baru), jalankan `bash scripts/codespace-mulai.sh` lagi.
   `.env.codespace` berisi kunci lokal acak, izin 600, diabaikan git) dan `mulai` (postStart: build, migrasi,
   seed, sinkron lokasi contoh `--izinkan-uji`, muat legal `--izinkan-draf`, jalankan app di latar).
 - Web = `vite preview` di 5173 yang meneruskan `/api` ke API `127.0.0.1:3000` (konfigurasi proxy yang
-  sudah ada di `apps/web/vite.config.ts`). `allowedHosts` Vite hanya membuka domain
-  `$GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN` dan hanya bila variabel itu ada.
+  sudah ada di `apps/web/vite.config.ts`). `allowedHosts` Vite hanya membuka host
+  `$CODESPACE_NAME-5173.$GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN` dan hanya bila variabel itu ada. Hanya
+  port 5173 yang diteruskan (`forwardPorts`); 3000 `onAutoForward: ignore`.
+- `DEV_OTP_TOKEN` (acak di `.env.codespace`): `POST /api/dev/otp-terakhir` hanya menjawab bila header
+  `x-nekat-dev-token` cocok (constant-time); selain itu 404. Subperintah `otp` memanggil `127.0.0.1:3000`
+  langsung dengan header itu. Tanpa variabel ini (dev lokal) perilaku lama tidak berubah.
+- Build web dan proses `vite preview` dijalankan tanpa variabel rahasia (Xendit, kunci lokal, DATABASE_URL).
 - `APP_BASE_URL` = `https://$CODESPACE_NAME-5173.$GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN` → satu-satunya
   Origin yang diterima API login/admin; cookie `Secure` berjalan karena alamatnya https.
 - `HOST=127.0.0.1`, `TRUST_PROXY=127.0.0.1,::1`: API hanya bisa dihubungi dari proxy Vite di mesin yang sama
@@ -228,5 +257,9 @@ Setelah `git pull` (kode baru), jalankan `bash scripts/codespace-mulai.sh` lagi.
   diteruskan Vite. **Belum terverifikasi**: apakah penerus port Codespaces menambahkan IP klien asli ke
   `X-Forwarded-For`. Bila tidak, klien bisa memalsukan header itu untuk menghindari batas laju per IP.
   Dampak dibatasi ke lingkungan uji (kunci test, data palsu); jangan pakai pola ini untuk staging/production.
+  Penguji pertama menjalankan `cek-xff` (langkah 6a) dan mencatat hasilnya di issue T-050.
 - Gateway: `xendit` bila kedua secret ada **dan** lolos validator asli `bacaKonfigPembayaran`; selain itu
-  `palsu` dan variabel Xendit tidak diteruskan ke proses. Worker dijalankan tanpa `XENDIT_CALLBACK_TOKEN`.
+  `palsu` dan variabel Xendit tidak diteruskan ke proses. Worker dijalankan tanpa `XENDIT_CALLBACK_TOKEN`
+  dan `DEV_OTP_TOKEN`.
+- `hentikan` hanya membunuh PID dari berkas `.pid` bila baris perintah & direktori kerjanya cocok dengan
+  proses app (PID lama yang dipakai ulang proses lain tidak tersentuh).

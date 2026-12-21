@@ -39,6 +39,7 @@ acak_base64() {
 # pembeli bergantung pada kunci yang sama).
 buat_env_file() {
   if [[ -f "$NEKAT_ENV_FILE" ]]; then
+    lengkapi_env_file
     return 0
   fi
   local lama
@@ -69,6 +70,8 @@ buat_env_file() {
     echo "OTP_KODE_KUNCI_VERSI='1'"
     echo "SESI_PEMBELI_KUNCI='$(acak_base64 32)'"
     echo "VERSI_HARGA_KUNCI='$(acak_base64 48)'"
+    echo "# Token endpoint kode OTP dev: tanpa header ini /api/dev/otp-terakhir menjawab 404 (port Public)."
+    echo "DEV_OTP_TOKEN='$(acak_base64 32)'"
   } >"${NEKAT_ENV_FILE}.baru"
   mv "${NEKAT_ENV_FILE}.baru" "$NEKAT_ENV_FILE"
   chmod 600 "$NEKAT_ENV_FILE"
@@ -76,11 +79,17 @@ buat_env_file() {
   echo "✓ .env.codespace dibuat (kunci lokal acak; tidak dicetak)."
 }
 
+# File dari versi skrip lama: tambahkan variabel yang belum ada (tanpa mengubah kunci lama).
+lengkapi_env_file() {
+  if ! grep -q '^DEV_OTP_TOKEN=' "$NEKAT_ENV_FILE"; then
+    echo "DEV_OTP_TOKEN='$(acak_base64 32)'" >>"$NEKAT_ENV_FILE"
+    echo "✓ DEV_OTP_TOKEN ditambahkan ke .env.codespace (tidak dicetak)."
+  fi
+}
+
 # Memuat env untuk proses app ke shell ini (export). Memutuskan gateway pembayaran.
 susun_env() {
-  if [[ ! -f "$NEKAT_ENV_FILE" ]]; then
-    buat_env_file
-  fi
+  buat_env_file
   set -a
   # shellcheck source=/dev/null
   . "$NEKAT_ENV_FILE"

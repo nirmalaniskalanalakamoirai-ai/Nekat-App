@@ -11,6 +11,7 @@
 #   bash scripts/codespace-mulai.sh admin      # buat akun admin owner (interaktif, butuh aplikasi authenticator)
 #   bash scripts/codespace-mulai.sh otp 0812…  # kode OTP login pembeli terakhir (WA mode log: tidak dikirim ke WA)
 #   bash scripts/codespace-mulai.sh publik     # jadikan port web Public (untuk webhook Xendit)
+#   bash scripts/codespace-mulai.sh cek-xff    # uji sekali perilaku X-Forwarded-For penerus port (port Public)
 #   bash scripts/codespace-mulai.sh privat     # kembalikan port web ke Private
 #
 # Proses: API (127.0.0.1:3000), worker (pg-boss), web = `vite preview` (5173) yang meneruskan /api ke API.
@@ -63,13 +64,33 @@ tunggu_db() {
   return 1
 }
 
+# Pola baris perintah tiap proses app (untuk memastikan PID di berkas .pid masih milik proses kita).
+pola_proses() {
+  case "$1" in
+    api) echo 'node apps/api/dist/server\.js' ;;
+    worker) echo 'node apps/worker/dist/main\.js' ;;
+    web) echo 'vite(/bin/vite\.js)? preview' ;;
+  esac
+}
+
+# PID masih hidup DAN milik proses app kita (perintah cocok + direktori kerja di dalam repo ini)?
+# Mencegah membunuh proses lain yang kebetulan memakai ulang PID lama (mis. setelah codespace restart).
+pid_milik_kita() {
+  local nama="$1" pid="$2" args cwd
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+  args="$(ps -o args= -p "$pid" 2>/dev/null)" || return 1
+  [[ "$args" =~ $(pola_proses "$nama") ]] || return 1
+  cwd="$(readlink "/proc/$pid/cwd" 2>/dev/null)" || return 1
+  [[ "$cwd" == "$NEKAT_ROOT" || "$cwd" == "$NEKAT_ROOT"/* ]]
+}
+
 hentikan() {
   local nama pid
   for nama in web worker api; do
     if [[ -f "$NEKAT_STATE/$nama.pid" ]]; then
       pid="$(cat "$NEKAT_STATE/$nama.pid")"
       # setsid → pid = id grup proses; hentikan seluruh grup (termasuk anak proses).
-      if kill -0 "$pid" 2>/dev/null; then
+      if pid_milik_kita "$nama" "$pid"; then
         kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
         for _ in $(seq 1 20); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
         kill -KILL -- "-$pid" 2>/dev/null || true
@@ -77,6 +98,14 @@ hentikan() {
       rm -f "$NEKAT_STATE/$nama.pid"
     fi
   done
+}
+
+# Variabel rahasia yang tidak boleh sampai ke build web / server web.
+TANPA_RAHASIA=(env -u XENDIT_SECRET_KEY -u XENDIT_CALLBACK_TOKEN -u DEV_OTP_TOKEN
+  -u ADMIN_TOTP_KUNCI -u ADMIN_HMAC_KUNCI -u HP_HMAC_KUNCI -u OTP_KODE_KUNCI
+  -u SESI_PEMBELI_KUNCI -u VERSI_HARGA_KUNCI -u DATABASE_URL)
+tanpa_rahasia() {
+  "${TANPA_RAHASIA[@]}" "$@"
 }
 
 jalankan_latar() {
@@ -121,7 +150,8 @@ mulai() {
   hentikan
 
   echo "→ Build semua paket (web memakai alamat ${APP_BASE_URL})"
-  pnpm build >"$NEKAT_STATE/build.log" 2>&1 || {
+  # Build & web tidak butuh rahasia apa pun: env dibersihkan (bundle publik tidak boleh tersentuh rahasia).
+  tanpa_rahasia pnpm build >"$NEKAT_STATE/build.log" 2>&1 || {
     tail -n 40 "$NEKAT_STATE/build.log"
     echo "✗ Build gagal (log lengkap: $NEKAT_STATE/build.log)"
     exit 1
@@ -146,10 +176,11 @@ mulai() {
 
   echo "→ Menjalankan API, worker, web"
   jalankan_latar api "$NEKAT_ROOT" node apps/api/dist/server.js
-  # Worker tidak membaca token callback (least privilege, T-030).
-  jalankan_latar worker "$NEKAT_ROOT" env -u XENDIT_CALLBACK_TOKEN node apps/worker/dist/main.js
+  # Worker tidak membaca token callback (least privilege, T-030) maupun token dev.
+  jalankan_latar worker "$NEKAT_ROOT" \
+    env -u XENDIT_CALLBACK_TOKEN -u DEV_OTP_TOKEN node apps/worker/dist/main.js
   jalankan_latar web "$NEKAT_ROOT/apps/web" \
-    node_modules/.bin/vite preview --host 127.0.0.1 --port "$NEKAT_PORT_WEB" --strictPort
+    "${TANPA_RAHASIA[@]}" node_modules/.bin/vite preview --host 127.0.0.1 --port "$NEKAT_PORT_WEB" --strictPort
 
   local hasil=0
   tunggu_http api "http://127.0.0.1:${NEKAT_PORT_API}/health" || hasil=1
@@ -176,6 +207,40 @@ mulai() {
     echo "ADA MASALAH. Lihat pesan ✗ di atas; panduan: docs/panduan/codespaces-xendit.md (Masalah umum)."
   fi
   return "$hasil"
+}
+
+# Uji sekali (S3): apakah penerus port Codespaces MENAMBAHKAN IP klien asli ke X-Forwarded-For?
+# Kirim 31 webhook bertoken salah lewat alamat PUBLIK dengan XFF palsu A (batas 30/menit/IP) → harus 429,
+# lalu 1 dengan XFF palsu B. B → 429 = IP asli dipakai (aman); B → 401 = XFF bisa dipalsukan klien.
+cek_xff() {
+  local url kode i
+  url="$(url_webhook)"
+  if [[ -z "${CODESPACE_NAME:-}" ]]; then
+    echo "Hanya bermakna di Codespaces (port ${NEKAT_PORT_WEB} Public)."
+    return 1
+  fi
+  for i in $(seq 1 31); do
+    kode="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -X POST "$url" \
+      -H 'content-type: application/json' -H 'x-callback-token: uji-xff-salah-0000000000' \
+      -H 'X-Forwarded-For: 203.0.113.7' -d '{}')"
+    if [[ "$i" == 1 && "$kode" != "401" ]]; then
+      echo "✗ Jawaban pertama ${kode}, bukan 401. Pastikan port ${NEKAT_PORT_WEB} Public & gateway xendit."
+      return 1
+    fi
+  done
+  if [[ "$kode" != "429" ]]; then
+    echo "✗ Permintaan ke-31 menjawab ${kode}, seharusnya 429. Ulangi 1 menit lagi."
+    return 1
+  fi
+  kode="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -X POST "$url" \
+    -H 'content-type: application/json' -H 'x-callback-token: uji-xff-salah-0000000000' \
+    -H 'X-Forwarded-For: 203.0.113.8' -d '{}')"
+  case "$kode" in
+    429) echo "✓ HASIL XFF: AMAN — penerus Codespaces menambahkan IP asli; header palsu tidak menghindari batas laju." ;;
+    401) echo "✗ HASIL XFF: BISA DIPALSUKAN — IP klien diambil dari header kiriman klien. Catat di issue T-050." ;;
+    *) echo "? HASIL XFF tidak jelas (kode ${kode}). Ulangi 1 menit lagi." ;;
+  esac
+  echo "(Webhook bertoken salah dari IP ini tertahan ±1 menit. Jangan uji pembayaran selama itu.)"
 }
 
 ubah_visibilitas() {
@@ -216,23 +281,36 @@ case "$perintah" in
       echo "Pemakaian: bash scripts/codespace-mulai.sh otp 08xxxxxxxxxx"
       exit 1
     fi
-    # Endpoint dev hanya ada di NODE_ENV development + WA_MODE=log. Nomor dikirim lewat body (bukan URL).
+    susun_env
+    # Endpoint dev hanya ada di NODE_ENV development + WA_MODE=log, dan (T-050) hanya menjawab bila
+    # header x-nekat-dev-token = DEV_OTP_TOKEN (dibaca dari env, bukan argumen: tidak terlihat di `ps`).
+    # Langsung ke API di 127.0.0.1 (bukan lewat alamat publik). Nomor dikirim lewat body (bukan URL).
     node -e '
       const nomorHp = process.argv[1];
       fetch("http://127.0.0.1:" + process.argv[2] + "/api/dev/otp-terakhir", {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: {
+          "content-type": "application/json",
+          "x-nekat-dev-token": process.env.DEV_OTP_TOKEN ?? "",
+        },
         body: JSON.stringify({ nomorHp }),
       })
-        .then((r) => r.json())
+        .then((r) => {
+          if (r.status === 404) throw new Error("404");
+          return r.json();
+        })
         .then((j) => console.log(j.kode ? "Kode OTP: " + j.kode : "Belum ada kode untuk nomor itu (minta kode dulu di aplikasi)."))
-        .catch(() => { console.log("API belum hidup."); process.exit(1); });
+        .catch((e) => {
+          console.log(e.message === "404" ? "Ditolak (404): jalankan ulang bash scripts/codespace-mulai.sh agar API memakai DEV_OTP_TOKEN terbaru." : "API belum hidup.");
+          process.exit(1);
+        });
     ' "$2" "$NEKAT_PORT_API"
     ;;
+  cek-xff) cek_xff ;;
   publik) ubah_visibilitas public ;;
   privat) ubah_visibilitas private ;;
   *)
-    sed -n '4,14p' "$0"
+    sed -n '4,16p' "$0"
     exit 1
     ;;
 esac

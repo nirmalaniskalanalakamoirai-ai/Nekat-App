@@ -32,15 +32,15 @@
       "description": "Opsional. Nama penerima yang tampil di VA/QRIS uji, 3-64 karakter (huruf, angka, spasi . , & -). Kosong = 'NEKAT Uji Coba'."
     }
   },
-  "forwardPorts": [5173, 3000],
+  "forwardPorts": [5173],
   "portsAttributes": {
     "5173": {
       "label": "NEKAT web + API (/api) - satu-satunya yang boleh Public",
       "onAutoForward": "notify"
     },
     "3000": {
-      "label": "API langsung (diagnosa) - biarkan Private",
-      "onAutoForward": "silent"
+      "label": "API internal (jangan diteruskan / jangan Public)",
+      "onAutoForward": "ignore"
     },
     "5432": {
       "label": "PostgreSQL (internal)",
