@@ -213,3 +213,39 @@ Sumber: issue #5 (Randy), #6 (Efan), #7 (Joseph); riwayat di `keputusan-terbuka.
 - **#5:** data badan usaha & [kurung siku] di `docs/legal/` dibiarkan kosong dulu, diisi kemudian.
 
 Masih terbuka: **K-44** (sisa pembagian ongkir) — dialihkan dari Efan ke Randy (issue #5).
+
+## 16. Butir Efan & Joseph disetujui sesuai default — DIPUTUSKAN 21 Des 2026
+
+Sumber: instruksi pemilik proyek di chat (21 Des 2026). Efan sudah keluar dari tim; keputusan Efan sebelumnya tetap berlaku. Semua butir terbuka milik Joseph (85), Efan (36), dan Efan + Joseph (15), plus SK-08 (a)(b), disetujui **sesuai DEFAULT/rekomendasi** yang tertulis di baris masing-masing di `keputusan-terbuka.md` (teks lengkap ada di sana dan di dokumen sumber tiap section). Bila baris menyebut DEFAULT dan rekomendasi berbeda, yang berlaku DEFAULT; rekomendasi lanjutan tetap usulan backlog.
+
+**Angka bisnis tidak diisi agen.** Butir yang nilainya diisi pemilik tetap kosong dan **gagal tertutup sampai diisi pemilik lewat panel/konfigurasi**: β promo (`promo.batas_bawah_bp`, DS-06), `invoice.ttl_menit` (TT-02), `pembayaran.tenggang_detik` (TT-01), tarif ongkir armada (ONG-01: kosong → antar rumah tidak tersedia), tarif & DPP PPN (CK-06, AH-07: kosong → hanya produk bebas PPN tayang), batas koreksi saldo `saldo.koreksi_maks_rp` (L-05: rute koreksi tidak dibuka), ambang four-eyes COD (K-60).
+
+**Pembayaran & COD** (K-50, K-51, K-55, K-57, K-58, K-59, K-60, X-01, X-02, X-04, X-05, X-06, WH-01–WH-04, TT-01, TT-02, TT-05–TT-08)
+- Biaya transaksi Xendit ditanggung NEKAT di Fase 1 (K-51); ongkir COD gagal tidak ditagih di Fase 1 (K-55); COD hanya antar rumah (K-59).
+- Uang masuk tanpa pasangan tidak pernah otomatis LUNAS; admin tinjau (K-58). Sisa bayar < minimum kanal → pemakaian saldo dikurangi otomatis (K-50).
+- Kanal VA bawaan BNI/BRI/MANDIRI/PERMATA, final ikut kanal aktif (X-04); rate limit, webhook, secret store, dan job TTL seperti tertulis.
+
+**Ongkir, slot, operasional** (O-01, O-02, O-05, O-06, O-07, O-12, Z-01, Z-02, U-06, ONG-01–ONG-03, ONG-05–ONG-09, CK-02, CK-09, CU-01, AG-04, AG-11, PK-05, PK-06, PK-10)
+- Pecahan ongkir < Rp1 dibuang (pembeli diuntungkan) (O-01); jarak dari gudang penerima zona, garis lurus sampai adapter eksternal tersambung (O-02, ONG-02).
+- O-05 tafsiran (a): harga Mitra di drop point hanya lewat syarat grup; flag `hargaMitraDropPoint` tetap mati (ONG-07).
+- Ongkir tetap setelah alokasi parsial, tanpa tagihan tambahan (O-07); drop point selalu ikut gudang zona (Z-02); kapasitas armada berat saja di Fase 1 (O-06).
+- Daftar antar diunduh/dicetak dari panel ber-TOTP, setiap unduhan dicatat (O-12).
+
+**Harga, promo, panel, impor** (U-01, U-09, IG-06, A-02, DS-01, DS-02, DS-04–DS-10, AH-01–AH-04, AH-06–AH-12, IC-01–IC-04, IC-06–IC-09)
+- Pagar harga juga di DB (AH-01); harga ≤ modal dan pelanggaran urutan level ditolak di semua level termasuk yang belum aktif (AH-02, AH-03); persen menghasilkan pecahan ditolak di panel & impor (AH-04, IC-07).
+- Chip promo kartu = label saja + "s.d. tanggal", tanpa nominal (U-09, DS-04); diskon & gratis ongkir boleh berdampingan, antar-diskon tetap satu (DS-01).
+- Modal Gudang menimpa modal manual; tanpa modal valid → produk tidak tayang (IG-06). Data master: nama/kategori/deskripsi milik NEKAT, kode SKU/satuan/status milik Gudang (A-02).
+- Impor CSV: satu transaksi, SAVEPOINT per produk (IC-01); sel formula ditolak (IC-02); satu galat → seluruh baris produk itu tidak diterapkan (IC-03); tanpa salin harga otomatis (AH-11).
+
+**Grup, cut-off, checkout, picking** (CO-02, CO-06–CO-08, CO-11, GR-03, GR-05, LG-01, LG-03, LG-05, KP-04, DP-06, C-02, CK-01, CK-04, CK-05, CK-07, CK-13, CU-02, CU-08, AG-05, AG-07, AG-12, AG-13, PK-01, PK-07, PK-12, U-04)
+- Cut-off konservatif: lebih baik refund daripada menjual stok ganda (CO-06); grup → DIPROSES saat permintaan picking diterima Gudang (PK-01).
+- "Ikut grup" web dengan drop point pusat zona sebagai bawaan (LG-01, CK-01); atribusi install Android lewat Play Install Referrer saja (LG-05).
+
+**Platform, keamanan, notifikasi** (A-01, A-03, A-05, IG-01, IG-03–IG-05, IG-07, IG-08, L-01, L-03–L-05, N-03, N-08, N-09, N-11, N-12, W-02, W-04, W-07, AD-01, C16-03, SP-03, SP-05–SP-08)
+- Login admin kata sandi + TOTP (A-01); sesi & penguncian admin seperti tertulis, dapat diubah lewat env (A-05).
+- WhatsApp Meta sebagai pemroses dengan isi minimal, disebut di Kebijakan Privasi (N-03); notifikasi ringkasan tanpa angka uang (N-11); retensi status kirim & payload terredaksi seperti tertulis (N-12).
+- SALDO_BALIK ke akun beku tetap dikredit, debit tetap terblokir (L-01).
+
+**Tindakan manusia yang tetap ada (bukan keputusan, milik Joseph):** cek VA di sandbox Xendit (X-01), uji & persetujuan template WhatsApp di Meta (N-03, W-04, AG-13), server staging (K-19/T-045), merge PR.
+
+**Masih terbuka untuk Randy:** semua butir yang melibatkan Randy (dirangkum di issue #5); SK-08 (c)(d). Butir Efan/Joseph di PR yang belum di-merge (mis. LH-* di T-041) otomatis disetujui sesuai default saat PR itu di-merge.
