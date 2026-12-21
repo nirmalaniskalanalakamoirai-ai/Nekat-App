@@ -106,6 +106,8 @@ export function buatRepoOutboxWa(db: Db, opsi: OpsiRepoOutboxWa = {}): RepoPengi
             id: b.id,
             kunci: b.kunci_idempotensi,
             akunId: b.akun_id ?? uuidAtauNull(p["akunId"]),
+            // T-041: template ber-penerima admin (WA-30) membawa id admin di payload (bukan akun).
+            adminId: uuidAtauNull(p["adminId"]),
             template: typeof p["template"] === "string" ? p["template"] : "",
             percobaan: b.percobaan,
             kedaluwarsaPesan: tanggal(b.kedaluwarsa_pesan),
@@ -265,6 +267,21 @@ export function buatRepoOutboxWa(db: Db, opsi: OpsiRepoOutboxWa = {}): RepoPengi
       const r = await db.execute<{ nomor_hp_e164: string | null }>(sql`
         SELECT nomor_hp_e164 FROM akun
          WHERE id = ${akunId} AND status = 'AKTIF' AND dianonimkan_pada IS NULL`);
+      return r.rows[0]?.nomor_hp_e164 ?? null;
+    },
+
+    async penerimaAdmin(adminId) {
+      const r = await db.execute<{ status: string }>(
+        sql`SELECT status FROM admin WHERE id = ${adminId}`,
+      );
+      const b = r.rows[0];
+      return b ? { status: b.status } : null;
+    },
+
+    async nomorAdmin(adminId) {
+      const r = await db.execute<{ nomor_hp_e164: string }>(
+        sql`SELECT nomor_hp_e164 FROM admin WHERE id = ${adminId} AND status = 'AKTIF'`,
+      );
       return r.rows[0]?.nomor_hp_e164 ?? null;
     },
 

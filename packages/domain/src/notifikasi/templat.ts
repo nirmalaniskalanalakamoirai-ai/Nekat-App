@@ -3,7 +3,8 @@
 // pratinjau mode log); teks yang terkirim adalah teks yang disetujui Meta untuk nama template itu.
 //
 // Tidak termasuk: WA-01 OTP (tidak lewat outbox, §3.3a), WA-20..23 (COD & legal: pemicu belum ada),
-// WA-30/31 (penerima admin, bukan akun pembeli), WA-40/41 marketing (SK-05/WA-41 belum aktif).
+// WA-31 (alert admin: pemicu belum ada), WA-40/41 marketing (SK-05/WA-41 belum aktif).
+// WA-30 (laporan harian, penerima ADMIN) ada di katalog terpisah `KATALOG_TEMPLATE_WA_ADMIN` (T-041).
 
 import type { KategoriTemplate } from "./whatsapp.js";
 
@@ -22,7 +23,12 @@ export type NamaParameterWa =
   | "waktuKabar"
   | "jadwalBaru"
   | "namaDropPoint"
-  | "namaProduk";
+  | "namaProduk"
+  // T-041 WA-30 (penerima admin; hanya hitungan, N-11)
+  | "tanggalLaporan"
+  | "jumlahGrupTutup"
+  | "jumlahPesanan"
+  | "jumlahButir";
 
 /**
  * Tujuan tombol URL dinamis. `pesanan` → `/pesanan/{peserta_id}` (bukan `/p/{id}` T-010: `/p/:slug` sudah
@@ -43,6 +49,11 @@ export interface DefinisiTemplateWa {
   readonly teks: string;
   /** WA-05/05b: tunduk pada toggle "pengingat ajak teman" (N-10). */
   readonly pengingatAjak?: true;
+  /**
+   * T-041: penerima = admin (`payload.adminId`, nomor dari tabel `admin`), bukan akun pembeli. Tanpa opt-in
+   * pembeli (N-13 khusus pembeli) dan tanpa batas harian per akun; jam tenang & basi tetap berlaku (LH-04).
+   */
+  readonly penerima?: "admin";
 }
 
 const t = (d: Omit<DefinisiTemplateWa, "kategori">): DefinisiTemplateWa => ({
@@ -280,6 +291,32 @@ export type KodeTemplateWa = keyof typeof KATALOG_TEMPLATE_WA;
 export function definisiTemplateWa(kode: string): DefinisiTemplateWa | null {
   return Object.hasOwn(KATALOG_TEMPLATE_WA, kode)
     ? KATALOG_TEMPLATE_WA[kode as KodeTemplateWa]
+    : null;
+}
+
+/**
+ * Template ke ADMIN (T-010 §1.6). WA-30 teks persis T-010; tombol "Panel → /admin/laporan" adalah tombol URL
+ * STATIS (tanpa parameter), sehingga `tombol: null`. Isi hanya hitungan + tanggal (N-11).
+ */
+export const KATALOG_TEMPLATE_WA_ADMIN = {
+  admin_laporan_harian: t({
+    kodeWa: "WA-30",
+    nama: "admin_laporan_harian_v1",
+    kritis: false,
+    penerima: "admin",
+    parameter: ["tanggalLaporan", "jumlahGrupTutup", "jumlahPesanan", "jumlahButir"],
+    tombol: null,
+    teks: "Laporan NEKAT tanggal {{1}} siap: {{2}} grup tutup, {{3}} pesanan, {{4}} butir perlu tindakan. Rincian di panel admin.",
+  }),
+} as const satisfies Record<string, DefinisiTemplateWa>;
+
+export type KodeTemplateWaAdmin = keyof typeof KATALOG_TEMPLATE_WA_ADMIN;
+
+/** Definisi untuk pengirim outbox: katalog pembeli lalu katalog admin. Kode tak dikenal → null. */
+export function definisiTemplateWaPengirim(kode: string): DefinisiTemplateWa | null {
+  if (Object.hasOwn(KATALOG_TEMPLATE_WA, kode)) return KATALOG_TEMPLATE_WA[kode as KodeTemplateWa];
+  return Object.hasOwn(KATALOG_TEMPLATE_WA_ADMIN, kode)
+    ? KATALOG_TEMPLATE_WA_ADMIN[kode as KodeTemplateWaAdmin]
     : null;
 }
 

@@ -44,6 +44,14 @@ export const IZIN = {
   PENGIRIMAN_LIHAT: "pengiriman.lihat",
   /** Ubah status kirim paket (alasan wajib, log_admin + log_audit). */
   PENGIRIMAN_UBAH_STATUS: "pengiriman.ubah_status",
+  // T-041 (migrasi 0020): laporan harian owner.
+  /** Riwayat laporan harian per tanggal + unduh CSV TANPA nominal uang (hitungan saja). */
+  LAPORAN_LIHAT: "laporan.lihat",
+  /**
+   * Nominal uang laporan (seed T-013, hanya owner). Di panel laporan harian juga wajib TOTP ulang per
+   * tampilan/unduhan (N-11: angka uang hanya di panel ber-TOTP; LH-02).
+   */
+  LAPORAN_KEUANGAN: "laporan.keuangan",
 } as const;
 
 /** true bila admin memegang izin yang diminta (tidak ada wildcard; owner pun lewat tabel izin). */
