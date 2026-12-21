@@ -18,12 +18,14 @@ import {
   buatRepoAdminGrup,
   buatRepoAdminHarga,
   buatRepoAdminKatalog,
+  buatRepoAdminLaporan,
   buatRepoAdminOngkir,
   buatRepoAdminPengiriman,
   buatRepoAdminPromo,
   buatRepoAuthAdmin,
   buatRepoCheckout,
   buatRepoGrup,
+  buatRepoImporProduk,
   buatRepoKatalog,
   buatRepoMasukPembeli,
   buatRepoPembayaran,
@@ -137,12 +139,14 @@ interface MilikA {
 
 /**
  * Permintaan per rute PEMBELI_ID. `ctx` = id milik A, atau id yang tidak ada (pembanding 404).
- * `kontrolA` = status yang diharapkan bila A sendiri mengirim permintaan yang sama (null = tidak dijalankan
- * karena merusak fixture; alasan di komentar).
+ * `kontrolA` = status yang diharapkan bila A sendiri mengirim permintaan yang sama. Rute yang merusak
+ * fixture memakai `kontrolSekali`: dijalankan A di grup SEKALI PAKAI miliknya (TC-G12-13), urut sesuai
+ * `urutan` agar langkah berikutnya tetap bermakna.
  */
 interface SpekIdor {
   readonly minta: (ctx: MilikA) => { url: string; payload?: Record<string, unknown> };
   readonly kontrolA: number | null;
+  readonly kontrolSekali?: { readonly urutan: number; readonly status: number };
 }
 
 const BUKAN_ID: MilikA = {
@@ -168,14 +172,17 @@ const IDOR: Readonly<Record<string, SpekIdor>> = {
     minta: (c) => ({ url: `/api/grup/${c.kodeTerbuka}/keranjang/${c.sj}`, payload: { qty: 7 } }),
     // Kontrol A memakai qty yang sama dengan isi keranjang sekarang (lihat tes), bukan 7.
     kontrolA: null,
+    kontrolSekali: { urutan: 1, status: 200 },
   },
   "DELETE /api/grup/:kode/keranjang/:satuanJualId": {
     minta: (c) => ({ url: `/api/grup/${c.kodeTerbuka}/keranjang/${c.sj}` }),
-    kontrolA: null, // merusak fixture (keranjang A kosong)
+    kontrolA: null,
+    kontrolSekali: { urutan: 4, status: 200 },
   },
   "POST /api/grup/:kode/keluar": {
     minta: (c) => ({ url: `/api/grup/${c.kodeTerbuka}/keluar` }),
-    kontrolA: null, // merusak fixture (A host keluar)
+    kontrolA: null,
+    kontrolSekali: { urutan: 5, status: 200 },
   },
   "GET /api/grup/:kode/checkout": {
     minta: (c) => ({ url: `/api/grup/${c.kodeTerbuka}/checkout` }),
@@ -190,14 +197,17 @@ const IDOR: Readonly<Record<string, SpekIdor>> = {
   },
   "PUT /api/grup/:kode/siap": {
     minta: (c) => ({ url: `/api/grup/${c.kodeTerbuka}/siap`, payload: { siap: false } }),
-    kontrolA: null, // host tidak menekan Siap; perilaku host = domain checkout, bukan akses
+    kontrolA: null,
+    kontrolSekali: { urutan: 2, status: 204 },
   },
   "POST /api/grup/:kode/tagihan": {
     minta: (c) => ({
       url: `/api/grup/${c.kodeTerbuka}/tagihan`,
       payload: { caraBayar: "SENDIRI", pakaiSaldo: false },
     }),
-    kontrolA: null, // A host grup terbuka (1 akun) → 409 KURANG_AKUN; bukan kontrol akses
+    kontrolA: null,
+    // Grup 1 akun → 409 KURANG_AKUN: lolos lapis akses, ditolak aturan domain.
+    kontrolSekali: { urutan: 3, status: 409 },
   },
 };
 
@@ -384,6 +394,7 @@ describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQ
       ["slotA", "09:00"],
       ["slotTerbit", "10:00"],
       ["slotB", "11:00"],
+      ["slotSekali", "12:00"],
     ] as const) {
       id[k] = await satu(
         `INSERT INTO slot_kirim (zona_id, tanggal, mulai, selesai, cut_off_pada)
@@ -556,6 +567,8 @@ describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQ
         grup: buatRepoAdminGrup(db),
         aksiGrup: buatAksiGrupAdmin(db),
         pengiriman: buatRepoAdminPengiriman(db),
+        laporan: buatRepoAdminLaporan(db),
+        imporProduk: buatRepoImporProduk(db),
         harga: buatRepoAdminHarga(db),
         konfigurasiHarga: KONFIGURASI_HARGA_BAWAAN,
         promoHarga: buatRepoPromoKatalog(db),
@@ -726,6 +739,33 @@ describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQ
       qty: 2,
     });
     if (put.status !== 200) hasil.push(`PUT keranjang: A → ${String(put.status)}`);
+
+    // Rute yang merusak fixture: A menjalankannya di grup sekali pakai miliknya sendiri.
+    const g = await minta(A, "POST", "/api/grup", {
+      slotKirimId: v("slotSekali"),
+      tujuan: { jenis: "DROP_POINT", dropPointKode: "dp-akses" },
+    });
+    expect(g.status).toBe(201);
+    const sekali: MilikA = {
+      ...milikA,
+      kodeTerbuka: (g.json as { grup: { kode: string } }).grup.kode,
+    };
+    const urut = Object.entries(IDOR)
+      .filter(([, x]) => x.kontrolSekali !== undefined)
+      .sort(([, a], [, b]) => (a.kontrolSekali?.urutan ?? 0) - (b.kontrolSekali?.urutan ?? 0));
+    for (const [kunci, spek] of urut) {
+      const method = kunci.split(" ")[0] as Method;
+      const a = spek.minta(sekali);
+      const r = await minta(A, method, a.url, a.payload);
+      if (r.status !== spek.kontrolSekali?.status) {
+        hasil.push(`${kunci} (grup sekali pakai): A → ${String(r.status)} ${r.body}`);
+      }
+    }
+    // Setiap rute PEMBELI_ID punya kontrol positif.
+    for (const [kunci, spek] of Object.entries(IDOR)) {
+      if (spek.kontrolA === null && spek.kontrolSekali === undefined)
+        hasil.push(`${kunci}: tanpa kontrol`);
+    }
     expect(hasil).toEqual([]);
   });
 
@@ -838,6 +878,52 @@ describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQ
           if (res.statusCode !== 403 || kode !== "TANPA_IZIN") {
             gagal.push(`${r.kunci} tanpa ${izinRute} → ${String(res.statusCode)} ${String(kode)}`);
           }
+        }
+      }
+    } finally {
+      await q(`DELETE FROM peran_izin WHERE peran_kode = 'uji_rbac'`);
+    }
+    expect(gagal).toEqual([]);
+  });
+
+  it("TC-G12-23: izin di dalam handler (izinHandler, mis. nominal laporan) → 403 TANPA_IZIN bagi admin yang memegang izin rute tetapi tidak izin handler", async () => {
+    const BODI: Readonly<Record<string, { url: string; payload: Record<string, unknown> }>> = {
+      "POST /api/admin/laporan/:tanggal/nominal": {
+        url: "/api/admin/laporan/2030-01-02/nominal",
+        payload: {},
+      },
+      "POST /api/admin/laporan/unduh": {
+        url: "/api/admin/laporan/unduh",
+        payload: { dari: "2030-01-01", sampai: "2030-01-02", nominal: true },
+      },
+    };
+    const daftar = Object.entries(INVENTARIS_RUTE).flatMap(([kunci, k]) =>
+      k.jenis === "ADMIN_IZIN" && k.izinHandler !== undefined
+        ? [{ kunci, izinHandler: k.izinHandler }]
+        : [],
+    );
+    expect(daftar.map((d) => d.kunci).sort()).toEqual(Object.keys(BODI).sort());
+    const gagal: string[] = [];
+    try {
+      for (const d of daftar) {
+        await q(`DELETE FROM peran_izin WHERE peran_kode = 'uji_rbac'`);
+        await q(
+          `INSERT INTO peran_izin (peran_kode, izin_kode) SELECT 'uji_rbac', kode FROM izin WHERE kode <> $1`,
+          [d.izinHandler],
+        );
+        const b = BODI[d.kunci];
+        if (!b) continue;
+        const res = await app.inject({
+          method: "POST",
+          url: b.url,
+          headers: { ...adminRbac, "content-type": "application/json" },
+          payload: b.payload,
+        });
+        const kode = res.json<{ kode?: string }>().kode;
+        if (res.statusCode !== 403 || kode !== "TANPA_IZIN") {
+          gagal.push(
+            `${d.kunci} tanpa ${d.izinHandler} → ${String(res.statusCode)} ${String(kode)}`,
+          );
         }
       }
     } finally {

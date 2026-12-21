@@ -124,8 +124,15 @@ export async function siapkanFixtureSkenario(urlAdmin: string, awalan: string) {
     /**
      * Barang tayang di katalog: SKU + satuan PCS_1 + stok + harga level (Satuan 1.200 / Mitra Grosir 1.100,
      * fiktif). `modal`: null = tanpa baris modal; `modalPada` = waktu data modal (P-10).
+     * Bawaan waktu data stok & modal = 1 menit sebelum `acuan`; `acuan` bawaan = waktu uji BERIKUTNYA
+     * (nilai yang akan dikembalikan `waktuUji()` setelah ini), jadi data segar terhadap jam cut-off uji,
+     * bukan terhadap jam dinding.
      */
-    async buatBarang(o: { modal?: number | null; modalPada?: Date } = {}): Promise<Barang> {
+    async buatBarang(
+      o: { modal?: number | null; modalPada?: Date; acuan?: Date } = {},
+    ): Promise<Barang> {
+      const acuan = o.acuan ?? new Date(CUTOFF_UJI.getTime() + (jam + 1) * 3_600_000);
+      const segar = new Date(acuan.getTime() - 60_000);
       const sku = await satu(
         `INSERT INTO sku (produk_id, kode_sku, satuan_dasar) VALUES ($1, $2, 'pcs') RETURNING id`,
         [produk, `SK-${hex()}`],
@@ -137,8 +144,8 @@ export async function siapkanFixtureSkenario(urlAdmin: string, awalan: string) {
       );
       await q(
         `INSERT INTO stok_lokasi (sku_id, gudang_id, tersedia, data_pada, disinkron_pada)
-         VALUES ($1, $2, 1000000, now(), now())`,
-        [sku, gudang],
+         VALUES ($1, $2, 1000000, $3, $3)`,
+        [sku, gudang, segar],
       );
       await q(
         `INSERT INTO harga_level (satuan_jual_id, level, mode, harga_jual_rp) VALUES
@@ -147,7 +154,7 @@ export async function siapkanFixtureSkenario(urlAdmin: string, awalan: string) {
       );
       const modal = o.modal === undefined ? 500 : o.modal;
       if (modal !== null) {
-        const pada = o.modalPada ?? new Date();
+        const pada = o.modalPada ?? segar;
         await q(
           `INSERT INTO modal_satuan_jual (satuan_jual_id, modal_rp, sumber, data_pada, disinkron_pada)
            VALUES ($1, $2, 'GUDANG', $3, $3)`,

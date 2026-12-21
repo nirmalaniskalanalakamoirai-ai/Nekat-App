@@ -20,11 +20,17 @@ export type KelasRute =
   | { readonly jenis: "ADMIN_PUBLIK" }
   /** Sesi admin penuh tanpa izin khusus. */
   | { readonly jenis: "ADMIN_SESI"; readonly alasan: string }
-  /** Sesi admin penuh + izin (`config.izinAdmin`). */
-  | { readonly jenis: "ADMIN_IZIN"; readonly izin: string };
+  /**
+   * Sesi admin penuh + izin (`config.izinAdmin`). `izinHandler` = izin tambahan yang diperiksa di dalam
+   * handler untuk sebagian isi (mis. nominal laporan butuh `laporan.keuangan`); diuji tersendiri.
+   */
+  | { readonly jenis: "ADMIN_IZIN"; readonly izin: string; readonly izinHandler?: string };
 
 const publik = (alasan: string): KelasRute => ({ jenis: "PUBLIK", alasan });
-const izin = (i: string): KelasRute => ({ jenis: "ADMIN_IZIN", izin: i });
+const izin = (i: string, izinHandler?: string): KelasRute =>
+  izinHandler === undefined
+    ? { jenis: "ADMIN_IZIN", izin: i }
+    : { jenis: "ADMIN_IZIN", izin: i, izinHandler };
 
 export const INVENTARIS_RUTE: Readonly<Record<string, KelasRute>> = {
   // ---- Publik ----
@@ -125,6 +131,15 @@ export const INVENTARIS_RUTE: Readonly<Record<string, KelasRute>> = {
   "POST /api/admin/pengiriman/slot/:id/picking/unduh": izin("pengiriman.lihat"),
   "POST /api/admin/pengiriman/slot/:id/antar/unduh": izin("pengiriman.lihat"),
   "POST /api/admin/pengiriman/slot/:slotId/paket/:paketId/status": izin("pengiriman.ubah_status"),
+  // T-038 impor CSV produk (kolom harga/produk juga diperiksa per baris: harga.ubah / produk.ubah, IC-08).
+  "GET /api/admin/impor-produk/template": izin("produk.impor"),
+  "POST /api/admin/impor-produk/pratinjau": izin("produk.impor"),
+  "POST /api/admin/impor-produk/terapkan": izin("produk.impor"),
+  // T-041 laporan harian: nominal hanya untuk laporan.keuangan (+ TOTP), diperiksa di handler.
+  "GET /api/admin/laporan": izin("laporan.lihat"),
+  "GET /api/admin/laporan/:tanggal": izin("laporan.lihat"),
+  "POST /api/admin/laporan/:tanggal/nominal": izin("laporan.lihat", "laporan.keuangan"),
+  "POST /api/admin/laporan/unduh": izin("laporan.lihat", "laporan.keuangan"),
 };
 
 /** Rute yang terdaftar langsung di root `buatApp` (sebelum hook `onRoute` sempat dipasang). */

@@ -156,7 +156,7 @@ Tidak masuk matriks karena fiturnya belum dibangun:
 - antar rumah dari web (CU-03; hanya ada di API/ongkir);
 - adapter ongkir eksternal (TC-OS-08–10/12);
 - webhook status WA (TC-NJ-10/46; SP-05);
-- import CSV (TC-HE-40–44; T-038; baris API-A12 diperbarui setelah T-038 masuk).
+- import CSV (TC-HE-40–44; T-038 sudah masuk, baris API-A12 Tercakup di L1/L3; E2E belum).
 
 Saat fitur-fitur itu selesai, task masing-masing menambah baris ke matriks ini.
 
@@ -170,7 +170,7 @@ Saat fitur-fitur itu selesai, task masing-masing menambah baris ke matriks ini.
 - **Sebagian**: hanya sebagian cabang yang diuji, hanya di unit tanpa jalur HTTP/DB padahal jalur itu berisiko, atau fiturnya belum lengkap.
 - **Belum**: belum ada tes.
 
-> **Pembaruan T-044 (merge setelah #62).** Status di bawah sudah memuat tes T-044: B11, B12, B17, B18, B19, C10 → Tercakup; G12 → Tercakup; A09 tetap Sebagian karena tesnya menemukan bug (TEMUAN T-044 #1, §3.9). Judul tes lama yang membuktikan baris bertanda TC-GO kini diberi ID TC-GO (tanpa perubahan logika) agar matriks bisa dicek dengan `grep`.
+> **Pembaruan T-044 (merge setelah #62, #64, #65).** Status di bawah sudah memuat tes T-044: B11, B12, B17, B18, B19, C10 → Tercakup; G12 → Tercakup (termasuk rute T-038 impor & T-041 laporan); A09 → Tercakup setelah TEMUAN T-044 #1 diperbaiki di #64 (T-023b); A12 → Tercakup (tes T-038). Judul tes lama yang membuktikan baris bertanda TC-GO kini diberi ID TC-GO (tanpa perubahan logika) agar matriks bisa dicek dengan `grep`.
 
 Path disingkat: `api/` = `apps/api/src/`, `worker/` = `apps/worker/src/`, `domain/` = `packages/domain/src/`, `db/` = `packages/db/src/`, `adapters/` = `packages/adapters/src/`, `web/` = `apps/web/src/`.
 
@@ -186,10 +186,10 @@ Path disingkat: `api/` = `apps/api/src/`, `worker/` = `apps/worker/src/`, `domai
 | API-A06 | Harga kartu = detail = halaman grup = pratinjau (PG-6) | TC-HE-14, TC-GO-47, TC-UI-01/25 | Sebagian | `api/admin/harga.int.test.ts` (kartu = detail = pratinjau), `web/halaman/DetailProduk.test.ts`. Halaman grup & E2E belum (E2E-03) |
 | API-A07 | Snapshot tagihan tidak berubah saat modal/harga diubah admin | TC-HE-21, TC-GO-22, K-15 | Tercakup | `db/admin-harga.int.test.ts` |
 | API-A08 | Tagihan tidak pernah di bawah modal terkini (modal basi, CHECK 0014) | P-10, CK-11 | Tercakup | `api/checkout/checkout.int.test.ts` |
-| API-A09 | Modal kedaluwarsa (> batas P-10) → tampilan/terbit/cut-off ditahan | TC-HE-39, TC-GO-21 | Sebagian (TEMUAN) | `apps/api/src/katalog.test.ts:321` (snapshot basi → "tidak diketahui"), `packages/domain/src/checkout/susun.test.ts:231` (P-10 → `STOK_SEDANG_DICEK`), `api/checkout/gudang-slot.int.test.ts` (terbit dengan modal Gudang basi → 503), `worker/cutoff/skenario-harga.int.test.ts` (port harga nyata atas PG: modal segar → terkunci; modal kosong → DITAHAN `HARGA_TIDAK_TERSEDIA`). **Cut-off dengan modal basi TIDAK ditahan**: `worker/cutoff/temuan-modal-basi.int.test.ts` (`it.fails`, TEMUAN T-044 #1) |
+| API-A09 | Modal kedaluwarsa (> batas P-10) → tampilan/terbit/cut-off ditahan | TC-HE-39, TC-GO-21 | Tercakup | `apps/api/src/katalog.test.ts:321` (snapshot basi → "tidak diketahui"), `packages/domain/src/checkout/susun.test.ts:231` (P-10 → `STOK_SEDANG_DICEK`), `api/checkout/gudang-slot.int.test.ts` (terbit dengan modal Gudang basi → 503), `worker/cutoff/skenario-harga.int.test.ts` (port harga nyata atas PG: modal segar → terkunci; modal kosong → DITAHAN `HARGA_TIDAK_TERSEDIA`). `worker/cutoff/temuan-modal-basi.int.test.ts` (cut-off dengan modal Gudang basi → DITAHAN `HARGA_TIDAK_TERSEDIA`, tanpa ledger; TEMUAN T-044 #1 diperbaiki di #64) |
 | API-A10 | Overflow angka → galat eksplisit, bukan hasil salah | TC-HE-45 | Tercakup | `domain/harga/hitung.test.ts`, `api/grup/grup.int.test.ts` (DoS overflow) |
 | API-A11 | Properti acak: PG-1/2/7/8, K ≥ 0, Σ alokasi = total, tanpa non-integer | TC-HE-46/47 | Tercakup | `domain/harga/hitung.test.ts` |
-| API-A12 | Import CSV harga/modal (format, sel kosong, rokok/bir, pratinjau-terapkan) | TC-HE-40–44 | Belum | Fitur T-038 belum dibangun |
+| API-A12 | Import CSV harga/modal (format, sel kosong, rokok/bir, pratinjau-terapkan) | TC-HE-40–44 | Tercakup | `domain/admin/impor-csv.test.ts` (TC-HE-40 format sel, BOM/pemisah, formula ditolak, modal pecahan ditolak), `domain/admin/impor-rencana.test.ts` (sel kosong = tidak berubah P-11, rokok/bir ditolak P-24, pagar harga/kemasan per produk IC-03, properti acak), `api/admin/impor.int.test.ts` (PG: pratinjau → terapkan, SAVEPOINT per produk + pagar DB 0018 (TC-HE-44), paralel/idempoten, izin & TOTP), `api/admin/impor.test.ts`, `web/admin/impor.test.ts` |
 
 ### 3.2 Tier & jenis harga (grup, satuan, MOQ, cut-off)
 
@@ -213,7 +213,7 @@ Path disingkat: `api/` = `apps/api/src/`, `worker/` = `apps/worker/src/`, `domai
 | API-B16 | Grup dengan akun lunas < `grup.min_akun` saat cut-off → BATAL + refund seluruh dana (barang + biaya admin + ongkir − subsidi) ke pembayar | TC-GO-10, TC-HE-34, TC-PAY-18 | Tercakup | `apps/worker/src/cutoff/cutoff.int.test.ts:405`, `packages/domain/src/grup/cutoff.test.ts:230` |
 | API-B17 | Gudang tak terjangkau saat checkout → 503 `STOK_SEDANG_DICEK`, tanpa tagihan | TC-GO-20, H14 | Tercakup | `apps/api/src/checkout/rute.test.ts`, `packages/domain/src/checkout/susun.test.ts`, `apps/web/src/checkout/logika.test.ts`, `api/checkout/gudang-slot.int.test.ts` (mode gudang, snapshot stok/modal > P-10 → 503 `STOK_SEDANG_DICEK` tanpa tagihan/reservasi; sinkron pulih → 201) |
 | API-B18 | Cut-off: modal naik, nilai bersih − subsidi ongkir < modal → DITAHAN | TC-OS-22, P-26 | Tercakup | `packages/domain/src/grup/cutoff.test.ts` ("subsidi ongkir baris ikut lantai nilai bersih"), `worker/cutoff/skenario-harga.int.test.ts` (baris SUBSIDI_ONGKIR di PG → DITAHAN; kontrol: nilai bersih final ≥ modal × a + S, CHECK DB) |
-| API-B19 | Penerbitan tagihan bersamaan dengan admin membatalkan slot → satu menang | TC-OS-35 | Tercakup | `apps/worker/src/cutoff/tahanan.int.test.ts` (F-21 batal slot, paralel ×4, deadlock), `api/checkout/gudang-slot.int.test.ts` (terbit vs batal slot serentak ×5 → terbit menang, batal slot ditolak karena grup belum terkunci (O-10); tidak ada tagihan hidup di slot DIBATALKAN; slot batal → grup baru 409) |
+| API-B19 | Penerbitan tagihan bersamaan dengan admin membatalkan slot → satu menang | TC-OS-35 | Tercakup | `apps/worker/src/cutoff/tahanan.int.test.ts` (F-21 batal slot, paralel ×4, deadlock), `api/checkout/gudang-slot.int.test.ts` (terbit vs batal slot serentak ×5: batal slot ditolak selama ada grup yang belum terkunci, termasuk saat terbit sedang berjalan (O-10), sehingga terbit selalu menang; tidak ada tagihan hidup di slot DIBATALKAN; slot batal → grup baru 409). Bila O-10 mengizinkan batal slot sebelum kunci harga, baris ini wajib ditinjau ulang |
 | API-B20 | Peserta lunas membatalkan sebelum cut-off (refund penuh; grup tetap/BATAL) dan ditolak setelah cut-off | TC-GO-54/55/56, K-30 | Belum | Fitur batal oleh peserta belum dibangun (hanya batal grup/slot oleh admin) |
 
 ### 3.3 Diskon & gratis ongkir di bawah modal ditolak
@@ -304,7 +304,7 @@ Path disingkat: `api/` = `apps/api/src/`, `worker/` = `apps/worker/src/`, `domai
 | API-G09 | Admin: tanpa CSRF/TOTP/izin → 403; TOTP dipakai ulang → 403 | — | Tercakup | `api/admin/harga.int.test.ts`, `api/admin/grup.int.test.ts`, `api/admin/admin.int.test.ts` |
 | API-G10 | IDOR paket lintas slot | — | Tercakup | `api/admin/pengiriman.int.test.ts`, `worker/pengiriman/pengiriman.int.test.ts` |
 | API-G11 | Produk rokok/bir ditolak tayang/masuk keranjang | TC-GO-51 | Tercakup | `api/admin/admin.int.test.ts` (kategori terlarang), `api/grup/grup.int.test.ts` (produk tidak tayang) |
-| API-G12 | Inventaris otomatis: **setiap** rute ber-id punya tes lintas akun | M10 | Tercakup | `api/akses/inventaris-rute.test.ts` (inventaris = semua rute terdaftar, termasuk root lewat `printRoutes`; rute baru tanpa kelas → gagal; izin admin cocok dengan config), `api/akses/akses-lintas-akun.int.test.ts` (PG nyata, sesi OTP & admin TOTP sungguhan: semua rute pembeli tanpa sesi/cookie admin → 401; setiap rute ber-id: akun B → 404 identik dengan id tidak ada + data A tetap + kontrol positif A; id alamat A di body ditolak; semua rute admin tanpa sesi/cookie pembeli → 401; tiap rute berizin → 403 `TANPA_IZIN` bagi admin pemegang semua izin kecuali izin rute itu) |
+| API-G12 | Inventaris otomatis: **setiap** rute ber-id punya tes lintas akun | M10 | Tercakup | `api/akses/inventaris-rute.test.ts` (inventaris = semua rute terdaftar, termasuk root lewat `printRoutes`; rute baru tanpa kelas → gagal; izin admin cocok dengan config), `api/akses/akses-lintas-akun.int.test.ts` (PG nyata, sesi OTP & admin TOTP sungguhan: semua rute pembeli tanpa sesi/cookie admin → 401; setiap rute ber-id: akun B → 404 identik dengan id tidak ada + data A tetap + kontrol positif A (rute yang merusak fixture dijalankan A di grup sekali pakai); id alamat A di body ditolak; semua rute admin tanpa sesi/cookie pembeli → 401; tiap rute berizin → 403 `TANPA_IZIN` bagi admin pemegang semua izin kecuali izin rute itu; izin di dalam handler (nominal laporan `laporan.keuangan`) → 403) |
 | API-G13 | Log/outbox/`pesan_wa` tanpa nomor HP & kode OTP | TC-NJ-25 | Tercakup | `api/masuk/masuk.int.test.ts`, `worker/wa/wa.int.test.ts`, `api/tagihan/bayar.int.test.ts` |
 
 ### 3.7b Saldo & ledger
@@ -321,7 +321,7 @@ Path disingkat: `api/` = `apps/api/src/`, `worker/` = `apps/worker/src/`, `domai
 
 | Kelompok | Baris | Tercakup | Sebagian | Belum |
 |---|---|---|---|---|
-| A Pagar harga | 12 | 8 | 3 | 1 |
+| A Pagar harga | 12 | 10 | 2 | 0 |
 | B Tier & jenis harga | 20 | 17 | 2 | 1 |
 | C Diskon & gratis ongkir | 11 | 10 | 1 | 0 |
 | D Ongkir & armada | 17 | 12 | 2 | 3 |
@@ -329,19 +329,17 @@ Path disingkat: `api/` = `apps/api/src/`, `worker/` = `apps/worker/src/`, `domai
 | F Kuota promo | 7 | 7 | 0 | 0 |
 | G Akses & guard | 13 | 13 | 0 | 0 |
 | H Saldo & ledger | 5 | 5 | 0 | 0 |
-| **Total** | **103** | **88** | **8** | **7** |
+| **Total** | **103** | **90** | **7** | **6** |
 
-Setelah T-044 tahap 1: dari 7 baris **Belum**, 6 disebabkan fiturnya belum dibangun (API-A12, B20, D05, D10, D16, E18; baris impor CSV A12 diperbarui setelah T-038 masuk). Sisanya **API-E17** (sandbox Xendit asli) butuh akun sandbox + staging publik. 8 baris **Sebagian** tersisa: A05 (input PPN belum ada, AH-07), A06 (halaman grup/E2E, T-043), A09 (TEMUAN T-044 #1), B01, B05, C09, D07, D14 (adapter ongkir belum ada).
-
-> Catatan pemeliharaan: setelah T-038 (import CSV) di-merge, baris API-A12 (TC-HE-40–44) wajib diperbarui statusnya beserta berkas tesnya.
+Setelah T-044 (dengan #64 dan #65): dari 6 baris **Belum**, 5 disebabkan fiturnya belum dibangun (API-B20, D05, D10, D16, E18). Sisanya **API-E17** (sandbox Xendit asli) butuh akun sandbox + staging publik. 7 baris **Sebagian** tersisa: A05 (input PPN belum ada, AH-07), A06 (halaman grup/E2E, T-043), B01, B05, C09, D07, D14 (adapter ongkir belum ada).
 
 > Catatan pemeliharaan G12: setiap rute HTTP baru WAJIB diberi kelas di `apps/api/src/akses/inventaris-rute.test-util.ts`; rute pembeli ber-id juga wajib punya skenario di tabel `IDOR` (`akses-lintas-akun.int.test.ts`). Tanpa itu `TC-G12-01` / `TC-G12-10` gagal.
 
-### 3.9 Temuan T-044 (kode produksi TIDAK diubah)
+### 3.9 Temuan T-044 (kode produksi tidak diubah di T-044)
 
 | ID | Baris | Ringkasan | Tes |
 |---|---|---|---|
-| TEMUAN T-044 #1 | API-A09 | Cut-off (J-05) tidak memeriksa umur modal. `buatPortHargaCutoff` hanya menahan modal basi bila `KonfigurasiHarga.batasUsiaModalMenit` terisi, tetapi worker (`apps/worker/src/main.ts:146`) memberi `KONFIGURASI_HARGA_BAWAAN` (nilainya `null`); `maksUmurDataMenit` hanya dipakai untuk status stok. Modal Gudang yang tidak disinkron berjam-jam tetap dipakai sebagai modal cut-off, bertentangan dengan header `cutoff/harga.ts` dan spes T-023 §9 ("≤ umur data P-10"). Dampak: pagar "tidak di bawah modal" saat kunci harga memakai modal lama bila modal Gudang naik selama sinkron mati. Checkout sudah benar (P-10 → 503) | `worker/cutoff/temuan-modal-basi.int.test.ts` (2 × `it.fails` + bukti perilaku) |
+| TEMUAN T-044 #1 | API-A09 | Cut-off (J-05) tidak memeriksa umur modal. `buatPortHargaCutoff` hanya menahan modal basi bila `KonfigurasiHarga.batasUsiaModalMenit` terisi, tetapi worker (`apps/worker/src/main.ts:146`) memberi `KONFIGURASI_HARGA_BAWAAN` (nilainya `null`); `maksUmurDataMenit` hanya dipakai untuk status stok. Modal Gudang yang tidak disinkron berjam-jam tetap dipakai sebagai modal cut-off, bertentangan dengan header `cutoff/harga.ts` dan spes T-023 §9 ("≤ umur data P-10"). Dampak: pagar "tidak di bawah modal" saat kunci harga memakai modal lama bila modal Gudang naik selama sinkron mati. Checkout sudah benar (P-10 → 503) | **Diperbaiki di #64 (T-023b)**: port harga cut-off menurunkan batas usia modal dari P-10. `worker/cutoff/temuan-modal-basi.int.test.ts` kini `it` biasa |
 
 ---
 
