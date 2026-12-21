@@ -2,6 +2,7 @@
 export * from "./tipe.js";
 export { buatMasalah, LABEL_LEVEL, labelSatuan } from "./pesan.js";
 export {
+  batasUsiaModalP10,
   cekKesegaranModal,
   hitungHargaProduk,
   hitungHargaSel,

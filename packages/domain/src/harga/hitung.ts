@@ -9,7 +9,7 @@
 // - Pagar level: Satuan ≥ Mitra Grosir ≥ Franchise; sama besar boleh (K-14, P-22).
 // - Pagar kemasan (P-14): harga per pcs kemasan besar ≤ kemasan kecil pada level yang sama.
 // - Semua perkalian memakai BigInt, sehingga tidak ada float dan tidak ada overflow diam-diam.
-import { keRupiah, type Rupiah } from "@nekat/shared";
+import { keRupiah, type NamaSumberInventory, type Rupiah } from "@nekat/shared";
 import { buatMasalah, LABEL_LEVEL, labelSatuan } from "./pesan.js";
 import {
   BP_PER_SATU,
@@ -608,6 +608,23 @@ function selesaikan(w: SatuanKerja, k: KonfigurasiHarga): TabelHarga {
     alasanTidakTayang: alasan,
     peringatan,
   };
+}
+
+/**
+ * P-10 (H14): batas usia modal snapshot yang dipakai SEMUA jalur penguncian harga (checkout T-033b dan
+ * cut-off J-05 / lepas tahanan T-039). Sumber tunggal: `INVENTORY_MAKS_UMUR_DATA_MENIT`
+ * (`KonfigInventory.maksUmurDataMenit`). Mode `local` → null (modal diisi admin, tanpa sinkron).
+ * Nilai mode non-local yang bukan bilangan bulat positif → `undefined` (konfigurasi tidak sah; pemanggil
+ * wajib gagal tertutup, tidak boleh memperlakukannya sebagai "tanpa batas").
+ */
+export function batasUsiaModalP10(
+  sumber: NamaSumberInventory,
+  maksUmurDataMenit: number,
+): number | null | undefined {
+  if (sumber === "local") return null;
+  return bilanganBulatAman(maksUmurDataMenit) && maksUmurDataMenit > 0
+    ? maksUmurDataMenit
+    : undefined;
 }
 
 /**

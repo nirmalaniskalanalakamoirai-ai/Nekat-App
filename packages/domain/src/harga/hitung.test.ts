@@ -12,6 +12,7 @@ import {
   satuanUji,
 } from "./fixture.test-util.js";
 import {
+  batasUsiaModalP10,
   cekKesegaranModal,
   hitungHargaProduk,
   hitungHargaSel,
@@ -473,6 +474,21 @@ describe("hitungHargaSel (pratinjau panel)", () => {
       "SEL_KOSONG",
     );
   });
+});
+
+describe("batasUsiaModalP10 (sumber tunggal checkout & cut-off, T-023b)", () => {
+  it("mode gudang → INVENTORY_MAKS_UMUR_DATA_MENIT", () => {
+    expect(batasUsiaModalP10("gudang", 15)).toBe(15);
+  });
+  it("mode local → null (tanpa batas, modal diisi admin)", () => {
+    expect(batasUsiaModalP10("local", 15)).toBeNull();
+  });
+  it.each([0, -5, 1.5, Number.NaN, Number.POSITIVE_INFINITY])(
+    "mode gudang, nilai tidak sah %s → undefined (pemanggil gagal tertutup)",
+    (n) => {
+      expect(batasUsiaModalP10("gudang", n)).toBeUndefined();
+    },
+  );
 });
 
 describe("kesegaran modal (P-10)", () => {
