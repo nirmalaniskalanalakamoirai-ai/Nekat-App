@@ -1,11 +1,14 @@
 -- T-034 COD: kelayakan per akun, cabut manual, nilai KPI (docs/flow/pembayaran.md §4.3, §10, §12.4;
 -- keputusan.md §2, §14 "2", K-31, P-18, K-59). EXPAND-ONLY: hanya menambah kolom/tabel/trigger/baris.
---   1. `status_cod.versi` (kunci optimistik panel admin) + trigger jaga: identitas tetap, hitungan minggu hanya
---      +1 / tetap / reset 0, jejak cabut manual tidak bisa dihapus, cabut manual selalu menonaktifkan.
+--   1. `status_cod.versi` (kunci optimistik panel admin) + `log_terakhir_id` (log terakhir yang "dipakai") +
+--      trigger jaga: baris baru hanya netral (nonaktif, 0, tanpa jejak cabut); identitas tetap; hitungan hanya
+--      +1 / tetap / reset 0; jejak cabut manual tidak bisa dihapus/ditulis ulang tanpa cabut baru; setiap
+--      perubahan aktif/hitungan/jejak cabut WAJIB memakai SATU baris log_status_cod yang belum dipakai, dari
+--      transaksi yang sama, dengan nilai sebelum = OLD dan sesudah = NEW (dicek SEGERA di BEFORE UPDATE; repo
+--      selalu menulis log lebih dulu). Satu log tidak bisa menutupi beberapa langkah (0→1→2→3).
 --   2. `log_status_cod`: riwayat perubahan status COD yang TIDAK bisa diubah/dihapus (append-only + TRUNCATE
---      ditolak). Trigger tertunda (DEFERRABLE, dicek saat COMMIT) menolak perubahan `status_cod` (aktif / hitungan
---      / jejak cabut) tanpa baris log yang cocok di transaksi yang sama → tidak ada perubahan tanpa jejak.
---      Evaluasi mingguan (job T-042, belum dibangun) idempoten per (akun, minggu) lewat UK parsial.
+--      ditolak). `id`, `txid`, `dibuat_pada` selalu diisi trigger (tidak bisa dipalsukan klien). Evaluasi
+--      mingguan (job T-042, belum dibangun) idempoten per (akun, minggu) lewat UK parsial.
 --   3. `ambang_kpi_cod`: kolom `sumber` (ADMIN / BAWAAN_KEPUTUSAN) + `alasan`; versi append-only (UPDATE/DELETE/
 --      TRUNCATE ditolak). Satu versi bawaan = nilai usulan keputusan §2 yang sudah final (§14 "2"): minimal 2
 --      pesanan selesai/minggu, sukses ≥ 95%, 0 penolakan, 0 batal setelah dikirim. Tanpa admin pembuat
@@ -21,40 +24,7 @@ ALTER TABLE "status_cod" ADD COLUMN "versi" bigint DEFAULT 1 NOT NULL;
 --> statement-breakpoint
 ALTER TABLE "status_cod" ADD CONSTRAINT "status_cod_versi_positif" CHECK (versi >= 1);
 --> statement-breakpoint
-CREATE OR REPLACE FUNCTION status_cod_jaga() RETURNS trigger
-LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
-BEGIN
-  IF TG_OP = 'INSERT' THEN
-    NEW.versi := 1;
-    RETURN NEW;
-  END IF;
-  IF NEW.akun_id IS DISTINCT FROM OLD.akun_id OR NEW.dibuat_pada IS DISTINCT FROM OLD.dibuat_pada THEN
-    RAISE EXCEPTION 'status_cod: akun_id/dibuat_pada tidak boleh diubah' USING ERRCODE = 'check_violation';
-  END IF;
-  IF NEW.minggu_lolos_berturut <> OLD.minggu_lolos_berturut
-     AND NEW.minggu_lolos_berturut <> 0
-     AND NEW.minggu_lolos_berturut <> OLD.minggu_lolos_berturut + 1 THEN
-    RAISE EXCEPTION 'status_cod: hitungan minggu hanya boleh +1 atau kembali 0'
-      USING ERRCODE = 'check_violation';
-  END IF;
-  IF OLD.dicabut_manual_pada IS NOT NULL AND NEW.dicabut_manual_pada IS NULL THEN
-    RAISE EXCEPTION 'status_cod: jejak cabut manual tidak boleh dihapus' USING ERRCODE = 'check_violation';
-  END IF;
-  IF NEW.dicabut_manual_pada IS DISTINCT FROM OLD.dicabut_manual_pada AND NEW.aktif THEN
-    RAISE EXCEPTION 'status_cod: cabut manual wajib menonaktifkan COD' USING ERRCODE = 'check_violation';
-  END IF;
-  NEW.versi := OLD.versi + 1;
-  RETURN NEW;
-END $$;
---> statement-breakpoint
-CREATE TRIGGER "status_cod_jaga" BEFORE INSERT OR UPDATE ON "status_cod"
-  FOR EACH ROW EXECUTE FUNCTION status_cod_jaga();
---> statement-breakpoint
-CREATE TRIGGER "status_cod_tanpa_hapus" BEFORE DELETE ON "status_cod"
-  FOR EACH ROW EXECUTE FUNCTION tolak_ubah_append_only();
---> statement-breakpoint
-CREATE TRIGGER "status_cod_tolak_truncate" BEFORE TRUNCATE ON "status_cod"
-  FOR EACH STATEMENT EXECUTE FUNCTION tolak_ubah_append_only();
+ALTER TABLE "status_cod" ADD COLUMN "log_terakhir_id" bigint;
 --> statement-breakpoint
 CREATE TABLE "log_status_cod" (
   "id" bigserial PRIMARY KEY NOT NULL,
@@ -107,38 +77,86 @@ CREATE TRIGGER "log_status_cod_append_only" BEFORE UPDATE OR DELETE ON "log_stat
 CREATE TRIGGER "log_status_cod_tolak_truncate" BEFORE TRUNCATE ON "log_status_cod"
   FOR EACH STATEMENT EXECUTE FUNCTION tolak_ubah_append_only();
 --> statement-breakpoint
--- Perubahan status_cod (aktif / hitungan / jejak cabut) wajib punya log di transaksi yang sama, dicek saat COMMIT.
-CREATE OR REPLACE FUNCTION status_cod_wajib_log() RETURNS trigger
+-- id/txid/dibuat_pada log selalu dari server: log tidak bisa "ditanam" untuk transaksi lain atau diberi id besar.
+CREATE OR REPLACE FUNCTION log_status_cod_isi_server() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
-DECLARE
-  sekarang status_cod%ROWTYPE;
 BEGIN
-  SELECT * INTO sekarang FROM status_cod WHERE akun_id = NEW.akun_id;
-  IF NOT FOUND THEN
-    RETURN NULL;
-  END IF;
-  IF TG_OP = 'INSERT' AND NOT sekarang.aktif AND sekarang.minggu_lolos_berturut = 0
-     AND sekarang.dicabut_manual_pada IS NULL THEN
-    RETURN NULL; -- baris awal netral (TIDAK_LAYAK, 0) tidak perlu log
-  END IF;
-  IF TG_OP = 'UPDATE' AND OLD.aktif = NEW.aktif
-     AND OLD.minggu_lolos_berturut = NEW.minggu_lolos_berturut
-     AND OLD.dicabut_manual_pada IS NOT DISTINCT FROM NEW.dicabut_manual_pada THEN
-    RETURN NULL;
-  END IF;
-  IF NOT EXISTS (
-    SELECT 1 FROM log_status_cod l
-     WHERE l.akun_id = sekarang.akun_id AND l.txid = txid_current()
-       AND l.aktif_sesudah = sekarang.aktif AND l.minggu_sesudah = sekarang.minggu_lolos_berturut
-  ) THEN
-    RAISE EXCEPTION 'status_cod_wajib_log: perubahan status COD akun % tanpa log_status_cod', NEW.akun_id
-      USING ERRCODE = 'check_violation';
-  END IF;
-  RETURN NULL;
+  NEW.id := nextval(pg_get_serial_sequence('log_status_cod', 'id'));
+  NEW.txid := txid_current();
+  NEW.dibuat_pada := now();
+  RETURN NEW;
 END $$;
 --> statement-breakpoint
-CREATE CONSTRAINT TRIGGER "status_cod_wajib_log" AFTER INSERT OR UPDATE ON "status_cod"
-  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION status_cod_wajib_log();
+CREATE TRIGGER "log_status_cod_isi_server" BEFORE INSERT ON "log_status_cod"
+  FOR EACH ROW EXECUTE FUNCTION log_status_cod_isi_server();
+--> statement-breakpoint
+CREATE OR REPLACE FUNCTION status_cod_jaga() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE
+  cabut_baru boolean;
+  log_id bigint;
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.aktif OR NEW.minggu_lolos_berturut <> 0 OR NEW.dicabut_manual_pada IS NOT NULL
+       OR NEW.dicabut_oleh IS NOT NULL OR NEW.alasan_cabut IS NOT NULL THEN
+      RAISE EXCEPTION 'status_cod: baris baru hanya boleh netral (nonaktif, 0 minggu, tanpa jejak cabut)'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    NEW.versi := 1;
+    NEW.log_terakhir_id := NULL;
+    RETURN NEW;
+  END IF;
+  IF NEW.akun_id IS DISTINCT FROM OLD.akun_id OR NEW.dibuat_pada IS DISTINCT FROM OLD.dibuat_pada THEN
+    RAISE EXCEPTION 'status_cod: akun_id/dibuat_pada tidak boleh diubah' USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.minggu_lolos_berturut <> OLD.minggu_lolos_berturut
+     AND NEW.minggu_lolos_berturut <> 0
+     AND NEW.minggu_lolos_berturut <> OLD.minggu_lolos_berturut + 1 THEN
+    RAISE EXCEPTION 'status_cod: hitungan minggu hanya boleh +1 atau kembali 0'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF OLD.dicabut_manual_pada IS NOT NULL AND NEW.dicabut_manual_pada IS NULL THEN
+    RAISE EXCEPTION 'status_cod: jejak cabut manual tidak boleh dihapus' USING ERRCODE = 'check_violation';
+  END IF;
+  cabut_baru := NEW.dicabut_manual_pada IS DISTINCT FROM OLD.dicabut_manual_pada;
+  IF NOT cabut_baru AND (NEW.dicabut_oleh IS DISTINCT FROM OLD.dicabut_oleh
+                         OR NEW.alasan_cabut IS DISTINCT FROM OLD.alasan_cabut) THEN
+    RAISE EXCEPTION 'status_cod: jejak cabut manual hanya berubah lewat pencabutan baru'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF cabut_baru AND NEW.aktif THEN
+    RAISE EXCEPTION 'status_cod: cabut manual wajib menonaktifkan COD' USING ERRCODE = 'check_violation';
+  END IF;
+  NEW.log_terakhir_id := OLD.log_terakhir_id;
+  IF cabut_baru OR NEW.aktif <> OLD.aktif OR NEW.minggu_lolos_berturut <> OLD.minggu_lolos_berturut THEN
+    -- Satu log per perubahan: belum dipakai (id > log terakhir), transaksi ini, OLD → NEW persis, jenis sesuai.
+    SELECT l.id INTO log_id FROM log_status_cod l
+     WHERE l.akun_id = NEW.akun_id AND l.txid = txid_current()
+       AND l.id > COALESCE(OLD.log_terakhir_id, 0)
+       AND l.aktif_sebelum = OLD.aktif AND l.aktif_sesudah = NEW.aktif
+       AND l.minggu_sebelum = OLD.minggu_lolos_berturut AND l.minggu_sesudah = NEW.minggu_lolos_berturut
+       AND ((cabut_baru AND l.jenis = 'CABUT_MANUAL' AND l.admin_id = NEW.dicabut_oleh
+             AND l.alasan = NEW.alasan_cabut)
+            OR (NOT cabut_baru AND l.jenis = 'EVALUASI_MINGGUAN'))
+     ORDER BY l.id LIMIT 1;
+    IF log_id IS NULL THEN
+      RAISE EXCEPTION 'status_cod_wajib_log: perubahan status COD akun % tanpa log_status_cod yang cocok',
+        NEW.akun_id USING ERRCODE = 'check_violation';
+    END IF;
+    NEW.log_terakhir_id := log_id;
+  END IF;
+  NEW.versi := OLD.versi + 1;
+  RETURN NEW;
+END $$;
+--> statement-breakpoint
+CREATE TRIGGER "status_cod_jaga" BEFORE INSERT OR UPDATE ON "status_cod"
+  FOR EACH ROW EXECUTE FUNCTION status_cod_jaga();
+--> statement-breakpoint
+CREATE TRIGGER "status_cod_tanpa_hapus" BEFORE DELETE ON "status_cod"
+  FOR EACH ROW EXECUTE FUNCTION tolak_ubah_append_only();
+--> statement-breakpoint
+CREATE TRIGGER "status_cod_tolak_truncate" BEFORE TRUNCATE ON "status_cod"
+  FOR EACH STATEMENT EXECUTE FUNCTION tolak_ubah_append_only();
 --> statement-breakpoint
 ALTER TABLE "ambang_kpi_cod" ADD COLUMN "sumber" text DEFAULT 'ADMIN' NOT NULL;
 --> statement-breakpoint

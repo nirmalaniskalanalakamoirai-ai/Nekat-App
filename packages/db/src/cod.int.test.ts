@@ -50,16 +50,41 @@ describe.skipIf(!URL_ADMIN)("COD T-034 (PostgreSQL nyata)", () => {
     return typeof v === "string" ? v : "0";
   };
 
-  /** Akun LAYAK lewat 3 baris evaluasi (log dulu, lalu status) dalam satu transaksi. */
+  /** Satu transaksi pada koneksi khusus (gagal → ROLLBACK, koneksi tidak tertinggal dalam keadaan gagal). */
+  async function tx(isi: string): Promise<void> {
+    const c = await db.$client.connect();
+    try {
+      await c.query("BEGIN");
+      await c.query(isi);
+      await c.query("COMMIT");
+    } catch (e) {
+      await c.query("ROLLBACK");
+      throw e;
+    } finally {
+      c.release();
+    }
+  }
+  const logEval = (
+    a: string,
+    aSeb: boolean,
+    aSes: boolean,
+    mSeb: number,
+    mSes: number,
+    minggu: string,
+  ) =>
+    `INSERT INTO log_status_cod (akun_id, jenis, aktif_sebelum, aktif_sesudah, minggu_sebelum, minggu_sesudah, minggu_mulai, ambang_id)
+     VALUES ('${a}', 'EVALUASI_MINGGUAN', ${String(aSeb)}, ${String(aSes)}, ${String(mSeb)}, ${String(mSes)}, '${minggu}', '${ambangBawaan}');`;
+
+  /** Akun LAYAK seperti job T-042: baris netral, lalu per minggu log → UPDATE (tiga langkah). */
   async function akunLayak(): Promise<string> {
     const a = (await f.akun()).id;
-    await f.q(`BEGIN;
-      INSERT INTO log_status_cod (akun_id, jenis, aktif_sebelum, aktif_sesudah, minggu_sebelum, minggu_sesudah, minggu_mulai, ambang_id)
-      VALUES ('${a}', 'EVALUASI_MINGGUAN', false, false, 0, 1, '2026-11-23', '${ambangBawaan}'),
-             ('${a}', 'EVALUASI_MINGGUAN', false, false, 1, 2, '2026-11-30', '${ambangBawaan}'),
-             ('${a}', 'EVALUASI_MINGGUAN', false, true, 2, 3, '2026-12-07', '${ambangBawaan}');
-      INSERT INTO status_cod (akun_id, minggu_lolos_berturut, aktif) VALUES ('${a}', 3, true);
-      COMMIT;`);
+    await tx(`INSERT INTO status_cod (akun_id) VALUES ('${a}');
+      ${logEval(a, false, false, 0, 1, "2026-11-23")}
+      UPDATE status_cod SET minggu_lolos_berturut = 1 WHERE akun_id = '${a}';
+      ${logEval(a, false, false, 1, 2, "2026-11-30")}
+      UPDATE status_cod SET minggu_lolos_berturut = 2 WHERE akun_id = '${a}';
+      ${logEval(a, false, true, 2, 3, "2026-12-07")}
+      UPDATE status_cod SET minggu_lolos_berturut = 3, aktif = true WHERE akun_id = '${a}';`);
     return a;
   }
 
@@ -121,7 +146,7 @@ describe.skipIf(!URL_ADMIN)("COD T-034 (PostgreSQL nyata)", () => {
       await f.setKonfig("cod.batas_per_pesanan_rp", 500_000);
     });
 
-    it("status_cod: perubahan tanpa log ditolak saat COMMIT; baris netral boleh; hapus ditolak", async () => {
+    it("status_cod: perubahan tanpa log ditolak; baris baru hanya netral; hapus ditolak", async () => {
       const a = (await f.akun()).id;
       await f.q(`INSERT INTO status_cod (akun_id) VALUES ($1)`, [a]);
       expect(
@@ -130,27 +155,115 @@ describe.skipIf(!URL_ADMIN)("COD T-034 (PostgreSQL nyata)", () => {
       expect(await gagal(f.q(`DELETE FROM status_cod WHERE akun_id = $1`, [a]))).toMatch(
         /append-only/,
       );
+      // Bypass: sisip langsung aktif/99 minggu + log palsu di transaksi yang sama → ditolak (hanya netral).
       const b = (await f.akun()).id;
       expect(
         await gagal(
-          f.q(
-            `INSERT INTO status_cod (akun_id, minggu_lolos_berturut, aktif) VALUES ($1, 3, true)`,
-            [b],
-          ),
+          tx(`${logEval(b, false, true, 98, 99, "2026-11-23")}
+            INSERT INTO status_cod (akun_id, minggu_lolos_berturut, aktif) VALUES ('${b}', 99, true);`),
         ),
-      ).toMatch(/status_cod_wajib_log/);
+      ).toMatch(/hanya boleh netral/);
+      expect(
+        await gagal(
+          tx(`INSERT INTO status_cod (akun_id, dicabut_manual_pada, dicabut_oleh, alasan_cabut)
+              VALUES ('${b}', now(), '${adminId}', 'jejak palsu');`),
+        ),
+      ).toMatch(/hanya boleh netral/);
       // Log yang tidak cocok (nilai sesudah beda) juga ditolak.
       expect(
         await gagal(
-          f.q(`BEGIN;
-            INSERT INTO log_status_cod (akun_id, jenis, aktif_sebelum, aktif_sesudah, minggu_sebelum, minggu_sesudah, minggu_mulai, ambang_id)
-            VALUES ('${a}', 'EVALUASI_MINGGUAN', false, false, 0, 1, '2026-11-23', '${ambangBawaan}');
+          tx(`${logEval(a, false, false, 0, 1, "2026-11-23")}
             UPDATE status_cod SET minggu_lolos_berturut = 0, aktif = false, dicabut_manual_pada = now(),
-              dicabut_oleh = '${adminId}', alasan_cabut = 'uji' WHERE akun_id = '${a}';
-            COMMIT;`),
+              dicabut_oleh = '${adminId}', alasan_cabut = 'uji' WHERE akun_id = '${a}';`),
         ),
       ).toMatch(/status_cod_wajib_log/);
-      await f.q("ROLLBACK").catch(() => undefined);
+    });
+
+    it("bypass: txid/id/dibuat_pada log tidak bisa dipalsukan; log transaksi lain tidak bisa dipakai", async () => {
+      const a = (await f.akun()).id;
+      await f.q(`INSERT INTO status_cod (akun_id) VALUES ($1)`, [a]);
+      // Log ditanam di transaksi lain dengan txid tebakan "masa depan", id besar, dan waktu lama.
+      const r = await f.q(
+        `INSERT INTO log_status_cod (id, akun_id, jenis, aktif_sebelum, aktif_sesudah, minggu_sebelum, minggu_sesudah, minggu_mulai, ambang_id, txid, dibuat_pada)
+         VALUES (900000000000, $1, 'EVALUASI_MINGGUAN', false, false, 0, 1, '2026-11-23', $2, txid_current() + 1, '2000-01-01')
+         RETURNING id::text AS id, txid::text AS txid, dibuat_pada, txid_current()::text AS kini`,
+        [a, ambangBawaan],
+      );
+      const b = r[0] ?? {};
+      expect(b["id"]).not.toBe("900000000000");
+      expect(b["txid"]).toBe(b["kini"]);
+      expect((b["dibuat_pada"] as Date).getFullYear()).toBeGreaterThan(2000);
+      expect(
+        await gagal(f.q(`UPDATE status_cod SET minggu_lolos_berturut = 1 WHERE akun_id = $1`, [a])),
+      ).toMatch(/status_cod_wajib_log/);
+    });
+
+    it("bypass: satu log tidak menutupi beberapa langkah; log tidak bisa dipakai dua kali", async () => {
+      const a = (await f.akun()).id;
+      await f.q(`INSERT INTO status_cod (akun_id) VALUES ($1)`, [a]);
+      // 0→1→2→3 dengan satu log 2→3 saja.
+      expect(
+        await gagal(
+          tx(`${logEval(a, false, true, 2, 3, "2026-12-07")}
+            UPDATE status_cod SET minggu_lolos_berturut = 1 WHERE akun_id = '${a}';
+            UPDATE status_cod SET minggu_lolos_berturut = 2 WHERE akun_id = '${a}';
+            UPDATE status_cod SET minggu_lolos_berturut = 3, aktif = true WHERE akun_id = '${a}';`),
+        ),
+      ).toMatch(/status_cod_wajib_log/);
+      // Satu log 0→1 dipakai untuk 0→1, reset ke 0, lalu 0→1 lagi → langkah kedua & ketiga ditolak.
+      expect(
+        await gagal(
+          tx(`${logEval(a, false, false, 0, 1, "2026-11-23")}
+            UPDATE status_cod SET minggu_lolos_berturut = 1 WHERE akun_id = '${a}';
+            UPDATE status_cod SET minggu_lolos_berturut = 0 WHERE akun_id = '${a}';`),
+        ),
+      ).toMatch(/status_cod_wajib_log/);
+      expect(
+        await f.q(`SELECT minggu_lolos_berturut, aktif FROM status_cod WHERE akun_id = $1`, [a]),
+      ).toEqual([{ minggu_lolos_berturut: 0, aktif: false }]);
+      // Jalur sah (log per langkah) tetap berhasil.
+      await tx(`${logEval(a, false, false, 0, 1, "2026-11-23")}
+        UPDATE status_cod SET minggu_lolos_berturut = 1 WHERE akun_id = '${a}';`);
+    });
+
+    it("bypass: jenis log salah & jejak cabut ditulis ulang → ditolak", async () => {
+      const a = await akunLayak();
+      // Log EVALUASI (gagal → 0) tidak boleh dipakai untuk pencabutan manual.
+      expect(
+        await gagal(
+          tx(`${logEval(a, true, false, 3, 0, "2026-12-14")}
+            UPDATE status_cod SET aktif = false, minggu_lolos_berturut = 0, dicabut_manual_pada = now(),
+              dicabut_oleh = '${adminId}', alasan_cabut = 'cabut palsu' WHERE akun_id = '${a}';`),
+        ),
+      ).toMatch(/status_cod_wajib_log/);
+      const cabutLog = (alasan: string) =>
+        `INSERT INTO log_status_cod (akun_id, jenis, aktif_sebelum, aktif_sesudah, minggu_sebelum, minggu_sesudah, admin_id, alasan)
+         VALUES ('${a}', 'CABUT_MANUAL', true, false, 3, 0, '${adminId}', '${alasan}');`;
+      // Log CABUT_MANUAL tidak boleh dipakai untuk perubahan tanpa pencabutan.
+      expect(
+        await gagal(
+          tx(`${cabutLog("tanpa jejak")}
+            UPDATE status_cod SET aktif = false, minggu_lolos_berturut = 0 WHERE akun_id = '${a}';`),
+        ),
+      ).toMatch(/status_cod_wajib_log/);
+      // Alasan log beda dengan alasan di status → ditolak.
+      expect(
+        await gagal(
+          tx(`${cabutLog("alasan log")}
+            UPDATE status_cod SET aktif = false, minggu_lolos_berturut = 0, dicabut_manual_pada = now(),
+              dicabut_oleh = '${adminId}', alasan_cabut = 'alasan lain' WHERE akun_id = '${a}';`),
+        ),
+      ).toMatch(/status_cod_wajib_log/);
+      await repo().cabut({ akunId: a, versiSebelum: await versi(a), log: log("alasan asli") });
+      // Menulis ulang alasan / pelaku tanpa pencabutan baru → ditolak.
+      for (const set of [`alasan_cabut = 'alasan diganti'`, `dicabut_oleh = '${admin2}'`]) {
+        expect(await gagal(f.q(`UPDATE status_cod SET ${set} WHERE akun_id = $1`, [a]))).toMatch(
+          /hanya berubah lewat pencabutan baru/,
+        );
+      }
+      expect(
+        await f.q(`SELECT alasan_cabut, dicabut_oleh FROM status_cod WHERE akun_id = $1`, [a]),
+      ).toEqual([{ alasan_cabut: "alasan asli", dicabut_oleh: adminId }]);
     });
 
     it("hitungan hanya +1 atau 0; jejak cabut tidak bisa dihapus; cabut wajib nonaktif", async () => {

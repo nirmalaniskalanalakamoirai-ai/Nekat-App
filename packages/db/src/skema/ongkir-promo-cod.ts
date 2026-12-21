@@ -365,6 +365,8 @@ export const statusCod = pgTable(
     alasanCabut: text("alasan_cabut"),
     /** T-034 (0021): kunci optimistik; dinaikkan trigger `status_cod_jaga` setiap UPDATE. */
     versi: bigint("versi", { mode: "number" }).notNull().default(1),
+    /** T-034 (0021): id log_status_cod terakhir yang dipakai perubahan (diisi trigger; satu log per perubahan). */
+    logTerakhirId: bigint("log_terakhir_id", { mode: "number" }),
     ...kolomAudit,
   },
   () => [
@@ -383,9 +385,9 @@ export const statusCod = pgTable(
 export const JENIS_LOG_STATUS_COD = ["EVALUASI_MINGGUAN", "CABUT_MANUAL"] as const;
 
 /**
- * T-034 (0021): riwayat perubahan `status_cod`, append-only. Trigger tertunda `status_cod_wajib_log` menolak
- * perubahan status COD tanpa baris log yang cocok di transaksi yang sama (`txid`). Evaluasi mingguan (T-042)
- * satu per (akun, minggu) lewat UK parsial.
+ * T-034 (0021): riwayat perubahan `status_cod`, append-only; `id`/`txid`/`dibuat_pada` diisi trigger. Trigger
+ * `status_cod_jaga` mewajibkan SATU log belum terpakai (transaksi sama, OLD → NEW persis, jenis sesuai) untuk
+ * setiap perubahan status; log ditulis lebih dulu. Evaluasi mingguan (T-042) satu per (akun, minggu) lewat UK.
  */
 export const logStatusCod = pgTable(
   "log_status_cod",

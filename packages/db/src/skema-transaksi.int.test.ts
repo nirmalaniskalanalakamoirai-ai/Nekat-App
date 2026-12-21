@@ -641,20 +641,25 @@ describe.skipIf(!URL_ADMIN)("skema database T-013b (PostgreSQL nyata)", () => {
             `INSERT INTO status_cod (akun_id, minggu_lolos_berturut, aktif) VALUES ('${a}', 2, true)`,
           ),
         ),
-      ).toMatch(/status_cod_aktif_tiga_minggu/);
-      // T-034 (0021): perubahan status COD wajib punya log_status_cod di transaksi yang sama.
+        // 0021: trigger "baris baru netral" menolak lebih dulu; CHECK tetap jadi pagar kedua.
+      ).toMatch(/hanya boleh netral|status_cod_aktif_tiga_minggu/);
+      // T-034 (0021): baris baru hanya netral; setiap langkah wajib memakai satu log_status_cod.
       expect(
         await gagal(
           q(
             `INSERT INTO status_cod (akun_id, minggu_lolos_berturut, aktif) VALUES ('${a}', 3, true)`,
           ),
         ),
-      ).toMatch(/status_cod_wajib_log/);
-      await q(`BEGIN;
+      ).toMatch(/hanya boleh netral/);
+      const langkah = (m: number) => `
         INSERT INTO log_status_cod (akun_id, jenis, aktif_sebelum, aktif_sesudah, minggu_sebelum, minggu_sesudah, minggu_mulai, ambang_id)
-          SELECT '${a}', 'EVALUASI_MINGGUAN', false, true, 2, 3, '2026-12-07', id
+          SELECT '${a}', 'EVALUASI_MINGGUAN', false, ${String(m === 3)}, ${String(m - 1)}, ${String(m)},
+                 DATE '2026-11-16' + ${String(m * 7)}, id
             FROM ambang_kpi_cod WHERE sumber = 'BAWAAN_KEPUTUSAN';
-        INSERT INTO status_cod (akun_id, minggu_lolos_berturut, aktif) VALUES ('${a}', 3, true);
+        UPDATE status_cod SET minggu_lolos_berturut = ${String(m)}, aktif = ${String(m === 3)} WHERE akun_id = '${a}';`;
+      await q(`BEGIN;
+        INSERT INTO status_cod (akun_id) VALUES ('${a}');
+        ${langkah(1)} ${langkah(2)} ${langkah(3)}
         COMMIT;`);
       expect(
         await gagal(
@@ -662,7 +667,8 @@ describe.skipIf(!URL_ADMIN)("skema database T-013b (PostgreSQL nyata)", () => {
             `UPDATE status_cod SET aktif = false, dicabut_manual_pada = now(), dicabut_oleh = '${id["admin1"]}' WHERE akun_id = '${a}'`,
           ),
         ),
-      ).toMatch(/status_cod_cabut_lengkap/);
+        // 0021: tanpa log CABUT_MANUAL (yang wajib beralasan) ditolak trigger lebih dulu; CHECK = pagar kedua.
+      ).toMatch(/status_cod_cabut_lengkap|status_cod_wajib_log/);
     });
   });
 

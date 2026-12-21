@@ -143,6 +143,7 @@ export const INVENTARIS_RUTE: Readonly<Record<string, KelasRute>> = {
   "POST /api/admin/laporan/unduh": izin("laporan.lihat", "laporan.keuangan"),
   // T-034 COD: HP tersamar hanya dengan pii.lihat (tanpa itu disembunyikan; cari HP → 403, dites di cod.int).
   "GET /api/admin/cod": izin("cod.lihat"),
+  "POST /api/admin/cod/cari": izin("cod.lihat"),
   "GET /api/admin/cod/akun/:id": izin("cod.lihat"),
   "POST /api/admin/cod/akun/:id/cabut": izin("cod.cabut"),
   "GET /api/admin/cod/ambang": izin("cod.lihat"),

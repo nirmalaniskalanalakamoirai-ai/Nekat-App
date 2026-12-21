@@ -93,15 +93,25 @@ describe.skipIf(!URL_ADMIN)("panel COD T-034 (PostgreSQL nyata)", () => {
     return { id: String(r[0]?.["id"]), hp };
   }
 
-  /** Akun LAYAK (3 minggu lolos) lewat log evaluasi + status dalam satu transaksi. */
+  /** Akun LAYAK seperti job T-042: baris netral, lalu per minggu log → UPDATE (satu transaksi). */
   async function akunLayak() {
     const a = await akun();
-    await q(`BEGIN;
+    const langkah = (m: number) => `
       INSERT INTO log_status_cod (akun_id, jenis, aktif_sebelum, aktif_sesudah, minggu_sebelum, minggu_sesudah, minggu_mulai, ambang_id)
-        SELECT '${a.id}', 'EVALUASI_MINGGUAN', false, true, 2, 3, '2026-12-07', id
+        SELECT '${a.id}', 'EVALUASI_MINGGUAN', false, ${String(m === 3)}, ${String(m - 1)}, ${String(m)},
+               DATE '2026-11-16' + ${String(m * 7)}, id
           FROM ambang_kpi_cod WHERE sumber = 'BAWAAN_KEPUTUSAN';
-      INSERT INTO status_cod (akun_id, minggu_lolos_berturut, aktif) VALUES ('${a.id}', 3, true);
-      COMMIT;`);
+      UPDATE status_cod SET minggu_lolos_berturut = ${String(m)}, aktif = ${String(m === 3)} WHERE akun_id = '${a.id}';`;
+    const c = await db.$client.connect();
+    try {
+      await c.query("BEGIN");
+      await c.query(
+        `INSERT INTO status_cod (akun_id) VALUES ('${a.id}'); ${langkah(1)} ${langkah(2)} ${langkah(3)}`,
+      );
+      await c.query("COMMIT");
+    } finally {
+      c.release();
+    }
     return a;
   }
 
@@ -239,9 +249,13 @@ describe.skipIf(!URL_ADMIN)("panel COD T-034 (PostgreSQL nyata)", () => {
     });
     expect(r.statusCode).toBe(200);
     expect(r.json()).toMatchObject({ aktif: false, mingguLolosBerturut: 0 });
-    // Kode TOTP sama → ditolak (sekali pakai).
-    const ulang = await minta(owner, "POST", `/api/admin/cod/akun/${a.id}/cabut`, {
-      versiSebelum: versi,
+    // Kode TOTP sama untuk akun lain yang sah → ditolak (sekali pakai).
+    const b = await akunLayak();
+    const versiB = (await minta(owner, "GET", `/api/admin/cod/akun/${b.id}`)).json<{
+      akun: { versi: string };
+    }>().akun.versi;
+    const ulang = await minta(owner, "POST", `/api/admin/cod/akun/${b.id}/cabut`, {
+      versiSebelum: versiB,
       alasan: "ulang",
       kodeTotp: kode,
     });
@@ -290,6 +304,49 @@ describe.skipIf(!URL_ADMIN)("panel COD T-034 (PostgreSQL nyata)", () => {
     expect(s.json()).toEqual({ tersedia: false, batasRp: null });
   });
 
+  it("prasyarat dicek SEBELUM TOTP dipakai: versi lama 409 / tidak ada yang dicabut 422 / akun tak ada 404, kode TOTP tetap bisa dipakai", async () => {
+    const a = await akunLayak();
+    const versi = (await minta(owner, "GET", `/api/admin/cod/akun/${a.id}`)).json<{
+      akun: { versi: string };
+    }>().akun.versi;
+    const kode = totp(rahasiaOwner);
+    const url = `/api/admin/cod/akun/${a.id}/cabut`;
+    expect(
+      (await minta(owner, "POST", url, { versiSebelum: "1", alasan: "uji", kodeTotp: kode }))
+        .statusCode,
+    ).toBe(409);
+    expect(
+      (
+        await minta(
+          owner,
+          "POST",
+          "/api/admin/cod/akun/0190f1a2-0000-7000-8000-00000000dead/cabut",
+          {
+            versiSebelum: "0",
+            alasan: "uji",
+            kodeTotp: kode,
+          },
+        )
+      ).statusCode,
+    ).toBe(404);
+    const biasa = await akun();
+    expect(
+      (
+        await minta(owner, "POST", `/api/admin/cod/akun/${biasa.id}/cabut`, {
+          versiSebelum: "0",
+          alasan: "uji",
+          kodeTotp: kode,
+        })
+      ).statusCode,
+    ).toBe(422);
+    const ok = await minta(owner, "POST", url, {
+      versiSebelum: versi,
+      alasan: "uji sah",
+      kodeTotp: kode,
+    });
+    expect(ok.statusCode).toBe(200);
+  });
+
   it("daftar: admin tanpa pii.lihat → HP null & cari HP 403; owner bisa cari HP persis", async () => {
     const a = await akunLayak();
     const daftar = await minta(adm, "GET", "/api/admin/cod?kategori=LAYAK&perHalaman=100");
@@ -301,15 +358,21 @@ describe.skipIf(!URL_ADMIN)("panel COD T-034 (PostgreSQL nyata)", () => {
     expect(j.akun.some((x) => x.akunId === a.id)).toBe(true);
     expect(j.akun.every((x) => x.hpSamar === null)).toBe(true);
     expect(daftar.body).not.toContain(a.hp);
-    const cariAdm = await minta(adm, "GET", `/api/admin/cod?hp=${encodeURIComponent(a.hp)}`);
+    const cariAdm = await minta(adm, "POST", "/api/admin/cod/cari", { hp: a.hp });
     expect(cariAdm.statusCode).toBe(403);
-    const cari = await minta(owner, "GET", `/api/admin/cod?hp=${encodeURIComponent(a.hp)}`);
+    // Cari lewat query tidak lagi dikenali (nomor HP tidak boleh masuk URL, CWE-598).
+    expect(
+      (await minta(owner, "GET", `/api/admin/cod?hp=${encodeURIComponent(a.hp)}`)).statusCode,
+    ).toBe(400);
+    const cari = await minta(owner, "POST", "/api/admin/cod/cari", { hp: a.hp });
     expect(cari.json<{ total: number; akun: { akunId: string }[] }>()).toMatchObject({
       total: 1,
       akun: [{ akunId: a.id }],
     });
     expect(cari.body).not.toContain(a.hp);
-    expect((await minta(owner, "GET", "/api/admin/cod?hp=0812")).statusCode).toBe(400);
+    expect((await minta(owner, "POST", "/api/admin/cod/cari", { hp: "0812" })).statusCode).toBe(
+      400,
+    );
   });
 
   it("nilai KPI: bawaan = usulan §2; simpan versi baru (TOTP + alasan); versi lama → 409; isian tak valid → 400", async () => {

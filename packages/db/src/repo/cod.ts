@@ -355,7 +355,13 @@ export function buatRepoAdminCod(db: Db): RepoAdminCod {
 
     cabut: (m) =>
       db.transaction(async (tx) => {
-        const alasan = validasiAlasanCabut(m.log.alasan);
+        let alasan: string;
+        try {
+          alasan = validasiAlasanCabut(m.log.alasan);
+        } catch (e) {
+          if (e instanceof GalatCod) throw new GalatRepoAdmin("DITOLAK", e.message);
+          throw e;
+        }
         // 1. akun FOR SHARE (status tidak berubah selama transaksi) → 2. status_cod FOR UPDATE.
         const a = await tx.execute<{ id: string }>(
           sql`SELECT id FROM akun WHERE id = ${m.akunId} FOR SHARE`,
@@ -384,7 +390,7 @@ export function buatRepoAdminCod(db: Db): RepoAdminCod {
           }
           throw e;
         }
-        // Log dulu (trigger tertunda status_cod_wajib_log mencocokkan txid + nilai sesudah saat COMMIT).
+        // Log dulu: trigger status_cod_jaga memakai SATU log yang cocok (transaksi ini, OLD → NEW) saat UPDATE.
         await tx.execute(sql`
           INSERT INTO log_status_cod (akun_id, jenis, aktif_sebelum, aktif_sesudah, minggu_sebelum,
                                       minggu_sesudah, admin_id, alasan)

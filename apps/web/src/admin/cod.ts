@@ -64,8 +64,14 @@ export interface AmbangCodWeb extends NilaiKpiCodWeb {
 }
 
 export const apiCod = {
-  daftar: (f: { kategori?: string; hp?: string; halaman: number }) =>
+  daftar: (f: { kategori?: string; halaman: number }) =>
     minta<{ total: number; akun: BarisCodWeb[]; bolehCariHp: boolean }>("GET", `/cod${qs(f)}`),
+  /** Cari HP persis lewat body (bukan URL, CWE-598); butuh izin pii.lihat. */
+  cari: (hp: string, halaman: number) =>
+    minta<{ total: number; akun: BarisCodWeb[]; bolehCariHp: boolean }>("POST", "/cod/cari", {
+      hp,
+      halaman,
+    }),
   detail: (akunId: string) =>
     minta<{ akun: DetailCodWeb; bolehCabut: boolean }>("GET", `/cod/akun/${akunId}`),
   cabut: (akunId: string, d: TindakanUangGrup) =>

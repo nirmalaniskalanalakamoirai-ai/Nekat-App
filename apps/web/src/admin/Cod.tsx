@@ -245,7 +245,7 @@ function DaftarAkunCod() {
   const q = useQuery({
     queryKey: ["admin", "cod", "daftar", kategori, hp, halaman],
     queryFn: () =>
-      apiCod.daftar(hp ? { hp, halaman } : { ...(kategori ? { kategori } : {}), halaman }),
+      hp ? apiCod.cari(hp, halaman) : apiCod.daftar({ ...(kategori ? { kategori } : {}), halaman }),
   });
   return (
     <div className="l-stack">

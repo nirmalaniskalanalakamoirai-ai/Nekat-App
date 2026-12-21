@@ -1,13 +1,15 @@
 // Rute panel admin COD (T-034), didaftarkan DI DALAM plugin `ruteAdmin` sehingga mewarisi semua lapis T-036:
 // sesi penuh ber-TOTP (H9), CSRF untuk mutasi, origin/Sec-Fetch-Site, JSON, batas laju, izin per rute.
-//   GET  /api/admin/cod                  daftar akun ber-status COD (kategori) / cari HP persis   cod.lihat
-//                                        (cari HP & HP tersamar hanya dengan izin pii.lihat)
+//   GET  /api/admin/cod                  daftar akun ber-status COD per kategori                  cod.lihat
+//   POST /api/admin/cod/cari             cari HP persis (body JSON, bukan query: CWE-598)          cod.lihat
+//                                        (+ pii.lihat di handler; HP tersamar hanya dengan pii.lihat)
 //   GET  /api/admin/cod/akun/:id         status + riwayat (log_status_cod) satu akun             cod.lihat
 //   POST /api/admin/cod/akun/:id/cabut   §10.5 cabut manual                                      cod.cabut + TOTP
 //   GET  /api/admin/cod/ambang           nilai KPI berlaku + riwayat + batas per pesanan          cod.lihat
 //   POST /api/admin/cod/ambang           versi baru nilai KPI (keputusan §2: bisa diubah admin)   cod.ambang_ubah + TOTP
 //
-// Tindakan: alasan WAJIB, kunci optimistik (`versiSebelum` / `versiSebelumId`), TOTP ulang sekali pakai,
+// Tindakan: alasan WAJIB, kunci optimistik (`versiSebelum` / `versiSebelumId`), TOTP ulang sekali pakai
+// (prasyarat — akun ada, ada yang dicabut, versi cocok — dicek SEBELUM kode TOTP dipakai; repo mengulang di kunci),
 // log_admin + log_audit (+ log_status_cod) di transaksi yang sama (repo). Tidak ada rute "beri/aktifkan COD":
 // COD hanya aktif lewat evaluasi KPI 3 minggu (keputusan §2; K-53 DEFAULT). Batas Rp per pesanan hanya
 // ditampilkan (keputusan bisnis, diubah lewat keputusan + migrasi, pembayaran.md §10.2.3).
@@ -41,6 +43,19 @@ const GALAT = {
       "Kode authenticator salah atau sudah dipakai. Tunggu kode berikutnya (30 detik) lalu coba lagi.",
   },
   TIDAK_ADA: { kode: "TIDAK_ADA", pesan: "Akun tidak ditemukan." },
+  VERSI_AKUN: {
+    kode: "KONFLIK",
+    pesan: "Status COD akun ini sudah berubah. Muat ulang lalu periksa lagi.",
+  },
+  VERSI_AMBANG: {
+    kode: "KONFLIK",
+    pesan: "Nilai KPI COD sudah diubah admin lain. Muat ulang lalu periksa lagi.",
+  },
+  TIDAK_ADA_YANG_DICABUT: {
+    kode: "DITOLAK",
+    pesan:
+      "COD akun ini tidak aktif dan belum punya hitungan minggu lolos. Tidak ada yang dicabut.",
+  },
   CARI_HP_PII: {
     kode: "TANPA_IZIN",
     pesan: "Pencarian nomor HP butuh izin melihat data pribadi (pii.lihat).",
@@ -94,9 +109,9 @@ export function daftarRuteCodAdmin(r: Router, dep: DepRuteCodAdmin): void {
     {
       config: { izinAdmin: IZIN.COD_LIHAT },
       schema: {
-        querystring: z.object({
+        // Ketat: `?hp=` ditolak 400 (cari HP hanya lewat POST /cod/cari).
+        querystring: z.strictObject({
           kategori: opsional(z.enum(KATEGORI_COD)),
-          hp: opsional(z.string().regex(/^\+62[0-9]{8,13}$/)),
           halaman: z.coerce.number().int().min(1).max(10_000).default(1),
           perHalaman: z.coerce.number().int().min(1).max(100).default(25),
         }),
@@ -106,15 +121,36 @@ export function daftarRuteCodAdmin(r: Router, dep: DepRuteCodAdmin): void {
       const o = repo(reply);
       if (!o) return reply;
       const pii = punyaIzin(dep.izinSesi(req), IZIN.PII_LIHAT);
-      const { halaman, perHalaman, kategori, hp } = req.query;
-      if (hp !== undefined && !pii) return reply.code(403).send(GALAT.CARI_HP_PII);
-      const h = await o.daftar(
-        hp !== undefined ? { hp } : kategori !== undefined ? { kategori } : {},
-        halaman,
-        perHalaman,
-        { pii },
-      );
+      const { halaman, perHalaman, kategori } = req.query;
+      const h = await o.daftar(kategori !== undefined ? { kategori } : {}, halaman, perHalaman, {
+        pii,
+      });
       return { total: h.total, akun: h.isi.map(dtoBaris), bolehCariHp: pii };
+    },
+  );
+
+  // POST agar nomor HP tidak masuk URL / log akses / riwayat browser (CWE-598).
+  r.post(
+    "/cod/cari",
+    {
+      config: { izinAdmin: IZIN.COD_LIHAT },
+      schema: {
+        body: z.strictObject({
+          hp: z.string().regex(/^\+62[0-9]{8,13}$/),
+          halaman: z.number().int().min(1).max(10_000).default(1),
+          perHalaman: z.number().int().min(1).max(100).default(25),
+        }),
+      },
+    },
+    async (req, reply) => {
+      const o = repo(reply);
+      if (!o) return reply;
+      if (!punyaIzin(dep.izinSesi(req), IZIN.PII_LIHAT)) {
+        return reply.code(403).send(GALAT.CARI_HP_PII);
+      }
+      const { hp, halaman, perHalaman } = req.body;
+      const h = await o.daftar({ hp }, halaman, perHalaman, { pii: true });
+      return { total: h.total, akun: h.isi.map(dtoBaris), bolehCariHp: true };
     },
   );
 
@@ -156,6 +192,13 @@ export function daftarRuteCodAdmin(r: Router, dep: DepRuteCodAdmin): void {
     async (req, reply) => {
       const o = repo(reply);
       if (!o) return reply;
+      // Prasyarat sebelum TOTP dipakai (kode tidak terbuang untuk permintaan yang pasti ditolak).
+      const d = await o.detail(req.params.id, { pii: false });
+      if (!d) return reply.code(404).send(GALAT.TIDAK_ADA);
+      if (d.versi !== req.body.versiSebelum) return reply.code(409).send(GALAT.VERSI_AKUN);
+      if (!d.aktif && d.mingguLolosBerturut === 0) {
+        return reply.code(422).send(GALAT.TIDAK_ADA_YANG_DICABUT);
+      }
       if (!(await totpLolos(req, reply, req.body.kodeTotp))) return reply;
       const log = {
         ...dep.konteks(req, IZIN.COD_CABUT, req.body.alasan),
@@ -197,6 +240,10 @@ export function daftarRuteCodAdmin(r: Router, dep: DepRuteCodAdmin): void {
     async (req, reply) => {
       const o = repo(reply);
       if (!o) return reply;
+      const kini = await o.panelAmbang();
+      if ((kini.berlaku?.id ?? null) !== req.body.versiSebelumId) {
+        return reply.code(409).send(GALAT.VERSI_AMBANG);
+      }
       if (!(await totpLolos(req, reply, req.body.kodeTotp))) return reply;
       const b = req.body;
       const log = { ...dep.konteks(req, IZIN.COD_AMBANG_UBAH, b.alasan), alasan: b.alasan };
