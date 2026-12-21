@@ -1,5 +1,10 @@
 # Progress
 
+**Update 21 Des WIB (siang):**
+- Manusia: #62, #63, #64, #65, #66 di-merge → **43/50 done (86%)**. #66 sempat konflik setelah #65 masuk; main digabung ke branch, CI hijau.
+- Staging: belum ada server berbayar. Usulan gratis ke Joseph/pemilik: (1) laptop + Cloudflare Quick Tunnel untuk uji webhook Xendit test mode; (2) Oracle Cloud Always Free (ARM 2 OCPU/12 GB sejak Jun 2026) untuk staging T-045. Neon free tidak cocok (pg-boss menghabiskan 100 CU-jam). Menunggu pilihan.
+- Sisa: T-034 COD, T-042 KPI COD, T-043 E2E, T-046 gerbang rilis, T-045 staging.
+
 **Update 21 Des WIB:**
 - Manusia: #61 (T-038) di-merge → **41/50 done (82%)**. Efan keluar dari tim: keputusan lamanya tetap berlaku; semua butir terbuka Efan & Joseph **disetujui sesuai default** (136 butir) → keputusan-terbuka.md (7886ca2) + PR gabungan **#63** ke keputusan.md. Issue #6 ditutup, #7 diringkas (tinggal X-01, Meta WA, staging), #5 diringkas jadi tabel 111 butir Randy.
 - **T-023b → PR #64**: perbaikan bug harga — cut-off memakai modal Gudang basi (ditemukan T-044). Code Reviewer LULUS.
