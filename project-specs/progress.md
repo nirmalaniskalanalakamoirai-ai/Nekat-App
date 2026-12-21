@@ -1,5 +1,13 @@
 # Progress
 
+**Update 21 Des WIB:**
+- Manusia: #61 (T-038) di-merge → **41/50 done (82%)**. Efan keluar dari tim: keputusan lamanya tetap berlaku; semua butir terbuka Efan & Joseph **disetujui sesuai default** (136 butir) → keputusan-terbuka.md (7886ca2) + PR gabungan **#63** ke keputusan.md. Issue #6 ditutup, #7 diringkas (tinggal X-01, Meta WA, staging), #5 diringkas jadi tabel 111 butir Randy.
+- **T-023b → PR #64**: perbaikan bug harga — cut-off memakai modal Gudang basi (ditemukan T-044). Code Reviewer LULUS.
+- **T-041 laporan harian → PR #65**: Code Reviewer + Security Auditor LULUS. Migrasi 0020.
+- **T-044 tes API & harga → PR #66** (setelah #62, #64, #65): inventaris akses G12, matriks 90/7/6.
+- Urutan merge disarankan: **#62, #63, #64, #65 → #66**.
+- Sisa: T-034 COD, T-042 KPI COD, T-043 E2E, T-046 gerbang rilis, T-045 staging (menunggu server).
+
 **Update 20 Des WIB:**
 - Manusia: #59 (T-040), #60 (T-037) di-merge → **40/50 done (80%)**.
 - **T-038 impor CSV produk → PR #61**: 3 putaran; Code Reviewer + Security Auditor LULUS (amplifikasi respons 146 MB → 1,8 MB ditutup; IC-03 per produk; baris kosong; pagar harga tak bisa dilewati). Migrasi 0019. IC-01–IC-09.
