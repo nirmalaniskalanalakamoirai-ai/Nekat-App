@@ -1,0 +1,40 @@
+/* T-038 Impor CSV produk. Hanya membaca token dari styles/tokens.css. */
+.imp-pilih {
+  cursor: pointer;
+}
+/* Input file disembunyikan (sr-only); fokus keyboard ditampilkan pada label-tombolnya (WCAG 2.4.7). */
+.imp-berkas:focus-visible + .imp-pilih {
+  outline: 3px solid var(--color-focus, var(--color-primary));
+  outline-offset: 2px;
+}
+.imp-filter--aktif {
+  background: var(--color-primary-soft);
+  color: var(--color-primary);
+  border-color: var(--color-primary);
+}
+.imp-kode {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+.imp-daftar {
+  margin: 0;
+  padding-left: var(--space-5);
+}
+.imp-daftar--galat {
+  color: var(--color-danger);
+}
+.imp-daftar--peringatan {
+  color: var(--color-text-muted);
+}
+.imp-berubah {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--color-text-muted);
+}
+.imp-tabel td {
+  vertical-align: top;
+}
+.imp-baris--galat td:first-child {
+  border-left: 3px solid var(--color-danger);
+}
