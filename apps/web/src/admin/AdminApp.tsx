@@ -1,6 +1,6 @@
 // H-14 Panel admin (T-036, T-007 §6): login + TOTP wajib (H9), produk/SKU/satuan, stok,
 // ongkir & armada (T-031), diskon & gratis ongkir (T-032), grup/tinjauan/slot/pesanan (T-039),
-// picking & antar (T-040), impor CSV produk (T-038), log.
+// picking & antar (T-040), impor CSV produk (T-038), laporan harian (T-041), log.
 // Dimuat lazy dari main.tsx agar tidak menambah bundle pembeli.
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
@@ -11,6 +11,7 @@ import { HalamanLog } from "./Log";
 import { akhiriSesi, KUNCI_SAYA, mulaiSesi } from "./sesi";
 import { FormHargaProduk, HalamanHarga } from "./Harga";
 import { HalamanImpor } from "./Impor";
+import { HalamanLaporan } from "./Laporan";
 import { Masuk } from "./Masuk";
 import { HalamanOngkir } from "./Ongkir";
 import { DetailPengiriman, HalamanPengiriman } from "./Pengiriman";
@@ -34,6 +35,7 @@ const MENU = [
   { ke: "/admin/slot", label: "Slot kirim", izin: "grup.lihat" },
   { ke: "/admin/pesanan", label: "Pesanan & tagihan", izin: "pesanan.lihat" },
   { ke: "/admin/pengiriman", label: "Picking & antar", izin: "pengiriman.lihat" },
+  { ke: "/admin/laporan", label: "Laporan harian", izin: "laporan.lihat" },
   { ke: "/admin/log", label: "Log perubahan", izin: null },
 ] as const;
 
@@ -311,6 +313,14 @@ export function AdminApp() {
               element={
                 <Jaga ok={boleh("pengiriman.lihat")}>
                   <DetailPengiriman />
+                </Jaga>
+              }
+            />
+            <Route
+              path="laporan"
+              element={
+                <Jaga ok={boleh("laporan.lihat")}>
+                  <HalamanLaporan />
                 </Jaga>
               }
             />

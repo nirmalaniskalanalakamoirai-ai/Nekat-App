@@ -1,0 +1,147 @@
+/* T-041 Laporan harian: riwayat + detail berdampingan di desktop, bertumpuk di mobile. Hanya token T-007. */
+.lap-tata {
+  display: grid;
+  gap: var(--space-4);
+  align-items: start;
+}
+@media (min-width: 1100px) {
+  .lap-tata {
+    grid-template-columns: minmax(22rem, 27rem) minmax(0, 1fr);
+  }
+}
+
+.lap-riwayat h2,
+.lap-detail h3 {
+  margin: 0;
+  font-size: var(--text-lg);
+}
+.lap-judul-tanggal {
+  margin: 0;
+  font-size: var(--text-xl);
+}
+
+.lap-riwayat {
+  min-width: 0;
+  overflow-x: auto;
+}
+.lap-tabel td,
+.lap-tabel th {
+  padding: var(--space-1) var(--space-2);
+}
+@media (min-width: 600px) {
+  .lap-tabel td:not(:first-child),
+  .lap-tabel th:not(:first-child) {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+}
+.lap-baris--aktif {
+  background: var(--color-primary-soft);
+}
+.lap-pilih {
+  justify-content: flex-start;
+  padding-inline: var(--space-1);
+  text-align: left;
+  font-weight: var(--weight-medium);
+}
+.lap-chip--tindak {
+  background: var(--color-warning-soft);
+  color: var(--color-warning);
+}
+
+.lap-kartu-grid {
+  display: grid;
+  gap: var(--space-3);
+  grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr));
+}
+
+.lap-utama {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+}
+.lap-utama__nilai {
+  font-size: var(--text-3xl);
+  font-weight: var(--weight-bold);
+  line-height: var(--leading-tight);
+  color: var(--color-primary);
+}
+
+.lap-angka-daftar {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+}
+.lap-angka {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-3);
+  border-bottom: 1px solid var(--color-border);
+  padding-bottom: var(--space-1);
+}
+.lap-angka dt {
+  color: var(--color-text-muted);
+}
+.lap-angka dd {
+  margin: 0;
+  display: grid;
+  justify-items: end;
+  text-align: right;
+}
+.lap-angka__nilai {
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+}
+.lap-angka__catatan {
+  font-size: var(--text-xs);
+}
+.lap-angka-daftar--uang {
+  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  column-gap: var(--space-6);
+}
+
+.lap-alasan {
+  display: grid;
+  gap: var(--space-1);
+  font-size: var(--text-sm);
+}
+
+.lap-wa {
+  margin: 0;
+  padding: var(--space-3);
+  background: var(--color-success-soft);
+  border-radius: var(--radius-md);
+  border-inline-start: 4px solid var(--color-success);
+}
+
+.lap-nominal {
+  border-color: var(--color-border-strong);
+}
+.lap-form-kode,
+.lap-form-unduh {
+  align-items: end;
+}
+.lap-belum {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  background: var(--color-info-soft);
+  border-radius: var(--radius-sm);
+}
+
+.lap-pilih {
+  white-space: nowrap;
+}
+/* Mobile: kartu riwayat ringkas (angka 2 kolom), tanggal selebar kartu. */
+@media (max-width: 599px) {
+  .adm-tabel.lap-tabel tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-1) var(--space-3);
+  }
+  .adm-tabel.lap-tabel td:first-child {
+    grid-column: 1 / -1;
+  }
+  .adm-tabel.lap-tabel td[data-label]:first-child::before {
+    display: none;
+  }
+}

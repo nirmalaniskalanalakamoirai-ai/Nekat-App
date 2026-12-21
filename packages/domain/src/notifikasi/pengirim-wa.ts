@@ -11,10 +11,11 @@
 // - Opt-in (N-13) wajib untuk SEMUA template di katalog (T-010 §2.1 catatan: hanya OTP yang bebas opt-in,
 //   dan OTP tidak lewat outbox).
 
+import { formatTanggalLaporan, tanggalWibSah } from "../laporan/laporan-harian.js";
 import {
   KATALOG_TEMPLATE_WA,
   TEKS_ALASAN_BATAL_WA,
-  definisiTemplateWa,
+  definisiTemplateWaPengirim,
   type DefinisiTemplateWa,
 } from "./templat.js";
 import { nasibGagalWa, WaGalat, type KelasGalatWa, type WhatsAppGateway } from "./whatsapp.js";
@@ -61,6 +62,8 @@ export interface PesanOutboxWa {
   readonly id: string;
   readonly kunci: string;
   readonly akunId: string | null;
+  /** T-041: `payload.adminId` untuk template penerima admin (WA-30). Bukan PII (id acak). */
+  readonly adminId?: string | null;
   /** `payload.template` (tanpa versi). */
   readonly template: string;
   readonly percobaan: number;
@@ -136,6 +139,10 @@ export interface RepoPengirimWa {
   konteks(p: PesanOutboxWa): Promise<KonteksWa>;
   /** Nomor E.164 penerima, HANYA untuk dikirim ke gateway (jangan disimpan/dicatat). */
   nomor(akunId: string): Promise<string | null>;
+  /** T-041: status admin penerima template admin (`admin.status`); null = tidak ada. */
+  penerimaAdmin(adminId: string): Promise<{ readonly status: string } | null>;
+  /** T-041: nomor E.164 admin, HANYA untuk gateway (jangan disimpan/dicatat). */
+  nomorAdmin(adminId: string): Promise<string | null>;
   /** outbox → KEDALUWARSA + alasan (hanya bila masih dipegang). */
   tidakDikirim(
     p: PesanOutboxWa,
@@ -284,6 +291,32 @@ export function evaluasiKirimWa(
   return { jenis: "KIRIM" };
 }
 
+/**
+ * Evaluasi template ber-penerima ADMIN (T-041, LH-04): admin wajib AKTIF; tanpa opt-in pembeli (N-13) dan tanpa
+ * batas harian per akun; basi & jam tenang (template tidak kritis) tetap berlaku seperti §2.2.
+ */
+export function evaluasiKirimWaAdmin(
+  p: Pick<PesanOutboxWa, "kedaluwarsaPesan">,
+  def: DefinisiTemplateWa,
+  admin: { readonly status: string } | null,
+  sekarang: Date,
+  k: Pick<KonfigPengirimWa, "jamTenangMulai" | "jamTenangSelesai">,
+): KeputusanKirimWa {
+  if (admin?.status !== "AKTIF") return { jenis: "TIDAK_DIKIRIM", alasan: "PENERIMA_TIDAK_AKTIF" };
+  const basi = p.kedaluwarsaPesan;
+  if (basi !== null && sekarang.getTime() >= basi.getTime()) {
+    return { jenis: "TIDAK_DIKIRIM", alasan: "BASI" };
+  }
+  if (!def.kritis && dalamJamTenang(sekarang, k)) {
+    const setelah = akhirJamTenang(sekarang, k.jamTenangSelesai);
+    if (basi !== null && setelah.getTime() >= basi.getTime()) {
+      return { jenis: "TIDAK_DIKIRIM", alasan: "JAM_TENANG_BASI" };
+    }
+    return { jenis: "TUNDA", kirimSetelah: setelah };
+  }
+  return { jenis: "KIRIM" };
+}
+
 /** Jeda ulang galat SEMENTARA: 15 dtk × 2^(n−1), maks 10 menit, jitter ±20% (T-010 §3.3). */
 export function jedaUlangWaMs(percobaanKe: number, acak: number): number {
   const n = Math.max(1, Math.floor(percobaanKe));
@@ -360,6 +393,9 @@ export function formatAngkaWa(n: number): string {
 
 const bulatPositif = (v: unknown): number | null =>
   typeof v === "number" && Number.isSafeInteger(v) && v > 0 ? v : null;
+/** Hitungan laporan (WA-30): 0 sah ("0 grup tutup"). */
+const bulatNonNeg = (v: unknown): number | null =>
+  typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : null;
 
 function waktuParam(v: unknown): Date | null {
   if (typeof v !== "string") return null;
@@ -440,6 +476,20 @@ export function susunParameterWa(
       case "namaProduk":
         v = teksAman(k.namaProduk, 60);
         break;
+      case "tanggalLaporan": {
+        const t = parameter["tanggal"];
+        v = tanggalWibSah(t) ? formatTanggalLaporan(t) : null;
+        break;
+      }
+      case "jumlahGrupTutup":
+      case "jumlahPesanan":
+      case "jumlahButir": {
+        const kunci =
+          nama === "jumlahGrupTutup" ? "grupTutup" : nama === "jumlahPesanan" ? "pesanan" : "butir";
+        const n = bulatNonNeg(parameter[kunci]);
+        v = n === null ? null : formatAngkaWa(n);
+        break;
+      }
     }
     if (v === null || v === "")
       return { ok: false, kode: "PARAMETER_TIDAK_LENGKAP", parameter: nama };
@@ -501,7 +551,7 @@ export async function kirimBatchWa(d: DependensiPengirimWa): Promise<HasilBatchW
       continue;
     }
     const sekarang = d.jam();
-    const def = definisiTemplateWa(p.template);
+    const def = definisiTemplateWaPengirim(p.template);
     if (def === null) {
       await d.repo.gagal(
         p,
@@ -517,6 +567,15 @@ export async function kirimBatchWa(d: DependensiPengirimWa): Promise<HasilBatchW
       await d.repo.tunda(p, d.pemegang, new Date(sekarang.getTime() + k.tundaJedaMenit * MENIT_MS));
       hasil.ditunda++;
       catat({ kode: "WA_DITUNDA", outboxId: p.id, template: def.nama, alasan: "TEMPLATE_DIJEDA" });
+      continue;
+    }
+    if (def.penerima === "admin") {
+      const r = await kirimAdmin(d, k, p, def, sekarang, i, kirimTerakhir, jarakMs);
+      kirimTerakhir = r.kirimTerakhir;
+      if (r.hitung !== null) hasil[r.hitung]++;
+      if (r.jedaSemua) hasil.dijeda = true;
+      if (r.jedaTemplate) templateDijeda.add(def.nama);
+      catat(r.peristiwa);
       continue;
     }
     if (p.akunId === null) {
@@ -623,6 +682,126 @@ export async function kirimBatchWa(d: DependensiPengirimWa): Promise<HasilBatchW
     }
   }
   return hasil;
+}
+
+const POLA_UUID_ADMIN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+interface HasilKirimAdmin {
+  /** null = lease hilang (diambil pengirim lain): tidak dihitung, sama seperti jalur pembeli. */
+  readonly hitung: "terkirim" | "tidakDikirim" | "ditunda" | "diulang" | "gagal" | null;
+  readonly peristiwa: PeristiwaPengirimWa;
+  readonly kirimTerakhir: number;
+  readonly jedaSemua?: boolean;
+  readonly jedaTemplate?: boolean;
+}
+
+/**
+ * Satu pesan template ADMIN (T-041). Jalur sama dengan pembeli (mulaiKirim sebelum gateway → satu kunci paling
+ * banyak satu kirim, galat lewat `tanganiGalat`), hanya penerima & nomor dari tabel `admin`.
+ */
+async function kirimAdmin(
+  d: DependensiPengirimWa,
+  k: KonfigPengirimWa,
+  pesan: PesanOutboxWa,
+  def: DefinisiTemplateWa,
+  sekarang: Date,
+  urutan: number,
+  kirimTerakhirSebelum: number,
+  jarakMs: number,
+): Promise<HasilKirimAdmin> {
+  // Penerima admin bukan akun pembeli: `akun_id` apa pun di baris outbox diabaikan, sehingga `pesan_wa`
+  // (mulaiKirim) & jejak lain tidak pernah menautkan kiriman admin ke akun pembeli.
+  const p: PesanOutboxWa = { ...pesan, akunId: null };
+  let kirimTerakhir = kirimTerakhirSebelum;
+  const dasar = { outboxId: p.id, template: def.nama };
+  const adminId =
+    typeof p.adminId === "string" && POLA_UUID_ADMIN.test(p.adminId) ? p.adminId : null;
+  const tidak = async (alasan: AlasanTidakDikirim): Promise<HasilKirimAdmin> => {
+    await d.repo.tidakDikirim(p, d.pemegang, alasan, sekarang);
+    return {
+      hitung: "tidakDikirim",
+      kirimTerakhir,
+      peristiwa: { kode: "WA_TIDAK_DIKIRIM", ...dasar, alasan },
+    };
+  };
+  if (adminId === null) return tidak("PENERIMA_TIDAK_AKTIF");
+  const keputusan = evaluasiKirimWaAdmin(p, def, await d.repo.penerimaAdmin(adminId), sekarang, k);
+  if (keputusan.jenis === "TIDAK_DIKIRIM") return tidak(keputusan.alasan);
+  if (keputusan.jenis === "TUNDA") {
+    await d.repo.tunda(p, d.pemegang, keputusan.kirimSetelah);
+    return {
+      hitung: "ditunda",
+      kirimTerakhir,
+      peristiwa: { kode: "WA_DITUNDA", ...dasar, alasan: "JAM_TENANG" },
+    };
+  }
+  const kosong: KonteksWa = {
+    namaGrup: null,
+    kodeGrup: null,
+    pesertaId: null,
+    kedaluwarsaTagihan: null,
+    cutOffPada: null,
+    batasTerbit: null,
+    slotMulai: null,
+    batasTahan: null,
+    jadwalBaru: null,
+    namaDropPoint: null,
+    namaProduk: null,
+  };
+  const susun = susunParameterWa(def, p.parameter, kosong);
+  if (!susun.ok) {
+    await d.repo.gagal(
+      p,
+      d.pemegang,
+      { kode: susun.kode, ulangPada: null, naikPercobaan: false },
+      sekarang,
+    );
+    return {
+      hitung: "gagal",
+      kirimTerakhir,
+      peristiwa: { kode: "WA_GAGAL", ...dasar, alasan: `${susun.kode}:${susun.parameter}` },
+    };
+  }
+  const nomor = await d.repo.nomorAdmin(adminId);
+  if (nomor === null) return tidak("PENERIMA_TIDAK_AKTIF");
+  const mulai = await d.repo.mulaiKirim(p, d.pemegang, def, sekarang);
+  if (mulai !== "LANJUT") {
+    return {
+      hitung:
+        mulai === "SUDAH_TERKIRIM" ? "terkirim" : mulai === "TIDAK_DIKETAHUI" ? "gagal" : null,
+      kirimTerakhir,
+      peristiwa: { kode: "WA_DILEWATI", ...dasar, alasan: mulai },
+    };
+  }
+  if (jarakMs > 0 && urutan > 0) {
+    const sisa = kirimTerakhir + jarakMs - d.jam().getTime();
+    if (sisa > 0) await d.tidur(sisa);
+  }
+  kirimTerakhir = d.jam().getTime();
+  try {
+    const r = await d.gateway.kirimTemplate({
+      nomorE164: nomor,
+      namaTemplate: def.nama,
+      bahasa: "id",
+      parameterBody: susun.parameterBody,
+      kunciIdempotensi: p.kunci,
+    });
+    await d.repo.selesaiKirim(
+      p,
+      { idPesanPenyedia: r.idPesanPenyedia, mode: d.gateway.mode },
+      d.jam(),
+    );
+    return { hitung: "terkirim", kirimTerakhir, peristiwa: { kode: "WA_TERKIRIM", ...dasar } };
+  } catch (e) {
+    const t = await tanganiGalat(d, k, p, def, e, d.acak ?? Math.random);
+    return {
+      hitung: t.hitung,
+      kirimTerakhir,
+      peristiwa: t.peristiwa,
+      ...(t.jedaSemua ? { jedaSemua: true } : {}),
+      ...(t.jedaTemplate ? { jedaTemplate: true } : {}),
+    };
+  }
 }
 
 interface HasilTangani {

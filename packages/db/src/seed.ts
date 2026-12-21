@@ -134,6 +134,8 @@ export const SEED_IZIN: readonly (readonly [
     false,
   ],
   ["pengiriman.ubah_status", "Ubah status kirim paket (alasan wajib, tercatat)", false],
+  // T-041 (migrasi 0020): laporan harian (hitungan). Nominal uang tetap butuh `laporan.keuangan` + TOTP.
+  ["laporan.lihat", "Lihat laporan harian (hitungan) & unduh CSV tanpa nominal uang", false],
   ["admin.kelola", "Kelola admin", true],
   ["admin.reset_totp", "Reset TOTP admin lain", true],
   ["laporan.keuangan", "Lihat laporan keuangan", true],

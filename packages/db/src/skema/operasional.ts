@@ -152,3 +152,26 @@ export const rekonsiliasiHarian = pgTable(
     ),
   ],
 );
+
+/**
+ * Laporan harian owner J-16 (T-041, migrasi 0020) per tanggal WIB. `hitungan` tanpa uang (isi WA-30 & panel
+ * tanpa TOTP), `nominal` Rupiah (hanya panel ber-TOTP + `laporan.keuangan`). Snapshot tidak bisa diubah/dihapus
+ * (trigger); hanya `kirim_ulang_ke` boleh naik. Tanpa PII.
+ */
+export const laporanHarian = pgTable(
+  "laporan_harian",
+  {
+    tanggal: date("tanggal", { mode: "string" }).primaryKey(),
+    versi: smallint("versi").notNull(),
+    hitungan: jsonb("hitungan").notNull(),
+    nominal: jsonb("nominal").notNull(),
+    penerimaWa: integer("penerima_wa").notNull().default(0),
+    kirimUlangKe: integer("kirim_ulang_ke").notNull().default(0),
+    ...kolomAudit,
+  },
+  (t) => [
+    check("laporan_harian_versi", sql`versi >= 1`),
+    check("laporan_harian_hitungan_nonneg", sql`penerima_wa >= 0 AND kirim_ulang_ke >= 0`),
+    index("laporan_harian_dibuat_idx").on(t.dibuatPada.desc()),
+  ],
+);

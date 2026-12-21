@@ -1,6 +1,8 @@
 // Klien API panel admin (T-036). Same-origin `/api/admin` (dev: proxy Vite). Cookie sesi HttpOnly
 // dikelola browser; token CSRF hanya di memori (tidak di localStorage) dan dikirim di header.
 
+import type { NominalLaporanWeb, RingkasLaporanWeb } from "./laporan";
+
 export class GalatAdmin extends Error {
   constructor(
     readonly status: number,
@@ -756,4 +758,28 @@ export const LABEL_STATUS_PAKET: Record<string, string> = {
 export const LABEL_CARA_KIRIM: Record<string, string> = {
   ANTAR_RUMAH: "Antar ke rumah",
   DROP_POINT: "Ambil di drop point",
+};
+
+// ---------- Laporan harian (T-041) ----------
+
+export const apiLaporan = {
+  daftar: (halaman: number) =>
+    minta<{ total: number; laporan: RingkasLaporanWeb[]; bolehNominal: boolean }>(
+      "GET",
+      `/laporan${qs({ halaman, perHalaman: 25 })}`,
+    ),
+  detail: (tanggal: string) =>
+    minta<{ laporan: RingkasLaporanWeb; bolehNominal: boolean }>("GET", `/laporan/${tanggal}`),
+  /** Nominal uang: izin laporan.keuangan + kode authenticator BARU (TOTP ulang, N-11). */
+  nominal: (tanggal: string, kodeTotp: string) =>
+    minta<{ tanggal: string; nominal: NominalLaporanWeb }>("POST", `/laporan/${tanggal}/nominal`, {
+      kodeTotp,
+    }),
+  unduh: (o: { dari: string; sampai: string; nominal: boolean; kodeTotp?: string }) =>
+    mintaTeks("/laporan/unduh", {
+      dari: o.dari,
+      sampai: o.sampai,
+      nominal: o.nominal,
+      ...(o.nominal && o.kodeTotp ? { kodeTotp: o.kodeTotp } : {}),
+    }),
 };
