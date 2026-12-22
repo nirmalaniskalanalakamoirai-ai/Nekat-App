@@ -2,6 +2,20 @@ import react from "@vitejs/plugin-react";
 import { defaultClientConditions, defineConfig } from "vite";
 import { VitePWA } from "vite-plugin-pwa";
 
+// T-050 (lingkungan uji GitHub Codespaces): halaman dibuka lewat https://<codespace>-5173.<domain>.
+// Pagar Host Vite (anti DNS rebinding) menolak host selain localhost, jadi HANYA host port 5173 codespace
+// ini yang diizinkan (cadangan: domain penerusan port bila nama codespace tidak ada), dan hanya bila
+// variabel bawaan Codespaces ada. Di luar Codespaces: undefined (perilaku bawaan Vite tidak berubah).
+const POLA_LABEL_HOST = /^[a-z0-9.-]+$/i;
+const domainCodespaces = process.env["GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN"]?.trim();
+const namaCodespace = process.env["CODESPACE_NAME"]?.trim();
+const hostCodespaces =
+  domainCodespaces && POLA_LABEL_HOST.test(domainCodespaces)
+    ? namaCodespace && POLA_LABEL_HOST.test(namaCodespace)
+      ? [`${namaCodespace}-5173.${domainCodespaces}`]
+      : [`.${domainCodespaces}`]
+    : undefined;
+
 // PWA (ADR-0001: vite-plugin-pwa/Workbox). Hanya aset statis yang di-cache;
 // data harga/stok/API selalu lewat jaringan (tidak ada runtimeCaching untuk /api).
 export default defineConfig({
@@ -51,9 +65,11 @@ export default defineConfig({
   server: {
     // Dev: API Fastify di :3000, diakses same-origin lewat /api (produksi: reverse proxy).
     proxy: { "/api": "http://localhost:3000" },
+    ...(hostCodespaces ? { allowedHosts: hostCodespaces } : {}),
   },
   preview: {
     proxy: { "/api": "http://localhost:3000" },
+    ...(hostCodespaces ? { allowedHosts: hostCodespaces } : {}),
   },
   build: {
     // "hidden": sourcemap dibuat (untuk error tracker) tapi tidak dirujuk dari bundle publik.

@@ -1,0 +1,67 @@
+{
+  "name": "NEKAT — lingkungan uji (Codespaces)",
+  "dockerComposeFile": "docker-compose.yml",
+  "service": "app",
+  "runServices": ["app", "db"],
+  "workspaceFolder": "/workspaces/${localWorkspaceFolderBasename}",
+  "shutdownAction": "stopCompose",
+  "remoteUser": "vscode",
+  "hostRequirements": {
+    "cpus": 2
+  },
+  "features": {
+    "ghcr.io/devcontainers/features/node:1": {
+      "version": "22.23.4",
+      "pnpmVersion": "none",
+      "nodeGypDependencies": false
+    },
+    "ghcr.io/devcontainers/features/github-cli:1": {}
+  },
+  "containerEnv": {
+    "TZ": "UTC",
+    "COREPACK_ENABLE_DOWNLOAD_PROMPT": "0"
+  },
+  "secrets": {
+    "XENDIT_SECRET_KEY": {
+      "description": "Kunci RAHASIA Xendit MODE TEST (berawalan xnd_development_), izin Money-in: Write. Dashboard Xendit (Test Mode) > Settings > Developers > API Keys. JANGAN pernah kunci live (xnd_production_). Kosong = pembayaran memakai gateway palsu."
+    },
+    "XENDIT_CALLBACK_TOKEN": {
+      "description": "Webhook verification token Xendit MODE TEST. Dashboard Xendit (Test Mode) > Settings > Developers > Webhooks > Verification token. Bukan kunci API (tidak berawalan xnd_)."
+    },
+    "PEMBAYARAN_NAMA_MERCHANT": {
+      "description": "Opsional. Nama penerima yang tampil di VA/QRIS uji, 3-64 karakter (huruf, angka, spasi . , & -). Kosong = 'NEKAT Uji Coba'."
+    }
+  },
+  "forwardPorts": [5173],
+  "portsAttributes": {
+    "5173": {
+      "label": "NEKAT web + API (/api) - satu-satunya yang boleh Public",
+      "onAutoForward": "notify"
+    },
+    "3000": {
+      "label": "API internal (jangan diteruskan / jangan Public)",
+      "onAutoForward": "ignore"
+    },
+    "5432": {
+      "label": "PostgreSQL (internal)",
+      "onAutoForward": "ignore"
+    }
+  },
+  "otherPortsAttributes": {
+    "onAutoForward": "silent"
+  },
+  "postCreateCommand": "bash scripts/codespace-mulai.sh siapkan",
+  "postStartCommand": "bash scripts/codespace-mulai.sh mulai",
+  "waitFor": "postCreateCommand",
+  "customizations": {
+    "codespaces": {
+      "openFiles": ["docs/panduan/codespaces-xendit.md"]
+    },
+    "vscode": {
+      "settings": {
+        "git.autofetch": false,
+        "telemetry.telemetryLevel": "off"
+      }
+    }
+  }
+}

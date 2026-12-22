@@ -1,5 +1,12 @@
 # Progress
 
+**Update 21 Des WIB (sore):**
+- Oracle Cloud menolak kartu pemilik → diganti **GitHub Codespaces** (tanpa kartu) sebagai lingkungan uji Xendit test mode.
+- **T-034 COD → PR #67**: Code Reviewer + Security Auditor LULUS di putaran 2 (bypass trigger log status COD ditutup). Migrasi 0021. Penerbitan COD menunggu T-051 (pesanan individu).
+- **T-050 Codespaces → PR #68**: Code Reviewer LULUS di putaran 2 (endpoint OTP dev dikunci token). Panduan HP: `docs/panduan/codespaces-xendit.md`.
+- Keputusan baru untuk Randy: CD-01..CD-03 (COD). Catatan: hari ini 6 PR baru (#63–#68), melebihi batas 3/hari — atas permintaan langsung pemilik proyek.
+- Sisa: T-042 KPI COD, T-051 pesanan individu + COD, T-043 E2E, T-046 gerbang rilis, T-045 staging.
+
 **Update 21 Des WIB (siang):**
 - Manusia: #62, #63, #64, #65, #66 di-merge → **43/50 done (86%)**. #66 sempat konflik setelah #65 masuk; main digabung ke branch, CI hijau.
 - Staging: belum ada server berbayar. Usulan gratis ke Joseph/pemilik: (1) laptop + Cloudflare Quick Tunnel untuk uji webhook Xendit test mode; (2) Oracle Cloud Always Free (ARM 2 OCPU/12 GB sejak Jun 2026) untuk staging T-045. Neon free tidak cocok (pg-boss menghabiskan 100 CU-jam). Menunggu pilihan.

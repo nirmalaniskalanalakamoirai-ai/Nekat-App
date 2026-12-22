@@ -70,6 +70,9 @@ DATABASE_URL=postgres://... pnpm db:muat-legal            # terapkan (idempoten,
 
 Isi berkas yang sudah dimuat tidak boleh diubah tanpa entri versi baru (hash diperiksa CLI & API).
 
+Lingkungan uji tanpa server berbayar (GitHub Codespaces + Xendit mode test, T-050): lihat
+`docs/panduan/codespaces-xendit.md`.
+
 Daftar variabel ada di `.env.example`. Untuk dev lokal boleh salin ke `.env` (diabaikan git) lalu
 muat ke shell; app belum membaca file `.env` sendiri.
 

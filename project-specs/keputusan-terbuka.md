@@ -619,3 +619,16 @@ Rincian di `docs/spec/T-041-laporan-harian.md`. Agen tidak mengisi target/ambang
 | LH-08 | Endpoint ringkasan n8n `GET /internal/ringkasan-harian/{tanggal}` belum dibangun (n8n opsional, go-live tidak butuh) | Joseph | **DIPUTUSKAN 2026-12-21: sesuai default — dibangun saat n8n disiapkan (persetujuan pemilik proyek di chat)** |
 | LH-09 | Laporan = snapshot sekali per tanggal, tidak dihitung ulang walau data berubah kemudian (mis. grup DITAHAN dilepas); isi tidak bisa diubah/dihapus (trigger) | Efan | **DIPUTUSKAN 2026-12-21: sesuai default — snapshot sekali per tanggal (persetujuan pemilik proyek di chat)** |
 | LH-10 | Hasil J-14 (cek Σ ledger = saldo) dan invoice COD lewat slot ditandai belum tersedia (J-14 / COD individu belum dibangun) | Joseph | **DIPUTUSKAN 2026-12-21: sesuai default — ditandai belum tersedia sampai J-14 / COD ada (persetujuan pemilik proyek di chat)** |
+
+## Dari T-034 (COD kelayakan, PR #67) dan T-050 (Codespaces, PR #68) — 21 Des
+
+Efan sudah keluar dari tim: butir bisnis ke Randy; butir teknis Joseph mengikuti persetujuan 21 Des ("sesuai default"). Agen tidak mengisi angka bisnis.
+
+| # | Keputusan | Pemilik | Status |
+|---|---|---|---|
+| CD-01 | Siapa boleh mengubah nilai KPI COD (`cod.ambang_ubah`): saat ini owner **dan** admin (§2 menyebut "admin"), padahal `konfigurasi.ubah` (ambang lain) hanya owner. Usulan: **owner saja** | Randy | terbuka — rekomendasi: owner saja |
+| CD-02 | Versi KPI baru berlaku untuk evaluasi minggu yang mana (saat disimpan / awal minggu berikutnya). Usulan: **mulai minggu evaluasi berikutnya**, agar minggu berjalan tidak berubah aturan di tengah jalan (TC-COD-10) | Randy | terbuka — rekomendasi: minggu berikutnya |
+| CD-03 | Cabut manual untuk akun yang belum aktif (hitungan 1–2 minggu): saat ini **diizinkan** (reset ke 0) | Randy | terbuka — rekomendasi: diizinkan |
+| CD-04 | Pesan WA "COD dicabut" (§10.5.3) belum dikirim: template WA-2x belum ada & perlu persetujuan Meta | Joseph | **DIPUTUSKAN 2026-12-21: sesuai default — dibangun bersama template WA (persetujuan pemilik proyek di chat)** |
+| CD-05 | Penerbitan tagihan COD butuh task lanjutan: alur pesanan individu (F-27) + skema K-57, konfirmasi tunai, gagal antar, filter COD di job TTL | Joseph | **DIPUTUSKAN 2026-12-21: sesuai default — task lanjutan T-051 (persetujuan pemilik proyek di chat)** |
+| DV-01 | Lingkungan uji sementara = GitHub Codespaces (tanpa kartu) sampai ada server staging; port publik hanya untuk kunci Xendit **test mode** dan data palsu | Joseph | **DIPUTUSKAN 2026-12-21: disetujui pemilik proyek di chat (Oracle menolak kartu)** |

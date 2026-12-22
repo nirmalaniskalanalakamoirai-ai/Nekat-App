@@ -10,7 +10,7 @@ import { buatAutentikasiPembeli, COOKIE_SESI_PEMBELI, hookWajibMasuk } from "./a
 import { bacaKonfigMasuk, KonfigMasukTidakValidError, type KonfigMasuk } from "./konfig.js";
 import { buatKodeOtp, hmacHp, kunciIp } from "./kripto.js";
 import { LayananMasukPembeli, type LayananMasuk } from "./layanan.js";
-import { bolehEndpointDev } from "./rute.js";
+import { bolehEndpointDev, buatPemeriksaTokenDev } from "./rute.js";
 
 const K32 = (n: number) => Buffer.alloc(32, n).toString("base64");
 const ENV = { HP_HMAC_KUNCI: K32(1), OTP_KODE_KUNCI: K32(2), SESI_PEMBELI_KUNCI: K32(3) };
@@ -565,6 +565,44 @@ describe("rute masuk", () => {
     });
     const r = await hidup.inject(dev);
     expect(r.json()).toEqual({ kode: "424242" });
+  });
+
+  it("T-050: DEV_OTP_TOKEN diisi → endpoint dev wajib header token (tanpa/salah → 404)", async () => {
+    const TOKEN_DEV = "tokenDevUji_0123456789abcdefXYZ";
+    const app = buatApp({
+      logger: false,
+      masuk: {
+        layanan: layananPalsu(),
+        originDiizinkan: [],
+        kodeDev: (n) => (n === "+6281200001111" ? "424242" : null),
+        tokenDev: TOKEN_DEV,
+      },
+    });
+    const minta = (headers: Record<string, string>, url = "/api/dev/otp-terakhir") =>
+      app.inject({
+        method: "POST",
+        url,
+        headers: { ...JSON_H, ...headers },
+        payload: { nomorHp: "081200001111" },
+      });
+    const tanpa = await minta({});
+    expect(tanpa.statusCode).toBe(404);
+    expect(tanpa.body).not.toContain("424242");
+    expect((await minta({ "x-nekat-dev-token": "salah" })).statusCode).toBe(404);
+    expect((await minta({ "x-nekat-dev-token": `${TOKEN_DEV}x` })).statusCode).toBe(404);
+    // Path ter-encode (%64ev) tetap melewati pemeriksaan token yang sama.
+    expect((await minta({}, "/api/%64ev/otp-terakhir")).statusCode).toBe(404);
+    const ok = await minta({ "x-nekat-dev-token": TOKEN_DEV });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json()).toEqual({ kode: "424242" });
+  });
+
+  it("T-050: pemeriksa token dev constant-time menolak kosong/bukan string", () => {
+    const periksa = buatPemeriksaTokenDev("tokenDevUji_0123456789abcdefXYZ");
+    expect(periksa("tokenDevUji_0123456789abcdefXYZ")).toBe(true);
+    expect(periksa("")).toBe(false);
+    expect(periksa(undefined)).toBe(false);
+    expect(periksa(["tokenDevUji_0123456789abcdefXYZ"])).toBe(false);
   });
 });
 

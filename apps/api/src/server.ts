@@ -148,6 +148,14 @@ const skemaEnv = z.object({
     (v) => (v === "" ? undefined : v),
     z.string().min(32).max(512).optional(),
   ),
+  // T-050: token pembuka endpoint kode OTP dev (header x-nekat-dev-token). Kosong = tanpa token (dev lokal).
+  DEV_OTP_TOKEN: z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z
+      .string()
+      .regex(/^[A-Za-z0-9_+/=.-]{24,512}$/)
+      .optional(),
+  ),
   // X-06 (T-016c): maks POST /api/tagihan/:id/bayar per akun per menit; lihat .env.example.
   TAGIHAN_BATAS_BAYAR_AKUN_PER_MENIT: z.preprocess(
     (v) => (v === "" ? undefined : v),
@@ -335,6 +343,7 @@ if (db && konfigMasuk) {
     layanan,
     originDiizinkan: konfigMasuk.originDiizinkan,
     kodeDev: dev ? (nomor) => gatewayWa.ambilKodeTerakhir(nomor) : null,
+    tokenDev: env.data.DEV_OTP_TOKEN ?? null,
   };
 }
 
