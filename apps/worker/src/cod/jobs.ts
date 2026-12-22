@@ -98,7 +98,14 @@ export interface HasilMingguKpiCod {
 
 export type PeristiwaKpiCod =
   | ({ readonly kode: "KPI_COD_MINGGU" } & HasilMingguKpiCod)
-  | { readonly kode: "KPI_COD_AKUN_GALAT"; readonly mingguMulai: string; readonly akunId: string }
+  | {
+      readonly kode: "KPI_COD_AKUN_GALAT";
+      readonly mingguMulai: string;
+      readonly akunId: string;
+      /** Nama kelas galat + SQLSTATE (bila ada); tanpa pesan galat (bisa memuat data). */
+      readonly kelasGalat: string;
+      readonly sqlstate: string | null;
+    }
   | {
       readonly kode: "KPI_COD_PERUBAHAN";
       readonly mingguMulai: string;
@@ -109,13 +116,27 @@ export type PeristiwaKpiCod =
 export interface OpsiJobKpiCod {
   readonly repo: RepoKpiCod;
   readonly alert: PencatatAlert;
-  /** Identitas pemegang lease (unik per proses). */
+  /** Identitas pemegang lease — unik per eksekusi job (bukan per proses). */
   readonly pemegang: string;
   readonly data?: unknown;
   readonly jam?: () => Date;
   readonly catat?: (p: PeristiwaKpiCod) => void;
   readonly batasHalaman?: number;
   readonly leaseMs?: number;
+}
+
+/** Kelas galat & SQLSTATE saja (pesan galat PG bisa memuat nilai baris → tidak dicatat). */
+export function ringkasGalat(e: unknown): { kelasGalat: string; sqlstate: string | null } {
+  const kelasGalat = e instanceof Error ? e.name : typeof e;
+  const kode = (e as { code?: unknown } | null)?.code;
+  const sebab = (e as { cause?: { code?: unknown } } | null)?.cause?.code;
+  const sqlstate =
+    typeof kode === "string" && /^[0-9A-Z]{5}$/.test(kode)
+      ? kode
+      : typeof sebab === "string" && /^[0-9A-Z]{5}$/.test(sebab)
+        ? sebab
+        : null;
+  return { kelasGalat, sqlstate };
 }
 
 function ambangSah(a: AmbangCodTersimpan): boolean {
@@ -137,6 +158,8 @@ async function evaluasiSatuMinggu(o: OpsiJobKpiCod, minggu: string): Promise<Has
     dilewati: 0,
     galat: 0,
   };
+  // Minggu yang sebelumnya sudah GAGAL dan gagal lagi → alert eskalasi (sekali per minggu).
+  const pernahGagal = (await o.repo.statusMinggu(minggu)) === "GAGAL";
   const lease = await o.repo.ambilLease(minggu, o.pemegang, jam(), leaseMs);
   if (lease === null) return { ...hasil, status: "DIPEGANG" };
 
@@ -181,10 +204,10 @@ async function evaluasiSatuMinggu(o: OpsiJobKpiCod, minggu: string): Promise<Has
             o.catat?.({ kode: "KPI_COD_PERUBAHAN", mingguMulai: minggu, akunId, hasil: "DICABUT" });
           }
         }
-      } catch {
+      } catch (e) {
         // Akun lain tetap diproses; minggu ini ditandai GAGAL di akhir sehingga akun ini diulang.
         hasil.galat++;
-        o.catat?.({ kode: "KPI_COD_AKUN_GALAT", mingguMulai: minggu, akunId });
+        o.catat?.({ kode: "KPI_COD_AKUN_GALAT", mingguMulai: minggu, akunId, ...ringkasGalat(e) });
       }
       cursor = akunId;
       const masih = await o.repo.simpanKemajuan(
@@ -207,6 +230,15 @@ async function evaluasiSatuMinggu(o: OpsiJobKpiCod, minggu: string): Promise<Has
       jendela: jamWibAlert(jam()),
       data: { mingguMulai: minggu, galat: hasil.galat },
     });
+    if (pernahGagal) {
+      await o.alert({
+        kode: "KPI_COD_GAGAL_BERULANG",
+        refJenis: "kpi_cod",
+        ref: labelMingguIso(minggu),
+        jendela: labelMingguIso(minggu),
+        data: { mingguMulai: minggu, galat: hasil.galat },
+      });
+    }
     return { ...hasil, status: "GAGAL" };
   }
   await o.repo.selesaikan(minggu, o.pemegang, "SELESAI", jam());

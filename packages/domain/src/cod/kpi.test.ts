@@ -116,6 +116,8 @@ describe("hitungKpiCod (nilai dari versi ambang, bukan konstanta)", () => {
   it("tanpa pesanan dihitung → sukses tak terdefinisi → gagal (kecuali ambang sukses 0%)", () => {
     const h = hitungKpiCod(MENTAH_KPI_COD_KOSONG, A);
     expect(h).toMatchObject({ pesananTotal: 0, suksesBp: null, suksesPersen: null, lolos: false });
+    // Alasan utama tanpa pesanan = pesanan selesai kurang (bukan tingkat sukses).
+    expect(h.alasanGagal).toEqual(["PESANAN_SELESAI_KURANG", "TINGKAT_SUKSES_KURANG"]);
     const longgar: NilaiAmbangKpiCod = { ...A, minPesananSelesai: 0, minSuksesBp: 0 };
     expect(hitungKpiCod(MENTAH_KPI_COD_KOSONG, longgar).lolos).toBe(true);
   });

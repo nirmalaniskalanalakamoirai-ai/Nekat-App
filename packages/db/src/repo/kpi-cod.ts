@@ -29,6 +29,7 @@ import {
   jumlahkanMentahKpiCod,
   kunciJobKpiCod,
   kunciWaStatusCod,
+  mingguEvaluasiBawaan,
   mingguMulaiDariLabel,
   waktuPemilihanAmbangKpiCod,
   BASI_WA_STATUS_COD_MS,
@@ -116,6 +117,10 @@ export type HasilEvaluasiAkunKpi =
       readonly sebelum: StatusCodAkun;
       readonly sesudah: StatusCodAkun;
       readonly alasanGagal: readonly AlasanGagalKpiCod[];
+      /** Lolos, tetapi minggu berakhir sebelum cabut manual → tidak dihitung (K-53 DEFAULT). */
+      readonly sebelumCabutManual: boolean;
+      /** WA-20/21 masuk outbox (false: tanpa perubahan, akun beku, atau WA-21 minggu susulan lama). */
+      readonly waDiantre: boolean;
     }
   /** Minggu ini sudah dievaluasi untuk akun ini (rerun) → tanpa perubahan. */
   | { readonly jenis: "SUDAH_ADA" }
@@ -134,6 +139,8 @@ export interface StatusJobKpiCod {
 
 export interface RepoKpiCod {
   statusJob(): Promise<StatusJobKpiCod>;
+  /** Status `job_run` satu minggu (null = belum pernah dijalankan). */
+  statusMinggu(mingguMulai: string): Promise<string | null>;
   /** Lease `job_run(kpi-cod:{YYYY-Www})`; null = SELESAI atau dipegang pemegang lain. */
   ambilLease(
     mingguMulai: string,
@@ -195,6 +202,13 @@ export function buatRepoKpiCod(
       return { terakhirSelesai: terakhir, tertuaBelumSelesai: tertua };
     },
 
+    async statusMinggu(minggu) {
+      const r = await db.execute<{ status: string }>(
+        sql`SELECT status FROM job_run WHERE kunci = ${kunciJobKpiCod(minggu)}`,
+      );
+      return r.rows[0]?.status ?? null;
+    },
+
     ambilLease: (minggu, pemegang, sekarang, leaseMs) =>
       ambilLeaseJob(db, kunciJobKpiCod(minggu), pemegang, sekarang, leaseMs),
 
@@ -253,8 +267,12 @@ export function buatRepoKpiCod(
         // 2. status_cod FOR UPDATE (cabut manual yang bersamaan menunggu / ditunggu).
         const bacaStatus = async () =>
           (
-            await tx.execute<{ aktif: boolean; minggu: number }>(sql`
-              SELECT aktif, minggu_lolos_berturut AS minggu FROM status_cod
+            await tx.execute<{
+              aktif: boolean;
+              minggu: number;
+              dicabut_manual_pada: Date | string | null;
+            }>(sql`
+              SELECT aktif, minggu_lolos_berturut AS minggu, dicabut_manual_pada FROM status_cod
                WHERE akun_id = ${akunId} FOR UPDATE`)
           ).rows[0];
         let baris = await bacaStatus();
@@ -275,7 +293,17 @@ export function buatRepoKpiCod(
         const sebelum: StatusCodAkun = baris
           ? { aktif: baris.aktif, mingguLolosBerturut: baris.minggu }
           : { aktif: false, mingguLolosBerturut: 0 };
-        const t = evaluasiMingguCod(baris ? sebelum : null, kpi.lolos);
+        // K-53 DEFAULT ("3 minggu baru" setelah cabut manual): minggu lolos yang sudah berakhir sebelum/tepat saat
+        // cabut manual tidak menaikkan hitungan (status tetap); minggu gagal tetap mereset.
+        const dicabutPada =
+          baris?.dicabut_manual_pada === null || baris?.dicabut_manual_pada === undefined
+            ? null
+            : new Date(baris.dicabut_manual_pada);
+        const sebelumCabut = dicabutPada !== null && r.akhir.getTime() <= dicabutPada.getTime();
+        const t =
+          kpi.lolos && sebelumCabut
+            ? { sesudah: sebelum, diaktifkan: false, dicabutOtomatis: false }
+            : evaluasiMingguCod(baris ? sebelum : null, kpi.lolos);
         // 5. Riwayat KPI (PK menjaga rerun paralel: yang kalah tidak menulis apa pun).
         const masuk = await tx.execute(sql`
           INSERT INTO kpi_cod_mingguan (akun_id, minggu_mulai, pesanan_selesai, pesanan_total, penolakan,
@@ -316,7 +344,12 @@ export function buatRepoKpiCod(
           if ((u.rowCount ?? 0) !== 1) throw new Error("status_cod berubah di tengah evaluasi");
         }
         // 7. WA-20 / WA-21 lewat outbox (jam tenang → 07.00; satu kunci per akun per minggu).
-        if (t.diaktifkan || t.dicabutOtomatis) {
+        //    WA-20 tidak ke akun DIBEKUKAN (COD tidak bisa dipakai selama beku, §10.1.6).
+        //    WA-21 berbunyi "minggu lalu": hanya untuk minggu lalu; minggu susulan yang lebih lama → tanpa WA.
+        const kirimWa =
+          (t.diaktifkan && statusAkun === "AKTIF") ||
+          (t.dicabutOtomatis && minggu === mingguEvaluasiBawaan(sekarang));
+        if (kirimWa) {
           const payload = t.diaktifkan
             ? {
                 template: "cod_aktif",
@@ -329,7 +362,10 @@ export function buatRepoKpiCod(
                 template: "cod_dicabut_kpi",
                 akunId,
                 ref: { jenis: "akun", id: akunId },
-                parameter: { alasanKpi: kpi.alasanGagal[0] ?? "PESANAN_SELESAI_KURANG" },
+                parameter: {
+                  alasanKpi: kpi.alasanGagal[0] ?? "PESANAN_SELESAI_KURANG",
+                  alasanLain: kpi.alasanGagal.length > 1,
+                },
                 kritis: false,
               };
           await tx.execute(sql`
@@ -346,6 +382,8 @@ export function buatRepoKpiCod(
           sebelum,
           sesudah: t.sesudah,
           alasanGagal: kpi.alasanGagal,
+          sebelumCabutManual: kpi.lolos && sebelumCabut,
+          waDiantre: kirimWa,
         };
       }),
   };

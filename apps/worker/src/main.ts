@@ -244,9 +244,8 @@ await daftarkanJobLaporan(boss, async (data) => {
 
 // T-042: J-11 evaluasi KPI COD mingguan Senin 02.17 WIB (N-09) → kpi_cod_mingguan + status_cod (+ log) +
 // outbox WA-20/21. Didaftarkan walau WA_MODE kosong (outbox dikirim saat pengirim WA aktif). Log: kode, minggu,
-// id akun, hitungan (tanpa PII/nominal). Minggu GAGAL → galat agar pg-boss mengulang (akun yang sudah = no-op).
+// id akun, hitungan (tanpa PII/nominal).
 const repoKpiCod = buatRepoKpiCod(db);
-const pemegangKpiCod = `kpi-cod:${hostname()}:${String(process.pid)}:${randomBytes(4).toString("hex")}`;
 const alertKpiCod = async (a: Parameters<typeof pencatatAlert>[0]) => {
   const baru = await pencatatAlert(a);
   if (baru) alertOperasional(a.kode, a.ref, "kpi-cod");
@@ -256,15 +255,18 @@ await daftarkanJobKpiCod(boss, async (data) => {
   const hasil = await jalankanEvaluasiKpiCod({
     repo: repoKpiCod,
     alert: alertKpiCod,
-    pemegang: pemegangKpiCod,
+    // Pemegang lease unik per eksekusi job (retry/eksekusi paralel di proses yang sama tidak berbagi lease).
+    pemegang: `kpi-cod:${hostname()}:${String(process.pid)}:${randomUUID()}`,
     data,
     catat: (p) => {
       if (p.kode === "KPI_COD_AKUN_GALAT") console.error(JSON.stringify({ job: "kpi-cod", ...p }));
       else console.info(JSON.stringify({ job: "kpi-cod", ...p }));
     },
   });
-  if (hasil.some((h) => h.status === "GAGAL")) {
-    throw new Error("evaluasi KPI COD: ada akun yang gagal dievaluasi (diulang pg-boss)");
+  // GAGAL / dipegang eksekusi lain / lease hilang → galat agar pg-boss mengulang (akun yang sudah = no-op).
+  const tidakSelesai = hasil.find((h) => h.status !== "SELESAI" && h.status !== "TANPA_AMBANG");
+  if (tidakSelesai) {
+    throw new Error(`evaluasi KPI COD minggu ${tidakSelesai.mingguMulai}: ${tidakSelesai.status}`);
   }
 });
 

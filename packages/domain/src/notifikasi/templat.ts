@@ -360,12 +360,15 @@ export const TEKS_ALASAN_BATAL_WA: Readonly<Record<string, string>> = {
 
 /**
  * Daftar tetap `{{1}}` WA-21 (alasan KPI COD, T-042). Kunci = `AlasanGagalKpiCod` (cod/kpi.ts). Teks tanpa angka
- * dan tanpa data orang lain (§10.1.4); kode tak dikenal → pesan tidak dikirim. Teks menunggu persetujuan Randy
- * bersama template WA-21 (CD-04).
+ * dan tanpa data orang lain (§10.1.4); kode tak dikenal → pesan tidak dikirim. Teks = daftar tetap T-010 (baris
+ * di bawah tabel template §1.x).
  */
 export const TEKS_ALASAN_KPI_COD_WA: Readonly<Record<string, string>> = {
-  PENOLAKAN_MELEBIHI: "ada penolakan barang saat diantar",
-  BATAL_SETELAH_KIRIM_MELEBIHI: "ada pembatalan setelah barang dikirim",
-  TINGKAT_SUKSES_KURANG: "tingkat keberhasilan pesanan di bawah syarat",
-  PESANAN_SELESAI_KURANG: "jumlah pesanan selesai di bawah syarat",
+  PESANAN_SELESAI_KURANG: "pesanan selesai kurang dari syarat",
+  TINGKAT_SUKSES_KURANG: "tingkat sukses di bawah syarat",
+  PENOLAKAN_MELEBIHI: "ada penolakan saat diantar",
+  BATAL_SETELAH_KIRIM_MELEBIHI: "ada pembatalan setelah dikirim",
 };
+
+/** T-010 §1.x: lebih dari satu syarat gagal → alasan pertama + akhiran ini (`parameter.alasanLain = true`). */
+export const AKHIRAN_ALASAN_LAIN_KPI_COD_WA = " dan syarat lain";

@@ -16,6 +16,8 @@ import {
   jalankanEvaluasiKpiCod,
   MAKS_MINGGU_SUSULAN,
   mingguDariData,
+  ringkasGalat,
+  type PeristiwaKpiCod,
 } from "./jobs.js";
 
 // Senin 21 Des 2026 02.17 WIB.
@@ -130,6 +132,10 @@ class RepoPalsu implements RepoKpiCod {
   statusJob() {
     return Promise.resolve(this.status);
   }
+  statusSebelumnya: string | null = null;
+  statusMinggu() {
+    return Promise.resolve(this.statusSebelumnya);
+  }
   ambilLease() {
     return Promise.resolve(this.leaseAda ? { cursor: this.cursorAwal } : null);
   }
@@ -163,6 +169,8 @@ class RepoPalsu implements RepoKpiCod {
         sebelum: { aktif: false, mingguLolosBerturut: 0 },
         sesudah: { aktif: false, mingguLolosBerturut: 1 },
         alasanGagal: [],
+        sebelumCabutManual: false,
+        waDiantre: false,
       },
     );
   }
@@ -192,6 +200,8 @@ describe("jalankanEvaluasiKpiCod", () => {
       sebelum: { aktif: true, mingguLolosBerturut: 4 },
       sesudah: { aktif: false, mingguLolosBerturut: 0 },
       alasanGagal: ["PENOLAKAN_MELEBIHI"],
+      sebelumCabutManual: false,
+      waDiantre: true,
     };
     r.hasil["a3"] = { jenis: "SUDAH_ADA" };
     const h = await jalankan(r);
@@ -277,5 +287,45 @@ describe("jalankanEvaluasiKpiCod", () => {
     r.status = { terakhirSelesai: "2026-12-14", tertuaBelumSelesai: null };
     expect(await jalankan(r)).toEqual([]);
     expect(r.dievaluasi).toEqual([]);
+  });
+});
+
+describe("galat akun & eskalasi", () => {
+  it("log hanya kelas galat + SQLSTATE (tanpa pesan); minggu yang GAGAL lagi → alert eskalasi", async () => {
+    const r = new RepoPalsu();
+    r.statusSebelumnya = "GAGAL";
+    r.evaluasiAkun = () =>
+      Promise.reject(Object.assign(new Error("nilai rahasia 0812"), { code: "40P01" }));
+    const alert: PermintaanAlert[] = [];
+    const catat: PeristiwaKpiCod[] = [];
+    await jalankanEvaluasiKpiCod({
+      repo: r,
+      pemegang: "uji",
+      jam: () => JAM,
+      alert: (a) => {
+        alert.push(a);
+        return Promise.resolve(true);
+      },
+      catat: (p) => catat.push(p),
+    });
+    const g = catat.filter((p) => p.kode === "KPI_COD_AKUN_GALAT");
+    expect(g[0]).toEqual({
+      kode: "KPI_COD_AKUN_GALAT",
+      mingguMulai: "2026-12-14",
+      akunId: "a1",
+      kelasGalat: "Error",
+      sqlstate: "40P01",
+    });
+    expect(JSON.stringify(catat)).not.toContain("0812");
+    expect(alert.map((a) => a.kode)).toEqual(["KPI_COD_GAGAL", "KPI_COD_GAGAL_BERULANG"]);
+  });
+
+  it("ringkasGalat membaca SQLSTATE dari cause (galat drizzle) dan menolak kode asing", () => {
+    expect(ringkasGalat(Object.assign(new Error("x"), { cause: { code: "23505" } }))).toEqual({
+      kelasGalat: "Error",
+      sqlstate: "23505",
+    });
+    expect(ringkasGalat(new RangeError("x"))).toEqual({ kelasGalat: "RangeError", sqlstate: null });
+    expect(ringkasGalat("teks")).toEqual({ kelasGalat: "string", sqlstate: null });
   });
 });

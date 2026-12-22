@@ -243,7 +243,7 @@ describe.skipIf(!URL_ADMIN)("T-042 evaluasi KPI COD mingguan (PostgreSQL nyata)"
 
     // Pengirim outbox nyata (WA_MODE=log) Senin 10.17 WIB: WA-21 dengan teks katalog.
     expect(await kirimKeAkun(a, evalPada(3))).toEqual([
-      ["cod_dicabut_kpi_v1", ["tingkat keberhasilan pesanan di bawah syarat"]],
+      ["cod_dicabut_kpi_v1", ["tingkat sukses di bawah syarat"]],
     ]);
 
     // Rerun minggu yang sama → no-op (TC-COD-04); minggu lama setelah minggu baru → dilewati.
@@ -278,7 +278,7 @@ describe.skipIf(!URL_ADMIN)("T-042 evaluasi KPI COD mingguan (PostgreSQL nyata)"
       jenis: "DIEVALUASI",
       lolos: false,
       dicabut: false,
-      alasanGagal: ["TINGKAT_SUKSES_KURANG", "PESANAN_SELESAI_KURANG"],
+      alasanGagal: ["PESANAN_SELESAI_KURANG", "TINGKAT_SUKSES_KURANG"],
     });
     expect(await status(c.id)).toMatchObject({ aktif: false, minggu: 0 });
     expect((await kpi(c.id))[1]).toMatchObject({ pesanan_total: 0, sukses_persen: null });
@@ -318,7 +318,7 @@ describe.skipIf(!URL_ADMIN)("T-042 evaluasi KPI COD mingguan (PostgreSQL nyata)"
     return a;
   }
 
-  it("cabut manual sedang memegang kunci → job menunggu lalu menilai dari status sesudah cabut", async () => {
+  it("cabut manual sedang memegang kunci → job menunggu; minggu yang berakhir sebelum cabut tidak dihitung (K-53)", async () => {
     const a = await akunAktif();
     await selesai(f, a, 3);
     const c = await db.$client.connect();
@@ -340,10 +340,11 @@ describe.skipIf(!URL_ADMIN)("T-042 evaluasi KPI COD mingguan (PostgreSQL nyata)"
          VALUES ($1, 'CABUT_MANUAL', true, false, 3, 0, $2, 'Uji cabut bersamaan')`,
         [a.id, adminId],
       );
+      // Cabut Senin 01.17 WIB, setelah minggu ke-3 berakhir dan sebelum job berjalan.
       await c.query(
-        `UPDATE status_cod SET aktif = false, minggu_lolos_berturut = 0, dicabut_manual_pada = now(),
+        `UPDATE status_cod SET aktif = false, minggu_lolos_berturut = 0, dicabut_manual_pada = $3,
                 dicabut_oleh = $2, alasan_cabut = 'Uji cabut bersamaan' WHERE akun_id = $1`,
-        [a.id, adminId],
+        [a.id, adminId, new Date(evalPada(3).getTime() - JAM)],
       );
       await c.query("COMMIT");
       const h = await job;
@@ -353,11 +354,22 @@ describe.skipIf(!URL_ADMIN)("T-042 evaluasi KPI COD mingguan (PostgreSQL nyata)"
         diaktifkan: false,
         dicabut: false,
         sebelum: { aktif: false, mingguLolosBerturut: 0 },
-        sesudah: { aktif: false, mingguLolosBerturut: 1 },
+        // K-53 DEFAULT "3 minggu baru": minggu ke-3 berakhir sebelum cabut → tidak menaikkan hitungan.
+        sesudah: { aktif: false, mingguLolosBerturut: 0 },
+        sebelumCabutManual: true,
+        waDiantre: false,
       });
     } finally {
       c.release();
     }
+    expect(await status(a.id)).toMatchObject({ aktif: false, minggu: 0 });
+    // Minggu pertama yang berakhir setelah cabut → dihitung (0 → 1).
+    await selesai(f, a, 4);
+    expect(await evaluasi(a.id, 4)).toMatchObject({
+      lolos: true,
+      sebelumCabutManual: false,
+      sesudah: { aktif: false, mingguLolosBerturut: 1 },
+    });
     const s = await status(a.id);
     expect(s).toMatchObject({ aktif: false, minggu: 1 });
     expect(s?.["dicabut_manual_pada"]).not.toBeNull();
@@ -390,7 +402,7 @@ describe.skipIf(!URL_ADMIN)("T-042 evaluasi KPI COD mingguan (PostgreSQL nyata)"
       expect(job.status).toBe("fulfilled");
       const s = await status(a.id);
       if (cabut.status === "fulfilled") {
-        // Cabut lebih dulu → job menilai dari 0 → 1.
+        // Cabut lebih dulu (waktu nyata, jauh sebelum minggu uji 2030 berakhir) → minggu dihitung: 0 → 1.
         expect(s).toMatchObject({ aktif: false, minggu: 1 });
       } else {
         // Job lebih dulu → versi berubah → cabut ditolak (admin memuat ulang).
@@ -411,6 +423,35 @@ describe.skipIf(!URL_ADMIN)("T-042 evaluasi KPI COD mingguan (PostgreSQL nyata)"
     await expect(
       admin.cabut({ akunId: a.id, versiSebelum: versiBaru, log: logAdmin }),
     ).resolves.toMatchObject({ aktif: false, mingguLolosBerturut: 0 });
+  });
+
+  it("WA: akun DIBEKUKAN tidak dikirimi WA-20; WA-21 tidak dikirim untuk minggu susulan yang lebih lama", async () => {
+    const beku = await f.akun({ optin: true });
+    await f.q(`UPDATE akun SET status = 'DIBEKUKAN', dibekukan_alasan = 'uji' WHERE id = $1`, [
+      beku.id,
+    ]);
+    for (const n of [0, 1, 2]) {
+      await selesai(f, beku, n);
+      await evaluasi(beku.id, n);
+    }
+    expect(await status(beku.id)).toMatchObject({ aktif: true, minggu: 3 });
+    expect(await outboxWa(beku.id)).toEqual([]);
+
+    // Minggu ke-3 gagal, tetapi dievaluasi terlambat (Senin setelah minggu ke-4 = susulan).
+    const a = await akunAktif();
+    await pesanan(f, a, "TIDAK_DIAMBIL", dalam(3));
+    const am = await repo.ambangUntukMinggu(minggu(3));
+    if (!am) throw new Error("tanpa ambang");
+    const h = await repo.evaluasiAkun(a.id, minggu(3), am, evalPada(4));
+    expect(h).toMatchObject({
+      jenis: "DIEVALUASI",
+      dicabut: true,
+      waDiantre: false,
+      alasanGagal: ["TINGKAT_SUKSES_KURANG", "PESANAN_SELESAI_KURANG"],
+    });
+    expect(
+      (await outboxWa(a.id)).map((o) => (o["payload"] as Record<string, unknown>)["template"]),
+    ).toEqual(["cod_aktif"]);
   });
 
   // Terakhir: versi KPI baru memengaruhi minggu-minggu sesudah tanggal berlakunya.

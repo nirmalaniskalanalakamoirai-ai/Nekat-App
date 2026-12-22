@@ -240,7 +240,8 @@ export type KodeAlertTtl =
   | "DAFTAR_ANTAR_SIAP"
   // T-042 (J-11 KPI COD mingguan): tidak ada versi ambang sah untuk minggu itu / akun gagal dievaluasi.
   | "KPI_COD_TANPA_AMBANG"
-  | "KPI_COD_GAGAL";
+  | "KPI_COD_GAGAL"
+  | "KPI_COD_GAGAL_BERULANG";
 
 export interface PermintaanAlert {
   readonly kode: KodeAlertTtl;

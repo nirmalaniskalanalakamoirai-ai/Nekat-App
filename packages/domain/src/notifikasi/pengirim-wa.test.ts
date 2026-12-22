@@ -292,7 +292,25 @@ describe("susun parameter", () => {
     });
     expect(
       susunParameterWa(def("cod_dicabut_kpi"), { alasanKpi: "PENOLAKAN_MELEBIHI" }, KONTEKS),
-    ).toEqual({ ok: true, parameterBody: ["ada penolakan barang saat diantar"] });
+    ).toEqual({ ok: true, parameterBody: ["ada penolakan saat diantar"] });
+    // Lebih dari satu syarat gagal → alasan pertama + "dan syarat lain" (T-010 daftar tetap WA-21).
+    expect(
+      susunParameterWa(
+        def("cod_dicabut_kpi"),
+        { alasanKpi: "PESANAN_SELESAI_KURANG", alasanLain: true },
+        KONTEKS,
+      ),
+    ).toEqual({ ok: true, parameterBody: ["pesanan selesai kurang dari syarat dan syarat lain"] });
+    expect(
+      susunParameterWa(def("cod_dicabut_kpi"), { alasanKpi: "TINGKAT_SUKSES_KURANG" }, KONTEKS),
+    ).toEqual({ ok: true, parameterBody: ["tingkat sukses di bawah syarat"] });
+    expect(
+      susunParameterWa(
+        def("cod_dicabut_kpi"),
+        { alasanKpi: "BATAL_SETELAH_KIRIM_MELEBIHI", alasanLain: "ya" },
+        KONTEKS,
+      ),
+    ).toEqual({ ok: true, parameterBody: ["ada pembatalan setelah dikirim"] });
     expect(
       susunParameterWa(def("cod_dicabut_kpi"), { alasanKpi: "toString" }, KONTEKS),
     ).toMatchObject({ ok: false, parameter: "alasanKpiCod" });

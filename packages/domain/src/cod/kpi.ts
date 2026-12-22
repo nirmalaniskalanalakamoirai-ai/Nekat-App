@@ -162,7 +162,10 @@ export interface HasilKpiCod {
   /** Teks numeric(5,2) untuk kolom `kpi_cod_mingguan.sukses_persen`; null bila `suksesBp` null. */
   readonly suksesPersen: string | null;
   readonly lolos: boolean;
-  /** Kosong bila lolos; selain itu berurutan menurut `ALASAN_GAGAL_KPI_COD`. */
+  /**
+   * Kosong bila lolos; selain itu berurutan menurut `ALASAN_GAGAL_KPI_COD`, kecuali tanpa pesanan dihitung:
+   * PESANAN_SELESAI_KURANG di depan.
+   */
   readonly alasanGagal: readonly AlasanGagalKpiCod[];
 }
 
@@ -187,7 +190,14 @@ export function hitungKpiCod(m: MentahKpiCod, ambang: NilaiAmbangKpiCod): HasilK
     total === 0 ? ambang.minSuksesBp === 0 : m.selesai * 10_000 >= ambang.minSuksesBp * total;
   if (!suksesCukup) gagal.add("TINGKAT_SUKSES_KURANG");
   if (m.selesai < ambang.minPesananSelesai) gagal.add("PESANAN_SELESAI_KURANG");
-  const alasanGagal = ALASAN_GAGAL_KPI_COD.filter((a) => gagal.has(a));
+  let alasanGagal: AlasanGagalKpiCod[] = ALASAN_GAGAL_KPI_COD.filter((a) => gagal.has(a));
+  // Tanpa pesanan yang dihitung: alasan utama = pesanan selesai kurang (tingkat sukses tak bermakna).
+  if (total === 0 && gagal.has("PESANAN_SELESAI_KURANG")) {
+    alasanGagal = [
+      "PESANAN_SELESAI_KURANG",
+      ...alasanGagal.filter((a) => a !== "PESANAN_SELESAI_KURANG"),
+    ];
+  }
   return {
     pesananSelesai: m.selesai,
     pesananTotal: total,
