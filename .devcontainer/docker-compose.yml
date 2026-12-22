@@ -1,0 +1,42 @@
+# Lingkungan uji GitHub Codespaces NEKAT (T-050). Pengganti sementara staging berbayar (T-045).
+# Dua container berbagi satu jaringan (network_mode: service:db), jadi dari container "app"
+# PostgreSQL ada di localhost:5432 (sama seperti dev lokal).
+#
+# Kredensial DB di bawah HANYA untuk container sekali pakai ini (tidak bisa dihubungi dari luar:
+# PostgreSQL hanya mendengar di localhost, port 5432 tidak diteruskan). Bukan rahasia; jangan dipakai
+# di tempat lain.
+name: nekat-codespace
+
+services:
+  app:
+    image: mcr.microsoft.com/devcontainers/base:1-bookworm
+    volumes:
+      - ../..:/workspaces:cached
+    # Container tetap hidup; proses app dijalankan oleh scripts/codespace-mulai.sh.
+    command: sleep infinity
+    network_mode: service:db
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      TZ: UTC
+
+  db:
+    image: postgres:16-bookworm
+    restart: unless-stopped
+    command: ["postgres", "-c", "listen_addresses=localhost", "-c", "timezone=UTC"]
+    environment:
+      POSTGRES_USER: nekat
+      POSTGRES_PASSWORD: nekat
+      POSTGRES_DB: nekat
+      TZ: UTC
+    volumes:
+      - nekat-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h localhost -U nekat -d nekat"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+volumes:
+  nekat-pgdata:

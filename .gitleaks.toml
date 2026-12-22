@@ -10,3 +10,9 @@ description = "Contoh kunci PALSU di dokumentasi agen auditor (bukan rahasia), s
 condition = "AND"
 paths = ['''^\.claude/agents/security-ai-generated-code-auditor\.md$''']
 regexes = ['''^sk-proj-REALKEYVALUE$''']
+
+[[allowlists]]
+description = "T-050: token webhook SENGAJA salah (bukan rahasia) untuk uji X-Forwarded-For `cek-xff`, sudah ada di riwayat git"
+condition = "AND"
+paths = ['''^scripts/codespace-mulai\.sh$''']
+regexes = ['''^uji-xff-salah-0000000000$''']

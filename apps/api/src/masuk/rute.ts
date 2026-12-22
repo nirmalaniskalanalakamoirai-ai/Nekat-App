@@ -4,12 +4,15 @@
 //   POST /api/masuk/verifikasi   { nomorHp, kode, waOptin? }     → sesi cookie __Host- + token CSRF
 //   POST /api/keluar                                              → cabut sesi (CSRF wajib bila ada sesi)
 //   GET  /api/saya                                                → ringkasan akun minimal + token CSRF
-//   POST /api/dev/otp-terakhir   { nomorHp }                     → HANYA WA_MODE=log & NODE_ENV dev/test
+//   POST /api/dev/otp-terakhir   { nomorHp }                     → HANYA WA_MODE=log & NODE_ENV dev/test;
+//                                                                  bila DEV_OTP_TOKEN diisi, wajib header
+//                                                                  x-nekat-dev-token (salah/tidak ada → 404)
 //
 // KEAMANAN: body tidak pernah dicatat (bawaan Fastify; jangan tambahkan log body). Nomor HP & kode
 // tidak masuk log/respons galat. Mutasi wajib `content-type: application/json` (form lintas situs
 // tidak bisa mengirimnya tanpa preflight CORS) + cek Origin/Sec-Fetch-Site. Batas laju per IP memakai
 // `req.ip`, yang hanya membaca X-Forwarded-For dari proxy di TRUST_PROXY (alamat/CIDR).
+import { createHash, timingSafeEqual } from "node:crypto";
 import { normalisasiNomorHp, PANJANG_MASUKAN_HP_MAKS, samarkanNomorHp } from "@nekat/shared";
 import type { FastifyReply } from "fastify";
 import {
@@ -26,6 +29,25 @@ export interface OpsiRuteMasuk {
   readonly originDiizinkan: readonly string[];
   /** Pembaca kode OTP terakhir (LogGateway). Hanya diisi bila WA_MODE=log dan NODE_ENV dev/test. */
   readonly kodeDev?: ((nomorE164: string) => string | null) | null;
+  /**
+   * T-050: token pembuka endpoint kode dev (env DEV_OTP_TOKEN). Diisi → endpoint hanya menjawab bila header
+   * `x-nekat-dev-token` cocok (constant-time), selain itu 404 seolah tidak ada. Kosong → perilaku lama.
+   * Wajib di lingkungan yang alamatnya bisa dibuka orang lain (mis. port Public Codespaces).
+   */
+  readonly tokenDev?: string | null;
+}
+
+/** Header token endpoint kode dev (T-050). */
+export const HEADER_TOKEN_DEV = "x-nekat-dev-token";
+
+/** Pembanding token dev constant-time (hash dulu: panjang selalu sama, timingSafeEqual tidak melempar). */
+export function buatPemeriksaTokenDev(token: string): (header: unknown) => boolean {
+  const harap = createHash("sha256").update(token).digest();
+  return (header) => {
+    const isi = typeof header === "string" && header.length <= 512 ? header : "";
+    const cocok = timingSafeEqual(harap, createHash("sha256").update(isi).digest());
+    return cocok && isi.length > 0;
+  };
 }
 
 /** Cookie sesi pembeli: HttpOnly + Secure + SameSite=Lax (link WhatsApp → halaman grup tetap masuk). */
@@ -308,6 +330,10 @@ export const ruteMasuk: FastifyPluginCallbackZod<OpsiRuteMasuk> = (r, opsi, sele
   // Halaman/endpoint dev (T-010 §3.2: "OTP terlihat di halaman dev HANYA di mode log"). Tidak
   // didaftarkan sama sekali di luar mode log + NODE_ENV development/test (server.ts).
   const kodeDev = opsi.kodeDev;
+  const periksaTokenDev =
+    opsi.tokenDev !== undefined && opsi.tokenDev !== null && opsi.tokenDev !== ""
+      ? buatPemeriksaTokenDev(opsi.tokenDev)
+      : null;
   if (kodeDev) {
     // POST + body (bukan query): URL tercatat di log permintaan, body tidak.
     r.post(
@@ -316,10 +342,20 @@ export const ruteMasuk: FastifyPluginCallbackZod<OpsiRuteMasuk> = (r, opsi, sele
         bodyLimit: BATAS_BODY,
         schema: {
           body: skemaMintaOtp,
-          response: { 200: z.object({ kode: z.string().nullable() }), 400: skemaGalat },
+          response: {
+            200: z.object({ kode: z.string().nullable() }),
+            400: skemaGalat,
+            404: skemaGalat,
+          },
         },
       },
       async (req, reply) => {
+        // Token salah/tidak ada → 404 sama persis dengan rute tak dikenal (tidak membocorkan keberadaan).
+        if (periksaTokenDev && !periksaTokenDev(req.headers[HEADER_TOKEN_DEV])) {
+          return reply
+            .code(404)
+            .send({ kode: "TIDAK_DITEMUKAN", pesan: "Halaman tidak ditemukan." });
+        }
         const nomor = normalisasiNomorHp(req.body.nomorHp);
         if (!nomor) return reply.code(400).send(GALAT_MASUK.INPUT_HP);
         return Promise.resolve({ kode: kodeDev(nomor) });
