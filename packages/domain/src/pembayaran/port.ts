@@ -139,8 +139,8 @@ export interface TagihanUntukBayar {
   readonly sisaBayarRp: Rupiah;
   readonly kedaluwarsaPada: Date;
   readonly gabungan: boolean;
-  /** Fase 1 semua tagihan lewat grup (`invoice.grup_id` NN). INDIVIDU menunggu K-57. */
-  readonly jenis: "GRUP";
+  /** K-57 (T-051): tagihan grup atau pesanan individu "Beli sendiri" (F-27). Invoice COD tidak lewat port ini. */
+  readonly jenis: "GRUP" | "INDIVIDU";
 }
 
 export interface PembayaranTersimpan {

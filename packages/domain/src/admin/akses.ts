@@ -59,6 +59,13 @@ export const IZIN = {
   COD_CABUT: "cod.cabut",
   /** Simpan versi baru nilai KPI COD (keputusan §2: bisa diubah admin): alasan wajib, TOTP ulang. */
   COD_AMBANG_UBAH: "cod.ambang_ubah",
+  // T-051 (migrasi 0022): penyelesaian pesanan COD, izin terpisah per tindakan (TOTP ulang + alasan).
+  /** Catat tunai COD diterima (nomor bukti; four-eyes K-60 → menunggu persetujuan admin lain). */
+  COD_TUNAI_CATAT: "cod.tunai_catat",
+  /** Setujui/tolak konfirmasi tunai yang dicatat admin LAIN (four-eyes K-60). */
+  COD_TUNAI_SETUJUI: "cod.tunai_setujui",
+  /** Catat gagal antar / penolakan pesanan COD (§10.3). */
+  COD_ANTAR_CATAT: "cod.antar_catat",
 } as const;
 
 /** true bila admin memegang izin yang diminta (tidak ada wildcard; owner pun lewat tabel izin). */

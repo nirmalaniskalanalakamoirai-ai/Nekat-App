@@ -9,6 +9,7 @@ import { tentukanZona } from "@nekat/domain";
 import { ruteAdmin, type OpsiRuteAdmin } from "./admin/rute.js";
 import { ruteCheckout, type OpsiRuteCheckout } from "./checkout/rute.js";
 import { ruteCod, type OpsiRuteCod } from "./cod/rute.js";
+import { rutePesananIndividu, type OpsiRutePesananIndividu } from "./pesanan-individu/rute.js";
 import { ruteGrup, type OpsiRuteGrup } from "./grup/rute.js";
 import type { LayananKatalog } from "./katalog/layanan.js";
 import type { LayananPromoKatalog } from "./katalog/promo.js";
@@ -121,6 +122,11 @@ export interface OpsiApp {
    * selalu 401. Tanpa layanan: 503 setelah lolos autentikasi.
    */
   readonly checkout?: OpsiRuteCheckout | null;
+  /**
+   * Pesanan individu "Beli sendiri" (F-27, T-051): Xendit atau COD. Tanpa `autentikasi` rute selalu 401.
+   * Tanpa layanan: 503 setelah lolos autentikasi.
+   */
+  readonly pesananIndividu?: OpsiRutePesananIndividu | null;
 }
 
 const skemaGalat = z.object({ kode: z.string(), pesan: z.string() });
@@ -320,6 +326,9 @@ export function buatApp(opsi: OpsiApp = {}) {
 
   // T-033b checkout grup (pratinjau, tujuan, Siap, terbit tagihan). Ditolak 401 sampai login pembeli.
   void app.register(ruteCheckout, opsi.checkout ?? { layanan: null });
+
+  // T-051 pesanan individu (Beli sendiri; Xendit/COD). Ditolak 401 sampai login pembeli.
+  void app.register(rutePesananIndividu, opsi.pesananIndividu ?? { layanan: null });
 
   return app;
 }

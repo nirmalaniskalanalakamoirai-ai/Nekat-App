@@ -263,6 +263,10 @@ export function Keranjang() {
             ))}
           </ul>
           <p className="keranjang__total">{TEKS.totalNanti}</p>
+          {/* T-051 (F-27): pesanan individu tanpa grup, harga satuan; total & cara bayar dari server. */}
+          <Link to="/checkout/sendiri" className="btn btn--secondary btn--block">
+            {TEKS.beliSendiri}
+          </Link>
         </>
       )}
 

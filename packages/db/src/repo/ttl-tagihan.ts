@@ -12,6 +12,10 @@
 // Webhook PAID (T-030 `terapkan`) juga mulai dari kunci grup → keduanya berserial per grup: yang datang
 // belakangan melihat status terbaru (invoice LUNAS → J-01 DILEWATI; pembayaran KEDALUWARSA → LUNAS_TERLAMBAT).
 //
+// T-051 (K-57): invoice INDIVIDU (grup_id NULL): reservasi_stok invoice (posisi "stok SKU", urut id) →
+//   invoice FOR UPDATE → pembayaran FOR UPDATE → UPDATE status → kunciLedgerBatch (akun → akun_saldo).
+//   Tanpa peserta & evaluasi grup. Invoice COD TIDAK PERNAH disentuh (sapuan, ringkasan, dan transaksi ini
+//   memfilter `metode_bayar = 'COD'`; §7 langkah 1). WA kedaluwarsa individu menunggu templat WA individu.
 // Idempotensi: update bersyarat (invoice/pembayaran `WHERE status = asal`, peserta MENUNGGU_BAYAR), ledger
 // `saldo-balik:{invoice_id}` (T-021), outbox `wa:tagihan_kedaluwarsa:…` & `batal-xendit:…` (UK), tinjauan
 // (unik terbuka). Evaluasi grup memakai fungsi T-023 (`batalkanGrupKurangLunasDalamTx`) di savepoint: galat
@@ -170,12 +174,15 @@ function kedaluwarsakanDalamTx(
       if (!Number.isSafeInteger(lt) || lt <= 0) throw new Error("lockTimeoutMs tidak valid");
       await tx.execute(sql.raw(`SET LOCAL lock_timeout = ${String(lt)}`));
     }
-    // grup_id invoice tidak pernah berubah: aman dibaca sebelum mengunci.
-    const ref = await tx.execute<{ grup_id: string }>(
-      sql`SELECT grup_id FROM invoice WHERE id = ${m.invoiceId}`,
+    // grup_id & metode_bayar invoice tidak pernah berubah (trigger 0022): aman dibaca sebelum mengunci.
+    const ref = await tx.execute<{ grup_id: string | null; metode_bayar: string }>(
+      sql`SELECT grup_id, metode_bayar FROM invoice WHERE id = ${m.invoiceId}`,
     );
-    const grupId = ref.rows[0]?.grup_id;
-    if (grupId === undefined) return { jenis: "DILEWATI", status: "TIDAK_ADA" };
+    const baris = ref.rows[0];
+    if (baris === undefined) return { jenis: "DILEWATI", status: "TIDAK_ADA" };
+    if (baris.metode_bayar === "COD") return { jenis: "DILEWATI", status: "COD" };
+    const grupId = baris.grup_id;
+    if (grupId === null) return kedaluwarsakanIndividu(tx, m);
 
     // 1. grup
     const gr = await tx.execute<{ status: string; slot_kirim_id: string }>(
@@ -387,6 +394,120 @@ function kedaluwarsakanDalamTx(
   });
 }
 
+/**
+ * I4 untuk invoice INDIVIDU ber-metode XENDIT (T-051). Urutan kunci: reservasi_stok invoice → invoice →
+ * pembayaran → [UPDATE status] → kunciLedgerBatch (akun FOR SHARE → akun_saldo). Keputusan dari baris di
+ * dalam kunci, sama dengan jalur grup (`PERLU_ULANG` bila ada pembayaran MENUNGGU yang belum diperiksa).
+ */
+async function kedaluwarsakanIndividu(
+  tx: Tx,
+  m: Parameters<RepoTtl["kedaluwarsakan"]>[0],
+): Promise<HasilKedaluwarsakan> {
+  await tx.execute(sql`
+    SELECT r.id FROM reservasi_stok r JOIN baris_invoice b ON b.id = r.baris_invoice_id
+     WHERE b.invoice_id = ${m.invoiceId} ORDER BY r.id FOR UPDATE OF r`);
+  const ir = await tx.execute<{
+    status: string;
+    metode_bayar: string;
+    pembayar_akun_id: string;
+    kedaluwarsa_pada: Date | string | null;
+  }>(sql`
+    SELECT status, metode_bayar, pembayar_akun_id, kedaluwarsa_pada FROM invoice
+     WHERE id = ${m.invoiceId} FOR UPDATE`);
+  const inv = ir.rows[0];
+  if (!inv) throw new Error("invoice hilang di dalam kunci");
+  if (inv.metode_bayar === "COD") return { jenis: "DILEWATI", status: "COD" };
+  const bayar = await tx.execute<{ id: string; status: string }>(sql`
+    SELECT id, status FROM pembayaran WHERE invoice_id = ${m.invoiceId} ORDER BY id FOR UPDATE`);
+  if ((inv.status as StatusTagihan) !== "DITERBITKAN") {
+    return { jenis: "DILEWATI", status: inv.status };
+  }
+  const kedaluwarsa = waktu(inv.kedaluwarsa_pada);
+  if (
+    kedaluwarsa === null ||
+    m.sekarang.getTime() < kedaluwarsa.getTime() + m.tenggangDetik * 1_000
+  ) {
+    return { jenis: "BELUM_WAKTUNYA" };
+  }
+  const statusBayar = bayar.rows.map((b) => b.status as StatusPembayaran);
+  if (statusBayar.includes("NOMINAL_TIDAK_COCOK")) return { jenis: "TINJAUAN_NOMINAL" };
+  if (statusBayar.includes("LUNAS")) throw new Error("pembayaran LUNAS pada invoice DITERBITKAN");
+  const diperiksa = new Set(m.diperiksa);
+  const menunggu = bayar.rows.filter((b) => b.status === "MENUNGGU");
+  if (menunggu.some((b) => !diperiksa.has(b.id))) return { jenis: "PERLU_ULANG" };
+
+  if (menunggu.length > 0) {
+    const r = await tx.execute(sql`
+      UPDATE pembayaran SET status = 'KEDALUWARSA'
+       WHERE id IN (${daftar(menunggu.map((b) => b.id))}) AND status = 'MENUNGGU'`);
+    if (r.rowCount !== menunggu.length) throw new Error("transisi pembayaran tidak berlaku");
+  }
+  const ri = await tx.execute(sql`
+    UPDATE invoice SET status = 'KEDALUWARSA' WHERE id = ${m.invoiceId} AND status = 'DITERBITKAN'`);
+  if (ri.rowCount !== 1) throw new Error("invoice tidak DITERBITKAN di dalam kunci");
+
+  await kunciLedgerBatch(tx, { invoiceIds: [m.invoiceId], akunIds: [inv.pembayar_akun_id] });
+  const sb = await kembalikanSaldoInvoice(tx, { invoiceId: m.invoiceId });
+  let saldoBalikRp = 0;
+  let saldoBalikDitahan = false;
+  if (sb.ok) {
+    if (!sb.duplikat) saldoBalikRp = sb.jumlahRp;
+  } else {
+    saldoBalikDitahan = true;
+    await tx
+      .insert(antreanTinjauan)
+      .values({
+        jenis: "DANA_DITAHAN",
+        entitasJenis: "invoice",
+        entitasId: m.invoiceId,
+        data: { jenis: "SALDO_BALIK", kode: sb.kode, sumber: "TTL" },
+      })
+      .onConflictDoNothing();
+  }
+  await tx.execute(sql`
+    UPDATE reservasi_stok SET status = 'DILEPAS', selesai_pada = ${m.sekarang}
+     WHERE status = 'AKTIF'
+       AND baris_invoice_id IN (SELECT id FROM baris_invoice WHERE invoice_id = ${m.invoiceId})`);
+  for (const t of m.gagalDitutup) {
+    await tx
+      .insert(outbox)
+      .values({
+        jenis: "BATAL_PEMBAYARAN_XENDIT",
+        kunciIdempotensi: kunciBatalXendit(t.pembayaranId, t.xenditRef ?? "tanpa-ref"),
+        payload: {
+          pembayaranId: t.pembayaranId,
+          xenditRef: t.xenditRef,
+          alasan: t.xenditRef === null ? "TTL_TANPA_REF" : "TTL",
+        },
+        kirimSetelah: m.sekarang,
+      })
+      .onConflictDoNothing({ target: outbox.kunciIdempotensi });
+  }
+  await tx.insert(logAudit).values({
+    jenis: "TTL_TAGIHAN_KEDALUWARSA",
+    aktor: "SISTEM",
+    refJenis: "invoice",
+    refId: m.invoiceId,
+    data: {
+      grupId: null,
+      jenisPesanan: "INDIVIDU",
+      pembayaranKedaluwarsa: menunggu.length,
+      pesertaDikeluarkan: 0,
+      saldoBalikRp,
+      saldoBalikDitahan,
+      gagalDitutup: m.gagalDitutup.length,
+    },
+  });
+  return {
+    jenis: "KEDALUWARSA",
+    grupId: null,
+    saldoBalikRp,
+    saldoBalikDitahan,
+    pesertaDikeluarkan: 0,
+    grup: { jenis: "DILEWATI" },
+  };
+}
+
 export function buatRepoTtl(db: Db, opsi: OpsiRepoTtl = {}): RepoTtl {
   return {
     async konfigurasi() {
@@ -405,13 +526,14 @@ export function buatRepoTtl(db: Db, opsi: OpsiRepoTtl = {}): RepoTtl {
     },
 
     async sapuJatuhTempo(sekarang, tenggangDetik, batas) {
-      // Indeks invoice_kedaluwarsa_idx (status, kedaluwarsa_pada) WHERE status = 'DITERBITKAN'.
-      // TODO(K-57): filter `metode_bayar <> 'COD'` saat kolom itu ada (COD belum ada di Fase 1 grup).
+      // Indeks invoice_kedaluwarsa_non_cod_idx (status, kedaluwarsa_pada) WHERE DITERBITKAN AND bukan COD
+      // (M-01, migrasi 0022). Invoice COD tidak pernah disapu (§7).
       const batasWaktu = new Date(sekarang.getTime() - tenggangDetik * 1_000);
       const r = await db.execute<{ id: string; kedaluwarsa_pada: Date | string }>(sql`
         SELECT i.id, i.kedaluwarsa_pada FROM invoice i
           LEFT JOIN job_run j ON j.kunci = 'ttl:' || i.id::text
-         WHERE i.status = 'DITERBITKAN' AND i.kedaluwarsa_pada <= ${batasWaktu}
+         WHERE i.status = 'DITERBITKAN' AND i.metode_bayar <> 'COD'
+           AND i.kedaluwarsa_pada <= ${batasWaktu}
            AND NOT EXISTS (SELECT 1 FROM pembayaran p
                             WHERE p.invoice_id = i.id AND p.status = 'NOMINAL_TIDAK_COCOK')
          -- R1: belum pernah dicoba lebih dulu, lalu percobaan terakhir paling lama (pola kursor T-023):
@@ -426,10 +548,12 @@ export function buatRepoTtl(db: Db, opsi: OpsiRepoTtl = {}): RepoTtl {
     async ringkasan(invoiceId) {
       const r = await db.execute<{
         id: string;
-        grup_id: string;
+        grup_id: string | null;
+        metode_bayar: string;
         status: string;
-        kedaluwarsa_pada: Date | string;
-      }>(sql`SELECT id, grup_id, status, kedaluwarsa_pada FROM invoice WHERE id = ${invoiceId}`);
+        kedaluwarsa_pada: Date | string | null;
+      }>(sql`
+        SELECT id, grup_id, metode_bayar, status, kedaluwarsa_pada FROM invoice WHERE id = ${invoiceId}`);
       const i = r.rows[0];
       if (!i) return null;
       const p = await db.execute<{
@@ -445,6 +569,7 @@ export function buatRepoTtl(db: Db, opsi: OpsiRepoTtl = {}): RepoTtl {
       return {
         invoiceId: i.id,
         grupId: i.grup_id,
+        cod: i.metode_bayar === "COD",
         status: i.status as StatusTagihan,
         kedaluwarsaPada: waktu(i.kedaluwarsa_pada) ?? new Date(0),
         pembayaran: p.rows.map((b) => ({

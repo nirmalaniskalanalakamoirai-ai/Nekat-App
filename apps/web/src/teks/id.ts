@@ -59,6 +59,8 @@ export const TEKS = {
   totalNanti:
     "Total belanja dihitung oleh server saat checkout. Harga per barang di atas adalah harga terbaru.",
   daftarKeranjang: "Barang di keranjang",
+  // T-051 (F-27): pesanan individu tanpa grup.
+  beliSendiri: "Beli sendiri (harga satuan)",
   gagalHarga: "Gagal memuat harga terbaru.",
   barangTidakTersedia: "Produk ini sudah tidak tersedia",
   satuanTidakTersedia: "Satuan ini sudah tidak dijual",

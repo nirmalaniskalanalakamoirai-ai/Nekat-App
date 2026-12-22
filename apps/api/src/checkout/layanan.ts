@@ -18,7 +18,9 @@ import {
   susunTagihanGrup,
   type CaraBayar,
   type HasilSusunTagihan,
+  type KonfigArmada,
   type KonfigurasiHarga,
+  type MuatanPesertaAntar,
   type SatuanPerId,
   type SumberJarak,
   type TujuanKirim,
@@ -89,6 +91,76 @@ function kodePg(err: unknown): string | null {
 
 const tidur = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+const tolakOngkir = (kodeOngkir: string): never => {
+  throw new GalatCheckout("ONGKIR_TIDAK_TERSEDIA", { kodeOngkir });
+};
+
+/**
+ * Muatan satu tujuan antar rumah (T-031): berat Σ (gram), unit terberat, jarak gudang penerima → titik alamat.
+ * Dipakai checkout grup (per peserta) dan pesanan individu (T-051). Koordinat tidak pernah dicatat.
+ */
+export async function muatanSatuTujuan(
+  lokasi: KonfigLokasi,
+  jarak: SumberJarak,
+  gudangKode: string | null,
+  titik: { readonly lat: number; readonly lng: number } | null,
+  baris: readonly {
+    readonly satuanJualId: string;
+    readonly qty: number;
+    readonly beratGram: number | null;
+  }[],
+): Promise<Omit<MuatanPesertaAntar, "pesertaId">> {
+  const asal = lokasi.gudang.find((g) => g.kode === gudangKode);
+  if (!asal) tolakOngkir("ZONA_BELUM_DIATUR");
+  if (titik === null) tolakOngkir("ALAMAT_BUTUH_TITIK");
+  let berat = 0n;
+  let terberat = 0;
+  for (const b of baris) {
+    if (b.beratGram === null)
+      throw new GalatCheckout("PRODUK_TIDAK_TAYANG", { satuanJualIds: [b.satuanJualId] });
+    if (b.beratGram === 0) tolakOngkir("BERAT_BELUM_DIISI");
+    berat += BigInt(b.beratGram) * BigInt(b.qty);
+    terberat = Math.max(terberat, b.beratGram);
+  }
+  let jarakMeter = Number.NaN;
+  try {
+    jarakMeter = await jarak.jarakMeter(
+      { lat: asal?.lat ?? Number.NaN, lng: asal?.lng ?? Number.NaN },
+      titik ?? { lat: Number.NaN, lng: Number.NaN },
+    );
+  } catch {
+    // Pesan galat tidak diteruskan (bisa memuat koordinat).
+    tolakOngkir("JARAK_TIDAK_TERSEDIA");
+  }
+  if (!Number.isSafeInteger(jarakMeter) || jarakMeter < 0) tolakOngkir("JARAK_TIDAK_TERSEDIA");
+  if (berat > BigInt(Number.MAX_SAFE_INTEGER)) throw new GalatCheckout("NOMINAL_TIDAK_VALID");
+  return { beratGram: Number(berat), beratUnitTerberatGram: terberat, jarakMeter };
+}
+
+/** O-03/CK-02: satu kiriman (berat Σ, jarak terjauh) → ongkir armada terkecil yang cukup (T-031). */
+export function ongkirDariMuatan(
+  muatan: readonly MuatanPesertaAntar[],
+  armada: readonly KonfigArmada[],
+  namaSumberJarak: string,
+): OngkirGrup {
+  const r = rangkumMuatanGrup(muatan);
+  if (r === null) return tolakOngkir("INPUT_TIDAK_VALID");
+  const h = hitungOngkir({ caraKirim: "ANTAR_RUMAH", ...r, armada });
+  if (!h.ok) return tolakOngkir(h.kode);
+  if (h.caraKirim !== "ANTAR_RUMAH") return tolakOngkir("INPUT_TIDAK_VALID");
+  return {
+    ongkirRp: h.ongkirRp,
+    audit: {
+      pesertaAntar: muatan.length,
+      sumberJarak: namaSumberJarak,
+      beratGram: h.beratGram,
+      armada: h.muatan.map((x) => ({ kode: x.armadaKode, jumlahUnit: x.jumlahUnit })),
+      // O-01: pecahan < Rp1 dibuang (pembeli diuntungkan), dicatat per-seribu rupiah.
+      sisaPecahanPer1000: h.sisaPecahanPer1000.toString(),
+    },
+  };
+}
+
 export class LayananCheckout {
   readonly #o: OpsiLayananCheckout;
   readonly #sekarang: () => Date;
@@ -127,58 +199,18 @@ export class LayananCheckout {
       throw new GalatCheckout("ONGKIR_TIDAK_TERSEDIA", { kodeOngkir });
     };
     const d = await this.#o.repo.dataOngkir(data.grup.id);
-    const asal = this.#o.lokasi.gudang.find((g) => g.kode === d.gudangKode);
-    if (!asal) tolak("ZONA_BELUM_DIATUR");
-    const muatan = [];
+    if (!this.#o.lokasi.gudang.some((g) => g.kode === d.gudangKode)) tolak("ZONA_BELUM_DIATUR");
+    const muatan: MuatanPesertaAntar[] = [];
     for (const p of d.peserta) {
       if (!antar.has(p.pesertaId)) continue;
       if (!p.zonaCocok) tolak("ZONA_BERBEDA");
-      if (p.titik === null) tolak("ALAMAT_BUTUH_TITIK");
-      let berat = 0n;
-      let terberat = 0;
-      for (const b of p.baris) {
-        if (b.beratGram === null)
-          throw new GalatCheckout("PRODUK_TIDAK_TAYANG", { satuanJualIds: [b.satuanJualId] });
-        if (b.beratGram === 0) tolak("BERAT_BELUM_DIISI");
-        berat += BigInt(b.beratGram) * BigInt(b.qty);
-        terberat = Math.max(terberat, b.beratGram);
-      }
-      let jarakMeter = Number.NaN;
-      try {
-        jarakMeter = await this.#o.jarak.jarakMeter(
-          { lat: asal?.lat ?? Number.NaN, lng: asal?.lng ?? Number.NaN },
-          p.titik ?? { lat: Number.NaN, lng: Number.NaN },
-        );
-      } catch {
-        // Pesan galat tidak diteruskan (bisa memuat koordinat).
-        tolak("JARAK_TIDAK_TERSEDIA");
-      }
-      if (!Number.isSafeInteger(jarakMeter) || jarakMeter < 0) tolak("JARAK_TIDAK_TERSEDIA");
-      if (berat > BigInt(Number.MAX_SAFE_INTEGER)) throw new GalatCheckout("NOMINAL_TIDAK_VALID");
       muatan.push({
         pesertaId: p.pesertaId,
-        beratGram: Number(berat),
-        beratUnitTerberatGram: terberat,
-        jarakMeter,
+        ...(await muatanSatuTujuan(this.#o.lokasi, this.#o.jarak, d.gudangKode, p.titik, p.baris)),
       });
     }
     if (muatan.length !== antar.size) tolak("TUJUAN_TIDAK_VALID");
-    const r = rangkumMuatanGrup(muatan);
-    if (r === null) return tolak("INPUT_TIDAK_VALID");
-    const h = hitungOngkir({ caraKirim: "ANTAR_RUMAH", ...r, armada: d.armada });
-    if (!h.ok) return tolak(h.kode);
-    if (h.caraKirim !== "ANTAR_RUMAH") return tolak("INPUT_TIDAK_VALID");
-    return {
-      ongkirRp: h.ongkirRp,
-      audit: {
-        pesertaAntar: muatan.length,
-        sumberJarak: this.#o.jarak.nama,
-        beratGram: h.beratGram,
-        armada: h.muatan.map((x) => ({ kode: x.armadaKode, jumlahUnit: x.jumlahUnit })),
-        // O-01: pecahan < Rp1 dibuang (pembeli diuntungkan), dicatat per-seribu rupiah.
-        sisaPecahanPer1000: h.sisaPecahanPer1000.toString(),
-      },
-    };
+    return ongkirDariMuatan(muatan, d.armada, this.#o.jarak.nama);
   }
 
   async #susun(

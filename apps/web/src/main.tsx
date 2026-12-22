@@ -45,6 +45,10 @@ const HalamanCheckout = lazy(() =>
 const HalamanBuatGrup = lazy(() =>
   import("./grup/HalamanBuatGrup").then((m) => ({ default: m.HalamanBuatGrup })),
 );
+// T-051: "Beli sendiri" (pesanan individu), dibuka dari keranjang → lazy.
+const HalamanBeliSendiri = lazy(() =>
+  import("./beli-sendiri/HalamanBeliSendiri").then((m) => ({ default: m.HalamanBeliSendiri })),
+);
 // T-035: H-11 status pesanan (dibuka dari tab "Pesanan" / tombol WA), lazy.
 const HalamanPesanan = lazy(() =>
   import("./pesanan/HalamanPesanan").then((m) => ({ default: m.HalamanPesanan })),
@@ -94,6 +98,11 @@ const HALAMAN_JADI: Record<string, ReactElement> = {
   "/grup/baru": (
     <Suspense fallback={memuat}>
       <HalamanBuatGrup />
+    </Suspense>
+  ),
+  "/checkout/sendiri": (
+    <Suspense fallback={memuat}>
+      <HalamanBeliSendiri />
     </Suspense>
   ),
   "/checkout/:kode": (

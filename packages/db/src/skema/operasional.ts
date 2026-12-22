@@ -23,7 +23,14 @@ import { grup } from "./grup.js";
 // SEDANG_DIPERIKSA). Worker menyapunya ke antrean pg-boss `pembayaran-cek-status` (J-13).
 // BATAL_PEMBAYARAN_XENDIT: tagihan Xendit yang harus ditutup (I5, dan tagihan yatim yang gagal dibatalkan
 // T-029); diproses best-effort oleh rekonsiliasi harian J-12.
-export const JENIS_OUTBOX = ["WA", "PICKING", "BATAL_PEMBAYARAN_XENDIT", "CEK_PEMBAYARAN"] as const;
+// COD_DITERBITKAN (T-051, migrasi 0022): event `CodDiterbitkan` (pembayaran.md §10.2.5, §12.4).
+export const JENIS_OUTBOX = [
+  "WA",
+  "PICKING",
+  "BATAL_PEMBAYARAN_XENDIT",
+  "CEK_PEMBAYARAN",
+  "COD_DITERBITKAN",
+] as const;
 export const STATUS_OUTBOX = ["MENUNGGU", "TERKIRIM", "GAGAL", "KEDALUWARSA"] as const;
 /** Alasan baris WA tidak dikirim (T-010 §3.3 langkah 6; migrasi 0015 T-035). */
 export const ALASAN_OUTBOX_WA = [

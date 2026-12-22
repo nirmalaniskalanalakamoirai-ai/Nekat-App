@@ -9,3 +9,4 @@ export * from "./ongkir-promo-cod.js";
 export * from "./operasional.js";
 export * from "./notifikasi.js";
 export * from "./pengiriman.js";
+export * from "./pesanan-individu.js";

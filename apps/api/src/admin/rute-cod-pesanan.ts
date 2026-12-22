@@ -1,0 +1,319 @@
+// Rute panel admin penyelesaian pesanan COD (T-051; docs/flow/pembayaran.md §10.3, §12.4), didaftarkan DI DALAM
+// plugin `ruteAdmin` sehingga mewarisi semua lapis T-036: sesi penuh ber-TOTP, CSRF untuk mutasi, Origin /
+// Sec-Fetch-Site, JSON, batas laju, izin per rute.
+//   GET  /api/admin/cod/pesanan                       pesanan COD terbuka (tanpa PII)          cod.lihat
+//   GET  /api/admin/cod/pesanan/:id                   detail + konfirmasi + kejadian antar     cod.lihat
+//   POST /api/admin/cod/pesanan/:id/tunai             "Tunai diterima" (nomor bukti)           cod.tunai_catat + TOTP
+//   POST /api/admin/cod/pesanan/:id/tunai/putuskan    setujui/tolak konfirmasi admin LAIN      cod.tunai_setujui + TOTP
+//   POST /api/admin/cod/pesanan/:id/antar             gagal antar / ditolak saat diantar       cod.antar_catat + TOTP
+//
+// Tindakan: alasan WAJIB, kunci optimistik `versiSebelum` (pesanan_individu.versi), TOTP ulang sekali pakai
+// (prasyarat — pesanan ada, COD, DITERBITKAN, versi cocok — dicek SEBELUM kode TOTP dipakai; repo mengulang di
+// kunci), log_admin + log_audit di transaksi yang sama (repo). K-60: konfirmasi tunai di atas ambang (ambang
+// kosong = semua) menunggu persetujuan admin lain; pencatat tidak bisa memutus sendiri. K-55: tidak ada
+// tindakan "tagih ongkir". Selisih tunai (§10.3) belum ada rutenya: jumlah wajib = sisa bayar.
+import type {
+  DetailPesananCodAdmin,
+  KonfirmasiTunaiAdmin,
+  KonteksLog,
+  PesananCodAdmin,
+  RepoPenyelesaianCod,
+} from "@nekat/db";
+import { IZIN, POLA_NOMOR_BUKTI_COD, punyaIzin } from "@nekat/domain";
+import type { FastifyReply, FastifyRequest } from "fastify";
+import type { FastifyPluginCallbackZod } from "fastify-type-provider-zod";
+import { z } from "zod";
+
+type Router = Parameters<FastifyPluginCallbackZod>[0];
+
+export interface DepRuteCodPesanan {
+  readonly repo: RepoPenyelesaianCod | null;
+  readonly konteks: (req: FastifyRequest, izinKode: string, alasan: string) => KonteksLog;
+  readonly verifikasiTotp: (req: FastifyRequest, kode: string) => Promise<boolean>;
+  readonly izinSesi: (req: FastifyRequest) => ReadonlySet<string>;
+  readonly adminSesi: (req: FastifyRequest) => string;
+}
+
+const GALAT = {
+  BELUM_SIAP: {
+    kode: "COD_ADMIN_BELUM_SIAP",
+    pesan: "Panel pesanan COD belum tersedia di server ini.",
+  },
+  TOTP: {
+    kode: "TOTP_TIDAK_VALID",
+    pesan:
+      "Kode authenticator salah atau sudah dipakai. Tunggu kode berikutnya (30 detik) lalu coba lagi.",
+  },
+  TIDAK_ADA: { kode: "TIDAK_ADA", pesan: "Pesanan COD tidak ditemukan." },
+  VERSI: { kode: "KONFLIK", pesan: "Pesanan ini sudah berubah. Muat ulang lalu periksa lagi." },
+  TIDAK_TERBUKA: {
+    kode: "KONFLIK",
+    pesan: "Pesanan ini sudah selesai atau dibatalkan. Muat ulang lalu periksa lagi.",
+  },
+  ADA_KONFIRMASI: {
+    kode: "KONFLIK",
+    pesan: "Tunai pesanan ini sudah dicatat dan menunggu persetujuan admin lain.",
+  },
+  TANPA_KONFIRMASI: {
+    kode: "DITOLAK",
+    pesan: "Tidak ada konfirmasi tunai yang menunggu untuk pesanan ini.",
+  },
+  ADMIN_SAMA: {
+    kode: "DITOLAK",
+    pesan: "Konfirmasi tunai harus diputus admin lain, bukan admin yang mencatatnya.",
+  },
+  JUMLAH_BEDA: {
+    kode: "DITOLAK",
+    pesan:
+      "Jumlah tunai harus sama dengan sisa bayar pesanan. Selisih tunai belum bisa dicatat di sini.",
+  },
+} as const;
+
+function adaKontrol(v: string): boolean {
+  for (let i = 0; i < v.length; i++) {
+    const k = v.charCodeAt(i);
+    if ((k < 32 && k !== 9 && k !== 10 && k !== 13) || k === 127) return true;
+  }
+  return false;
+}
+const alasanWajib = z
+  .string()
+  .trim()
+  .min(3)
+  .max(500)
+  .refine((v) => !adaKontrol(v), "Alasan memuat karakter kontrol");
+const kodeTotp = z.string().regex(/^\d{6}$/);
+const versi = z.string().regex(/^\d{1,20}$/);
+const paramId = z.object({ id: z.uuid() });
+
+const iso = (d: Date | null) => (d === null ? null : d.toISOString());
+
+/** Nama admin pencatat hanya ditampilkan; id pencatat tidak dikirim. */
+function dtoKonfirmasi(k: KonfirmasiTunaiAdmin, adminSesi: string) {
+  return {
+    id: k.id,
+    jumlahRp: k.jumlahRp,
+    nomorBukti: k.nomorBukti,
+    status: k.status,
+    perluPersetujuan: k.perluPersetujuan,
+    dicatatOlehNama: k.dicatatOlehNama,
+    dicatatPada: k.dicatatPada.toISOString(),
+    dicatatOlehSaya: k.dicatatOlehId === adminSesi,
+    diputusOlehNama: k.diputusOlehNama,
+    diputusPada: iso(k.diputusPada),
+  };
+}
+
+function dtoPesanan(p: PesananCodAdmin, adminSesi: string) {
+  return {
+    invoiceId: p.invoiceId,
+    nomor: p.nomor,
+    status: p.status,
+    totalRp: p.totalRp,
+    saldoDipakaiRp: p.saldoDipakaiRp,
+    sisaBayarRp: p.sisaBayarRp,
+    diterbitkanPada: p.diterbitkanPada.toISOString(),
+    slot: p.slot,
+    jumlahGagalAntar: p.jumlahGagalAntar,
+    versi: p.versi,
+    konfirmasiMenunggu: p.konfirmasiMenunggu
+      ? dtoKonfirmasi(p.konfirmasiMenunggu, adminSesi)
+      : null,
+  };
+}
+
+export function daftarRuteCodPesananAdmin(r: Router, dep: DepRuteCodPesanan): void {
+  function repo(reply: FastifyReply): RepoPenyelesaianCod | null {
+    if (!dep.repo) {
+      void reply.code(503).send(GALAT.BELUM_SIAP);
+      return null;
+    }
+    return dep.repo;
+  }
+  async function totpLolos(req: FastifyRequest, reply: FastifyReply, kode: string) {
+    if (await dep.verifikasiTotp(req, kode)) return true;
+    void reply.code(403).send(GALAT.TOTP);
+    return false;
+  }
+  /** Prasyarat umum sebelum TOTP dipakai: ada, versi cocok, masih terbuka. */
+  async function prasyarat(
+    o: RepoPenyelesaianCod,
+    reply: FastifyReply,
+    id: string,
+    versiSebelum: string,
+  ): Promise<DetailPesananCodAdmin | null> {
+    const d = await o.detail(id);
+    if (!d) {
+      void reply.code(404).send(GALAT.TIDAK_ADA);
+      return null;
+    }
+    if (d.versi !== versiSebelum) {
+      void reply.code(409).send(GALAT.VERSI);
+      return null;
+    }
+    if (d.status !== "DITERBITKAN") {
+      void reply.code(409).send(GALAT.TIDAK_TERBUKA);
+      return null;
+    }
+    return d;
+  }
+
+  r.get(
+    "/cod/pesanan",
+    {
+      config: { izinAdmin: IZIN.COD_LIHAT },
+      schema: {
+        querystring: z.strictObject({
+          halaman: z.coerce.number().int().min(1).max(10_000).default(1),
+          perHalaman: z.coerce.number().int().min(1).max(100).default(25),
+        }),
+      },
+    },
+    async (req, reply) => {
+      const o = repo(reply);
+      if (!o) return reply;
+      const h = await o.daftarTerbuka(req.query.halaman, req.query.perHalaman);
+      const saya = dep.adminSesi(req);
+      return { total: h.total, pesanan: h.isi.map((p) => dtoPesanan(p, saya)) };
+    },
+  );
+
+  r.get(
+    "/cod/pesanan/:id",
+    { config: { izinAdmin: IZIN.COD_LIHAT }, schema: { params: paramId } },
+    async (req, reply) => {
+      const o = repo(reply);
+      if (!o) return reply;
+      const d = await o.detail(req.params.id);
+      if (!d) return reply.code(404).send(GALAT.TIDAK_ADA);
+      const izin = dep.izinSesi(req);
+      const saya = dep.adminSesi(req);
+      const terbuka = d.status === "DITERBITKAN";
+      return {
+        pesanan: {
+          ...dtoPesanan(d, saya),
+          konfirmasi: d.konfirmasi.map((k) => dtoKonfirmasi(k, saya)),
+          kejadian: d.kejadian.map((k) => ({ ...k, dibuatPada: k.dibuatPada.toISOString() })),
+          ambangFourEyesRp: d.ambangFourEyesRp,
+          maksJadwalUlang: d.maksJadwalUlang,
+        },
+        // Tampilan saja; server tetap memeriksa izin, versi, four-eyes, dan aturan.
+        bolehCatatTunai:
+          terbuka && d.konfirmasiMenunggu === null && punyaIzin(izin, IZIN.COD_TUNAI_CATAT),
+        bolehPutuskanTunai:
+          terbuka &&
+          d.konfirmasiMenunggu !== null &&
+          d.konfirmasiMenunggu.dicatatOlehId !== saya &&
+          punyaIzin(izin, IZIN.COD_TUNAI_SETUJUI),
+        bolehCatatAntar:
+          terbuka && d.konfirmasiMenunggu === null && punyaIzin(izin, IZIN.COD_ANTAR_CATAT),
+      };
+    },
+  );
+
+  r.post(
+    "/cod/pesanan/:id/tunai",
+    {
+      config: { izinAdmin: IZIN.COD_TUNAI_CATAT },
+      schema: {
+        params: paramId,
+        body: z.strictObject({
+          versiSebelum: versi,
+          jumlahRp: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+          nomorBukti: z.string().trim().regex(POLA_NOMOR_BUKTI_COD),
+          alasan: alasanWajib,
+          kodeTotp,
+        }),
+      },
+    },
+    async (req, reply) => {
+      const o = repo(reply);
+      if (!o) return reply;
+      const b = req.body;
+      const d = await prasyarat(o, reply, req.params.id, b.versiSebelum);
+      if (!d) return reply;
+      if (d.konfirmasiMenunggu !== null) return reply.code(409).send(GALAT.ADA_KONFIRMASI);
+      if (b.jumlahRp !== d.sisaBayarRp) return reply.code(422).send(GALAT.JUMLAH_BEDA);
+      if (!(await totpLolos(req, reply, b.kodeTotp))) return reply;
+      const log = { ...dep.konteks(req, IZIN.COD_TUNAI_CATAT, b.alasan), alasan: b.alasan };
+      return o.catatTunai({
+        invoiceId: req.params.id,
+        versiSebelum: b.versiSebelum,
+        jumlahRp: b.jumlahRp,
+        nomorBukti: b.nomorBukti,
+        log,
+      });
+    },
+  );
+
+  r.post(
+    "/cod/pesanan/:id/tunai/putuskan",
+    {
+      config: { izinAdmin: IZIN.COD_TUNAI_SETUJUI },
+      schema: {
+        params: paramId,
+        body: z.strictObject({
+          versiSebelum: versi,
+          konfirmasiId: z.uuid(),
+          setuju: z.boolean(),
+          alasan: alasanWajib,
+          kodeTotp,
+        }),
+      },
+    },
+    async (req, reply) => {
+      const o = repo(reply);
+      if (!o) return reply;
+      const b = req.body;
+      const d = await prasyarat(o, reply, req.params.id, b.versiSebelum);
+      if (!d) return reply;
+      if (d.konfirmasiMenunggu?.id !== b.konfirmasiId) {
+        return reply.code(422).send(GALAT.TANPA_KONFIRMASI);
+      }
+      if (d.konfirmasiMenunggu.dicatatOlehId === dep.adminSesi(req)) {
+        return reply.code(422).send(GALAT.ADMIN_SAMA);
+      }
+      if (!(await totpLolos(req, reply, b.kodeTotp))) return reply;
+      const log = { ...dep.konteks(req, IZIN.COD_TUNAI_SETUJUI, b.alasan), alasan: b.alasan };
+      return o.putuskanTunai({
+        invoiceId: req.params.id,
+        konfirmasiId: b.konfirmasiId,
+        versiSebelum: b.versiSebelum,
+        setuju: b.setuju,
+        log,
+      });
+    },
+  );
+
+  r.post(
+    "/cod/pesanan/:id/antar",
+    {
+      config: { izinAdmin: IZIN.COD_ANTAR_CATAT },
+      schema: {
+        params: paramId,
+        body: z.strictObject({
+          versiSebelum: versi,
+          jenis: z.enum(["GAGAL_ANTAR", "DITOLAK"]),
+          alasan: alasanWajib,
+          kodeTotp,
+        }),
+      },
+    },
+    async (req, reply) => {
+      const o = repo(reply);
+      if (!o) return reply;
+      const b = req.body;
+      const d = await prasyarat(o, reply, req.params.id, b.versiSebelum);
+      if (!d) return reply;
+      if (d.konfirmasiMenunggu !== null) return reply.code(409).send(GALAT.ADA_KONFIRMASI);
+      if (!(await totpLolos(req, reply, b.kodeTotp))) return reply;
+      const log = { ...dep.konteks(req, IZIN.COD_ANTAR_CATAT, b.alasan), alasan: b.alasan };
+      return o.catatAntar({
+        invoiceId: req.params.id,
+        versiSebelum: b.versiSebelum,
+        jenis: b.jenis,
+        log,
+      });
+    },
+  );
+}

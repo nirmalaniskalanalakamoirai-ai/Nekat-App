@@ -28,6 +28,8 @@ import {
   buatRepoAdminPromo,
   buatRepoAuthAdmin,
   buatRepoCheckout,
+  buatRepoPenyelesaianCod,
+  buatRepoPesananIndividu,
   buatRepoStatusPesanan,
   buatRepoGrup,
   buatRepoKatalog,
@@ -60,6 +62,8 @@ import type { OpsiRuteAdmin } from "./admin/rute.js";
 import { buatApp } from "./app.js";
 import { LayananCheckout } from "./checkout/layanan.js";
 import type { OpsiRuteCheckout } from "./checkout/rute.js";
+import { LayananPesananIndividu } from "./pesanan-individu/layanan.js";
+import type { OpsiRutePesananIndividu } from "./pesanan-individu/rute.js";
 import { LayananGrup } from "./grup/layanan.js";
 import { BATAS_GRUP_BAWAAN, type OpsiRuteGrup } from "./grup/rute.js";
 import { LayananKatalog } from "./katalog/layanan.js";
@@ -284,6 +288,8 @@ if (db && konfigAdmin) {
     laporan: buatRepoAdminLaporan(db),
     // T-034: COD (izin cod.lihat; cabut manual cod.cabut & nilai KPI cod.ambang_ubah + TOTP ulang).
     cod: buatRepoAdminCod(db),
+    // T-051: penyelesaian pesanan COD (tunai four-eyes K-60, gagal antar/penolakan; izin cod.* + TOTP ulang).
+    codPesanan: buatRepoPenyelesaianCod(db),
     sumberInventori: konfigInventory.sumber,
     originDiizinkan: konfigAdmin.originDiizinkan,
     batasMasukGlobalPerMenit: konfigAdmin.masukGlobalPerMenit,
@@ -499,6 +505,26 @@ const checkout: OpsiRuteCheckout = {
   ...autentikasiPembeli,
 };
 
+// T-051: pesanan individu "Beli sendiri" (Xendit/COD). Kebutuhan sama dengan checkout grup; kosong → 503.
+const pesananIndividu: OpsiRutePesananIndividu = {
+  layanan:
+    db && katalog && lokasi && env.data.VERSI_HARGA_KUNCI && batasModalP10 !== undefined
+      ? new LayananPesananIndividu({
+          repo: buatRepoPesananIndividu(db, {
+            sumberStok: konfigInventory.sumber,
+            maksUmurDataMenit: konfigInventory.maksUmurDataMenit,
+          }),
+          katalog,
+          konfigurasiHarga: KONFIGURASI_HARGA_BAWAAN,
+          lokasi,
+          jarak: sumberJarakGarisLurus,
+          kunciVersiHarga: env.data.VERSI_HARGA_KUNCI,
+          batasUsiaModalMenit: batasModalP10,
+        })
+      : null,
+  ...autentikasiPembeli,
+};
+
 const app = buatApp({
   lokasi,
   katalog,
@@ -515,6 +541,7 @@ const app = buatApp({
   grup,
   ongkir,
   checkout,
+  pesananIndividu,
 });
 app.log.info({ waMode: konfigWa.mode, nodeEnv: konfigWa.nodeEnv }, "gateway WhatsApp");
 if (!masuk) {

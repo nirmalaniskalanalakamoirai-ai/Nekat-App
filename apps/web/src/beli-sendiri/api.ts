@@ -1,0 +1,90 @@
+// Klien API pesanan individu "Beli sendiri" (F-27, T-051; kontrak apps/api/src/pesanan-individu/rute.ts).
+// Transport, CSRF (ambil dari /api/saya, 403 CSRF_TIDAK_VALID → segarkan + ulang SEKALI), Retry-After, dan
+// galat memakai `mintaGrup` agar perilakunya sama dengan checkout grup.
+// Semua nominal DARI SERVER; klien hanya mengirim total yang DILIHAT pembeli (probe R4: `totalDilihatRp`).
+import { mintaGrup } from "../grup/api";
+
+export type MetodeBayar = "XENDIT" | "COD";
+
+export interface BarisPesanan {
+  readonly satuanJualId: string;
+  readonly qty: number;
+}
+
+/** Web hanya mengenal kode drop point (zona terpilih, LG-01). Alamat rumah belum bisa diisi dari web. */
+export interface TujuanDropPoint {
+  readonly jenis: "DROP_POINT";
+  readonly dropPointKode: string;
+}
+
+export interface SlotPesanan {
+  readonly id: string;
+  readonly tanggal: string;
+  readonly mulai: string;
+  readonly selesai: string;
+  readonly cutOffPada: string;
+}
+
+export interface StatusCod {
+  readonly tersedia: boolean;
+  readonly kode: string | null;
+  readonly pesan: string | null;
+  readonly batasRp: number | null;
+}
+
+export interface PratinjauIndividu {
+  readonly tujuan: {
+    readonly caraKirim: "ANTAR_RUMAH" | "DROP_POINT";
+    readonly label: string | null;
+  };
+  readonly rincian: {
+    readonly baris: readonly {
+      readonly satuanJualId: string;
+      readonly nama: string;
+      readonly qty: number;
+      readonly hargaRp: number;
+      readonly jenisHarga: "GRUP" | "GROSIR_MOQ" | "SATUAN";
+      readonly subtotalRp: number;
+    }[];
+    readonly subtotalBarangRp: number;
+    readonly ongkirRp: number;
+    readonly biayaAdminRp: number;
+    readonly potonganRp: number;
+    readonly totalRp: number;
+    readonly ppn: { readonly status: "BEBAS_PPN" | "MENUNGGU_KONSULTAN" };
+  } | null;
+  readonly masalah: { readonly kode: string; readonly pesan: string } | null;
+  readonly saldo: { readonly tersediaRp: number };
+  readonly slot: readonly SlotPesanan[];
+  readonly metode: { readonly xendit: { readonly tersedia: boolean }; readonly cod: StatusCod };
+}
+
+export interface PesananIndividu {
+  readonly invoiceId: string;
+  readonly nomor: string;
+  readonly status: string;
+  readonly metodeBayar: MetodeBayar;
+  readonly caraKirim: "ANTAR_RUMAH" | "DROP_POINT";
+  readonly totalRp: number;
+  readonly saldoDipakaiRp: number;
+  readonly sisaBayarRp: number;
+  readonly kedaluwarsaPada: string | null;
+  readonly slot: SlotPesanan;
+}
+
+export interface PermintaanTerbit {
+  readonly baris: readonly BarisPesanan[];
+  readonly tujuan: TujuanDropPoint;
+  readonly slotId: string;
+  readonly metode: MetodeBayar;
+  readonly pakaiSaldo: boolean;
+  readonly totalDilihatRp: number;
+  readonly kunciIdempotensi: string;
+}
+
+export const apiBeliSendiri = {
+  pratinjau: (baris: readonly BarisPesanan[], tujuan: TujuanDropPoint) =>
+    mintaGrup<PratinjauIndividu>("POST", "/api/pesanan-individu/pratinjau", { baris, tujuan }),
+  terbit: (p: PermintaanTerbit) =>
+    mintaGrup<{ ulang: boolean; pesanan: PesananIndividu }>("POST", "/api/pesanan-individu", p),
+};
