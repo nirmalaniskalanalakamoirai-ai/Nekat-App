@@ -330,3 +330,16 @@ export {
   type RepoCodPembeli,
   type StatusCodPembeli,
 } from "./repo/cod.js";
+// T-042 J-11 evaluasi KPI COD mingguan: port sumber pesanan (grup sekarang; individu menyusul T-051),
+// lease/cursor `job_run(kpi-cod:{YYYY-Www})`, satu transaksi per akun (akun → status_cod → log → UPDATE).
+export {
+  buatRepoKpiCod,
+  rentangMingguKpi,
+  SUMBER_KPI_COD_BAWAAN,
+  SUMBER_KPI_COD_GRUP,
+  type HasilEvaluasiAkunKpi,
+  type RentangMingguKpi,
+  type RepoKpiCod,
+  type StatusJobKpiCod,
+  type SumberKpiCod,
+} from "./repo/kpi-cod.js";

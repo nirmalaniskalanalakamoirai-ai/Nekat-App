@@ -15,6 +15,7 @@ import { formatTanggalLaporan, tanggalWibSah } from "../laporan/laporan-harian.j
 import {
   KATALOG_TEMPLATE_WA,
   TEKS_ALASAN_BATAL_WA,
+  TEKS_ALASAN_KPI_COD_WA,
   definisiTemplateWaPengirim,
   type DefinisiTemplateWa,
 } from "./templat.js";
@@ -479,6 +480,19 @@ export function susunParameterWa(
       case "tanggalLaporan": {
         const t = parameter["tanggal"];
         v = tanggalWibSah(t) ? formatTanggalLaporan(t) : null;
+        break;
+      }
+      case "tanggalCod": {
+        const t = parameter["tanggal"];
+        v = tanggalWibSah(t) ? formatTanggalLaporan(t) : null;
+        break;
+      }
+      case "alasanKpiCod": {
+        const kode = parameter["alasanKpi"];
+        v =
+          typeof kode === "string" && Object.hasOwn(TEKS_ALASAN_KPI_COD_WA, kode)
+            ? (TEKS_ALASAN_KPI_COD_WA[kode] ?? null)
+            : null;
         break;
       }
       case "jumlahGrupTutup":

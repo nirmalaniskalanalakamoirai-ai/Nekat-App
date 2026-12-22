@@ -237,11 +237,14 @@ export type KodeAlertTtl =
   | "CUTOFF_TERTAHAN"
   // T-040 (T-010 §4.2 J-06 tambahan / J-08).
   | "PICKING_BELUM_TERKIRIM"
-  | "DAFTAR_ANTAR_SIAP";
+  | "DAFTAR_ANTAR_SIAP"
+  // T-042 (J-11 KPI COD mingguan): tidak ada versi ambang sah untuk minggu itu / akun gagal dievaluasi.
+  | "KPI_COD_TANPA_AMBANG"
+  | "KPI_COD_GAGAL";
 
 export interface PermintaanAlert {
   readonly kode: KodeAlertTtl;
-  readonly refJenis: "invoice" | "grup" | "konfigurasi" | "slot";
+  readonly refJenis: "invoice" | "grup" | "konfigurasi" | "slot" | "kpi_cod";
   readonly ref: string;
   /** Identitas jendela dedup (mis. jam WIB atau `w{n}`); satu alert per (kode, ref, jendela). */
   readonly jendela: string;

@@ -2,7 +2,8 @@
 // Meta + jumlah & urutan parameter. Teks di sini SALINAN PERSIS teks T-010 (dipakai tes TC-NJ-27 dan
 // pratinjau mode log); teks yang terkirim adalah teks yang disetujui Meta untuk nama template itu.
 //
-// Tidak termasuk: WA-01 OTP (tidak lewat outbox, §3.3a), WA-20..23 (COD & legal: pemicu belum ada),
+// Tidak termasuk: WA-01 OTP (tidak lewat outbox, §3.3a), WA-22/23 (cabut COD manual & legal: pemicu belum
+// ada; WA-20/21 COD masuk T-042, CD-04),
 // WA-31 (alert admin: pemicu belum ada), WA-40/41 marketing (SK-05/WA-41 belum aktif).
 // WA-30 (laporan harian, penerima ADMIN) ada di katalog terpisah `KATALOG_TEMPLATE_WA_ADMIN` (T-041).
 
@@ -28,7 +29,10 @@ export type NamaParameterWa =
   | "tanggalLaporan"
   | "jumlahGrupTutup"
   | "jumlahPesanan"
-  | "jumlahButir";
+  | "jumlahButir"
+  // T-042 WA-20/21 (status COD hasil evaluasi KPI mingguan J-11)
+  | "tanggalCod"
+  | "alasanKpiCod";
 
 /**
  * Tujuan tombol URL dinamis. `pesanan` → `/pesanan/{peserta_id}` (bukan `/p/{id}` T-010: `/p/:slug` sudah
@@ -284,6 +288,23 @@ export const KATALOG_TEMPLATE_WA = {
     tombol: "pesanan",
     teks: "Pesanan grup {{1}} sudah diterima. Terima kasih sudah belanja bareng di NEKAT.",
   }),
+  // §1.x COD (T-042, J-11). Template perlu disetujui Meta (CD-04, tindakan Joseph); WA_MODE=log mencatat saja.
+  cod_aktif: t({
+    kodeWa: "WA-20",
+    nama: "cod_aktif_v1",
+    kritis: false,
+    parameter: ["tanggalCod"],
+    tombol: null,
+    teks: "Mulai {{1}}, bayar di tempat (COD) tersedia untuk pesanan Beli sendiri di akunmu.",
+  }),
+  cod_dicabut_kpi: t({
+    kodeWa: "WA-21",
+    nama: "cod_dicabut_kpi_v1",
+    kritis: false,
+    parameter: ["alasanKpiCod"],
+    tombol: null,
+    teks: "Bayar di tempat (COD) di akunmu dinonaktifkan karena {{1}} minggu lalu. COD bisa aktif lagi setelah 3 minggu berturut-turut memenuhi syarat.",
+  }),
 } as const satisfies Record<string, DefinisiTemplateWa>;
 
 export type KodeTemplateWa = keyof typeof KATALOG_TEMPLATE_WA;
@@ -335,4 +356,16 @@ export const TEKS_ALASAN_BATAL_WA: Readonly<Record<string, string>> = {
   // `grup.alasan_status` tetap DITAHAN_KEDALUWARSA. Teks menunggu persetujuan Randy.
   DITAHAN_KEDALUWARSA: "pesanan tidak dapat diproses",
   SLOT_DIBATALKAN: "jadwal kirim dibatalkan",
+};
+
+/**
+ * Daftar tetap `{{1}}` WA-21 (alasan KPI COD, T-042). Kunci = `AlasanGagalKpiCod` (cod/kpi.ts). Teks tanpa angka
+ * dan tanpa data orang lain (§10.1.4); kode tak dikenal → pesan tidak dikirim. Teks menunggu persetujuan Randy
+ * bersama template WA-21 (CD-04).
+ */
+export const TEKS_ALASAN_KPI_COD_WA: Readonly<Record<string, string>> = {
+  PENOLAKAN_MELEBIHI: "ada penolakan barang saat diantar",
+  BATAL_SETELAH_KIRIM_MELEBIHI: "ada pembatalan setelah barang dikirim",
+  TINGKAT_SUKSES_KURANG: "tingkat keberhasilan pesanan di bawah syarat",
+  PESANAN_SELESAI_KURANG: "jumlah pesanan selesai di bawah syarat",
 };
