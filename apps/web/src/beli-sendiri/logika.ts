@@ -3,7 +3,13 @@
 // (kelayakan §2, K-31, P-18, K-59 diputuskan server; server mengulang cek saat terbit). Untuk akun yang belum
 // layak tidak ada teks apa pun tentang COD (tanpa hitungan minggu / alasan, pola T-034).
 import type { ItemKeranjang } from "../keranjang/keranjang";
-import type { BarisPesanan, MetodeBayar, PesananIndividu, PratinjauIndividu } from "./api";
+import type {
+  BarisPesanan,
+  MetodeBayar,
+  PesananIndividu,
+  PesananIndividuRingkas,
+  PratinjauIndividu,
+} from "./api";
 
 export interface OpsiMetode {
   readonly metode: MetodeBayar;
@@ -14,6 +20,7 @@ export interface OpsiMetode {
 export const T_BELI_SENDIRI = {
   judul: "Beli sendiri",
   pengantar: "Beli tanpa grup dengan harga satuan. Barang diambil di drop point zonamu.",
+  belumMasuk: "Masuk dulu untuk membuat pesanan.",
   barang: "Barang",
   rincian: "Rincian biaya",
   subtotal: "Subtotal barang",
@@ -37,7 +44,61 @@ export const T_BELI_SENDIRI = {
     `Pesanan ${nomor} dibuat. Siapkan uang tunai ${sisa} saat barang diterima.`,
   lunasDibuat: (nomor: string) => `Pesanan ${nomor} dibuat dan sudah dibayar dengan Saldo NEKAT.`,
   kembaliKeranjang: "Kembali ke keranjang",
+  lihatPesanan: "Lihat pesanan",
+  barangBermasalah: (nama: string) => `Barang: ${nama}.`,
+  keKeranjang: "Ubah keranjang",
+  // Daftar di /pesanan
+  daftarJudul: "Beli sendiri",
+  status: {
+    DITERBITKAN_XENDIT: "Menunggu pembayaran",
+    DITERBITKAN_COD: "Bayar tunai saat diterima",
+    LUNAS: "Lunas",
+    KEDALUWARSA: "Waktu bayar habis",
+    DIBATALKAN: "Dibatalkan",
+  } as Record<string, string>,
+  bayarSekarang: "Bayar sekarang",
 } as const;
+
+/** Teks status pesanan individu (tanpa kata "grup"). */
+export function teksStatusIndividu(
+  p: Pick<PesananIndividuRingkas, "status" | "metodeBayar">,
+): string {
+  if (p.status === "DITERBITKAN") {
+    return (
+      T_BELI_SENDIRI.status[p.metodeBayar === "COD" ? "DITERBITKAN_COD" : "DITERBITKAN_XENDIT"] ??
+      ""
+    );
+  }
+  return T_BELI_SENDIRI.status[p.status] ?? p.status;
+}
+
+/**
+ * Kunci idempotensi dibuat ulang HANYA setelah penolakan pasti dari server (4xx bisnis: isi/total berubah,
+ * kunci dipakai, stok, slot, COD). Jaringan putus / timeout / 5xx / 429 → kunci TETAP sama, sehingga ulang
+ * mengembalikan pesanan yang mungkin sudah dibuat (bukan pesanan kedua).
+ */
+export function kunciPerluDiganti(status: number): boolean {
+  return status >= 400 && status < 500 && status !== 408 && status !== 429;
+}
+
+/** Nama barang (dari keranjang) untuk id satuan pada rincian galat server. */
+export function namaBarangBermasalah(
+  ids: readonly string[] | undefined,
+  item: readonly ItemKeranjang[],
+): string | null {
+  if (!ids || ids.length === 0) return null;
+  const nama = ids.map((id) => item.find((i) => i.idSatuanJual === id)?.nama).filter(Boolean);
+  return nama.length > 0 ? nama.join(", ") : null;
+}
+
+/** Hapus barang yang sudah dipesan dari keranjang lokal (sisa barang lain tetap). */
+export function sisaKeranjang<T extends { readonly item: readonly ItemKeranjang[] }>(
+  k: T,
+  dipesan: readonly BarisPesanan[],
+): T {
+  const ids = new Set(dipesan.map((b) => b.satuanJualId));
+  return { ...k, item: k.item.filter((i) => !ids.has(i.idSatuanJual)) };
+}
 
 /**
  * Baris pesanan dari keranjang lokal (qty bulat positif). Ketersediaan & harga diputuskan server (satuan tidak

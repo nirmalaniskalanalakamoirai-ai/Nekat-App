@@ -204,7 +204,8 @@ export type KodeGalatCheckout =
   // T-051 pesanan individu.
   | "PESANAN_TIDAK_VALID"
   | "SLOT_TIDAK_TERSEDIA"
-  | "KUNCI_DIPAKAI";
+  | "KUNCI_DIPAKAI"
+  | "COD_LUNAS_DENGAN_SALDO";
 
 export const PESAN_GALAT_CHECKOUT: Readonly<Record<KodeGalatCheckout, string>> = {
   BUKAN_HOST: "Hanya host yang bisa menerbitkan tagihan grup.",
@@ -229,6 +230,8 @@ export const PESAN_GALAT_CHECKOUT: Readonly<Record<KodeGalatCheckout, string>> =
   PESANAN_TIDAK_VALID: "Isi pesanan tidak valid. Periksa barang dan jumlahnya.",
   SLOT_TIDAK_TERSEDIA: "Jadwal kirim ini tidak tersedia untuk alamat tujuanmu. Pilih jadwal lain.",
   KUNCI_DIPAKAI: "Permintaan ini sudah dipakai untuk pesanan lain. Muat ulang lalu coba lagi.",
+  COD_LUNAS_DENGAN_SALDO:
+    "Saldo NEKAT-mu cukup untuk membayar penuh. Pilih bayar online atau pakai saldo, bukan bayar di tempat.",
 };
 
 /** Galat use case checkout. `rincian` aman ditampilkan (id satuan jual / jumlah, tanpa data akun lain). */

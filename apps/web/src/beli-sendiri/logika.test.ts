@@ -5,7 +5,11 @@ import {
   barisDariKeranjang,
   catatanCod,
   kunciBaru,
+  kunciPerluDiganti,
   metodeSah,
+  namaBarangBermasalah,
+  sisaKeranjang,
+  teksStatusIndividu,
   opsiMetode,
   tujuanSetelahTerbit,
 } from "./logika";
@@ -85,5 +89,35 @@ describe("pembantu", () => {
     expect(tujuanSetelahTerbit(p("XENDIT", "DITERBITKAN"))).toBe("/tagihan/inv%2F1");
     expect(tujuanSetelahTerbit(p("XENDIT", "LUNAS"))).toBeNull();
     expect(tujuanSetelahTerbit(p("COD", "DITERBITKAN"))).toBeNull();
+  });
+});
+
+describe("putaran 1: kunci, keranjang, teks", () => {
+  const item = (id: string, nama: string) => ({
+    idSatuanJual: id,
+    idProduk: "p",
+    nama,
+    kodeSatuan: "PCS_1" as const,
+    isi: 1,
+    qty: 1,
+  });
+  it("kunci hanya diganti setelah penolakan pasti (4xx), bukan jaringan/5xx/429/408", () => {
+    for (const s of [400, 403, 409, 422]) expect(kunciPerluDiganti(s)).toBe(true);
+    for (const s of [0, 408, 429, 500, 502, 503]) expect(kunciPerluDiganti(s)).toBe(false);
+  });
+  it("barang yang dipesan keluar dari keranjang; nama barang bermasalah dari keranjang", () => {
+    const k = { versi: 1, item: [item("a", "Gula"), item("b", "Minyak")] };
+    expect(
+      sisaKeranjang(k, [{ satuanJualId: "a", qty: 1 }]).item.map((i) => i.idSatuanJual),
+    ).toEqual(["b"]);
+    expect(namaBarangBermasalah(["b", "x"], k.item)).toBe("Minyak");
+    expect(namaBarangBermasalah([], k.item)).toBeNull();
+  });
+  it("status individu tanpa kata grup", () => {
+    expect(teksStatusIndividu({ status: "DITERBITKAN", metodeBayar: "COD" })).toMatch(/tunai/);
+    expect(teksStatusIndividu({ status: "DITERBITKAN", metodeBayar: "XENDIT" })).toMatch(
+      /pembayaran/,
+    );
+    expect(teksStatusIndividu({ status: "LUNAS", metodeBayar: "XENDIT" })).not.toMatch(/grup/i);
   });
 });

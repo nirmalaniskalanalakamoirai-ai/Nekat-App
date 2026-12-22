@@ -5,10 +5,12 @@
 // akun yang layak.
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useId, useState } from "react";
-import { Link, useNavigate } from "react-router";
+import { Link, Navigate, useLocation, useNavigate } from "react-router";
 import { GalatGrup } from "../grup/api";
 import { ID_PITA_OFFLINE, useOnline } from "../jaringan/online";
 import { useKeranjang } from "../keranjang/simpanan";
+import { tujuanBilaBelumMasuk } from "../masuk/tujuan";
+import { tanggalSlot, jamSlot } from "../pesanan/teks";
 import { rupiah } from "../tagihan/format";
 import { useZonaTerpilih } from "../zona/simpanan";
 import { apiBeliSendiri, type MetodeBayar, type PesananIndividu } from "./api";
@@ -16,7 +18,10 @@ import {
   barisDariKeranjang,
   catatanCod,
   kunciBaru,
+  kunciPerluDiganti,
   metodeSah,
+  namaBarangBermasalah,
+  sisaKeranjang,
   opsiMetode,
   T_BELI_SENDIRI as T,
   tujuanSetelahTerbit,
@@ -27,7 +32,8 @@ export function HalamanBeliSendiri() {
   const zona = useZonaTerpilih();
   const online = useOnline();
   const navigate = useNavigate();
-  const [keranjang] = useKeranjang(zona?.zonaKode ?? null);
+  const { pathname } = useLocation();
+  const [keranjang, ubahKeranjang] = useKeranjang(zona?.zonaKode ?? null);
   const baris = barisDariKeranjang(keranjang.item);
   const tujuan = zona
     ? ({ jenis: "DROP_POINT", dropPointKode: zona.dropPointKode } as const)
@@ -56,10 +62,10 @@ export function HalamanBeliSendiri() {
   const [pesanGalat, setPesanGalat] = useState<string | null>(null);
 
   const buat = useMutation({
-    mutationFn: () => {
+    mutationFn: async (dipesan: typeof baris) => {
       if (!p?.rincian || !tujuan || !slotId || !metode) throw new Error("belum siap");
       return apiBeliSendiri.terbit({
-        baris,
+        baris: dipesan,
         tujuan,
         slotId,
         metode,
@@ -68,7 +74,9 @@ export function HalamanBeliSendiri() {
         kunciIdempotensi: kunci,
       });
     },
-    onSuccess: (h) => {
+    onSuccess: (h, dipesan) => {
+      // Barang yang sudah dipesan keluar dari keranjang lokal (mencegah pesanan ganda tanpa sengaja).
+      ubahKeranjang((k) => sisaKeranjang(k, dipesan));
       const ke = tujuanSetelahTerbit(h.pesanan);
       if (ke) {
         void navigate(ke);
@@ -77,15 +85,52 @@ export function HalamanBeliSendiri() {
       setSelesai(h.pesanan);
     },
     onError: (e) => {
-      setKunci(kunciBaru());
+      const status = e instanceof GalatGrup ? e.status : 0;
+      // Kunci tetap pada jaringan putus / 5xx / 429: ulang mengembalikan pesanan yang mungkin sudah dibuat.
+      if (kunciPerluDiganti(status)) {
+        setKunci(kunciBaru());
+        // Slot tutup / harga berubah / stok → pratinjau dimuat ulang (slot yang tutup hilang dari daftar).
+        void q.refetch();
+      }
       if (e instanceof GalatGrup && e.kode === "CHECKOUT_BERUBAH") {
         setPesanGalat(T.berubah);
-        void q.refetch();
         return;
       }
-      setPesanGalat(e instanceof GalatGrup ? e.message : "Terjadi gangguan. Coba lagi.");
+      const nama =
+        e instanceof GalatGrup
+          ? namaBarangBermasalah(
+              e.rincian?.["satuanJualIds"] as string[] | undefined,
+              keranjang.item,
+            )
+          : null;
+      const dasar = e instanceof GalatGrup ? e.message : "Terjadi gangguan. Coba lagi.";
+      setPesanGalat(nama ? `${dasar} ${T.barangBermasalah(nama)}` : dasar);
     },
   });
+
+  if (selesai) {
+    return (
+      <section className="checkout l-stack" aria-labelledby="judul-halaman">
+        <h1 id="judul-halaman">{T.judul}</h1>
+        <p role="status" className="card">
+          {selesai.status === "LUNAS"
+            ? T.lunasDibuat(selesai.nomor)
+            : T.codDibuat(selesai.nomor, rupiah(selesai.sisaBayarRp))}
+        </p>
+        <Link to="/pesanan" className="btn btn--primary btn--block">
+          {T.lihatPesanan}
+        </Link>
+        <Link to="/keranjang" className="btn btn--secondary btn--block">
+          {T.kembaliKeranjang}
+        </Link>
+      </section>
+    );
+  }
+  const statusGalat =
+    (q.error instanceof GalatGrup ? q.error.status : null) ??
+    (buat.error instanceof GalatGrup ? buat.error.status : null);
+  const keMasuk = tujuanBilaBelumMasuk(statusGalat, pathname);
+  if (keMasuk) return <Navigate to={keMasuk} replace />;
 
   if (!zona) {
     return (
@@ -109,22 +154,6 @@ export function HalamanBeliSendiri() {
       </section>
     );
   }
-  if (selesai) {
-    return (
-      <section className="checkout l-stack" aria-labelledby="judul-halaman">
-        <h1 id="judul-halaman">{T.judul}</h1>
-        <p role="status" className="card">
-          {selesai.status === "LUNAS"
-            ? T.lunasDibuat(selesai.nomor)
-            : T.codDibuat(selesai.nomor, rupiah(selesai.sisaBayarRp))}
-        </p>
-        <Link to="/keranjang" className="btn btn--secondary btn--block">
-          {T.kembaliKeranjang}
-        </Link>
-      </section>
-    );
-  }
-
   const bolehBuat =
     online && p?.rincian != null && slotId !== null && metode !== null && !buat.isPending;
   const codCatatan = p ? catatanCod(p) : null;
@@ -136,7 +165,18 @@ export function HalamanBeliSendiri() {
       {q.isError && (
         <p role="alert">{q.error instanceof GalatGrup ? q.error.message : "Terjadi gangguan."}</p>
       )}
-      {p?.masalah && <p role="alert">{p.masalah.pesan}</p>}
+      {p?.masalah && (
+        <div role="alert" className="l-stack l-stack--sm">
+          <p>
+            {p.masalah.pesan}{" "}
+            {(() => {
+              const nama = namaBarangBermasalah(p.masalah.rincian?.satuanJualIds, keranjang.item);
+              return nama ? T.barangBermasalah(nama) : null;
+            })()}
+          </p>
+          <Link to="/keranjang">{T.keKeranjang}</Link>
+        </div>
+      )}
 
       {p?.rincian && (
         <section className="card l-stack" aria-labelledby="judul-barang">
@@ -180,7 +220,7 @@ export function HalamanBeliSendiri() {
                     setSlot(s.id);
                   }}
                 />{" "}
-                {s.tanggal} · {s.mulai}–{s.selesai} WIB
+                {tanggalSlot(s.tanggal)} · {jamSlot(s.mulai, s.selesai)} WIB
               </label>
             ))
           )}
@@ -230,7 +270,7 @@ export function HalamanBeliSendiri() {
         aria-describedby={online ? undefined : ID_PITA_OFFLINE}
         onClick={() => {
           setPesanGalat(null);
-          buat.mutate();
+          buat.mutate(baris);
         }}
       >
         {buat.isPending ? T.membuat : T.buat}

@@ -52,7 +52,7 @@ export const TEKS = {
   // Keranjang sementara (T-026; keranjang server/grup menyusul T-022)
   keranjangJudul: "Keranjang",
   keranjangSementara:
-    "Keranjang sementara: tersimpan di HP ini saja dan belum masuk grup. Belanja Bareng dan checkout segera hadir.",
+    "Keranjang tersimpan di HP ini saja dan belum masuk grup. Ajak tetangga lewat Belanja Bareng, atau beli sendiri dengan harga satuan.",
   keranjangKosong: "Keranjangmu masih kosong",
   mulaiBelanja: "Mulai belanja",
   keranjangZona: (zona: string) => `Untuk zona ${zona}`,

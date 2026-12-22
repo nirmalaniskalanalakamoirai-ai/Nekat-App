@@ -53,7 +53,11 @@ export interface PratinjauIndividu {
     readonly totalRp: number;
     readonly ppn: { readonly status: "BEBAS_PPN" | "MENUNGGU_KONSULTAN" };
   } | null;
-  readonly masalah: { readonly kode: string; readonly pesan: string } | null;
+  readonly masalah: {
+    readonly kode: string;
+    readonly pesan: string;
+    readonly rincian?: { readonly satuanJualIds?: readonly string[] };
+  } | null;
   readonly saldo: { readonly tersediaRp: number };
   readonly slot: readonly SlotPesanan[];
   readonly metode: { readonly xendit: { readonly tersedia: boolean }; readonly cod: StatusCod };
@@ -72,6 +76,10 @@ export interface PesananIndividu {
   readonly slot: SlotPesanan;
 }
 
+export interface PesananIndividuRingkas extends PesananIndividu {
+  readonly ongkirRp: number;
+}
+
 export interface PermintaanTerbit {
   readonly baris: readonly BarisPesanan[];
   readonly tujuan: TujuanDropPoint;
@@ -85,6 +93,7 @@ export interface PermintaanTerbit {
 export const apiBeliSendiri = {
   pratinjau: (baris: readonly BarisPesanan[], tujuan: TujuanDropPoint) =>
     mintaGrup<PratinjauIndividu>("POST", "/api/pesanan-individu/pratinjau", { baris, tujuan }),
+  daftar: () => mintaGrup<{ pesanan: PesananIndividuRingkas[] }>("GET", "/api/pesanan-individu"),
   terbit: (p: PermintaanTerbit) =>
     mintaGrup<{ ulang: boolean; pesanan: PesananIndividu }>("POST", "/api/pesanan-individu", p),
 };

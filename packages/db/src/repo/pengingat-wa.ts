@@ -142,6 +142,8 @@ export function buatRepoPengingatWa(db: Db): RepoPengingatWa {
                ${sekarang}, i.kedaluwarsa_pada, i.pembayar_akun_id, true
           FROM invoice i
          WHERE i.status = 'DITERBITKAN' AND i.sisa_bayar_rp > 0
+           -- T-051: templat WA-05 memuat grup; pesanan individu menunggu templat WA sendiri.
+           AND i.jenis_pesanan = 'GRUP'
            AND i.kedaluwarsa_pada > ${sekarang} AND i.kedaluwarsa_pada <= ${sampai}
            AND i.kedaluwarsa_pada - i.diterbitkan_pada >= ${minTtl}::interval
            AND NOT EXISTS (SELECT 1 FROM pembayaran b WHERE b.invoice_id = i.id AND b.status = 'LUNAS')

@@ -16,6 +16,9 @@
 --   6. `konfirmasi_tunai_cod`: konfirmasi tunai (§10.3) dengan nomor bukti. K-60: four-eyes di atas ambang
 --      `cod.ambang_four_eyes_rp`; ambang KOSONG (tidak diisi agen) = gagal tertutup → SETIAP konfirmasi butuh
 --      admin kedua yang berbeda (CHECK DB). Satu konfirmasi hidup per invoice.
+--      Ambang dibaca trigger INSERT di transaksi yang sama; invoice COD hanya LUNAS lewat konfirmasi DISETUJUI
+--      (trigger `invoice_cod_lunas`). Semua fungsi baru: `SET search_path = pg_catalog, public, pg_temp`
+--      (CWE-426).
 --   7. Izin per tindakan: `cod.tunai_catat`, `cod.tunai_setujui`, `cod.antar_catat` (owner & admin).
 --   8. `outbox.jenis` + 'COD_DITERBITKAN' (event `CodDiterbitkan`, kunci `cod-terbit:{invoice_id}`, §10.2.5):
 --      handoff ke domain pesanan individu/picking (konsumen belum dibangun; baris menunggu).
@@ -52,7 +55,9 @@ ALTER TABLE "invoice" ADD CONSTRAINT "invoice_ttl_sesuai_metode"
               ELSE ttl_menit IS NOT NULL AND kedaluwarsa_pada IS NOT NULL END);
 --> statement-breakpoint
 CREATE OR REPLACE FUNCTION cek_invoice_jenis_tetap() RETURNS trigger
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public, pg_temp
+AS $$
 BEGIN
   IF NEW.jenis_pesanan IS DISTINCT FROM OLD.jenis_pesanan
      OR NEW.metode_bayar IS DISTINCT FROM OLD.metode_bayar
@@ -77,10 +82,12 @@ CREATE INDEX "invoice_cod_terbuka_idx" ON "invoice" USING btree ("diterbitkan_pa
 ALTER TABLE "baris_invoice" ALTER COLUMN "peserta_id" DROP NOT NULL;
 --> statement-breakpoint
 CREATE OR REPLACE FUNCTION cek_baris_invoice_jenis() RETURNS trigger
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public, pg_temp
+AS $$
 DECLARE j text;
 BEGIN
-  SELECT i.jenis_pesanan INTO j FROM invoice i WHERE i.id = NEW.invoice_id;
+  SELECT i.jenis_pesanan INTO j FROM public.invoice i WHERE i.id = NEW.invoice_id;
   IF (j = 'INDIVIDU') IS DISTINCT FROM (NEW.peserta_id IS NULL) THEN
     RAISE EXCEPTION 'baris_invoice_jenis: peserta wajib untuk invoice grup dan kosong untuk invoice individu'
       USING ERRCODE = 'check_violation';
@@ -94,9 +101,11 @@ CREATE TRIGGER "baris_invoice_jenis" BEFORE INSERT OR UPDATE OF invoice_id, pese
 
 -- 3. pembayaran tidak pernah untuk invoice COD ------------------------------------------------------
 CREATE OR REPLACE FUNCTION cek_pembayaran_bukan_cod() RETURNS trigger
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public, pg_temp
+AS $$
 BEGIN
-  IF EXISTS (SELECT 1 FROM invoice i WHERE i.id = NEW.invoice_id AND i.metode_bayar = 'COD') THEN
+  IF EXISTS (SELECT 1 FROM public.invoice i WHERE i.id = NEW.invoice_id AND i.metode_bayar = 'COD') THEN
     RAISE EXCEPTION 'pembayaran_bukan_cod: invoice COD dibayar tunai, bukan lewat gateway'
       USING ERRCODE = 'check_violation';
   END IF;
@@ -164,14 +173,16 @@ CREATE INDEX "pesanan_individu_akun_idx" ON "pesanan_individu" USING btree ("aku
 -- Baris baru wajib menunjuk invoice INDIVIDU milik akun yang sama; COD hanya antar rumah (K-59).
 -- Setelah dibuat: hanya hitungan gagal antar (naik 1), versi (naik 1), dan diubah_pada yang boleh berubah.
 CREATE OR REPLACE FUNCTION cek_pesanan_individu() RETURNS trigger
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public, pg_temp
+AS $$
 DECLARE i record;
 BEGIN
   IF TG_OP = 'DELETE' THEN
     RAISE EXCEPTION 'pesanan_individu: DELETE tidak diizinkan' USING ERRCODE = 'insufficient_privilege';
   END IF;
   IF TG_OP = 'INSERT' THEN
-    SELECT jenis_pesanan, metode_bayar, pembayar_akun_id INTO i FROM invoice WHERE id = NEW.invoice_id;
+    SELECT jenis_pesanan, metode_bayar, pembayar_akun_id INTO i FROM public.invoice WHERE id = NEW.invoice_id;
     IF i.jenis_pesanan IS DISTINCT FROM 'INDIVIDU' OR i.pembayar_akun_id IS DISTINCT FROM NEW.akun_id THEN
       RAISE EXCEPTION 'pesanan_individu: invoice bukan pesanan individu akun ini'
         USING ERRCODE = 'check_violation';
@@ -284,14 +295,40 @@ CREATE INDEX "konfirmasi_tunai_menunggu_idx" ON "konfirmasi_tunai_cod" USING btr
 --> statement-breakpoint
 -- Hanya invoice COD; status hanya maju dari MENUNGGU_PERSETUJUAN; isi catatan tetap.
 CREATE OR REPLACE FUNCTION cek_konfirmasi_tunai_cod() RETURNS trigger
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+  inv record;
+  ambang_mentah jsonb;
+  ambang bigint;
 BEGIN
   IF TG_OP = 'DELETE' THEN
     RAISE EXCEPTION 'konfirmasi_tunai_cod: DELETE tidak diizinkan' USING ERRCODE = 'insufficient_privilege';
   END IF;
   IF TG_OP = 'INSERT' THEN
-    IF NOT EXISTS (SELECT 1 FROM invoice i WHERE i.id = NEW.invoice_id AND i.metode_bayar = 'COD') THEN
+    SELECT i.metode_bayar, i.status, i.sisa_bayar_rp INTO inv
+      FROM public.invoice i WHERE i.id = NEW.invoice_id;
+    IF inv.metode_bayar IS DISTINCT FROM 'COD' THEN
       RAISE EXCEPTION 'konfirmasi_tunai_cod: hanya untuk invoice COD' USING ERRCODE = 'check_violation';
+    END IF;
+    IF inv.status <> 'DITERBITKAN' OR NEW.jumlah_rp <> inv.sisa_bayar_rp THEN
+      RAISE EXCEPTION 'konfirmasi_tunai_cod: invoice harus DITERBITKAN dan jumlah = sisa bayar'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    -- K-60 four-eyes di DB: ambang dibaca di transaksi ini. Kosong / rusak / negatif = gagal tertutup
+    -- (SEMUA konfirmasi menunggu admin kedua). Di atas ambang → wajib MENUNGGU_PERSETUJUAN.
+    SELECT k.nilai INTO ambang_mentah FROM public.konfigurasi k WHERE k.kunci = 'cod.ambang_four_eyes_rp';
+    IF jsonb_typeof(ambang_mentah) = 'number' AND (ambang_mentah #>> '{}') ~ '^[0-9]{1,15}$' THEN
+      ambang := (ambang_mentah #>> '{}')::bigint;
+    END IF;
+    IF NEW.status = 'DITOLAK' THEN
+      RAISE EXCEPTION 'konfirmasi_tunai_cod: konfirmasi baru tidak boleh DITOLAK' USING ERRCODE = 'check_violation';
+    END IF;
+    IF (ambang IS NULL OR NEW.jumlah_rp > ambang)
+       AND NOT (NEW.perlu_persetujuan AND NEW.status = 'MENUNGGU_PERSETUJUAN') THEN
+      RAISE EXCEPTION 'konfirmasi_tunai_four_eyes: konfirmasi tunai ini wajib disetujui admin kedua (K-60)'
+        USING ERRCODE = 'check_violation';
     END IF;
     RETURN NEW;
   END IF;
@@ -309,6 +346,27 @@ END $$;
 --> statement-breakpoint
 CREATE TRIGGER "konfirmasi_tunai_cod_jaga" BEFORE INSERT OR UPDATE OR DELETE ON "konfirmasi_tunai_cod"
   FOR EACH ROW EXECUTE FUNCTION cek_konfirmasi_tunai_cod();
+--> statement-breakpoint
+
+-- 6b. Invoice COD hanya LUNAS lewat konfirmasi tunai DISETUJUI dengan jumlah = sisa bayar (K-60, §10.3).
+--     COD yang lunas penuh dengan saldo ditolak saat terbit (repo), jadi tidak ada pengecualian.
+CREATE OR REPLACE FUNCTION cek_invoice_cod_lunas() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+BEGIN
+  IF NEW.metode_bayar = 'COD' AND OLD.status = 'DITERBITKAN' AND NEW.status = 'LUNAS'
+     AND NOT EXISTS (SELECT 1 FROM public.konfirmasi_tunai_cod k
+                      WHERE k.invoice_id = NEW.id AND k.status = 'DISETUJUI'
+                        AND k.jumlah_rp = NEW.sisa_bayar_rp) THEN
+    RAISE EXCEPTION 'invoice_cod_lunas: invoice COD % hanya LUNAS lewat konfirmasi tunai yang disetujui', NEW.id
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END $$;
+--> statement-breakpoint
+CREATE TRIGGER "invoice_cod_lunas" BEFORE UPDATE OF status ON "invoice"
+  FOR EACH ROW EXECUTE FUNCTION cek_invoice_cod_lunas();
 --> statement-breakpoint
 
 -- 7. Izin per tindakan ----------------------------------------------------------------------------------

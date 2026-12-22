@@ -153,6 +153,8 @@ export interface RepoPesananIndividu {
     readonly caraKirim: CaraKirimIndividu;
   }): Promise<HasilKelayakanCod>;
   terbitkan(m: PerintahTerbitIndividu): Promise<HasilTerbitIndividu>;
+  /** Pesanan yang sudah dibuat dengan kunci ini (tanpa kunci baris). KUNCI_DIPAKAI bila sidik beda. */
+  ulang(akunId: string, kunci: string, sidik: string): Promise<HasilTerbitIndividu | null>;
   /** Pesanan individu akun sesi (bukan milik → null, CWE-639). */
   detail(invoiceId: string, akunId: string): Promise<PesananIndividuRingkas | null>;
   daftar(akunId: string, batas: number): Promise<PesananIndividuRingkas[]>;
@@ -327,9 +329,14 @@ async function bacaRingkas(
 // Tulis
 // ---------------------------------------------------------------------------------------------
 
+/**
+ * Pesanan yang sudah dibuat dengan (akun, kunci) ini. Sidik sama → ULANG; beda → KUNCI_DIPAKAI; tidak ada → null.
+ * Dipakai DI DALAM kunci advisory (penerbitan) dan SEBELUM penyusunan ulang harga (permintaan ulang klien
+ * setelah timeout tidak boleh gagal hanya karena harga/ongkir berubah sesudah pesanan dibuat).
+ */
 async function ulangDariKunci(
-  tx: Tx,
-  m: PerintahTerbitIndividu,
+  tx: Pembaca,
+  m: Pick<PerintahTerbitIndividu, "akunId" | "kunci" | "sidik">,
 ): Promise<HasilTerbitIndividu | null> {
   const [ada] = await tx
     .select({ invoiceId: pesananIndividu.invoiceId })
@@ -370,6 +377,19 @@ async function terbitkanDalam(
   const t = await bacaTujuan(tx, m.akunId, p.tujuan);
   if (!t) throw new GalatCheckout("SLOT_TIDAK_TERSEDIA");
   if (t.gudangId !== null && t.gudangId !== m.gudangId) throw new RencanaBasi();
+  // Alamat (antar rumah) dikunci FOR SHARE & disalin sekarang (F-25): alamat yang dihapus / diubah di tengah
+  // penerbitan tidak pernah tersalin setengah jadi.
+  let alamatSnapshot: Record<string, unknown> | null = null;
+  if (t.caraKirim === "ANTAR_RUMAH") {
+    const ar = await tx.execute<{ snap: Record<string, unknown> }>(sql`
+      SELECT jsonb_build_object('label', a.label, 'alamatTeks', a.alamat_teks, 'patokan', a.patokan,
+                                'catatanKurir', a.catatan_kurir, 'lat', a.lat, 'lng', a.lng) AS snap
+        FROM alamat a
+       WHERE a.id = ${t.alamatId} AND a.akun_id = ${m.akunId} AND a.dihapus_pada IS NULL
+       FOR SHARE`);
+    alamatSnapshot = ar.rows[0]?.snap ?? null;
+    if (alamatSnapshot === null) throw new GalatCheckout("SLOT_TIDAK_TERSEDIA");
+  }
 
   // 1. slot_kirim FOR SHARE (status/cut-off tidak berubah sampai commit).
   const sr = await tx.execute<{ zona_id: string; status: string; cut_off_pada: Date | string }>(
@@ -446,13 +466,9 @@ async function terbitkanDalam(
   await tx.execute(sql`
     INSERT INTO pesanan_individu (invoice_id, akun_id, kunci_idempotensi, zona_id, gudang_id, slot_kirim_id,
                                   cara_kirim, alamat_id, drop_point_id, alamat_snapshot)
-    SELECT ${invoiceId}, ${m.akunId}, ${m.kunci}, ${t.zonaId}, ${t.gudangId}, ${p.slotId}, ${t.caraKirim},
-           ${t.alamatId}, ${t.dropPointId},
-           CASE WHEN ${t.caraKirim} = 'ANTAR_RUMAH' THEN
-             (SELECT jsonb_build_object('label', a.label, 'alamatTeks', a.alamat_teks, 'patokan', a.patokan,
-                                        'catatanKurir', a.catatan_kurir, 'lat', a.lat, 'lng', a.lng)
-                FROM alamat a WHERE a.id = ${t.alamatId} AND a.akun_id = ${m.akunId})
-           END`);
+    VALUES (${invoiceId}, ${m.akunId}, ${m.kunci}, ${t.zonaId}, ${t.gudangId}, ${p.slotId}, ${t.caraKirim},
+            ${t.alamatId}, ${t.dropPointId},
+            ${alamatSnapshot === null ? null : JSON.stringify(alamatSnapshot)}::jsonb)`);
 
   // 6. baris BARANG (K-15 snapshot) + reservasi stok (A-07), lalu ongkir.
   for (const b of rencana.baris) {
@@ -508,6 +524,9 @@ async function terbitkanDalam(
     if (h.ok) {
       saldoDipakai = h.dipakaiRp;
       if (h.sisaBayarRp === 0) {
+        // COD yang lunas penuh dengan saldo bukan COD (tidak ada tunai yang ditagih): ditolak, pembeli memilih
+        // bayar online/saldo. Rollback seluruh penerbitan (saldo tidak terdebit).
+        if (cod) throw new GalatCheckout("COD_LUNAS_DENGAN_SALDO");
         await tx
           .update(invoice)
           .set({ status: "LUNAS", lunasPada: m.sekarang })
@@ -632,6 +651,8 @@ export function buatRepoPesananIndividu(db: Db, o: OpsiRepoCheckout): RepoPesana
       ),
 
     terbitkan: (m) => db.transaction((tx) => terbitkanDalam(tx, m, o)),
+
+    ulang: (akunId, kunci, sidik) => ulangDariKunci(db, { akunId, kunci, sidik }),
 
     async detail(invoiceId, akunId) {
       const [p] = await bacaRingkas(db, { invoiceId, akunId });

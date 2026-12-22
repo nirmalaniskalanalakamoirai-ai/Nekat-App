@@ -208,6 +208,11 @@ export class LayananPesananIndividu {
     kunci: string,
     totalDilihatRp: number,
   ): Promise<HasilTerbitIndividu> {
+    // Permintaan ulang (klien timeout / koneksi putus) dijawab dari pesanan yang sudah ada SEBELUM harga,
+    // ongkir, dan tujuan disusun ulang: perubahan katalog sesudah pesanan dibuat tidak membuat ulang gagal.
+    const sidik = sidikPermintaanIndividu(p);
+    const ada = await this.#o.repo.ulang(akunId, kunci, sidik);
+    if (ada) return ada;
     let terakhir: unknown = null;
     for (let i = 0; i < PERCOBAAN_MAKS; i++) {
       if (i > 0 && (this.#o.jedaUlangMs ?? 25) > 0) await tidur((this.#o.jedaUlangMs ?? 25) * i);
@@ -218,7 +223,7 @@ export class LayananPesananIndividu {
         return await this.#o.repo.terbitkan({
           akunId,
           kunci,
-          sidik: sidikPermintaanIndividu(p),
+          sidik,
           permintaan: p,
           rencana: susun.rencana,
           gudangId: t.gudangId,

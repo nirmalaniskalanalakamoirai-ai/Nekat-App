@@ -17,6 +17,7 @@ import {
   buatRepoPembayaran,
   buatRepoPenyelesaianCod,
   buatRepoPesananIndividu,
+  buatRepoPengingatWa,
   buatRepoTtl,
   cariSelisihSaldo,
   jalankanMigrasi,
@@ -26,6 +27,7 @@ import {
   type Db,
 } from "@nekat/db";
 import {
+  KONFIG_PENGINGAT_WA_BAWAAN,
   KONFIGURASI_HARGA_BAWAAN,
   LayananBayar,
   LayananKonfirmasi,
@@ -1115,5 +1117,166 @@ describe.skipIf(!URL_ADMIN)("pesanan individu T-051 (PostgreSQL nyata)", () => {
         log,
       }),
     ).rejects.toMatchObject({ kode: "KONFLIK" });
+  });
+
+  it("ulang setelah timeout: harga & modal katalog berubah sesudah pesanan dibuat → kunci sama tetap 200 ulang", async () => {
+    const akun = await buatAkun();
+    const k = kunci();
+    const total = await totalPratinjau(akun, dp());
+    const r = await terbit(akun, { kunci: k, total });
+    expect(r.status).toBe(201);
+    await q(
+      `UPDATE harga_level SET harga_jual_rp = 1300 WHERE satuan_jual_id = $1 AND level = 'SATUAN'`,
+      [v("sj1")],
+    );
+    await q(`UPDATE modal_satuan_jual SET modal_rp = 1050 WHERE satuan_jual_id = $1`, [v("sj1")]);
+    try {
+      const ulang = await terbit(akun, { kunci: k, total });
+      expect(ulang.status).toBe(200);
+      expect(ulang.json["ulang"]).toBe(true);
+      expect(pesanan(ulang).invoiceId).toBe(pesanan(r).invoiceId);
+      // Kunci sama, isi beda → tetap ditolak sebelum penyusunan harga.
+      const beda = await terbit(akun, {
+        kunci: k,
+        total,
+        baris: [{ satuanJualId: v("sj1"), qty: 5 }],
+      });
+      expect(beda.json["kode"]).toBe("KUNCI_DIPAKAI");
+    } finally {
+      await q(
+        `UPDATE harga_level SET harga_jual_rp = 1200 WHERE satuan_jual_id = $1 AND level = 'SATUAN'`,
+        [v("sj1")],
+      );
+      await q(`UPDATE modal_satuan_jual SET modal_rp = 1000 WHERE satuan_jual_id = $1`, [v("sj1")]);
+    }
+  });
+
+  it("COD yang tertutup penuh oleh saldo ditolak (422 COD_LUNAS_DENGAN_SALDO), saldo tidak terdebit", async () => {
+    const layak = await akunLayak();
+    await isiSaldo(layak, 1_000_000);
+    const r = await terbit(layak, {
+      metode: "COD",
+      pakaiSaldo: true,
+      tujuan: { jenis: "ALAMAT", alamatId: await alamat(layak) },
+    });
+    expect(r.status).toBe(422);
+    expect(r.json["kode"]).toBe("COD_LUNAS_DENGAN_SALDO");
+    expect(await angka(`SELECT saldo_rp AS v FROM akun_saldo WHERE akun_id = $1`, [layak])).toBe(
+      1_000_000,
+    );
+    expect(
+      await angka(
+        `SELECT count(*)::int AS v FROM invoice WHERE pembayar_akun_id = $1 AND jenis_pesanan = 'INDIVIDU'`,
+        [layak],
+      ),
+    ).toBe(0);
+  });
+
+  it("K-60 di DB: konfirmasi satu admin tanpa ambang ditolak; COD tidak bisa LUNAS tanpa konfirmasi DISETUJUI", async () => {
+    const layak = await akunLayak();
+    const p = pesanan(
+      await terbit(layak, {
+        metode: "COD",
+        tujuan: { jenis: "ALAMAT", alamatId: await alamat(layak) },
+      }),
+    );
+    const adminId = String(
+      (await q(`SELECT id FROM admin WHERE nomor_hp_e164 = '+6281300005102'`))[0]?.["id"],
+    );
+    const sisip = (status: string, perlu: boolean, jumlah = p.sisaBayarRp) =>
+      q(
+        `INSERT INTO konfirmasi_tunai_cod (invoice_id, jumlah_rp, nomor_bukti, perlu_persetujuan, status, dicatat_oleh,
+           alasan_catat, diputus_pada)
+         VALUES ($1, $2, 'NOTA-DB', $3, $4, $5, 'uji langsung', CASE WHEN $4 = 'DISETUJUI' THEN now() END)`,
+        [p.invoiceId, jumlah, perlu, status, adminId],
+      );
+    await expect(sisip("DISETUJUI", false)).rejects.toThrow(/konfirmasi_tunai_four_eyes/);
+    await expect(sisip("MENUNGGU_PERSETUJUAN", true, p.sisaBayarRp - 1)).rejects.toThrow(
+      /jumlah = sisa bayar/,
+    );
+    await expect(
+      q(`UPDATE invoice SET status = 'LUNAS', lunas_pada = now() WHERE id = $1`, [p.invoiceId]),
+    ).rejects.toThrow(/invoice_cod_lunas/);
+    // Ambang terisi tetapi jumlah di atasnya → tetap wajib admin kedua.
+    await q(`INSERT INTO konfigurasi (kunci, nilai) VALUES ('cod.ambang_four_eyes_rp', '1')`);
+    try {
+      await expect(sisip("DISETUJUI", false)).rejects.toThrow(/konfirmasi_tunai_four_eyes/);
+    } finally {
+      await q(`DELETE FROM konfigurasi WHERE kunci = 'cod.ambang_four_eyes_rp'`);
+    }
+  });
+
+  it("CWE-426: TEMP TABLE penyamar (invoice, konfigurasi) tidak dipakai fungsi 0022", async () => {
+    const layak = await akunLayak();
+    const cod = pesanan(
+      await terbit(layak, {
+        metode: "COD",
+        tujuan: { jenis: "ALAMAT", alamatId: await alamat(layak) },
+      }),
+    );
+    const akun = await buatAkun();
+    const xendit = pesanan(await terbit(akun));
+    const adminId = String(
+      (await q(`SELECT id FROM admin WHERE nomor_hp_e164 = '+6281300005102'`))[0]?.["id"],
+    );
+    const c = await db.$client.connect();
+    try {
+      await c.query("BEGIN");
+      // Penyamar: invoice XENDIT tampak COD, invoice COD tampak XENDIT; ambang raksasa.
+      await c.query(
+        `CREATE TEMP TABLE invoice (id uuid, metode_bayar text, jenis_pesanan text, pembayar_akun_id uuid,
+           status text, sisa_bayar_rp bigint) ON COMMIT DROP`,
+      );
+      await c.query(
+        `INSERT INTO pg_temp.invoice VALUES ($1, 'COD', 'INDIVIDU', $3, 'DITERBITKAN', 1),
+                                            ($2, 'XENDIT', 'INDIVIDU', $4, 'DITERBITKAN', 1)`,
+        [xendit.invoiceId, cod.invoiceId, akun, layak],
+      );
+      await c.query(`CREATE TEMP TABLE konfigurasi (kunci text, nilai jsonb) ON COMMIT DROP`);
+      await c.query(
+        `INSERT INTO pg_temp.konfigurasi VALUES ('cod.ambang_four_eyes_rp', '999999999')`,
+      );
+      await c.query("SAVEPOINT s1");
+      // Pembayaran invoice COD tetap ditolak (fungsi membaca public.invoice).
+      const bayarCod = await c
+        .query(
+          `INSERT INTO public.pembayaran (invoice_id, metode, jumlah_rp, kunci_idempotensi) VALUES ($1, 'QRIS', 1, $2)`,
+          [cod.invoiceId, `bayar:${cod.invoiceId}:77`],
+        )
+        .then(
+          () => "LOLOS",
+          (e: unknown) => (e instanceof Error ? e.message : "?"),
+        );
+      expect(bayarCod).toMatch(/pembayaran_bukan_cod/);
+      await c.query("ROLLBACK TO SAVEPOINT s1");
+      // Konfirmasi satu admin tetap ditolak walau ambang penyamar raksasa.
+      const satuAdmin = await c
+        .query(
+          `INSERT INTO public.konfirmasi_tunai_cod (invoice_id, jumlah_rp, nomor_bukti, perlu_persetujuan, status,
+             dicatat_oleh, alasan_catat, diputus_pada)
+           VALUES ($1, $2, 'NOTA-TMP', false, 'DISETUJUI', $3, 'uji penyamar', now())`,
+          [cod.invoiceId, cod.sisaBayarRp, adminId],
+        )
+        .then(
+          () => "LOLOS",
+          (e: unknown) => (e instanceof Error ? e.message : "?"),
+        );
+      expect(satuAdmin).toMatch(/konfirmasi_tunai_four_eyes/);
+      await c.query("ROLLBACK");
+    } finally {
+      c.release();
+    }
+  });
+
+  it("pengingat bayar WA-05 (J-02) hanya untuk tagihan grup, bukan pesanan individu", async () => {
+    const akun = await buatAkun();
+    const p = pesanan(await terbit(akun));
+    const dekat = new Date(new Date(p.kedaluwarsaPada ?? 0).getTime() - 5 * 60_000);
+    await buatRepoPengingatWa(db).antrePengingatBayar(dekat, KONFIG_PENGINGAT_WA_BAWAAN);
+    expect(
+      await angka(`SELECT count(*)::int AS v FROM outbox WHERE kunci_idempotensi LIKE $1`, [
+        `wa:tagihan_pengingat_bayar:invoice:${p.invoiceId}:%`,
+      ]),
+    ).toBe(0);
   });
 });

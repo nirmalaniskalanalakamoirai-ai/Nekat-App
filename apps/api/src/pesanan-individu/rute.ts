@@ -195,6 +195,22 @@ const skemaPesanan = z.object({
 });
 const skemaHasilTerbit = z.object({ ulang: z.boolean(), pesanan: skemaPesanan });
 
+/**
+ * Pesan galat checkout yang bertema grup ("keranjang grup", "anggota") diganti untuk alur beli sendiri. Nama
+ * barang diambil klien dari `rincian.satuanJualIds` (keranjangnya sendiri).
+ */
+const PESAN_INDIVIDU: Partial<Record<GalatCheckout["kode"], string>> = {
+  SLOT_DITUTUP: "Jadwal kirim yang kamu pilih sudah ditutup. Pilih jadwal lain.",
+  MELEWATI_BATAS_TERBIT:
+    "Jadwal kirim ini sudah terlalu dekat untuk dibayar tepat waktu. Pilih jadwal berikutnya.",
+  PRODUK_TIDAK_TAYANG:
+    "Ada barang di keranjangmu yang tidak bisa dibeli sendiri saat ini. Hapus barang itu dari keranjang.",
+  STOK_KURANG: "Stok beberapa barang tidak cukup. Kurangi jumlahnya di keranjang lalu coba lagi.",
+  ONGKIR_TIDAK_TERSEDIA: "Ongkir antar ke rumah belum bisa dihitung. Pilih ambil di drop point.",
+  CHECKOUT_BERUBAH: "Harga atau ongkir baru saja berubah. Periksa rincian terbaru lalu coba lagi.",
+};
+const pesanIndividu = (g: GalatCheckout) => PESAN_INDIVIDU[g.kode] ?? g.message;
+
 const iso = (d: Date | null) => (d === null ? null : d.toISOString());
 const keSlot = (s: PesananIndividuRingkas["slot"]) => ({
   ...s,
@@ -236,7 +252,7 @@ export const rutePesananIndividu: FastifyPluginCallbackZod<OpsiRutePesananIndivi
     if (err instanceof GalatCheckout) {
       return reply
         .code(STATUS_GALAT_CHECKOUT[err.kode])
-        .send({ kode: err.kode, pesan: err.message, rincian: err.rincian });
+        .send({ kode: err.kode, pesan: pesanIndividu(err), rincian: err.rincian });
     }
     if (err instanceof GalatCodTerbit) {
       return reply.code(STATUS_COD[err.kode]).send({
@@ -279,7 +295,11 @@ export const rutePesananIndividu: FastifyPluginCallbackZod<OpsiRutePesananIndivi
     if (!akunId) return;
     const k = `a:${akunId}`;
     if (!batasUmum.ambil(k)) return tolak(reply, batasUmum, k);
-    if (req.method === "POST" && req.url === "/api/pesanan-individu" && !batasTerbit.ambil(k)) {
+    if (
+      req.method === "POST" &&
+      req.routeOptions.url === "/api/pesanan-individu" &&
+      !batasTerbit.ambil(k)
+    ) {
       return tolak(reply, batasTerbit, k);
     }
   });
@@ -328,7 +348,7 @@ export const rutePesananIndividu: FastifyPluginCallbackZod<OpsiRutePesananIndivi
           : null,
         masalah: s.ok
           ? null
-          : { kode: s.galat.kode, pesan: s.galat.message, rincian: s.galat.rincian },
+          : { kode: s.galat.kode, pesan: pesanIndividu(s.galat), rincian: s.galat.rincian },
         saldo: { tersediaRp: h.saldoRp },
         slot: h.slot.map(keSlot),
         metode: { xendit: { tersedia: h.xenditTersedia }, cod: h.cod },
