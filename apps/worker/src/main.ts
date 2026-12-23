@@ -27,6 +27,7 @@ import {
   buatRepoOutboxWa,
   buatRepoPengingatWa,
   buatRepoLaporanHarian,
+  buatRepoKpiCod,
 } from "@nekat/db";
 import {
   alertCutoffTertahan,
@@ -46,6 +47,7 @@ import { PengumpulPeristiwaSinkron, sinkronInventori } from "./inventori/sinkron
 import { daftarkanJobPembayaran, pengirimCek, sapuCek } from "./pembayaran/jobs.js";
 import { jalankanAlertPicking, jalankanDaftarAntar } from "./pengiriman/jobs.js";
 import { daftarkanJobLaporan, jalankanLaporanHarian } from "./laporan/jobs.js";
+import { daftarkanJobKpiCod, jalankanEvaluasiKpiCod } from "./cod/jobs.js";
 import { rekonsiliasiPembayaran } from "./pembayaran/rekonsiliasi.js";
 import { daftarkanJobAlertTertahan, daftarkanJobTtl, pengirimTtl } from "./ttl/jobs.js";
 import { daftarkanJobWa } from "./wa/jobs.js";
@@ -238,6 +240,34 @@ await daftarkanJobLaporan(boss, async (data) => {
       else console.info(JSON.stringify({ job: "laporan-harian", ...p }));
     },
   });
+});
+
+// T-042: J-11 evaluasi KPI COD mingguan Senin 02.17 WIB (N-09) → kpi_cod_mingguan + status_cod (+ log) +
+// outbox WA-20/21. Didaftarkan walau WA_MODE kosong (outbox dikirim saat pengirim WA aktif). Log: kode, minggu,
+// id akun, hitungan (tanpa PII/nominal).
+const repoKpiCod = buatRepoKpiCod(db);
+const alertKpiCod = async (a: Parameters<typeof pencatatAlert>[0]) => {
+  const baru = await pencatatAlert(a);
+  if (baru) alertOperasional(a.kode, a.ref, "kpi-cod");
+  return baru;
+};
+await daftarkanJobKpiCod(boss, async (data) => {
+  const hasil = await jalankanEvaluasiKpiCod({
+    repo: repoKpiCod,
+    alert: alertKpiCod,
+    // Pemegang lease unik per eksekusi job (retry/eksekusi paralel di proses yang sama tidak berbagi lease).
+    pemegang: `kpi-cod:${hostname()}:${String(process.pid)}:${randomUUID()}`,
+    data,
+    catat: (p) => {
+      if (p.kode === "KPI_COD_AKUN_GALAT") console.error(JSON.stringify({ job: "kpi-cod", ...p }));
+      else console.info(JSON.stringify({ job: "kpi-cod", ...p }));
+    },
+  });
+  // GAGAL / dipegang eksekusi lain / lease hilang → galat agar pg-boss mengulang (akun yang sudah = no-op).
+  const tidakSelesai = hasil.find((h) => h.status !== "SELESAI" && h.status !== "TANPA_AMBANG");
+  if (tidakSelesai) {
+    throw new Error(`evaluasi KPI COD minggu ${tidakSelesai.mingguMulai}: ${tidakSelesai.status}`);
+  }
 });
 
 if (gatewayBayar) {
