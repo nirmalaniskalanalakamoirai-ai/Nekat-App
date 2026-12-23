@@ -1,0 +1,29 @@
+/* T-052a: cara terima & alamat antar di "Beli sendiri". Warna lewat token T-007; mobile first (320 px). */
+.alamat__daftar {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.alamat__daftar > li {
+  padding-block: var(--space-2);
+  border-bottom: 1px solid var(--color-border);
+  overflow-wrap: anywhere;
+}
+.alamat__daftar > li:last-child {
+  border-bottom: 0;
+}
+.alamat__aksi {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.alamat__hapus {
+  width: fit-content;
+  min-height: 44px;
+}
+.alamat__teks {
+  min-height: 5.5rem;
+  padding-block: var(--space-2);
+  resize: vertical;
+}
