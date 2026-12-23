@@ -41,11 +41,13 @@ export const REDAKSI_LOG = [
   "body.nomorHp",
   "body.kode",
   // T-052a: alamat rumah pembeli [PII].
+  "req.body.label",
   "req.body.alamatTeks",
   "req.body.patokan",
   "req.body.catatanKurir",
   "req.body.lat",
   "req.body.lng",
+  "body.label",
   "body.alamatTeks",
   "body.patokan",
   "body.catatanKurir",

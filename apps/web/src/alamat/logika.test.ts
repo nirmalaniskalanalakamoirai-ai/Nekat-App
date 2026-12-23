@@ -8,6 +8,7 @@ import {
   bagiAlamat,
   FORM_ALAMAT_KOSONG,
   keDataAlamat,
+  periksaAkurasi,
   periksaFormAlamat,
   pesanGagalTitik,
   rapikan,
@@ -116,6 +117,29 @@ describe("form alamat", () => {
       lng: 106.8,
       zonaKode: "z-a",
     });
+  });
+
+  it("NFC + karakter tak terlihat (bidi, zero-width, BOM, privat) ditolak dengan pesan Indonesia", () => {
+    expect(rapikan("Cafe\u0301")).toBe("Caf\u00e9");
+    for (const x of ["\u202e", "\u200b", "\ufeff", "\ue000"]) {
+      const g = periksaFormAlamat({
+        ...sah,
+        alamatTeks: `Jalan Fiktif ${x}Nomor 9`,
+        patokan: `ab${x}`,
+      });
+      expect(g.alamatTeks).toBe(T_ALAMAT.galat.karakterTerlarang);
+      expect(g.patokan).toBe(T_ALAMAT.galat.karakterTerlarang);
+      expect(keDataAlamat({ ...sah, label: `R${x}` }, "z-a")).toBeNull();
+    }
+  });
+
+  it("akurasi titik: > 200 m ditolak dengan pesan; tidak diketahui / cukup tepat → diterima", () => {
+    expect(periksaAkurasi(35)).toBeNull();
+    expect(periksaAkurasi(200)).toBeNull();
+    expect(periksaAkurasi(undefined)).toBeNull();
+    expect(periksaAkurasi(Number.NaN)).toBeNull();
+    expect(periksaAkurasi(1234.4)).toBe(T_ALAMAT.galat.kurangAkurat(1234));
+    expect(periksaAkurasi(1234.4)).toMatch(/1234 m/);
   });
 
   it("pesan gagal ambil titik", () => {

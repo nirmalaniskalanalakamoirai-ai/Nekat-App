@@ -13,7 +13,14 @@ import { tanggalSlot, jamSlot } from "../pesanan/teks";
 import { rupiah } from "../tagihan/format";
 import { useZonaTerpilih } from "../zona/simpanan";
 import { apiAlamat } from "../alamat/api";
-import { alamatSah, bagiAlamat, tujuanDari, T_ALAMAT, type CaraTerima } from "../alamat/logika";
+import {
+  alamatSah,
+  bagiAlamat,
+  ringkasAlamat,
+  tujuanDari,
+  T_ALAMAT,
+  type CaraTerima,
+} from "../alamat/logika";
 import { apiBeliSendiri, type MetodeBayar, type PesananIndividu } from "./api";
 import {
   barisDariKeranjang,
@@ -51,9 +58,11 @@ export function HalamanBeliSendiri() {
   const alamatBisa =
     zona && qAlamat.data ? bagiAlamat(qAlamat.data.alamat, zona.zonaKode).bisa : [];
   const alamatId = alamatSah(alamatPilih, alamatBisa);
+  const alamatTerpilih = alamatBisa.find((a) => a.id === alamatId) ?? null;
   const tujuan = zona ? tujuanDari(cara, zona.dropPointKode, alamatId) : null;
   const idJadwal = useId();
   const idMetode = useId();
+  const idRingkasTujuan = useId();
 
   const q = useQuery({
     queryKey: ["beli-sendiri", tujuan, JSON.stringify(baris)],
@@ -303,6 +312,28 @@ export function HalamanBeliSendiri() {
         </fieldset>
       )}
 
+      {tujuan && (
+        <section className="card l-stack l-stack--sm" aria-labelledby={idRingkasTujuan}>
+          <h2 id={idRingkasTujuan}>
+            {cara === "ANTAR_RUMAH" ? T_ALAMAT.ringkasDiantar : T_ALAMAT.ringkasAmbil}
+          </h2>
+          {cara === "ANTAR_RUMAH" && alamatTerpilih ? (
+            <p className="alamat__terpilih">
+              <strong>{ringkasAlamat(alamatTerpilih).judul}</strong>
+              {ringkasAlamat(alamatTerpilih).detail && (
+                <>
+                  <br />
+                  {ringkasAlamat(alamatTerpilih).detail}
+                </>
+              )}
+            </p>
+          ) : (
+            <p className="alamat__terpilih">
+              <strong>{zona.dropPointNama}</strong>
+            </p>
+          )}
+        </section>
+      )}
       {pesanGalat && <p role="alert">{pesanGalat}</p>}
       <button
         type="button"

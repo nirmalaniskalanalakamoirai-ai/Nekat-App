@@ -27,3 +27,6 @@
   padding-block: var(--space-2);
   resize: vertical;
 }
+.alamat__terpilih {
+  overflow-wrap: anywhere;
+}

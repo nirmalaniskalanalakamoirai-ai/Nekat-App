@@ -7,9 +7,10 @@
 //   permintaan bersamaan tidak bisa melewati batas.
 // - Kolom [PII] (teks alamat, patokan, catatan, koordinat) hanya dikembalikan ke pemiliknya; koordinat
 //   TIDAK pernah dikembalikan (cukup `adaTitik`).
-import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { STATUS_GRUP_AKHIR } from "@nekat/domain";
+import { and, asc, eq, isNull, notInArray, sql } from "drizzle-orm";
 import type { Db } from "../koneksi.js";
-import { alamat, zona } from "../skema/index.js";
+import { alamat, grup, pesertaGrup, STATUS_PESERTA_NONAKTIF, zona } from "../skema/index.js";
 
 export interface AlamatPembeli {
   readonly id: string;
@@ -40,12 +41,17 @@ export type HasilTambahAlamat =
   | { readonly jenis: "ZONA_TIDAK_AKTIF" }
   | { readonly jenis: "PENUH" };
 
+export type HasilHapusAlamat = "DIHAPUS" | "TIDAK_ADA" | "DIPAKAI";
+
 export interface RepoAlamat {
   /** Alamat aktif milik akun (urut dibuat). */
   daftar(akunId: string): Promise<AlamatPembeli[]>;
   tambah(akunId: string, data: DataAlamatBaru, maksPerAkun: number): Promise<HasilTambahAlamat>;
-  /** true = dihapus; false = tidak ada / bukan milik akun / sudah dihapus (tidak dibedakan). */
-  hapus(akunId: string, alamatId: string): Promise<boolean>;
+  /**
+   * DIHAPUS; TIDAK_ADA = tidak ada / bukan milik akun / sudah dihapus (tidak dibedakan); DIPAKAI = masih
+   * menjadi tujuan peserta aktif di grup yang tagihannya belum terbit (alamat belum disalin ke snapshot).
+   */
+  hapus(akunId: string, alamatId: string): Promise<HasilHapusAlamat>;
 }
 
 const kolom = {
@@ -142,13 +148,43 @@ export function buatRepoAlamat(db: Db): RepoAlamat {
       });
     },
 
-    async hapus(akunId, alamatId) {
-      const r = await db
-        .update(alamat)
-        .set({ dihapusPada: sql`now()`, diubahPada: sql`now()` })
-        .where(and(eq(alamat.id, alamatId), eq(alamat.akunId, akunId), isNull(alamat.dihapusPada)))
-        .returning({ id: alamat.id });
-      return r.length > 0;
+    // Urutan kunci: transaksi ini HANYA mengunci baris `alamat` (FOR UPDATE); peserta/grup dibaca tanpa
+    // kunci. Transaksi grup (buat/gabung/ubah tujuan) membaca alamat FOR SHARE di dalam kuncinya sendiri
+    // (`selesaikanTujuan`), jadi keduanya berurutan tanpa siklus: hapus menunggu tujuan grup COMMIT lalu
+    // melihat peserta yang baru (READ COMMITTED, pernyataan baru), atau tujuan grup menunggu hapus COMMIT
+    // lalu FOR SHARE mengevaluasi ulang `dihapus_pada IS NULL` → TUJUAN_TIDAK_VALID.
+    hapus(akunId, alamatId) {
+      return db.transaction(async (tx): Promise<HasilHapusAlamat> => {
+        const [a] = await tx
+          .select({ id: alamat.id })
+          .from(alamat)
+          .where(
+            and(eq(alamat.id, alamatId), eq(alamat.akunId, akunId), isNull(alamat.dihapusPada)),
+          )
+          .for("update");
+        if (!a) return "TIDAK_ADA";
+        // Checkout grup membaca alamat hidup (ongkir, snapshot saat terbit). Setelah tagihan terbit alamat
+        // sudah disalin (F-25), jadi boleh dihapus; grup akhir (batal/gagal/selesai) juga tidak memakainya.
+        const [dipakai] = await tx
+          .select({ id: pesertaGrup.id })
+          .from(pesertaGrup)
+          .innerJoin(grup, eq(grup.id, pesertaGrup.grupId))
+          .where(
+            and(
+              eq(pesertaGrup.alamatId, alamatId),
+              notInArray(pesertaGrup.status, [...STATUS_PESERTA_NONAKTIF]),
+              isNull(grup.tagihanDiterbitkanPada),
+              notInArray(grup.status, [...STATUS_GRUP_AKHIR]),
+            ),
+          )
+          .limit(1);
+        if (dipakai) return "DIPAKAI";
+        await tx
+          .update(alamat)
+          .set({ dihapusPada: sql`now()`, diubahPada: sql`now()` })
+          .where(eq(alamat.id, alamatId));
+        return "DIHAPUS";
+      });
     },
   };
 }

@@ -28,6 +28,8 @@ export const T_ALAMAT = {
     `${String(n)} alamat tersimpan berada di luar ${kelurahan}, jadi tidak bisa dipakai untuk pesanan ini. Ganti zona bila ingin memakainya.`,
   tanpaTitik:
     "Titik lokasi belum ada, jadi alamat ini belum bisa dipakai. Tambahkan ulang alamatnya.",
+  ringkasDiantar: "Diantar ke",
+  ringkasAmbil: "Ambil di drop point",
   tambah: "Tambah alamat baru",
   batalTambah: "Batal",
   simpan: "Simpan alamat",
@@ -56,17 +58,34 @@ export const T_ALAMAT = {
     labelPanjang: `Nama alamat maksimal ${String(BATAS_ALAMAT.label)} huruf.`,
     patokanPanjang: `Patokan maksimal ${String(BATAS_ALAMAT.patokan)} huruf.`,
     catatanPanjang: `Catatan kurir maksimal ${String(BATAS_ALAMAT.catatanKurir)} huruf.`,
+    karakterTerlarang: "Ada karakter tak terlihat atau tidak dikenal. Ketik ulang teksnya.",
     titikBelum: "Ambil titik lokasi rumah dulu.",
     izinDitolak:
       "Izin lokasi ditolak. Aktifkan izin lokasi untuk NEKAT di pengaturan browser, lalu coba lagi.",
     gpsGagal: "Lokasimu belum ketemu. Pastikan GPS menyala lalu coba lagi.",
     gpsTidakDidukung: "Browser ini tidak bisa mengambil lokasi.",
+    kurangAkurat: (meter: number) =>
+      `Lokasi kurang tepat (selisih sekitar ${String(meter)} m). Nyalakan GPS, pindah ke dekat jendela atau luar rumah, lalu coba lagi.`,
   },
 } as const;
 
-/** Rapikan spasi (sama dengan server). */
+/** Rapikan seperti server: NFC + spasi dirapikan. */
 export function rapikan(s: string): string {
-  return s.replace(/\s+/g, " ").trim();
+  return s.normalize("NFC").replace(/\s+/g, " ").trim();
+}
+
+/** Karakter yang ditolak server (kontrol, format tak terlihat/bidi, surrogate tunggal, privat). */
+const POLA_TERLARANG = /[\p{Cc}\p{Cf}\p{Cs}\p{Co}]/u;
+
+/** Akurasi titik maksimum (meter) yang diterima untuk alamat antar (ongkir dihitung dari titik). */
+export const AKURASI_MAKS_METER = 200;
+
+/** null = titik cukup tepat; selain itu pesan galat. Akurasi tidak diketahui → diterima. */
+export function periksaAkurasi(akurasiMeter: number | null | undefined): string | null {
+  if (akurasiMeter == null || !Number.isFinite(akurasiMeter)) return null;
+  return akurasiMeter > AKURASI_MAKS_METER
+    ? T_ALAMAT.galat.kurangAkurat(Math.round(akurasiMeter))
+    : null;
 }
 
 export interface AlamatTerbagi {
@@ -142,6 +161,9 @@ export function periksaFormAlamat(f: FormAlamat): GalatFormAlamat {
   if (rapikan(f.patokan).length > BATAS_ALAMAT.patokan) g.patokan = T_ALAMAT.galat.patokanPanjang;
   if (rapikan(f.catatanKurir).length > BATAS_ALAMAT.catatanKurir) {
     g.catatanKurir = T_ALAMAT.galat.catatanPanjang;
+  }
+  for (const k of ["alamatTeks", "label", "patokan", "catatanKurir"] as const) {
+    if (!g[k] && POLA_TERLARANG.test(f[k])) g[k] = T_ALAMAT.galat.karakterTerlarang;
   }
   if (f.titik === null) g.titik = T_ALAMAT.galat.titikBelum;
   return g;

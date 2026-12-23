@@ -79,24 +79,29 @@ export const GALAT_ALAMAT = {
     kode: "TERLALU_SERING",
     pesan: "Terlalu banyak permintaan. Coba lagi sebentar lagi.",
   },
+  DIPAKAI: {
+    kode: "ALAMAT_DIPAKAI",
+    pesan: "Alamat ini sedang dipakai di grupmu. Ganti tujuan grup dulu.",
+  },
   INTERNAL: { kode: "INTERNAL", pesan: "Terjadi kesalahan. Coba lagi nanti." },
 } as const;
 
 // ---- Skema masukan (ketat) ----
 
-/** Teks satu baris: spasi dirapikan, tanpa karakter kontrol. */
+/**
+ * Teks satu baris: NFC, spasi dirapikan. Ditolak: karakter kontrol (Cc), format tak terlihat (Cf: bidi
+ * override, zero-width — bisa menyamarkan isi alamat di daftar kurir), surrogate tunggal (Cs), pemakaian
+ * privat (Co).
+ */
+export const POLA_KARAKTER_TERLARANG = /[\p{Cc}\p{Cf}\p{Cs}\p{Co}]/u;
 const teks = (min: number, maks: number) =>
   z
     .string()
     .max(maks * 2)
-    .transform((s) => s.replace(/\s+/g, " ").trim())
-    .pipe(
-      z
-        .string()
-        .min(min)
-        .max(maks)
-        .regex(/^[^\p{Cc}]*$/u),
-    );
+    // Dicek SEBELUM spasi dirapikan: \s juga mencocokkan U+FEFF (Cf).
+    .refine((s) => !POLA_KARAKTER_TERLARANG.test(s))
+    .transform((s) => s.normalize("NFC").replace(/\s+/g, " ").trim())
+    .pipe(z.string().min(min).max(maks));
 const teksOpsional = (maks: number) =>
   z
     .union([teks(0, maks), z.null()])
@@ -175,7 +180,8 @@ export const ruteAlamat: FastifyPluginCallbackZod<OpsiRuteAlamat> = (r, opsi, se
       .code(429)
       .header("retry-after", String(batas.sisaDetik(kunci)))
       .send(GALAT_ALAMAT.TERLALU_SERING);
-  r.addHook("preHandler", async (req, reply) => {
+  // preValidation (setelah sesi, sebelum validasi body): permintaan dengan body tidak valid tetap terhitung.
+  r.addHook("preValidation", async (req, reply) => {
     const akunId = req.akunSesi?.akunId;
     if (!akunId) return;
     const k = `a:${akunId}`;
@@ -188,6 +194,7 @@ export const ruteAlamat: FastifyPluginCallbackZod<OpsiRuteAlamat> = (r, opsi, se
     401: skemaGalat,
     403: skemaGalat,
     404: skemaGalat,
+    409: skemaGalat,
     422: skemaGalat,
     429: skemaGalat,
     503: skemaGalat,
@@ -248,8 +255,9 @@ export const ruteAlamat: FastifyPluginCallbackZod<OpsiRuteAlamat> = (r, opsi, se
       const sesi = req.akunSesi;
       if (!sesi) return reply.code(401).send(GALAT_BELUM_MASUK);
       if (!opsi.repo) return reply.code(503).send(GALAT_ALAMAT.BELUM_SIAP);
-      const ok = await opsi.repo.hapus(sesi.akunId, req.params.id.toLowerCase());
-      if (!ok) return reply.code(404).send(GALAT_ALAMAT.TIDAK_DITEMUKAN);
+      const h = await opsi.repo.hapus(sesi.akunId, req.params.id.toLowerCase());
+      if (h === "TIDAK_ADA") return reply.code(404).send(GALAT_ALAMAT.TIDAK_DITEMUKAN);
+      if (h === "DIPAKAI") return reply.code(409).send(GALAT_ALAMAT.DIPAKAI);
       return reply.code(204).send(null);
     },
   );

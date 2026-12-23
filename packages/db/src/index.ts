@@ -356,6 +356,7 @@ export {
   buatRepoAlamat,
   type AlamatPembeli,
   type DataAlamatBaru,
+  type HasilHapusAlamat,
   type HasilTambahAlamat,
   type RepoAlamat,
 } from "./repo/alamat.js";

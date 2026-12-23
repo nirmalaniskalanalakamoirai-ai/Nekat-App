@@ -9,6 +9,7 @@ import {
   BATAS_ALAMAT,
   FORM_ALAMAT_KOSONG,
   keDataAlamat,
+  periksaAkurasi,
   periksaFormAlamat,
   pesanGagalTitik,
   T_ALAMAT as T,
@@ -32,7 +33,8 @@ function ambilPosisi(): Promise<GeolocationPosition> {
     navigator.geolocation.getCurrentPosition(resolve, reject, {
       enableHighAccuracy: true,
       timeout: BATAS_GPS_MS,
-      maximumAge: 60_000,
+      // 0: "ambil ulang titik" harus benar-benar posisi baru, bukan posisi tersimpan browser.
+      maximumAge: 0,
     });
   });
 }
@@ -81,6 +83,13 @@ export function FormAlamat({ zonaKode, onTersimpan, onBatal }: PropsFormAlamat) 
     setGalat((g) => tanpa(g, "titik"));
     try {
       const pos = await ambilPosisi();
+      const kurang = periksaAkurasi(pos.coords.accuracy);
+      if (kurang) {
+        // Titik lama tidak dipakai lagi: pembeli sengaja mengambil ulang.
+        setF((x) => ({ ...x, titik: null }));
+        setGalat((g) => ({ ...g, titik: kurang }));
+        return;
+      }
       setF((x) => ({ ...x, titik: { lat: pos.coords.latitude, lng: pos.coords.longitude } }));
       setGalatServer(null);
     } catch (e) {
