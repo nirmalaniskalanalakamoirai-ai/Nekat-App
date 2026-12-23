@@ -157,6 +157,10 @@ export const invoice = pgTable(
     index("invoice_kedaluwarsa_idx")
       .on(t.status, t.kedaluwarsaPada)
       .where(sql`status = 'DITERBITKAN'`),
+    // T-052c (0023): sapuan pesanan individu Xendit LUNAS yang belum masuk picking.
+    index("invoice_individu_lunas_idx")
+      .on(t.lunasPada, t.id)
+      .where(sql`jenis_pesanan = 'INDIVIDU' AND metode_bayar = 'XENDIT' AND status = 'LUNAS'`),
     index("invoice_grup_idx").on(t.grupId),
     index("invoice_pembayar_idx").on(t.pembayarAkunId, t.diterbitkanPada.desc()),
   ],

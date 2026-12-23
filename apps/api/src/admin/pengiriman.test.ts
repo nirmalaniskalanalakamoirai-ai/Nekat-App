@@ -37,6 +37,7 @@ const BARIS: BarisUnduhAntar = {
   status: "DIKEMAS",
   beratGram: 1000,
   jumlahUnit: 1,
+  bayarTunaiRp: null,
   penerima: '=HYPERLINK("x")',
   hp: "+6281234567890",
   alamat: "Jl. Contoh, No. 1",

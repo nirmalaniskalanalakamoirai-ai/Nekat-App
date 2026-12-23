@@ -2,7 +2,7 @@
 // PICKING_BELUM_TERKIRIM (J-06 tambahan). Pengiriman picking sendiri tetap job T-019 `inventori-kirim-picking`
 // (outbox + retry T-009 §5); transisi G12 (HARGA_TERKUNCI → DIPROSES + paket) terjadi di transaksi yang sama
 // dengan penandaan TERKIRIM (repo outbox picking).
-import type { RepoPengirimanWorker } from "@nekat/db";
+import type { RepoPengirimanWorker, RepoPesananIndividuSiap } from "@nekat/db";
 import {
   jamWibAlert,
   perluAlertPicking,
@@ -18,7 +18,9 @@ export type PeristiwaPengiriman =
   | { readonly kode: "DAFTAR_ANTAR_GALAT"; readonly slotId: string }
   | {
       readonly kode: "ALERT_PICKING_BELUM_TERKIRIM";
-      readonly grupId: string;
+      /** `grup` (picking grup) atau `invoice` (pesanan individu, T-052c). */
+      readonly refJenis: "grup" | "invoice";
+      readonly ref: string;
       readonly status: string;
       readonly baru: boolean;
     };
@@ -87,21 +89,60 @@ export async function jalankanAlertPicking(
     ) {
       continue;
     }
-    // Sekali per grup per jam WIB (T-010 §4.3).
+    // Sekali per grup / pesanan individu per jam WIB (T-010 §4.3).
+    const refJenis = c.invoiceId ? "invoice" : "grup";
+    const ref = c.invoiceId ?? c.grupId ?? c.outboxId;
     const baru = await o.alert({
       kode: "PICKING_BELUM_TERKIRIM",
-      refJenis: "grup",
-      ref: c.grupId,
+      refJenis,
+      ref,
       jendela: jamWibAlert(sekarang),
       data: { status: c.statusOutbox, galat: c.galatTerakhir },
     });
     if (baru) alertBaru++;
     o.catat?.({
       kode: "ALERT_PICKING_BELUM_TERKIRIM",
-      grupId: c.grupId,
+      refJenis,
+      ref,
       status: c.statusOutbox,
       baru,
     });
   }
   return { alertBaru };
+}
+
+// ---------------------------------------------------------------------------------------------------
+// T-052c: pesanan individu siap diproses → outbox picking (konsumen COD_DITERBITKAN + sapuan Xendit LUNAS)
+// ---------------------------------------------------------------------------------------------------
+
+export interface HasilPesananIndividuSiap {
+  readonly cod: { readonly diantrekan: number; readonly dilewati: number; readonly gagal: number };
+  readonly xendit: {
+    readonly diantrekan: number;
+    readonly dilewati: number;
+    readonly gagal: number;
+  };
+  readonly pickingDihentikan: number;
+}
+
+/**
+ * Satu putaran (tiap menit, antrean singleton): event `cod-terbit:{invoice}` → picking; Xendit LUNAS yang belum
+ * punya picking → picking; picking individu MENUNGGU yang pesanannya sudah batal → KEDALUWARSA. Semua langkah
+ * idempoten (kunci outbox `picking:{invoice}:v1`, update bersyarat), jadi putaran ganda / worker ganda aman.
+ */
+export async function jalankanPesananIndividuSiap(o: {
+  readonly repo: RepoPesananIndividuSiap;
+  readonly sekarang?: () => Date;
+  readonly batas?: number;
+}): Promise<HasilPesananIndividuSiap> {
+  const sekarang = (o.sekarang ?? (() => new Date()))();
+  const batas = o.batas ?? BATAS_PUTARAN_PENGIRIMAN;
+  const cod = await o.repo.prosesCodDiterbitkan(batas, sekarang);
+  const xendit = await o.repo.sapuLunasXendit(batas, sekarang);
+  const pickingDihentikan = await o.repo.hentikanPickingBatal(batas, sekarang);
+  return {
+    cod: { diantrekan: cod.diantrekan, dilewati: cod.dilewati, gagal: cod.gagal },
+    xendit: { diantrekan: xendit.diantrekan, dilewati: xendit.dilewati, gagal: xendit.gagal },
+    pickingDihentikan,
+  };
 }

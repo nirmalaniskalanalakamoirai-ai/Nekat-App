@@ -963,6 +963,9 @@ export function buatRepoCutoff(db: Db): RepoCutoff {
       if (skuIds.length === 0) return new Map();
       // CO-06: reservasi AKTIF grup lain (tagihan terbit, belum cut-off) + unit teralokasi grup
       // HARGA_TERKUNCI yang belum dipicking. Konservatif: lebih baik refund daripada menjual stok ganda.
+      // T-052c: reservasi AKTIF pesanan individu (grup_id NULL; tagihan terbit / lunas / COD, belum dipicking)
+      // ikut diklaim — sebelumnya terlewat oleh JOIN grup. Setelah picking individu diterima reservasinya
+      // TERPAKAI dan tidak lagi dihitung (sama dengan grup yang sudah DIPROSES).
       const r = await db.execute<{ sku_id: string; qty: string }>(sql`
         SELECT r.sku_id,
                SUM(CASE WHEN r.status = 'AKTIF' THEN r.qty_satuan_dasar
@@ -970,9 +973,10 @@ export function buatRepoCutoff(db: Db): RepoCutoff {
           FROM reservasi_stok r
           JOIN baris_invoice b ON b.id = r.baris_invoice_id
           JOIN invoice i ON i.id = b.invoice_id
-          JOIN grup g ON g.id = i.grup_id
+          LEFT JOIN grup g ON g.id = i.grup_id
           JOIN satuan_jual sj ON sj.id = b.satuan_jual_id
-         WHERE r.gudang_id = ${gudangId} AND r.sku_id IN (${daftar(skuIds)}) AND g.id <> ${grupId}
+         WHERE r.gudang_id = ${gudangId} AND r.sku_id IN (${daftar(skuIds)})
+           AND i.grup_id IS DISTINCT FROM ${grupId}
            AND (r.status = 'AKTIF' OR (r.status = 'TERPAKAI' AND g.status = 'HARGA_TERKUNCI'))
          GROUP BY r.sku_id`);
       return new Map(r.rows.map((x) => [x.sku_id, angka(x.qty)]));

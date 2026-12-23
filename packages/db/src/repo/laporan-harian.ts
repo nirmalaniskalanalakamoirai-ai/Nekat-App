@@ -90,6 +90,10 @@ interface BarisAgregat {
     grupDitahanTerbuka: number;
     outboxGagal: { jenis: string; jumlah: number }[] | null;
     rekonsiliasi: { selesai: boolean; dicek: number; beda: number; galat: number } | null;
+    individuLunas: number;
+    individuCodTerbit: number;
+    individuSelesai: number;
+    codLewatSlot: number;
   };
 }
 
@@ -122,6 +126,12 @@ export async function kumpulkanAgregatLaporan(
         FROM peserta_grup pg JOIN paket pk ON pk.peserta_id = pg.id
        WHERE pg.status = 'DITERIMA'
          AND COALESCE(pk.diterima_pada, pk.tidak_diambil_pada) >= ${mulaiRepeat}
+         AND COALESCE(pk.diterima_pada, pk.tidak_diambil_pada) < ${akhir}
+    ), selesai_individu AS (
+      -- T-052c: paket pesanan individu yang selesai (diterima / tidak diambil F-28) di tanggal D.
+      SELECT pk.invoice_id FROM paket pk
+       WHERE pk.invoice_id IS NOT NULL
+         AND COALESCE(pk.diterima_pada, pk.tidak_diambil_pada) >= ${mulai}
          AND COALESCE(pk.diterima_pada, pk.tidak_diambil_pada) < ${akhir}
     ), repeat_akun AS (
       SELECT akun_id, count(*) AS n FROM selesai GROUP BY akun_id
@@ -157,6 +167,18 @@ export async function kumpulkanAgregatLaporan(
       'outboxGagal', (SELECT json_agg(json_build_object('jenis', jenis, 'jumlah', n))
                         FROM (SELECT jenis, count(*)::int AS n FROM outbox
                                WHERE status = 'GAGAL' GROUP BY jenis) x),
+      'individuLunas', (SELECT count(*)::int FROM lunas l JOIN invoice i ON i.id = l.id
+                         WHERE i.jenis_pesanan = 'INDIVIDU'),
+      'individuCodTerbit', (SELECT count(*)::int FROM invoice
+                             WHERE jenis_pesanan = 'INDIVIDU' AND metode_bayar = 'COD'
+                               AND diterbitkan_pada >= ${mulai} AND diterbitkan_pada < ${akhir}),
+      'individuSelesai', (SELECT count(*)::int FROM selesai_individu),
+      -- pembayaran.md §10.3: invoice COD masih DITERBITKAN padahal slot antarnya sudah lewat (akhir D, snapshot).
+      'codLewatSlot', (SELECT count(*)::int FROM invoice i
+                         JOIN pesanan_individu pi ON pi.invoice_id = i.id
+                         JOIN slot_kirim s ON s.id = pi.slot_kirim_id
+                        WHERE i.metode_bayar = 'COD' AND i.status = 'DITERBITKAN'
+                          AND ((s.tanggal + s.selesai) AT TIME ZONE 'Asia/Jakarta') < ${akhir}),
       'rekonsiliasi', (SELECT json_build_object('selesai', selesai_pada IS NOT NULL, 'dicek', jumlah_dicek,
                                                 'beda', jumlah_beda, 'galat', jumlah_galat)
                          FROM rekonsiliasi_harian WHERE tanggal = ${tanggal}::date)
@@ -188,6 +210,12 @@ export async function kumpulkanAgregatLaporan(
     grupDitahanTerbuka: a.grupDitahanTerbuka,
     outboxGagal: a.outboxGagal ?? [],
     rekonsiliasi: a.rekonsiliasi,
+    individu: {
+      lunas: a.individuLunas,
+      codTerbit: a.individuCodTerbit,
+      selesai: a.individuSelesai,
+      codLewatSlot: a.codLewatSlot,
+    },
     penerimaWa,
   };
 }
