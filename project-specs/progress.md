@@ -1,5 +1,10 @@
 # Progress
 
+**Update 24 Des WIB:**
+- Manusia: #67 (T-034 COD) dan #69 (T-051 pesanan individu + COD) di-merge → **47/52 done**.
+- #70 (T-042) sempat konflik setelah #69; main digabung ke branch (kedua sisi dipertahankan), menunggu CI.
+- Kuota agen mingguan kembali 26 Des 05.00 WIB. Berikutnya: T-052, lalu T-043/T-046.
+
 **Update 22 Des WIB:**
 - Manusia: #68 (T-050 Codespaces) di-merge. #67 (T-034 COD) hijau semua & siap merge.
 - **T-051 pesanan individu + COD → PR #69** dan **T-042 KPI COD mingguan → PR #70** (ditumpuk di atas #67). Putaran 1: reviewer/auditor/evidence meminta perbaikan (search_path, four-eyes di DB, kunci idempoten, pengingat WA, UX; teks WA-21) — semua diperbaiki. Putaran 2 dibaca Orchestrator karena **kuota mingguan agen habis (reset 26 Des 05.00 WIB)**; CI sebagai konfirmasi tes.
