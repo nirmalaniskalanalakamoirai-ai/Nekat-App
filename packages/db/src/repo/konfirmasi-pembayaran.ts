@@ -8,6 +8,9 @@
 // (rute menjawab 5xx; tidak ada event "tercatat tapi tidak diproses").
 // Insert event sesudah kunci (bukan sebelum) agar dua transaksi tidak saling menunggu di indeks unik
 // sambil memegang kunci grup (deadlock).
+// T-051 (K-57): invoice INDIVIDU (grup_id NULL) melewati kunci grup & peserta (pembayaran.md §3.5 "Pesanan
+// individu: invoice → pembayaran → akun → akun_saldo"); selalu "menerima pembayaran" selama DITERBITKAN.
+// WA pembayaran individu belum dikirim (templat WA pesanan individu belum ada; payload WA memuat grupId).
 import {
   hasilDariAksi,
   putuskanKonfirmasi,
@@ -287,14 +290,19 @@ export function buatRepoKonfirmasi(db: Db): RepoKonfirmasi {
           .where(eq(pembayaran.id, pid));
         if (!ref) throw new Error("pembayaran tidak ditemukan");
 
-        // 1. grup
-        const [g] = await tx
-          .select({ status: grup.status })
-          .from(grup)
-          .where(eq(grup.id, ref.grupId))
-          .for("update");
-        if (!g) throw new Error("grup tidak ditemukan");
-        // 2. peserta invoice (aktif), urut id
+        const grupId = ref.grupId;
+        // 1. grup (pesanan individu: tidak ada grup)
+        let statusGrup: string | null = null;
+        if (grupId !== null) {
+          const [g] = await tx
+            .select({ status: grup.status })
+            .from(grup)
+            .where(eq(grup.id, grupId))
+            .for("update");
+          if (!g) throw new Error("grup tidak ditemukan");
+          statusGrup = g.status;
+        }
+        // 2. peserta invoice (aktif), urut id (individu: tidak ada baris invoice_peserta → kosong)
         const peserta = await tx
           .select({ id: pesertaGrup.id, status: pesertaGrup.status })
           .from(pesertaGrup)
@@ -325,6 +333,9 @@ export function buatRepoKonfirmasi(db: Db): RepoKonfirmasi {
           .where(eq(pembayaran.id, pid))
           .for("update");
         if (!inv || !p) throw new Error("invoice/pembayaran hilang di dalam kunci");
+        // Pembayaran gateway selalu untuk invoice XENDIT (trigger `pembayaran_bukan_cod`): kedaluwarsa terisi.
+        if (inv.kedaluwarsaPada === null) throw new Error("invoice tanpa kedaluwarsa (COD)");
+        const kedaluwarsaInvoice = inv.kedaluwarsaPada;
 
         // W6 dedup: UK (gateway, event_id_gateway) & UK (gateway, external_id, status).
         let eventId: string | null = null;
@@ -350,10 +361,11 @@ export function buatRepoKonfirmasi(db: Db): RepoKonfirmasi {
         const aksi: AksiKonfirmasi = putuskanKonfirmasi(m.konfirmasi, {
           pembayaranStatus: p.status as StatusPembayaran,
           invoiceStatus: inv.status as StatusTagihan,
-          invoiceKedaluwarsaPada: inv.kedaluwarsaPada,
-          grupMenerimaBayar: g.status === "TAGIHAN_TERBIT",
+          invoiceKedaluwarsaPada: kedaluwarsaInvoice,
+          grupMenerimaBayar: grupId === null || statusGrup === "TAGIHAN_TERBIT",
           pesertaMenungguBayar:
-            peserta.length > 0 && peserta.every((x) => x.status === "MENUNGGU_BAYAR"),
+            grupId === null ||
+            (peserta.length > 0 && peserta.every((x) => x.status === "MENUNGGU_BAYAR")),
         });
         const paidAt = m.konfirmasi.paidAt;
         const waktuWebhook = m.diterimaPada; // W7; NULL untuk job cek (tidak ada webhook)
@@ -373,6 +385,16 @@ export function buatRepoKonfirmasi(db: Db): RepoKonfirmasi {
               .where(and(eq(invoice.id, ref.invoiceId), eq(invoice.status, "DITERBITKAN")))
               .returning({ id: invoice.id });
             if (ri.length !== 1) throw new Error("invoice tidak DITERBITKAN di dalam kunci");
+            if (grupId === null) {
+              await tx.insert(logAudit).values({
+                jenis: "PESANAN_INDIVIDU_LUNAS",
+                aktor: "SISTEM",
+                refJenis: "invoice",
+                refId: ref.invoiceId,
+                data: { pembayaranId: pid, sumber: m.event ? "WEBHOOK" : "CEK" },
+              });
+              break;
+            }
             await tx
               .update(pesertaGrup)
               .set({ status: "LUNAS" })
@@ -390,18 +412,18 @@ export function buatRepoKonfirmasi(db: Db): RepoKonfirmasi {
             await tx.execute(sql`
               UPDATE ${grup} SET akun_lunas = (
                 SELECT count(DISTINCT ${pesertaGrup.akunId}) FROM ${pesertaGrup}
-                 WHERE ${pesertaGrup.grupId} = ${ref.grupId}
+                 WHERE ${pesertaGrup.grupId} = ${grupId}
                    AND ${pesertaGrup.status} IN (${sql.join(
                      STATUS_PESERTA_SUDAH_BAYAR.map((s) => sql`${s}`),
                      sql`, `,
                    )})
-              ) WHERE ${grup.id} = ${ref.grupId}`);
+              ) WHERE ${grup.id} = ${grupId}`);
             await sisipkanOutboxWa(tx, {
               template: "pembayaran_diterima",
               peristiwa: "TAGIHAN_LUNAS",
               pembayaranId: pid,
               invoiceId: ref.invoiceId,
-              grupId: ref.grupId,
+              grupId,
               akunId: inv.pembayarAkunId,
               nominalRp: p.jumlahRp,
               sekarang: m.sekarang,
@@ -435,13 +457,13 @@ export function buatRepoKonfirmasi(db: Db): RepoKonfirmasi {
                 jumlahRp: p.jumlahRp,
                 invoiceId: ref.invoiceId,
               });
-            } else if (!k.duplikat) {
+            } else if (!k.duplikat && grupId !== null) {
               await sisipkanOutboxWa(tx, {
                 template: "pembayaran_terlambat",
                 peristiwa: "PEMBAYARAN_TERLAMBAT",
                 pembayaranId: pid,
                 invoiceId: ref.invoiceId,
-                grupId: ref.grupId,
+                grupId,
                 akunId: inv.pembayarAkunId,
                 nominalRp: p.jumlahRp,
                 sekarang: m.sekarang,

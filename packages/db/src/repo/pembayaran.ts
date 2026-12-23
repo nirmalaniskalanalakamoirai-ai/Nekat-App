@@ -1,6 +1,9 @@
 // Repositori pembayaran (T-029, port RepoPembayaran — docs/flow/pembayaran.md §4.2, §5.1).
 // Urutan kunci §3.5: invoice (FOR UPDATE) → pembayaran. Tidak ada panggilan gateway di sini.
 // Kepemilikan: invoice hanya terlihat bila `pembayar_akun_id` = akun sesi (lainnya → 404, CWE-639).
+// T-051 (K-57): invoice INDIVIDU ber-metode XENDIT dibayar lewat port yang sama. Invoice COD TIDAK pernah
+// lewat gateway: `siapkan` menolak (METODE_TIDAK_DIIZINKAN) dan `baca` tidak mengembalikannya (rute pesanan
+// individu yang menampilkan status COD).
 import {
   cekBolehBayar,
   GalatBayar,
@@ -30,6 +33,8 @@ const kolomTagihan = {
   sisaBayarRp: invoice.sisaBayarRp,
   kedaluwarsaPada: invoice.kedaluwarsaPada,
   gabungan: invoice.gabungan,
+  jenisPesanan: invoice.jenisPesanan,
+  metodeBayar: invoice.metodeBayar,
 };
 
 interface BarisTagihan {
@@ -39,11 +44,22 @@ interface BarisTagihan {
   totalRp: number;
   saldoDipakaiRp: number;
   sisaBayarRp: number;
-  kedaluwarsaPada: Date;
+  kedaluwarsaPada: Date | null;
   gabungan: boolean;
+  jenisPesanan: string;
+  metodeBayar: string;
 }
 
+/** Invoice COD tidak dibayar lewat gateway (§10.2.5). */
+const tolakCod = () =>
+  new GalatBayar(
+    "METODE_TIDAK_DIIZINKAN",
+    "Pesanan ini dibayar tunai saat barang diterima, bukan lewat QRIS/VA.",
+  );
+
 function keTagihan(b: BarisTagihan): TagihanUntukBayar {
+  // CHECK `invoice_ttl_sesuai_metode`: invoice non-COD selalu punya kedaluwarsa.
+  if (b.metodeBayar === "COD" || b.kedaluwarsaPada === null) throw tolakCod();
   return {
     id: b.id,
     nomor: b.nomor,
@@ -53,7 +69,7 @@ function keTagihan(b: BarisTagihan): TagihanUntukBayar {
     sisaBayarRp: keRupiah(b.sisaBayarRp),
     kedaluwarsaPada: b.kedaluwarsaPada,
     gabungan: b.gabungan,
-    jenis: "GRUP",
+    jenis: b.jenisPesanan === "INDIVIDU" ? "INDIVIDU" : "GRUP",
   };
 }
 
@@ -227,7 +243,13 @@ export function buatRepoPembayaran(db: Db): RepoPembayaran {
       const [bt] = await db
         .select(kolomTagihan)
         .from(invoice)
-        .where(and(eq(invoice.id, invoiceId), eq(invoice.pembayarAkunId, akunId)));
+        .where(
+          and(
+            eq(invoice.id, invoiceId),
+            eq(invoice.pembayarAkunId, akunId),
+            eq(invoice.metodeBayar, "XENDIT"),
+          ),
+        );
       if (!bt) return null;
       const hidup = await bacaHidup(db, invoiceId);
       let b = hidup;
@@ -239,7 +261,8 @@ export function buatRepoPembayaran(db: Db): RepoPembayaran {
           .orderBy(desc(pembayaran.dibuatPada), desc(pembayaran.id))
           .limit(1);
       }
-      return { tagihan: keTagihan(bt), pembayaran: b ? kePembayaran(b, bt.kedaluwarsaPada) : null };
+      const tagihan = keTagihan(bt);
+      return { tagihan, pembayaran: b ? kePembayaran(b, tagihan.kedaluwarsaPada) : null };
     },
   };
 }

@@ -48,6 +48,7 @@ const bayar = (o: Partial<PembayaranTtl> = {}): PembayaranTtl => ({
 const ringkasan = (o: Partial<RingkasanTtl> = {}): RingkasanTtl => ({
   invoiceId: INV,
   grupId: GRUP,
+  cod: false,
   status: "DITERBITKAN",
   kedaluwarsaPada: KEDALUWARSA,
   pembayaran: [bayar()],
@@ -85,6 +86,11 @@ describe("konfigurasi & keputusan awal", () => {
     expect(putuskanPraTtl(ringkasan({ status: "LUNAS" }), SEKARANG, KONF)).toEqual({
       jenis: "DILEWATI",
       status: "LUNAS",
+    });
+    // T-051 §7 langkah 1: invoice COD tidak pernah disentuh job TTL, walau sudah lewat batas.
+    expect(putuskanPraTtl(ringkasan({ cod: true, grupId: null }), new Date(9e15), KONF)).toEqual({
+      jenis: "DILEWATI",
+      status: "COD",
     });
     const tepat = new Date(KEDALUWARSA.getTime() + 29_999);
     expect(putuskanPraTtl(ringkasan(), tepat, KONF).jenis).toBe("BELUM_WAKTUNYA");

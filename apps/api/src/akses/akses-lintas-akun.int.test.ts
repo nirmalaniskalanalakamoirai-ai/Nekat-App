@@ -27,6 +27,8 @@ import {
   buatRepoCheckout,
   buatRepoCodPembeli,
   buatRepoGrup,
+  buatRepoPenyelesaianCod,
+  buatRepoPesananIndividu,
   buatRepoImporProduk,
   buatRepoKatalog,
   buatRepoMasukPembeli,
@@ -66,6 +68,7 @@ import { buatAutentikasiPembeli, COOKIE_SESI_PEMBELI } from "../masuk/autentikas
 import type { KonfigMasuk } from "../masuk/konfig.js";
 import { LayananMasukPembeli } from "../masuk/layanan.js";
 import { LayananOngkir } from "../ongkir/layanan.js";
+import { LayananPesananIndividu } from "../pesanan-individu/layanan.js";
 import { INVENTARIS_RUTE, type KelasRute } from "./inventaris-rute.test-util.js";
 
 const URL_UJI = process.env["DATABASE_URL_TEST"];
@@ -137,6 +140,7 @@ interface MilikA {
   readonly tagihanId: string;
   readonly pesertaId: string; // id pesanan A (peserta grup terbit)
   readonly alamatId: string;
+  readonly pesananIndividuId: string; // T-051: invoice pesanan individu A
 }
 
 /**
@@ -158,6 +162,7 @@ const BUKAN_ID: MilikA = {
   tagihanId: "0190f1a2-0000-7000-8000-00000000a0a1",
   pesertaId: "0190f1a2-0000-7000-8000-00000000a0a2",
   alamatId: "0190f1a2-0000-7000-8000-00000000a0a3",
+  pesananIndividuId: "0190f1a2-0000-7000-8000-00000000a0a4",
 };
 
 const IDOR: Readonly<Record<string, SpekIdor>> = {
@@ -170,6 +175,10 @@ const IDOR: Readonly<Record<string, SpekIdor>> = {
     kontrolA: 200,
   },
   "GET /api/pesanan/:id": { minta: (c) => ({ url: `/api/pesanan/${c.pesertaId}` }), kontrolA: 200 },
+  "GET /api/pesanan-individu/:id": {
+    minta: (c) => ({ url: `/api/pesanan-individu/${c.pesananIndividuId}` }),
+    kontrolA: 200,
+  },
   "PUT /api/grup/:kode/keranjang/:satuanJualId": {
     minta: (c) => ({ url: `/api/grup/${c.kodeTerbuka}/keranjang/${c.sj}`, payload: { qty: 7 } }),
     // Kontrol A memakai qty yang sama dengan isi keranjang sekarang (lihat tes), bukan 7.
@@ -557,6 +566,20 @@ describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQ
         ...auth,
         batas: { permintaanPerAkunPerMenit: 10_000, terbitPerAkunPerMenit: 10_000 },
       },
+      pesananIndividu: {
+        layanan: new LayananPesananIndividu({
+          repo: buatRepoPesananIndividu(db, { sumberStok: "local", maksUmurDataMenit: 15 }),
+          katalog,
+          konfigurasiHarga: KONFIGURASI_HARGA_BAWAAN,
+          lokasi: LOKASI,
+          jarak: sumberJarakGarisLurus,
+          kunciVersiHarga: KUNCI_VERSI,
+          batasUsiaModalMenit: null,
+          jedaUlangMs: 0,
+        }),
+        ...auth,
+        batas: { permintaanPerAkunPerMenit: 10_000, terbitPerAkunPerMenit: 10_000 },
+      },
       admin: {
         auth: new LayananAuthAdmin({
           repo: repoAuth,
@@ -572,6 +595,7 @@ describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQ
         pengiriman: buatRepoAdminPengiriman(db),
         laporan: buatRepoAdminLaporan(db),
         cod: buatRepoAdminCod(db),
+        codPesanan: buatRepoPenyelesaianCod(db),
         imporProduk: buatRepoImporProduk(db),
         harga: buatRepoAdminHarga(db),
         konfigurasiHarga: KONFIGURASI_HARGA_BAWAAN,
@@ -639,6 +663,17 @@ describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQ
        VALUES ($1, $2, 'Rumah', 'Jalan Fiktif A 1', -6.2010, 106.8010) RETURNING id`,
       [A.akunId, v("zona")],
     );
+    // T-051: pesanan individu A (Beli sendiri, drop point, Xendit).
+    const pi = await minta(A, "POST", "/api/pesanan-individu", {
+      baris: [{ satuanJualId: v("sj"), qty: 1 }],
+      tujuan: { jenis: "DROP_POINT", dropPointId: v("dp") },
+      slotId: v("slotA"),
+      metode: "XENDIT",
+      pakaiSaldo: false,
+      totalDilihatRp: 1200,
+      kunciIdempotensi: "akses-individu-a-1",
+    });
+    expect(pi.status).toBe(201);
     milikA = {
       kodeTerbuka,
       kodeTerbit,
@@ -646,6 +681,7 @@ describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQ
       tagihanId: String(inv?.["id"]),
       pesertaId: String(inv?.["peserta_id"]),
       alamatId,
+      pesananIndividuId: (pi.json as { pesanan: { invoiceId: string } }).pesanan.invoiceId,
     };
 
     // B punya grup sendiri (untuk uji id milik A di body).
@@ -790,8 +826,10 @@ describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQ
       milikA.tagihanId,
       milikA.pesertaId,
       milikA.alamatId,
+      milikA.pesananIndividuId,
     ];
     for (const url of [
+      "/api/pesanan-individu",
       "/api/pesanan",
       "/api/grup/saya",
       "/api/saldo",
@@ -805,6 +843,38 @@ describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQ
     }
     // Kontrol: daftar milik A memang memuat kode grupnya.
     expect((await minta(A, "GET", "/api/grup/saya")).body).toContain(milikA.kodeTerbuka);
+  });
+
+  it("TC-G12-16b (T-051): id alamat milik A di body pesanan individu B → identik dengan id tidak ada; tanpa efek", async () => {
+    const sebelum = await jejakA();
+    const badan = (alamatId: string) => ({
+      baris: [{ satuanJualId: v("sj"), qty: 1 }],
+      tujuan: { jenis: "ALAMAT", alamatId },
+    });
+    for (const [url, tambahan] of [
+      ["/api/pesanan-individu/pratinjau", {}],
+      [
+        "/api/pesanan-individu",
+        {
+          slotId: v("slotB"),
+          metode: "XENDIT",
+          pakaiSaldo: false,
+          totalDilihatRp: 1200,
+          kunciIdempotensi: "akses-individu-b-serang",
+        },
+      ],
+    ] as const) {
+      const serang = await minta(B, "POST", url, { ...badan(milikA.alamatId), ...tambahan });
+      const tidakAda = await minta(B, "POST", url, { ...badan(BUKAN_ID.alamatId), ...tambahan });
+      expect(serang.status, url).not.toBe(200);
+      expect(serang.status, url).not.toBe(201);
+      expect(serang.status, url).toBe(tidakAda.status);
+      expect(serang.body, url).toBe(tidakAda.body);
+    }
+    expect(
+      await q(`SELECT count(*)::int AS n FROM pesanan_individu WHERE akun_id = $1`, [B.akunId]),
+    ).toEqual([{ n: 0 }]);
+    expect(await jejakA()).toBe(sebelum);
   });
 
   it("TC-G12-16 (TC-OS-29, TC-GO-57): id alamat milik A di body B (tujuan grup B, pratinjau ongkir) ditolak, alamat A tidak terpakai", async () => {

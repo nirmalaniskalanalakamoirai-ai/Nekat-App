@@ -1,6 +1,7 @@
 // Rute tagihan & pembayaran pembeli (T-029, docs/flow/pembayaran.md §5.1, H-10):
 //   POST /api/tagihan/:id/bayar        { metode: QRIS|VA, kanal? } → instruksi bayar (idempoten, §4.2)
 //                                      { metode: COD } → 422 COD_TIDAK_UNTUK_GRUP (T-034, K-31; milik akun dulu)
+//                                      / 422 COD_DIPILIH_SAAT_CHECKOUT (pesanan individu XENDIT, T-051)
 //   GET  /api/tagihan/:id/pembayaran   → status tagihan + pembayaran terbaru (dipolling FE)
 // Nominal selalu dari server; klien tidak pernah mengirim nominal/akun (§3.1). Tagihan akun lain → 404.
 // Respons memuat QR string / nomor VA → `Cache-Control: no-store`; tidak ada log body (Fastify tidak
@@ -59,8 +60,9 @@ const skemaGalat = z.object({ kode: z.string(), pesan: z.string() });
 const skemaParam = z.object({ id: z.uuid() });
 /**
  * T-034: `metode: "COD"` dikenali (bukan 400) agar API menjawab dengan kode yang jelas. COD tidak pernah
- * dibayar lewat rute ini: COD dipilih saat penerbitan pesanan INDIVIDU (pembayaran.md §10.2.5), dan semua
- * tagihan yang ada saat ini adalah tagihan grup (K-31) → 422 COD_TIDAK_UNTUK_GRUP setelah cek kepemilikan.
+ * dibayar lewat rute ini: COD dipilih saat penerbitan pesanan INDIVIDU (pembayaran.md §10.2.5, T-051
+ * `POST /api/pesanan-individu`). Tagihan grup → 422 COD_TIDAK_UNTUK_GRUP (K-31); pesanan individu XENDIT →
+ * 422 COD_DIPILIH_SAAT_CHECKOUT; invoice COD tidak terlihat di rute ini (404) — semuanya setelah cek milik.
  */
 const skemaBodyBayar = z.union([
   permintaanBayarSchema,
@@ -81,6 +83,10 @@ const GALAT = {
   COD_TIDAK_UNTUK_GRUP: {
     kode: "COD_TIDAK_UNTUK_GRUP",
     pesan: PESAN_TOLAK_COD.COD_TIDAK_UNTUK_GRUP,
+  },
+  COD_DIPILIH_SAAT_CHECKOUT: {
+    kode: "COD_DIPILIH_SAAT_CHECKOUT",
+    pesan: "Bayar di tempat hanya bisa dipilih saat membuat pesanan, bukan untuk tagihan ini.",
   },
   INTERNAL: { kode: "INTERNAL", pesan: "Terjadi kesalahan. Coba lagi nanti." },
 } as const;
@@ -215,7 +221,13 @@ export const ruteTagihan: FastifyPluginCallbackZod<OpsiRuteTagihan> = (r, opsi, 
         if (!opsi.repoBaca) return reply.code(503).send(GALAT.BELUM_SIAP);
         const d = await opsi.repoBaca.baca(req.params.id, sesi.akunId);
         if (!d) return reply.code(404).send(GALAT.TIDAK_DITEMUKAN);
-        return reply.code(422).send(GALAT.COD_TIDAK_UNTUK_GRUP);
+        return reply
+          .code(422)
+          .send(
+            d.tagihan.jenis === "INDIVIDU"
+              ? GALAT.COD_DIPILIH_SAAT_CHECKOUT
+              : GALAT.COD_TIDAK_UNTUK_GRUP,
+          );
       }
       if (!opsi.layanan) return reply.code(503).send(GALAT.BELUM_SIAP);
       const h = await opsi.layanan.mulaiBayar({

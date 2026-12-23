@@ -24,12 +24,12 @@ export class GalatBayar extends Error {
 
 const METODE_PER_JENIS: Readonly<Record<TagihanUntukBayar["jenis"], readonly ("QRIS" | "VA")[]>> = {
   GRUP: ["QRIS", "VA"],
+  // K-57: e-wallet hanya individu — adapter gateway e-wallet (alur redirect + kanal) belum dibangun, jadi
+  // sementara QRIS/VA saja. Saat adapter siap, EWALLET ditambahkan di sini untuk INDIVIDU saja.
+  INDIVIDU: ["QRIS", "VA"],
 };
 
-/**
- * K-36: tagihan grup hanya QRIS/VA. E-wallet hanya untuk pesanan individu, yang skemanya belum ada (K-57);
- * saat jenis INDIVIDU ditambahkan, EWALLET masuk di sini untuk jenis itu saja.
- */
+/** K-36: tagihan grup hanya QRIS/VA. E-wallet (K-57) hanya untuk INDIVIDU, menyusul adapter gateway. */
 export function metodeUntukJenis(jenis: TagihanUntukBayar["jenis"]): readonly ("QRIS" | "VA")[] {
   return METODE_PER_JENIS[jenis];
 }

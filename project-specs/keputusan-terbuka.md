@@ -632,3 +632,16 @@ Efan sudah keluar dari tim: butir bisnis ke Randy; butir teknis Joseph mengikuti
 | CD-04 | Pesan WA "COD dicabut" (§10.5.3) belum dikirim: template WA-2x belum ada & perlu persetujuan Meta | Joseph | **DIPUTUSKAN 2026-12-21: sesuai default — dibangun bersama template WA (persetujuan pemilik proyek di chat)** |
 | CD-05 | Penerbitan tagihan COD butuh task lanjutan: alur pesanan individu (F-27) + skema K-57, konfirmasi tunai, gagal antar, filter COD di job TTL | Joseph | **DIPUTUSKAN 2026-12-21: sesuai default — task lanjutan T-051 (persetujuan pemilik proyek di chat)** |
 | DV-01 | Lingkungan uji sementara = GitHub Codespaces (tanpa kartu) sampai ada server staging; port publik hanya untuk kunci Xendit **test mode** dan data palsu | Joseph | **DIPUTUSKAN 2026-12-21: disetujui pemilik proyek di chat (Oracle menolak kartu)** |
+
+## Dari T-051 (pesanan individu + COD, PR #69) dan T-042 (KPI COD mingguan, PR #70) — 22 Des
+
+| # | Keputusan | Pemilik | Status |
+|---|---|---|---|
+| CD-06 | Kapasitas slot kirim (`kapasitas_gram`) belum ditegakkan di checkout grup maupun individu. Usulan: tolak pesanan bila berat total slot melebihi kapasitas | Randy | terbuka — rekomendasi: tegakkan (task baru) |
+| CD-07 | Promo & biaya admin pada pesanan individu: saat ini **tidak diterapkan** | Randy | terbuka — rekomendasi: promo ikut aturan promo (tampil terpisah), biaya admin tidak |
+| CD-08 | Harga pesanan individu bila qty ≥ MOQ Mitra: engine memberi harga GROSIR_MOQ (sama dengan kartu), F-27 menyebut "harga satuan" | Randy | terbuka — rekomendasi: ikut engine (kartu = detail) |
+| CD-09 | `cod.maks_jadwal_ulang` kosong → gagal antar tidak pernah batal otomatis (penolakan selalu batal) | Randy | terbuka — rekomendasi: isi angka lewat panel |
+| CD-10 | Total eksposur COD per akun tidak dibatasi (batas hanya per pesanan, P-18) | Randy | terbuka — rekomendasi: maks. 1 pesanan COD terbuka per akun |
+| CD-11 | COD ditolak bila saldo menutup seluruh tagihan (`COD_LUNAS_DENGAN_SALDO`) | Joseph | **DIPUTUSKAN 2026-12-22: sesuai default (persetujuan 21 Des)** |
+| CD-12 | Minggu tanpa versi KPI sah dilewati (alert P1), tidak memblokir minggu berikutnya; 0 pesanan = gagal (konsisten §2); TIDAK_DIAMBIL = gagal KPI (K-52) | Randy | terbuka — rekomendasi: setuju |
+| CD-13 | WA-21 hanya untuk minggu lalu (minggu susulan lama tanpa WA); WA-20 tidak ke akun beku | Joseph | **DIPUTUSKAN 2026-12-22: sesuai default (persetujuan 21 Des)** |

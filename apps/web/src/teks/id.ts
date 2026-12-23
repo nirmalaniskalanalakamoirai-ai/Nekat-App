@@ -52,13 +52,15 @@ export const TEKS = {
   // Keranjang sementara (T-026; keranjang server/grup menyusul T-022)
   keranjangJudul: "Keranjang",
   keranjangSementara:
-    "Keranjang sementara: tersimpan di HP ini saja dan belum masuk grup. Belanja Bareng dan checkout segera hadir.",
+    "Keranjang tersimpan di HP ini saja dan belum masuk grup. Ajak tetangga lewat Belanja Bareng, atau beli sendiri dengan harga satuan.",
   keranjangKosong: "Keranjangmu masih kosong",
   mulaiBelanja: "Mulai belanja",
   keranjangZona: (zona: string) => `Untuk zona ${zona}`,
   totalNanti:
     "Total belanja dihitung oleh server saat checkout. Harga per barang di atas adalah harga terbaru.",
   daftarKeranjang: "Barang di keranjang",
+  // T-051 (F-27): pesanan individu tanpa grup.
+  beliSendiri: "Beli sendiri (harga satuan)",
   gagalHarga: "Gagal memuat harga terbaru.",
   barangTidakTersedia: "Produk ini sudah tidak tersedia",
   satuanTidakTersedia: "Satuan ini sudah tidak dijual",

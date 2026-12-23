@@ -1,5 +1,12 @@
 # Progress
 
+**Update 22 Des WIB:**
+- Manusia: #68 (T-050 Codespaces) di-merge. #67 (T-034 COD) hijau semua & siap merge.
+- **T-051 pesanan individu + COD → PR #69** dan **T-042 KPI COD mingguan → PR #70** (ditumpuk di atas #67). Putaran 1: reviewer/auditor/evidence meminta perbaikan (search_path, four-eyes di DB, kunci idempoten, pengingat WA, UX; teks WA-21) — semua diperbaiki. Putaran 2 dibaca Orchestrator karena **kuota mingguan agen habis (reset 26 Des 05.00 WIB)**; CI sebagai konfirmasi tes.
+- Urutan merge: **#67 → #69 → #70** (setelah #69 masuk, main digabung ke #70).
+- Keputusan baru Randy: CD-06..CD-10, CD-12. Task baru T-052 (alamat di web, layar admin COD, sumber KPI individu).
+- Sisa: T-052, T-043 E2E, T-046 gerbang rilis, T-045 staging.
+
 **Update 21 Des WIB (sore):**
 - Oracle Cloud menolak kartu pemilik → diganti **GitHub Codespaces** (tanpa kartu) sebagai lingkungan uji Xendit test mode.
 - **T-034 COD → PR #67**: Code Reviewer + Security Auditor LULUS di putaran 2 (bypass trigger log status COD ditutup). Migrasi 0021. Penerbitan COD menunggu T-051 (pesanan individu).
