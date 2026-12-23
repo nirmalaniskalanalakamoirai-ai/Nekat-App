@@ -19,7 +19,8 @@ export interface OpsiMetode {
 
 export const T_BELI_SENDIRI = {
   judul: "Beli sendiri",
-  pengantar: "Beli tanpa grup dengan harga satuan. Barang diambil di drop point zonamu.",
+  pengantar:
+    "Beli tanpa grup dengan harga satuan. Ambil sendiri di drop point zonamu atau minta diantar ke rumah.",
   belumMasuk: "Masuk dulu untuk membuat pesanan.",
   barang: "Barang",
   rincian: "Rincian biaya",

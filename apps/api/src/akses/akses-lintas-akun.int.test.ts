@@ -17,6 +17,7 @@ import {
   buatPembacaSnapshotInventori,
   buatRepoAdminGrup,
   buatRepoAdminHarga,
+  buatRepoAlamat,
   buatRepoAdminCod,
   buatRepoAdminKatalog,
   buatRepoAdminLaporan,
@@ -220,6 +221,12 @@ const IDOR: Readonly<Record<string, SpekIdor>> = {
     // Grup 1 akun → 409 KURANG_AKUN: lolos lapis akses, ditolak aturan domain.
     kontrolSekali: { urutan: 3, status: 409 },
   },
+  // T-052a: kontrol A memakai alamat SEKALI PAKAI miliknya (alamat fixture A tetap utuh).
+  "DELETE /api/alamat/:id": {
+    minta: (c) => ({ url: `/api/alamat/${c.alamatId}` }),
+    kontrolA: null,
+    kontrolSekali: { urutan: 6, status: 204 },
+  },
 };
 
 describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQL nyata)", () => {
@@ -368,6 +375,8 @@ describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQ
               FROM invoice i WHERE i.pembayar_akun_id = $1) AS invoice,
            (SELECT count(*) FROM pembayaran pb JOIN invoice i ON i.id = pb.invoice_id
               WHERE i.pembayar_akun_id = $1) AS pembayaran,
+           (SELECT json_agg(json_build_object('id', a.id, 'hapus', a.dihapus_pada) ORDER BY a.id)
+              FROM alamat a WHERE a.akun_id = $1) AS alamat,
            (SELECT count(*) FROM peserta_grup WHERE grup_id IN
               (SELECT grup_id FROM peserta_grup WHERE akun_id = $1)) AS anggota`,
         [A.akunId],
@@ -580,6 +589,11 @@ describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQ
         ...auth,
         batas: { permintaanPerAkunPerMenit: 10_000, terbitPerAkunPerMenit: 10_000 },
       },
+      alamat: {
+        repo: buatRepoAlamat(db),
+        ...auth,
+        batas: { permintaanPerAkunPerMenit: 10_000, ubahPerAkunPerMenit: 10_000 },
+      },
       admin: {
         auth: new LayananAuthAdmin({
           repo: repoAuth,
@@ -786,9 +800,15 @@ describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQ
       tujuan: { jenis: "DROP_POINT", dropPointKode: "dp-akses" },
     });
     expect(g.status).toBe(201);
+    const alamatSekali = await satu(
+      `INSERT INTO alamat (akun_id, zona_id, alamat_teks, lat, lng)
+       VALUES ($1, $2, 'Jalan Fiktif Sekali 2', -6.2011, 106.8011) RETURNING id`,
+      [A.akunId, v("zona")],
+    );
     const sekali: MilikA = {
       ...milikA,
       kodeTerbuka: (g.json as { grup: { kode: string } }).grup.kode,
+      alamatId: alamatSekali,
     };
     const urut = Object.entries(IDOR)
       .filter(([, x]) => x.kontrolSekali !== undefined)
@@ -829,6 +849,7 @@ describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQ
       milikA.pesananIndividuId,
     ];
     for (const url of [
+      "/api/alamat",
       "/api/pesanan-individu",
       "/api/pesanan",
       "/api/grup/saya",

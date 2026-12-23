@@ -7,6 +7,7 @@ import {
 import { z } from "zod";
 import { tentukanZona } from "@nekat/domain";
 import { ruteAdmin, type OpsiRuteAdmin } from "./admin/rute.js";
+import { ruteAlamat, type OpsiRuteAlamat } from "./alamat/rute.js";
 import { ruteCheckout, type OpsiRuteCheckout } from "./checkout/rute.js";
 import { ruteCod, type OpsiRuteCod } from "./cod/rute.js";
 import { rutePesananIndividu, type OpsiRutePesananIndividu } from "./pesanan-individu/rute.js";
@@ -39,6 +40,19 @@ export const REDAKSI_LOG = [
   "req.body.kode",
   "body.nomorHp",
   "body.kode",
+  // T-052a: alamat rumah pembeli [PII].
+  "req.body.label",
+  "req.body.alamatTeks",
+  "req.body.patokan",
+  "req.body.catatanKurir",
+  "req.body.lat",
+  "req.body.lng",
+  "body.label",
+  "body.alamatTeks",
+  "body.patokan",
+  "body.catatanKurir",
+  "body.lat",
+  "body.lng",
 ];
 
 /**
@@ -127,6 +141,11 @@ export interface OpsiApp {
    * Tanpa layanan: 503 setelah lolos autentikasi.
    */
   readonly pesananIndividu?: OpsiRutePesananIndividu | null;
+  /**
+   * Alamat pembeli (T-052a). Tanpa `autentikasi` rute selalu 401. Tanpa repo: 503 setelah lolos
+   * autentikasi. Config lokasi diambil dari `lokasi` (zona alamat ditentukan server).
+   */
+  readonly alamat?: Omit<OpsiRuteAlamat, "lokasi"> | null;
 }
 
 const skemaGalat = z.object({ kode: z.string(), pesan: z.string() });
@@ -329,6 +348,9 @@ export function buatApp(opsi: OpsiApp = {}) {
 
   // T-051 pesanan individu (Beli sendiri; Xendit/COD). Ditolak 401 sampai login pembeli.
   void app.register(rutePesananIndividu, opsi.pesananIndividu ?? { layanan: null });
+
+  // T-052a alamat pembeli (antar rumah / COD dari web). Ditolak 401 sampai login pembeli.
+  void app.register(ruteAlamat, { ...(opsi.alamat ?? { repo: null }), lokasi });
 
   return app;
 }

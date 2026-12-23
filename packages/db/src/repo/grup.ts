@@ -193,10 +193,13 @@ export async function selesaikanTujuan(
   let zonaId: string | null;
   let kolom: TujuanTerselesaikan["kolom"];
   if (t.jenis === "ALAMAT") {
+    // T-052a: FOR SHARE agar hapus alamat (FOR UPDATE, repo/alamat.ts) tidak bisa menyelip di antara cek
+    // ini dan penulisan tujuan peserta. Kunci daun: transaksi hapus alamat tidak memegang kunci lain.
     const [a] = await tx
       .select({ zonaId: alamat.zonaId })
       .from(alamat)
-      .where(and(eq(alamat.id, t.alamatId), eq(alamat.akunId, akunId), isNull(alamat.dihapusPada)));
+      .where(and(eq(alamat.id, t.alamatId), eq(alamat.akunId, akunId), isNull(alamat.dihapusPada)))
+      .for("share");
     if (!a) throw galatGrup("TUJUAN_TIDAK_VALID");
     zonaId = a.zonaId;
     kolom = { caraKirim: "ANTAR_RUMAH", alamatId: t.alamatId, dropPointId: null };

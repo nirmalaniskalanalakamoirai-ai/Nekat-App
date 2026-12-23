@@ -364,3 +364,12 @@ export {
   type PesananCodAdmin,
   type RepoPenyelesaianCod,
 } from "./repo/cod-penyelesaian.js";
+// T-052a alamat pembeli (daftar, tambah dalam zona, hapus lunak) untuk antar rumah / COD dari web.
+export {
+  buatRepoAlamat,
+  type AlamatPembeli,
+  type DataAlamatBaru,
+  type HasilHapusAlamat,
+  type HasilTambahAlamat,
+  type RepoAlamat,
+} from "./repo/alamat.js";

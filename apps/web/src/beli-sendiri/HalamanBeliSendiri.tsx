@@ -1,8 +1,7 @@
-// Layar "Beli sendiri" (F-27, T-051): pesanan individu dari keranjang lokal, ambil di drop point zona terpilih.
-// Semua nominal dari server (pratinjau). Opsi "Bayar di tempat" hanya tampil bila server menyatakan COD
-// tersedia untuk pesanan ini; server mengulang semua cek saat pesanan dibuat. Alamat rumah belum bisa diisi dari
-// web, sehingga COD (hanya antar rumah, K-59) belum bisa dipilih dari layar ini — catatan alasannya tampil untuk
-// akun yang layak.
+// Layar "Beli sendiri" (F-27, T-051, T-052a): pesanan individu dari keranjang lokal, ambil di drop point zona
+// terpilih ATAU antar ke rumah (alamat tersimpan di zona yang sama / tambah baru). Semua nominal dari server
+// (pratinjau). Opsi "Bayar di tempat" hanya tampil bila server menyatakan COD tersedia untuk pesanan ini (COD
+// hanya antar rumah, K-59); server mengulang semua cek saat pesanan dibuat.
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useId, useState } from "react";
 import { Link, Navigate, useLocation, useNavigate } from "react-router";
@@ -13,6 +12,15 @@ import { tujuanBilaBelumMasuk } from "../masuk/tujuan";
 import { tanggalSlot, jamSlot } from "../pesanan/teks";
 import { rupiah } from "../tagihan/format";
 import { useZonaTerpilih } from "../zona/simpanan";
+import { apiAlamat } from "../alamat/api";
+import {
+  alamatSah,
+  bagiAlamat,
+  ringkasAlamat,
+  tujuanDari,
+  T_ALAMAT,
+  type CaraTerima,
+} from "../alamat/logika";
 import { apiBeliSendiri, type MetodeBayar, type PesananIndividu } from "./api";
 import {
   barisDariKeranjang,
@@ -26,7 +34,9 @@ import {
   T_BELI_SENDIRI as T,
   tujuanSetelahTerbit,
 } from "./logika";
+import { KUNCI_QUERY_ALAMAT, PilihCaraTerima } from "./PilihCaraTerima";
 import "../checkout/checkout.css";
+import "./beli-sendiri.css";
 
 export function HalamanBeliSendiri() {
   const zona = useZonaTerpilih();
@@ -35,21 +45,35 @@ export function HalamanBeliSendiri() {
   const { pathname } = useLocation();
   const [keranjang, ubahKeranjang] = useKeranjang(zona?.zonaKode ?? null);
   const baris = barisDariKeranjang(keranjang.item);
-  const tujuan = zona
-    ? ({ jenis: "DROP_POINT", dropPointKode: zona.dropPointKode } as const)
-    : null;
+  const [cara, setCara] = useState<CaraTerima>("DROP_POINT");
+  const [alamatPilih, setAlamatPilih] = useState<string | null>(null);
+  // Alamat hanya dimuat bila pembeli memilih antar rumah (401 → halaman masuk, sama seperti pratinjau).
+  const qAlamat = useQuery({
+    queryKey: KUNCI_QUERY_ALAMAT,
+    queryFn: apiAlamat.daftar,
+    enabled: zona !== null && cara === "ANTAR_RUMAH",
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+  const alamatBisa =
+    zona && qAlamat.data ? bagiAlamat(qAlamat.data.alamat, zona.zonaKode).bisa : [];
+  const alamatId = alamatSah(alamatPilih, alamatBisa);
+  const alamatTerpilih = alamatBisa.find((a) => a.id === alamatId) ?? null;
+  const tujuan = zona ? tujuanDari(cara, zona.dropPointKode, alamatId) : null;
   const idJadwal = useId();
   const idMetode = useId();
+  const idRingkasTujuan = useId();
 
   const q = useQuery({
-    queryKey: ["beli-sendiri", tujuan?.dropPointKode ?? null, JSON.stringify(baris)],
+    queryKey: ["beli-sendiri", tujuan, JSON.stringify(baris)],
     queryFn: () =>
       apiBeliSendiri.pratinjau(baris, tujuan ?? { jenis: "DROP_POINT", dropPointKode: "" }),
     enabled: tujuan !== null && baris.length > 0,
     retry: false,
     refetchOnWindowFocus: false,
   });
-  const p = q.data;
+  // Antar rumah tanpa alamat sah → tidak ada pratinjau (data lama dari tujuan lain tidak dipakai).
+  const p = tujuan ? q.data : undefined;
   const opsi = p ? opsiMetode(p, rupiah) : [];
   const [metodePilih, setMetode] = useState<MetodeBayar | null>(null);
   const metode = metodeSah(metodePilih, opsi);
@@ -128,6 +152,7 @@ export function HalamanBeliSendiri() {
   }
   const statusGalat =
     (q.error instanceof GalatGrup ? q.error.status : null) ??
+    (qAlamat.error instanceof GalatGrup ? qAlamat.error.status : null) ??
     (buat.error instanceof GalatGrup ? buat.error.status : null);
   const keMasuk = tujuanBilaBelumMasuk(statusGalat, pathname);
   if (keMasuk) return <Navigate to={keMasuk} replace />;
@@ -162,7 +187,32 @@ export function HalamanBeliSendiri() {
     <section className="checkout l-stack" aria-labelledby="judul-halaman" aria-busy={q.isFetching}>
       <h1 id="judul-halaman">{T.judul}</h1>
       <p>{T.pengantar}</p>
-      {q.isError && (
+      <PilihCaraTerima
+        zona={zona}
+        cara={cara}
+        onCara={(c) => {
+          setCara(c);
+          setPesanGalat(null);
+        }}
+        daftar={qAlamat.data?.alamat}
+        memuat={qAlamat.isLoading}
+        galat={
+          qAlamat.isError
+            ? qAlamat.error instanceof GalatGrup
+              ? qAlamat.error.message
+              : "Terjadi gangguan."
+            : null
+        }
+        alamatId={alamatId}
+        onAlamat={(id) => {
+          setAlamatPilih(id);
+          setPesanGalat(null);
+        }}
+      />
+      {cara === "ANTAR_RUMAH" && qAlamat.data && alamatId === null && (
+        <p className="checkout__catatan">{T_ALAMAT.pilihDulu}</p>
+      )}
+      {tujuan && q.isError && (
         <p role="alert">{q.error instanceof GalatGrup ? q.error.message : "Terjadi gangguan."}</p>
       )}
       {p?.masalah && (
@@ -262,6 +312,28 @@ export function HalamanBeliSendiri() {
         </fieldset>
       )}
 
+      {tujuan && (
+        <section className="card l-stack l-stack--sm" aria-labelledby={idRingkasTujuan}>
+          <h2 id={idRingkasTujuan}>
+            {cara === "ANTAR_RUMAH" ? T_ALAMAT.ringkasDiantar : T_ALAMAT.ringkasAmbil}
+          </h2>
+          {cara === "ANTAR_RUMAH" && alamatTerpilih ? (
+            <p className="alamat__terpilih">
+              <strong>{ringkasAlamat(alamatTerpilih).judul}</strong>
+              {ringkasAlamat(alamatTerpilih).detail && (
+                <>
+                  <br />
+                  {ringkasAlamat(alamatTerpilih).detail}
+                </>
+              )}
+            </p>
+          ) : (
+            <p className="alamat__terpilih">
+              <strong>{zona.dropPointNama}</strong>
+            </p>
+          )}
+        </section>
+      )}
       {pesanGalat && <p role="alert">{pesanGalat}</p>}
       <button
         type="button"

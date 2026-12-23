@@ -48,7 +48,8 @@ const PESAN: Record<KodeGalatPratinjau, string> = {
   TUJUAN_TIDAK_VALID: "Alamat atau drop point tidak ditemukan.",
   LUAR_ZONA: "Alamat ini di luar zona layanan. Pilih drop point atau alamat lain.",
   ZONA_BERBEDA: "Alamat ini ada di zona lain dari zona yang kamu pilih.",
-  ALAMAT_BUTUH_TITIK: "Tandai titik lokasi alamatmu di peta dulu.",
+  ALAMAT_BUTUH_TITIK:
+    'Titik lokasi rumah belum ada. Tambah ulang alamatnya dan tekan "Pakai lokasiku sekarang".',
   SATUAN_TIDAK_DIKENAL: "Ada barang di keranjang yang tidak dikenal. Muat ulang keranjang.",
   ZONA_BELUM_DIATUR: "Antar ke rumah belum tersedia. Ambil sendiri di drop point.",
   JARAK_TIDAK_TERSEDIA: "Ongkir sedang tidak bisa dihitung. Coba lagi atau ambil di drop point.",

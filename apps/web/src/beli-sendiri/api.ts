@@ -11,11 +11,19 @@ export interface BarisPesanan {
   readonly qty: number;
 }
 
-/** Web hanya mengenal kode drop point (zona terpilih, LG-01). Alamat rumah belum bisa diisi dari web. */
+/** Ambil di drop point zona terpilih (kode drop point, LG-01). */
 export interface TujuanDropPoint {
   readonly jenis: "DROP_POINT";
   readonly dropPointKode: string;
 }
+
+/** T-052a: antar rumah ke alamat tersimpan milik akun sesi (server memeriksa kepemilikan & zona). */
+export interface TujuanAlamat {
+  readonly jenis: "ALAMAT";
+  readonly alamatId: string;
+}
+
+export type TujuanIndividu = TujuanDropPoint | TujuanAlamat;
 
 export interface SlotPesanan {
   readonly id: string;
@@ -82,7 +90,7 @@ export interface PesananIndividuRingkas extends PesananIndividu {
 
 export interface PermintaanTerbit {
   readonly baris: readonly BarisPesanan[];
-  readonly tujuan: TujuanDropPoint;
+  readonly tujuan: TujuanIndividu;
   readonly slotId: string;
   readonly metode: MetodeBayar;
   readonly pakaiSaldo: boolean;
@@ -91,7 +99,7 @@ export interface PermintaanTerbit {
 }
 
 export const apiBeliSendiri = {
-  pratinjau: (baris: readonly BarisPesanan[], tujuan: TujuanDropPoint) =>
+  pratinjau: (baris: readonly BarisPesanan[], tujuan: TujuanIndividu) =>
     mintaGrup<PratinjauIndividu>("POST", "/api/pesanan-individu/pratinjau", { baris, tujuan }),
   daftar: () => mintaGrup<{ pesanan: PesananIndividuRingkas[] }>("GET", "/api/pesanan-individu"),
   terbit: (p: PermintaanTerbit) =>
