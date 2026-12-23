@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import type { KelompokPesanan, RingkasanPesanan } from "@nekat/shared";
 import { useState } from "react";
 import { Link, Navigate, useLocation } from "react-router";
+import { DaftarBeliSendiri } from "../beli-sendiri/DaftarBeliSendiri";
 import { KartuCod } from "../cod/KartuCod";
 import { useOnline } from "../jaringan/online";
 import { tujuanBilaBelumMasuk } from "../masuk/tujuan";
@@ -68,6 +69,8 @@ export function HalamanPesanan() {
       )}
       {/* T-034: hanya tampil untuk akun yang layak bayar di tempat. */}
       <KartuCod />
+      {/* T-051: pesanan "Beli sendiri" (tidak tampil bila kosong). */}
+      <DaftarBeliSendiri />
       {semua.length === 0 ? (
         <div className="card pesanan__kosong l-stack">
           <p>{T.kosong}</p>

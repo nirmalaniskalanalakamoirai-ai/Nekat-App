@@ -125,7 +125,8 @@ describe.skipIf(!URL_ADMIN)("COD T-034 (PostgreSQL nyata)", () => {
       });
       expect(p.batasRp).toBe(500_000);
       const izin = await f.q(
-        `SELECT peran_kode, izin_kode FROM peran_izin WHERE izin_kode LIKE 'cod.%' AND izin_kode <> 'cod.kelola' ORDER BY 1, 2`,
+        `SELECT peran_kode, izin_kode FROM peran_izin
+          WHERE izin_kode IN ('cod.lihat', 'cod.cabut', 'cod.ambang_ubah') ORDER BY 1, 2`,
       );
       expect(izin.map((r) => `${String(r["peran_kode"])}:${String(r["izin_kode"])}`)).toEqual([
         "admin:cod.ambang_ubah",

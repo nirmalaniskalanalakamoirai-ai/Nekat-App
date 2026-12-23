@@ -97,6 +97,14 @@ export const RUTE_PEMBELI: readonly DefinisiRute[] = [
     tataLetak: "fokus",
     perluLogin: true,
   },
+  // T-051: "Beli sendiri" (F-27) — pesanan individu dari keranjang, Xendit / COD (bila layak).
+  {
+    path: "/checkout/sendiri",
+    judul: "Beli sendiri",
+    kodeHalaman: "H-09",
+    tataLetak: "fokus",
+    perluLogin: true,
+  },
   // T-033c: checkout grup per kode (pratinjau, tujuan, Siap, terbitkan).
   {
     path: "/checkout/:kode",

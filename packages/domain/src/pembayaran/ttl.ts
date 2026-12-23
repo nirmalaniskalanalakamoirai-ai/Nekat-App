@@ -103,14 +103,17 @@ export interface PembayaranTtl {
 /** Ringkasan tagihan dibaca TANPA kunci (keputusan final selalu diulang di dalam transaksi repo). */
 export interface RingkasanTtl {
   readonly invoiceId: string;
-  readonly grupId: string;
+  /** NULL = pesanan individu (T-051, K-57). */
+  readonly grupId: string | null;
+  /** §7: invoice COD tidak pernah disentuh job TTL (T-051). */
+  readonly cod: boolean;
   readonly status: StatusTagihan;
   readonly kedaluwarsaPada: Date;
   readonly pembayaran: readonly PembayaranTtl[];
 }
 
 export type PraTtl =
-  | { readonly jenis: "DILEWATI"; readonly status: StatusTagihan | "TIDAK_ADA" }
+  | { readonly jenis: "DILEWATI"; readonly status: StatusTagihan | "TIDAK_ADA" | "COD" }
   | { readonly jenis: "BELUM_WAKTUNYA"; readonly batas: Date }
   /** Pembayaran NOMINAL_TIDAK_COCOK: tagihan tetap DITERBITKAN sampai admin memutuskan (§7 langkah 3, K-58). */
   | { readonly jenis: "TINJAUAN_NOMINAL" }
@@ -120,6 +123,8 @@ export type PraTtl =
 
 export function putuskanPraTtl(r: RingkasanTtl | null, sekarang: Date, k: KonfigurasiTtl): PraTtl {
   if (r === null) return { jenis: "DILEWATI", status: "TIDAK_ADA" };
+  // §7 langkah 1: invoice COD dilewati (penutupan hanya lewat §10.3).
+  if (r.cod) return { jenis: "DILEWATI", status: "COD" };
   if (r.status !== "DITERBITKAN") return { jenis: "DILEWATI", status: r.status };
   const batas = batasTtl(r.kedaluwarsaPada, k.tenggangDetik);
   if (sekarang.getTime() < batas.getTime()) return { jenis: "BELUM_WAKTUNYA", batas };
@@ -173,7 +178,8 @@ export type HasilKedaluwarsakan =
   | { readonly jenis: "KUNCI_SIBUK" }
   | {
       readonly jenis: "KEDALUWARSA";
-      readonly grupId: string;
+      /** NULL = pesanan individu (T-051): tanpa peserta & evaluasi grup. */
+      readonly grupId: string | null;
       /** Nominal SALDO_BALIK yang BARU ditulis transaksi ini (0 bila tidak memakai saldo). */
       readonly saldoBalikRp: number;
       /** SALDO_BALIK ditolak (akun dihapus) → tinjauan DANA_DITAHAN. */
@@ -476,7 +482,7 @@ export class LayananTtl {
             const baru = await this.#d.alert({
               kode: "TTL_EVALUASI_GRUP_GAGAL",
               refJenis: "grup",
-              ref: h.grupId,
+              ref: h.grupId ?? invoiceId,
               jendela: jamWibAlert(this.#jam()),
               jendelaAgregat: jamWibAlert(this.#jam()),
               data: { kelas: h.grup.kelas },

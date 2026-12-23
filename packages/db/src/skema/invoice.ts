@@ -61,15 +61,23 @@ export const STATUS_INVOICE = [
   "DIGANTI",
 ] as const;
 
-/** Tagihan grup. Fase 1 hanya lewat grup (`grup_id` NN, T-004 §3.9). */
+/** K-57 (T-051, migrasi 0022): jenis pesanan & cara pelunasan invoice. */
+export const JENIS_PESANAN = ["GRUP", "INDIVIDU"] as const;
+export const METODE_BAYAR_INVOICE = ["XENDIT", "COD"] as const;
+
+/**
+ * Tagihan grup (T-004 §3.9) atau pesanan individu "Beli sendiri" (F-27, T-051). `grup_id` NULL tepat untuk
+ * INDIVIDU; COD hanya INDIVIDU (K-31) dan tanpa TTL (`ttl_menit`/`kedaluwarsa_pada` NULL tepat bila COD).
+ * CHECK & trigger jenis tetap ada di migrasi 0022.
+ */
 export const invoice = pgTable(
   "invoice",
   {
     id: idUuid(),
     nomor: text("nomor").notNull(),
-    grupId: uuid("grup_id")
-      .notNull()
-      .references(() => grup.id, { onDelete: "restrict" }),
+    grupId: uuid("grup_id").references(() => grup.id, { onDelete: "restrict" }),
+    jenisPesanan: text("jenis_pesanan").notNull().default("GRUP"),
+    metodeBayar: text("metode_bayar").notNull().default("XENDIT"),
     // SENDIRI = akun peserta; HOST = host (G-06: kredit selisih/refund ke akun pembayar).
     pembayarAkunId: uuid("pembayar_akun_id")
       .notNull()
@@ -77,8 +85,8 @@ export const invoice = pgTable(
     gabungan: boolean("gabungan").notNull().default(false), // K-17
     status: text("status").notNull().default("DITERBITKAN"),
     diterbitkanPada: ts("diterbitkan_pada").notNull(),
-    ttlMenit: smallint("ttl_menit").notNull(), // snapshot konfigurasi (F-26)
-    kedaluwarsaPada: ts("kedaluwarsa_pada").notNull(),
+    ttlMenit: smallint("ttl_menit"), // snapshot konfigurasi (F-26); NULL = COD (0022)
+    kedaluwarsaPada: ts("kedaluwarsa_pada"), // NULL = COD (tidak pernah kedaluwarsa lewat TTL, §7)
     menggantikanInvoiceIds: uuid("menggantikan_invoice_ids")
       .array()
       .notNull()
@@ -131,6 +139,21 @@ export const invoice = pgTable(
     check("invoice_saldo_dipakai", sql`saldo_dipakai_rp >= 0 AND saldo_dipakai_rp <= total_rp`),
     check("invoice_sisa_bayar", sql`sisa_bayar_rp = total_rp - saldo_dipakai_rp`),
     check("invoice_lunas_lengkap", sql`status <> 'LUNAS' OR lunas_pada IS NOT NULL`),
+    check("invoice_jenis_pesanan", dalam("jenis_pesanan", JENIS_PESANAN)),
+    check("invoice_metode_bayar", dalam("metode_bayar", METODE_BAYAR_INVOICE)),
+    check("invoice_grup_sesuai_jenis", sql`(jenis_pesanan = 'GRUP') = (grup_id IS NOT NULL)`),
+    check("invoice_cod_hanya_individu", sql`metode_bayar <> 'COD' OR jenis_pesanan = 'INDIVIDU'`),
+    check("invoice_gabungan_hanya_grup", sql`NOT gabungan OR jenis_pesanan = 'GRUP'`),
+    check(
+      "invoice_ttl_sesuai_metode",
+      sql`CASE WHEN metode_bayar = 'COD' THEN ttl_menit IS NULL AND kedaluwarsa_pada IS NULL ELSE ttl_menit IS NOT NULL AND kedaluwarsa_pada IS NOT NULL END`,
+    ),
+    index("invoice_kedaluwarsa_non_cod_idx")
+      .on(t.status, t.kedaluwarsaPada)
+      .where(sql`status = 'DITERBITKAN' AND metode_bayar <> 'COD'`),
+    index("invoice_cod_terbuka_idx")
+      .on(t.diterbitkanPada)
+      .where(sql`status = 'DITERBITKAN' AND metode_bayar = 'COD'`),
     index("invoice_kedaluwarsa_idx")
       .on(t.status, t.kedaluwarsaPada)
       .where(sql`status = 'DITERBITKAN'`),
@@ -206,7 +229,8 @@ export const barisInvoice = pgTable(
   {
     id: idUuid(),
     invoiceId: uuid("invoice_id").notNull(),
-    pesertaId: uuid("peserta_id").notNull(),
+    // NULL tepat untuk invoice INDIVIDU (T-051, trigger `baris_invoice_jenis` migrasi 0022).
+    pesertaId: uuid("peserta_id"),
     jenis: text("jenis").notNull(),
     satuanJualId: uuid("satuan_jual_id").references(() => satuanJual.id, { onDelete: "restrict" }),
     namaSnapshot: text("nama_snapshot").notNull(),

@@ -9,6 +9,7 @@
 import {
   GalatRepoAdmin,
   type RepoAdminCod,
+  type RepoPenyelesaianCod,
   type RepoAdminGrup,
   type RepoAdminKatalog,
   type RepoAdminOngkir,
@@ -50,6 +51,7 @@ import {
 import { samaConstantTime } from "./kripto.js";
 import type { LayananAuthAdmin } from "./layanan-auth.js";
 import { daftarRuteCodAdmin } from "./rute-cod.js";
+import { daftarRuteCodPesananAdmin } from "./rute-cod-pesanan.js";
 import { daftarRuteGrupAdmin, type AksiGrupAdmin } from "./rute-grup.js";
 import { daftarRuteOngkirAdmin } from "./rute-ongkir.js";
 import { daftarRutePengirimanAdmin } from "./rute-pengiriman.js";
@@ -87,6 +89,8 @@ export interface OpsiRuteAdmin {
   readonly laporan?: RepoAdminLaporan | null;
   /** COD: status akun, cabut manual, nilai KPI (T-034); null/undefined = rute /cod menjawab 503. */
   readonly cod?: RepoAdminCod | null;
+  /** Penyelesaian pesanan COD (T-051): tunai four-eyes, gagal antar/penolakan; null/undefined = 503. */
+  readonly codPesanan?: RepoPenyelesaianCod | null;
   /** Satuan tayang untuk pratinjau dampak promo (T-032); null = aktivasi diskon 503. */
   readonly dampakPromo?: (() => Promise<readonly SatuanDampakBernama[]>) | null;
   readonly sumberInventori: NamaSumberInventory;
@@ -874,6 +878,19 @@ export const ruteAdmin: FastifyPluginCallbackZod<OpsiRuteAdmin> = (r, opsi, sele
     },
   });
 
+  // ---------- Pesanan COD (T-051) ----------
+
+  daftarRuteCodPesananAdmin(r, {
+    repo: opsi.codPesanan ?? null,
+    konteks,
+    izinSesi: (req) => new Set(sesiDari(req).izin),
+    adminSesi: (req) => sesiDari(req).adminId,
+    verifikasiTotp: (req, kode) => {
+      const a = wajib(auth);
+      return a.verifikasiTotpTindakan(sesiDari(req).adminId, kode, a.ipHmac(req.ip));
+    },
+  });
+
   // ---------- Log perubahan ----------
   // Semua admin bersesi penuh boleh membaca (izin baca khusus menunggu keputusan, lihat laporan).
 
@@ -897,6 +914,8 @@ export const ruteAdmin: FastifyPluginCallbackZod<OpsiRuteAdmin> = (r, opsi, sele
               "impor_produk",
               "status_cod",
               "ambang_kpi_cod",
+              "konfirmasi_tunai_cod",
+              "invoice",
             ])
             .optional(),
           entitasId: z.string().max(80).optional(),

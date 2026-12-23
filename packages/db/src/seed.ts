@@ -140,6 +140,14 @@ export const SEED_IZIN: readonly (readonly [
   ["cod.lihat", "Lihat status COD akun, riwayat, dan nilai KPI COD", false],
   ["cod.cabut", "Cabut COD akun secara manual (alasan wajib, TOTP, tercatat)", false],
   ["cod.ambang_ubah", "Ubah nilai KPI COD (versi baru, alasan wajib, TOTP, tercatat)", false],
+  // T-051 (migrasi 0022): penyelesaian pesanan COD (konfirmasi tunai four-eyes K-60, gagal antar/penolakan).
+  ["cod.tunai_catat", "Catat tunai COD diterima (nomor bukti, alasan, TOTP, tercatat)", false],
+  [
+    "cod.tunai_setujui",
+    "Setujui/tolak konfirmasi tunai COD admin lain (four-eyes K-60, TOTP)",
+    false,
+  ],
+  ["cod.antar_catat", "Catat gagal antar / penolakan pesanan COD (alasan, TOTP, tercatat)", false],
   ["admin.kelola", "Kelola admin", true],
   ["admin.reset_totp", "Reset TOTP admin lain", true],
   ["laporan.keuangan", "Lihat laporan keuangan", true],

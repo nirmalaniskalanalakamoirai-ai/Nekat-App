@@ -28,6 +28,7 @@ import {
   bolehDebitSaldoAnggota,
   type AturanDiskon,
   type AturanGratisOngkir,
+  type BarisBarangRencana,
   type CaraBayar,
   type JenisAturanPromo,
   type KonfigArmada,
@@ -460,14 +461,15 @@ async function bacaTagihanSaya(
       ),
     )
     .orderBy(invoice.id);
-  return r;
+  // Tagihan grup selalu XENDIT → kedaluwarsa terisi (CHECK `invoice_ttl_sesuai_metode`, migrasi 0022).
+  return r.map((t) => ({ ...t, kedaluwarsaPada: t.kedaluwarsaPada ?? new Date(0) }));
 }
 
 // ---------------------------------------------------------------------------------------------
 // Tulis
 // ---------------------------------------------------------------------------------------------
 
-function nomorTagihan(sekarang: Date): string {
+export function nomorTagihan(sekarang: Date): string {
   // Nomor publik: tanggal WIB + 10 hex acak (CSPRNG). Unik dijaga UK `invoice_nomor_uk`.
   const wib = new Date(sekarang.getTime() + 7 * JAM_MS)
     .toISOString()
@@ -597,22 +599,23 @@ async function tulisBarisPeserta(
   }
 }
 
-/** Stok SKU di gudang grup (posisi "stok SKU" urutan kunci): FOR UPDATE urut sku_id, lalu Σ reservasi. */
-async function kunciDanCekStok(
+/**
+ * Stok SKU di gudang (posisi "stok SKU" urutan kunci): FOR UPDATE urut sku_id, lalu Σ reservasi. Dipakai
+ * penerbitan grup dan pesanan individu (T-051).
+ */
+export async function kunciDanCekStokBaris(
   tx: Tx,
   gudangId: string,
-  rencana: RencanaTagihan,
-  o: OpsiRepoCheckout,
+  baris: readonly BarisBarangRencana[],
+  o: Pick<OpsiRepoCheckout, "sumberStok" | "maksUmurDataMenit">,
   sekarang: Date,
 ): Promise<void> {
   const perSku = new Map<string, { butuh: bigint; satuan: Set<string> }>();
-  for (const p of rencana.peserta) {
-    for (const b of p.baris) {
-      const x = perSku.get(b.skuId) ?? { butuh: 0n, satuan: new Set<string>() };
-      x.butuh += BigInt(b.qty) * BigInt(b.isiSatuanDasar);
-      x.satuan.add(b.satuanJualId);
-      perSku.set(b.skuId, x);
-    }
+  for (const b of baris) {
+    const x = perSku.get(b.skuId) ?? { butuh: 0n, satuan: new Set<string>() };
+    x.butuh += BigInt(b.qty) * BigInt(b.isiSatuanDasar);
+    x.satuan.add(b.satuanJualId);
+    perSku.set(b.skuId, x);
   }
   const skuIds = [...perSku.keys()].sort();
   if (skuIds.length === 0) return;
@@ -816,12 +819,21 @@ async function terbitkanDalam(tx: Tx, m: PerintahTerbit, o: OpsiRepoCheckout) {
   }
 
   // 3. stok SKU (A-07: reservasi saat tagihan terbit, P-08).
-  await kunciDanCekStok(tx, g.gudangId, rencana, o, m.sekarang);
+  await kunciDanCekStokBaris(
+    tx,
+    g.gudangId,
+    rencana.peserta.flatMap((p) => p.baris),
+    o,
+    m.sekarang,
+  );
 
   // 3b. K-15/P-10 (putaran 1): modal TERKINI dibaca ulang di dalam transaksi (posisi stok SKU). Rencana
   // disusun dari snapshot katalog di luar transaksi; modal yang berbeda → RencanaBasi (ulang dari awal),
   // sehingga tagihan tidak pernah memakai modal basi.
-  await cekModalTerkini(tx, rencana);
+  await cekModalTerkiniBaris(
+    tx,
+    rencana.peserta.flatMap((p) => p.baris),
+  );
 
   // 4. peserta FOR UPDATE (urut id).
   await tx
@@ -1089,11 +1101,15 @@ async function terbitkanDalam(tx: Tx, m: PerintahTerbit, o: OpsiRepoCheckout) {
 const bolehDebitSaldoSiap = (p: PesertaCheckout | undefined, total: number) =>
   p !== undefined && bolehDebitSaldoAnggota(p, total);
 
-/** Modal efektif (timpaan aktif P-25 ?? modal satuan) dikunci FOR SHARE, urut satuan; wajib = snapshot rencana. */
-async function cekModalTerkini(tx: Tx, rencana: RencanaTagihan): Promise<void> {
-  const ids = [
-    ...new Set(rencana.peserta.flatMap((p) => p.baris.map((b) => b.satuanJualId))),
-  ].sort();
+/**
+ * Modal efektif (timpaan aktif P-25 ?? modal satuan) dikunci FOR SHARE, urut satuan; wajib = snapshot rencana.
+ * Beda → `RencanaBasi` (pemanggil mengulang dari awal). Dipakai grup & pesanan individu (T-051).
+ */
+export async function cekModalTerkiniBaris(
+  tx: Tx,
+  baris: readonly BarisBarangRencana[],
+): Promise<void> {
+  const ids = [...new Set(baris.map((b) => b.satuanJualId))].sort();
   if (ids.length === 0) return;
   const daftar = sql.join(
     ids.map((x) => sql`${x}::uuid`),
@@ -1108,10 +1124,8 @@ async function cekModalTerkini(tx: Tx, rencana: RencanaTagihan): Promise<void> {
   const efektif = new Map<string, number>();
   for (const r of m.rows) if (r.modal !== null) efektif.set(r.id, angka(r.modal));
   for (const r of t.rows) efektif.set(r.id, angka(r.modal));
-  for (const p of rencana.peserta) {
-    for (const b of p.baris) {
-      if (efektif.get(b.satuanJualId) !== b.modalRp) throw new RencanaBasi();
-    }
+  for (const b of baris) {
+    if (efektif.get(b.satuanJualId) !== b.modalRp) throw new RencanaBasi();
   }
 }
 

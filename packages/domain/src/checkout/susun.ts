@@ -59,13 +59,23 @@ function namaSnapshot(info: InfoSatuanKatalog): string {
   return `${info.namaProduk}${varian} · ${info.satuan.label}`;
 }
 
-/** Snapshot satu baris (langkah 1). Melempar GalatCheckout bila tidak bisa dijual tanpa melanggar pagar. */
-function snapshotBaris(
+/** Bagian masukan yang dibutuhkan snapshot baris (dipakai juga pesanan individu T-051). */
+export interface KonteksSnapshotBaris {
+  readonly konfig: Pick<MasukanSusunTagihan["konfig"], "harga" | "batasUsiaModalMenit">;
+  readonly sekarang: Date;
+}
+
+/**
+ * Snapshot satu baris (langkah 1). Melempar GalatCheckout bila tidak bisa dijual tanpa melanggar pagar.
+ * `syaratTerpenuhi = false` = harga di luar grup (pesanan individu F-27: SATUAN, atau GROSIR_MOQ bila qty ≥ MOQ
+ * Mitra Grosir sesuai engine T-020/P-05 — jalur yang sama dengan kartu produk).
+ */
+export function snapshotBaris(
   info: InfoSatuanKatalog | undefined,
   satuanJualId: string,
   qty: number,
   syaratTerpenuhi: boolean,
-  m: MasukanSusunTagihan,
+  m: KonteksSnapshotBaris,
 ): Omit<BarisBarangRencana, "potonganRp" | "subsidiOngkirRp"> {
   if (!info) throw new GalatCheckout("PRODUK_TIDAK_TAYANG", { satuanJualIds: [satuanJualId] });
   const h = jenisHargaBaris(info.tabel, qty, syaratTerpenuhi);
@@ -118,7 +128,7 @@ function snapshotBaris(
 }
 
 /** Lantai keras per baris setelah promo (pertahanan berlapis atas engine T-032). */
-function cekLantaiBaris(b: BarisBarangRencana, batasBawahBp: number | null): void {
+export function cekLantaiBaris(b: BarisBarangRencana, batasBawahBp: number | null): void {
   const bersih = BigInt(b.nilaiRp) - BigInt(b.potonganRp) - BigInt(b.subsidiOngkirRp);
   const kanan = BigInt(b.modalRp) * BigInt(b.qty) * BigInt(b.phi.pembilang);
   const lolosModal = bersih >= 0n && bersih * BigInt(b.phi.penyebut) >= kanan;

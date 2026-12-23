@@ -330,3 +330,24 @@ export {
   type RepoCodPembeli,
   type StatusCodPembeli,
 } from "./repo/cod.js";
+// T-051 pesanan individu "Beli sendiri" (F-27) + penyelesaian COD (konfirmasi tunai four-eyes K-60,
+// gagal antar / penolakan). Penerbitan COD memanggil `cekKelayakanCodDalamTx` di dalam transaksi.
+export {
+  buatRepoPesananIndividu,
+  GalatCodTerbit,
+  type HasilTerbitIndividu,
+  type PerintahTerbitIndividu,
+  type PesananIndividuRingkas,
+  type RepoPesananIndividu,
+  type SlotIndividu,
+  type TujuanTerbaca,
+} from "./repo/pesanan-individu.js";
+export {
+  buatRepoPenyelesaianCod,
+  type DetailPesananCodAdmin,
+  type HasilTindakanCod,
+  type KejadianAntarAdmin,
+  type KonfirmasiTunaiAdmin,
+  type PesananCodAdmin,
+  type RepoPenyelesaianCod,
+} from "./repo/cod-penyelesaian.js";

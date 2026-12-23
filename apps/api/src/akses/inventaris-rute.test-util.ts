@@ -57,11 +57,16 @@ export const INVENTARIS_RUTE: Readonly<Record<string, KelasRute>> = {
   "GET /api/grup/saya": { jenis: "PEMBELI" },
   "GET /api/grup/slot-kirim": { jenis: "PEMBELI" },
   "POST /api/ongkir/pratinjau": { jenis: "PEMBELI" },
+  // T-051 pesanan individu: id alamat/drop point/slot di body diselesaikan milik akun sesi (TC-G12-16b).
+  "POST /api/pesanan-individu/pratinjau": { jenis: "PEMBELI" },
+  "POST /api/pesanan-individu": { jenis: "PEMBELI" },
+  "GET /api/pesanan-individu": { jenis: "PEMBELI" },
 
   // ---- Pembeli ber-id (anti-IDOR) ----
   "POST /api/tagihan/:id/bayar": { jenis: "PEMBELI_ID", sumber: "TAGIHAN" },
   "GET /api/tagihan/:id/pembayaran": { jenis: "PEMBELI_ID", sumber: "TAGIHAN" },
   "GET /api/pesanan/:id": { jenis: "PEMBELI_ID", sumber: "PESANAN" },
+  "GET /api/pesanan-individu/:id": { jenis: "PEMBELI_ID", sumber: "PESANAN" },
   "PUT /api/grup/:kode/keranjang/:satuanJualId": { jenis: "PEMBELI_ID", sumber: "GRUP" },
   "DELETE /api/grup/:kode/keranjang/:satuanJualId": { jenis: "PEMBELI_ID", sumber: "GRUP" },
   "POST /api/grup/:kode/keluar": { jenis: "PEMBELI_ID", sumber: "GRUP" },
@@ -148,6 +153,12 @@ export const INVENTARIS_RUTE: Readonly<Record<string, KelasRute>> = {
   "POST /api/admin/cod/akun/:id/cabut": izin("cod.cabut"),
   "GET /api/admin/cod/ambang": izin("cod.lihat"),
   "POST /api/admin/cod/ambang": izin("cod.ambang_ubah"),
+  // T-051 penyelesaian pesanan COD (TOTP ulang per tindakan; four-eyes K-60 di repo & CHECK DB).
+  "GET /api/admin/cod/pesanan": izin("cod.lihat"),
+  "GET /api/admin/cod/pesanan/:id": izin("cod.lihat"),
+  "POST /api/admin/cod/pesanan/:id/tunai": izin("cod.tunai_catat"),
+  "POST /api/admin/cod/pesanan/:id/tunai/putuskan": izin("cod.tunai_setujui"),
+  "POST /api/admin/cod/pesanan/:id/antar": izin("cod.antar_catat"),
 };
 
 /** Rute yang terdaftar langsung di root `buatApp` (sebelum hook `onRoute` sempat dipasang). */

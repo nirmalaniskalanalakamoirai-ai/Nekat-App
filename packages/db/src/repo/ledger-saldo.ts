@@ -173,7 +173,8 @@ function petakanGalatDb(e: unknown): never {
 interface InvoiceTerkunci {
   readonly id: string;
   readonly status: string;
-  readonly grupId: string;
+  /** NULL = pesanan individu (T-051). */
+  readonly grupId: string | null;
   readonly pembayarAkunId: string;
   readonly totalRp: Rupiah;
   readonly saldoDipakaiRp: Rupiah;
