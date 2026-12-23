@@ -6,6 +6,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { NavLink, Navigate, Route, Routes, useNavigate } from "react-router";
 import { apiAdmin, aturCsrf, aturSaatSesiHabis, type GalatAdmin, type Saya } from "./api";
+import { HalamanCod } from "./Cod";
 import { DaftarGrup, DetailGrup } from "./Grup";
 import { HalamanLog } from "./Log";
 import { akhiriSesi, KUNCI_SAYA, mulaiSesi } from "./sesi";
@@ -36,6 +37,7 @@ const MENU = [
   { ke: "/admin/pesanan", label: "Pesanan & tagihan", izin: "pesanan.lihat" },
   { ke: "/admin/pengiriman", label: "Picking & antar", izin: "pengiriman.lihat" },
   { ke: "/admin/laporan", label: "Laporan harian", izin: "laporan.lihat" },
+  { ke: "/admin/cod", label: "Bayar di tempat (COD)", izin: "cod.lihat" },
   { ke: "/admin/log", label: "Log perubahan", izin: null },
 ] as const;
 
@@ -321,6 +323,14 @@ export function AdminApp() {
               element={
                 <Jaga ok={boleh("laporan.lihat")}>
                   <HalamanLaporan />
+                </Jaga>
+              }
+            />
+            <Route
+              path="cod"
+              element={
+                <Jaga ok={boleh("cod.lihat")}>
+                  <HalamanCod />
                 </Jaga>
               }
             />

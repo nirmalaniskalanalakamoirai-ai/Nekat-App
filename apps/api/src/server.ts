@@ -23,6 +23,7 @@ import {
   buatAksiGrupAdmin,
   buatRepoAdminGrup,
   buatRepoAdminPengiriman,
+  buatRepoAdminCod,
   buatRepoAdminLaporan,
   buatRepoAdminPromo,
   buatRepoAuthAdmin,
@@ -36,6 +37,7 @@ import {
   buatRepoPersetujuanLegal,
   buatRepoPratinjauOngkir,
   buatRepoPromoKatalog,
+  buatRepoCodPembeli,
   buatRepoSaldo,
   catatPembatalanGagalDb,
   jadwalkanCekDb,
@@ -280,6 +282,8 @@ if (db && konfigAdmin) {
     pengiriman: buatRepoAdminPengiriman(db),
     // T-041: laporan harian (izin laporan.lihat; nominal: laporan.keuangan + TOTP ulang).
     laporan: buatRepoAdminLaporan(db),
+    // T-034: COD (izin cod.lihat; cabut manual cod.cabut & nilai KPI cod.ambang_ubah + TOTP ulang).
+    cod: buatRepoAdminCod(db),
     sumberInventori: konfigInventory.sumber,
     originDiizinkan: konfigAdmin.originDiizinkan,
     batasMasukGlobalPerMenit: konfigAdmin.masukGlobalPerMenit,
@@ -503,6 +507,7 @@ const app = buatApp({
   masuk,
   trustProxy: env.data.TRUST_PROXY,
   saldo: { repo: repoSaldo, ...autentikasiPembeli },
+  cod: { repo: db ? buatRepoCodPembeli(db) : null, ...autentikasiPembeli },
   tagihan,
   pesanan: { repo: db ? buatRepoStatusPesanan(db) : null, ...autentikasiPembeli },
   legal,

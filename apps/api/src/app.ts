@@ -8,6 +8,7 @@ import { z } from "zod";
 import { tentukanZona } from "@nekat/domain";
 import { ruteAdmin, type OpsiRuteAdmin } from "./admin/rute.js";
 import { ruteCheckout, type OpsiRuteCheckout } from "./checkout/rute.js";
+import { ruteCod, type OpsiRuteCod } from "./cod/rute.js";
 import { ruteGrup, type OpsiRuteGrup } from "./grup/rute.js";
 import type { LayananKatalog } from "./katalog/layanan.js";
 import type { LayananPromoKatalog } from "./katalog/promo.js";
@@ -94,6 +95,8 @@ export interface OpsiApp {
    * Tanpa repo: 503 setelah lolos autentikasi.
    */
   readonly saldo?: OpsiRuteSaldo | null;
+  /** T-034 status COD akun sesi (tampilan). Tanpa `autentikasi` → 401; tanpa repo → 503. */
+  readonly cod?: OpsiRuteCod | null;
   /**
    * Dokumen & persetujuan legal (T-017). null/undefined = belum siap (503). Rute persetujuan memakai
    * sesi login pembeli dari `masuk` (tanpa itu 503).
@@ -298,6 +301,8 @@ export function buatApp(opsi: OpsiApp = {}) {
   void app.register(rutePesanan, opsi.pesanan ?? { repo: null });
   // T-021 saldo pengguna: GET /api/saldo (saldo + riwayat). Ditolak 401 sampai login pembeli (T-016).
   void app.register(ruteSaldo, opsi.saldo ?? { repo: null });
+  // T-034 status COD akun sesi: GET /api/cod/saya. Ditolak 401 sampai login pembeli (T-016).
+  void app.register(ruteCod, opsi.cod ?? { repo: null });
   // T-017 S&K & Kebijakan Privasi: GET /api/legal/:jenis (publik), GET/POST /api/persetujuan (masuk).
   void app.register(ruteLegal, {
     legal: opsi.legal ?? null,

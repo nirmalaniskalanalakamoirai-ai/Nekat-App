@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import type { KelompokPesanan, RingkasanPesanan } from "@nekat/shared";
 import { useState } from "react";
 import { Link, Navigate, useLocation } from "react-router";
+import { KartuCod } from "../cod/KartuCod";
 import { useOnline } from "../jaringan/online";
 import { tujuanBilaBelumMasuk } from "../masuk/tujuan";
 import { rupiah } from "../tagihan/format";
@@ -65,6 +66,8 @@ export function HalamanPesanan() {
           {T.offline}
         </p>
       )}
+      {/* T-034: hanya tampil untuk akun yang layak bayar di tempat. */}
+      <KartuCod />
       {semua.length === 0 ? (
         <div className="card pesanan__kosong l-stack">
           <p>{T.kosong}</p>

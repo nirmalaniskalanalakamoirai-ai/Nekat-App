@@ -1,5 +1,6 @@
 // Rute tagihan & pembayaran pembeli (T-029, docs/flow/pembayaran.md §5.1, H-10):
 //   POST /api/tagihan/:id/bayar        { metode: QRIS|VA, kanal? } → instruksi bayar (idempoten, §4.2)
+//                                      { metode: COD } → 422 COD_TIDAK_UNTUK_GRUP (T-034, K-31; milik akun dulu)
 //   GET  /api/tagihan/:id/pembayaran   → status tagihan + pembayaran terbaru (dipolling FE)
 // Nominal selalu dari server; klien tidak pernah mengirim nominal/akun (§3.1). Tagihan akun lain → 404.
 // Respons memuat QR string / nomor VA → `Cache-Control: no-store`; tidak ada log body (Fastify tidak
@@ -15,7 +16,7 @@ import type {
   RepoPembayaran,
   TagihanUntukBayar,
 } from "@nekat/domain";
-import { GalatBayar } from "@nekat/domain";
+import { GalatBayar, PESAN_TOLAK_COD } from "@nekat/domain";
 import {
   permintaanBayarSchema,
   tagihanBayarSchema,
@@ -56,6 +57,15 @@ export const BATAS_BAYAR_PER_AKUN_PER_MENIT_BAWAAN = 10;
 
 const skemaGalat = z.object({ kode: z.string(), pesan: z.string() });
 const skemaParam = z.object({ id: z.uuid() });
+/**
+ * T-034: `metode: "COD"` dikenali (bukan 400) agar API menjawab dengan kode yang jelas. COD tidak pernah
+ * dibayar lewat rute ini: COD dipilih saat penerbitan pesanan INDIVIDU (pembayaran.md §10.2.5), dan semua
+ * tagihan yang ada saat ini adalah tagihan grup (K-31) → 422 COD_TIDAK_UNTUK_GRUP setelah cek kepemilikan.
+ */
+const skemaBodyBayar = z.union([
+  permintaanBayarSchema,
+  z.strictObject({ metode: z.literal("COD") }),
+]);
 
 const GALAT = {
   INPUT_TIDAK_VALID: { kode: "INPUT_TIDAK_VALID", pesan: "Permintaan tidak valid." },
@@ -67,6 +77,10 @@ const GALAT = {
   TERLALU_SERING: {
     kode: "TERLALU_SERING",
     pesan: "Terlalu sering mencoba bayar. Tunggu sebentar lalu coba lagi.",
+  },
+  COD_TIDAK_UNTUK_GRUP: {
+    kode: "COD_TIDAK_UNTUK_GRUP",
+    pesan: PESAN_TOLAK_COD.COD_TIDAK_UNTUK_GRUP,
   },
   INTERNAL: { kode: "INTERNAL", pesan: "Terjadi kesalahan. Coba lagi nanti." },
 } as const;
@@ -179,7 +193,7 @@ export const ruteTagihan: FastifyPluginCallbackZod<OpsiRuteTagihan> = (r, opsi, 
   r.post(
     "/api/tagihan/:id/bayar",
     {
-      schema: { params: skemaParam, body: permintaanBayarSchema, response: respons },
+      schema: { params: skemaParam, body: skemaBodyBayar, response: respons },
       // X-06: setelah autentikasi (onRequest) & validasi; dihitung per akun sesi, bukan per IP.
       preHandler: async (req, reply) => {
         const akunId = req.akunSesi?.akunId;
@@ -195,12 +209,20 @@ export const ruteTagihan: FastifyPluginCallbackZod<OpsiRuteTagihan> = (r, opsi, 
     async (req, reply) => {
       const sesi = req.akunSesi;
       if (!sesi) return reply.code(401).send(GALAT_BELUM_MASUK);
+      const body = req.body;
+      if (body.metode === "COD") {
+        // Kepemilikan dulu (tagihan akun lain / tidak ada → 404, CWE-639), lalu K-31.
+        if (!opsi.repoBaca) return reply.code(503).send(GALAT.BELUM_SIAP);
+        const d = await opsi.repoBaca.baca(req.params.id, sesi.akunId);
+        if (!d) return reply.code(404).send(GALAT.TIDAK_DITEMUKAN);
+        return reply.code(422).send(GALAT.COD_TIDAK_UNTUK_GRUP);
+      }
       if (!opsi.layanan) return reply.code(503).send(GALAT.BELUM_SIAP);
       const h = await opsi.layanan.mulaiBayar({
         invoiceId: req.params.id,
         akunId: sesi.akunId,
-        metode: req.body.metode,
-        kanal: req.body.kanal ?? null,
+        metode: body.metode,
+        kanal: body.kanal ?? null,
       });
       return keDto(h.tagihan, h.pembayaran, h.hasil);
     },

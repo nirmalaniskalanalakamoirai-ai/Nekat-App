@@ -6,6 +6,7 @@
 import { sql } from "drizzle-orm";
 import {
   bigint,
+  bigserial,
   boolean,
   check,
   date,
@@ -284,7 +285,13 @@ export const pemakaianPromo = pgTable(
 
 // ---- §3.14 COD: KPI mingguan (keputusan §2) ----
 
-/** Versi ambang KPI. Nilai (keputusan §2/§14 #2) diisi admin, tidak di seed. */
+export const SUMBER_AMBANG_COD = ["ADMIN", "BAWAAN_KEPUTUSAN"] as const;
+
+/**
+ * Versi ambang KPI, append-only (trigger 0021). Versi bawaan = usulan keputusan §2 yang final (§14 "2"),
+ * disisipkan migrasi 0021; versi berikutnya dari panel admin (T-034, alasan wajib). CHECK `ambang_cod_lengkap`
+ * & `ambang_cod_alasan_admin` (NOT VALID, hanya di SQL) mewajibkan versi baru lengkap & ber-alasan.
+ */
 export const ambangKpiCod = pgTable(
   "ambang_kpi_cod",
   {
@@ -294,12 +301,16 @@ export const ambangKpiCod = pgTable(
     maksPenolakan: integer("maks_penolakan"),
     maksBatalSetelahKirim: integer("maks_batal_setelah_kirim"),
     berlakuMulai: ts("berlaku_mulai").notNull(),
-    dibuatOleh: uuid("dibuat_oleh")
-      .notNull()
-      .references(() => admin.id, { onDelete: "restrict" }),
+    // T-034 (0021): NULL hanya untuk versi bawaan keputusan (`sumber = BAWAAN_KEPUTUSAN`).
+    dibuatOleh: uuid("dibuat_oleh").references(() => admin.id, { onDelete: "restrict" }),
+    sumber: text("sumber").notNull().default("ADMIN"),
+    alasan: text("alasan"),
     ...kolomDibuat,
   },
-  () => [
+  (t) => [
+    check("ambang_cod_sumber", dalam("sumber", SUMBER_AMBANG_COD)),
+    check("ambang_cod_sumber_pembuat", sql`(sumber = 'ADMIN') = (dibuat_oleh IS NOT NULL)`),
+    index("ambang_kpi_cod_berlaku_idx").on(t.berlakuMulai.desc(), t.id.desc()),
     check(
       "ambang_cod_nonneg",
       sql`(min_pesanan_selesai IS NULL OR min_pesanan_selesai >= 0) AND (maks_penolakan IS NULL OR maks_penolakan >= 0) AND (maks_batal_setelah_kirim IS NULL OR maks_batal_setelah_kirim >= 0)`,
@@ -352,10 +363,15 @@ export const statusCod = pgTable(
     dicabutManualPada: ts("dicabut_manual_pada"),
     dicabutOleh: uuid("dicabut_oleh").references(() => admin.id, { onDelete: "restrict" }),
     alasanCabut: text("alasan_cabut"),
+    /** T-034 (0021): kunci optimistik; dinaikkan trigger `status_cod_jaga` setiap UPDATE. */
+    versi: bigint("versi", { mode: "number" }).notNull().default(1),
+    /** T-034 (0021): id log_status_cod terakhir yang dipakai perubahan (diisi trigger; satu log per perubahan). */
+    logTerakhirId: bigint("log_terakhir_id", { mode: "number" }),
     ...kolomAudit,
   },
   () => [
     check("status_cod_minggu_nonneg", sql`minggu_lolos_berturut >= 0`),
+    check("status_cod_versi_positif", sql`versi >= 1`),
     // Keputusan §2: COD hanya setelah lolos 3 minggu berturut-turut.
     check("status_cod_aktif_tiga_minggu", sql`NOT aktif OR minggu_lolos_berturut >= 3`),
     check(
@@ -363,5 +379,45 @@ export const statusCod = pgTable(
       sql`(dicabut_manual_pada IS NULL AND dicabut_oleh IS NULL AND alasan_cabut IS NULL)
         OR (dicabut_manual_pada IS NOT NULL AND dicabut_oleh IS NOT NULL AND alasan_cabut IS NOT NULL AND char_length(btrim(alasan_cabut)) > 0)`,
     ),
+  ],
+);
+
+export const JENIS_LOG_STATUS_COD = ["EVALUASI_MINGGUAN", "CABUT_MANUAL"] as const;
+
+/**
+ * T-034 (0021): riwayat perubahan `status_cod`, append-only; `id`/`txid`/`dibuat_pada` diisi trigger. Trigger
+ * `status_cod_jaga` mewajibkan SATU log belum terpakai (transaksi sama, OLD → NEW persis, jenis sesuai) untuk
+ * setiap perubahan status; log ditulis lebih dulu. Evaluasi mingguan (T-042) satu per (akun, minggu) lewat UK.
+ */
+export const logStatusCod = pgTable(
+  "log_status_cod",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    akunId: uuid("akun_id")
+      .notNull()
+      .references(() => akun.id, { onDelete: "restrict" }),
+    jenis: text("jenis").notNull(),
+    aktifSebelum: boolean("aktif_sebelum").notNull(),
+    aktifSesudah: boolean("aktif_sesudah").notNull(),
+    mingguSebelum: smallint("minggu_sebelum").notNull(),
+    mingguSesudah: smallint("minggu_sesudah").notNull(),
+    mingguMulai: date("minggu_mulai"),
+    ambangId: uuid("ambang_id").references(() => ambangKpiCod.id, { onDelete: "restrict" }),
+    adminId: uuid("admin_id").references(() => admin.id, { onDelete: "restrict" }),
+    alasan: text("alasan"),
+    txid: bigint("txid", { mode: "number" })
+      .notNull()
+      .default(sql`txid_current()`),
+    ...kolomDibuat,
+  },
+  (t) => [
+    check("log_status_cod_jenis", dalam("jenis", JENIS_LOG_STATUS_COD)),
+    check("log_status_cod_minggu_nonneg", sql`minggu_sebelum >= 0 AND minggu_sesudah >= 0`),
+    check("log_status_cod_aktif_tiga_minggu", sql`NOT aktif_sesudah OR minggu_sesudah >= 3`),
+    index("log_status_cod_akun_idx").on(t.akunId, t.id.desc()),
+    index("log_status_cod_txid_idx").on(t.akunId, t.txid),
+    uniqueIndex("log_status_cod_evaluasi_uk")
+      .on(t.akunId, t.mingguMulai)
+      .where(sql`jenis = 'EVALUASI_MINGGUAN'`),
   ],
 );

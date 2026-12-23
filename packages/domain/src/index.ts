@@ -19,3 +19,4 @@ export * from "./checkout/index.js";
 export * from "./pesanan/index.js";
 export * from "./pengiriman/index.js";
 export * from "./laporan/index.js";
+export * from "./cod/index.js";

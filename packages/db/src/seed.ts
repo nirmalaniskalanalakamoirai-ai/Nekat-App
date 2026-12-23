@@ -136,6 +136,10 @@ export const SEED_IZIN: readonly (readonly [
   ["pengiriman.ubah_status", "Ubah status kirim paket (alasan wajib, tercatat)", false],
   // T-041 (migrasi 0020): laporan harian (hitungan). Nominal uang tetap butuh `laporan.keuangan` + TOTP.
   ["laporan.lihat", "Lihat laporan harian (hitungan) & unduh CSV tanpa nominal uang", false],
+  // T-034 (migrasi 0021): COD — izin terpisah per tindakan (cabut manual & ubah nilai KPI: TOTP ulang + alasan).
+  ["cod.lihat", "Lihat status COD akun, riwayat, dan nilai KPI COD", false],
+  ["cod.cabut", "Cabut COD akun secara manual (alasan wajib, TOTP, tercatat)", false],
+  ["cod.ambang_ubah", "Ubah nilai KPI COD (versi baru, alasan wajib, TOTP, tercatat)", false],
   ["admin.kelola", "Kelola admin", true],
   ["admin.reset_totp", "Reset TOTP admin lain", true],
   ["laporan.keuangan", "Lihat laporan keuangan", true],
