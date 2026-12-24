@@ -1,0 +1,17 @@
+{
+  "name": "@nekat/e2e",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "E2E Playwright lajur A (T-043). Jalankan dari root: pnpm e2e",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.63.0",
+    "@types/pg": "8.23.1",
+    "pg": "8.23.1",
+    "pg-boss": "12.38.0"
+  }
+}

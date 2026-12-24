@@ -13,6 +13,7 @@
     "lint": "eslint . --max-warnings=0",
     "typecheck": "tsc -p tsconfig.json && pnpm -r --parallel run typecheck",
     "test": "vitest run",
+    "e2e": "node apps/e2e/scripts/jalankan.js",
     "build": "pnpm -r run build",
     "db:sinkron-lokasi": "node packages/db/dist/cli.js sinkron-lokasi",
     "db:muat-legal": "node packages/db/dist/cli.js muat-legal",
