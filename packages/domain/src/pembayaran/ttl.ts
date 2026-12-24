@@ -245,11 +245,15 @@ export type KodeAlertTtl =
   | "PICKING_BELUM_TERKIRIM"
   | "DAFTAR_ANTAR_SIAP"
   // T-052c: pesanan individu tidak bisa masuk picking (data rusak / slot sudah lewat / galat berulang).
-  | "PESANAN_INDIVIDU_PERLU_TINJAUAN";
+  | "PESANAN_INDIVIDU_PERLU_TINJAUAN"
+  // T-042 (J-11 KPI COD mingguan): tidak ada versi ambang sah untuk minggu itu / akun gagal dievaluasi.
+  | "KPI_COD_TANPA_AMBANG"
+  | "KPI_COD_GAGAL"
+  | "KPI_COD_GAGAL_BERULANG";
 
 export interface PermintaanAlert {
   readonly kode: KodeAlertTtl;
-  readonly refJenis: "invoice" | "grup" | "konfigurasi" | "slot";
+  readonly refJenis: "invoice" | "grup" | "konfigurasi" | "slot" | "kpi_cod";
   readonly ref: string;
   /** Identitas jendela dedup (mis. jam WIB atau `w{n}`); satu alert per (kode, ref, jendela). */
   readonly jendela: string;

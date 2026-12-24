@@ -1,5 +1,13 @@
 # Progress
 
+**Update 24 Des WIB (siang):**
+- Kuota agen kembali; T-052 dipecah dan dikerjakan paralel:
+  - **T-052a alamat antar rumah → PR #71** (COD bisa dipilih dari web). Reviewer LULUS putaran 2, Auditor LULUS, Evidence 14 skenario lulus.
+  - **T-052b layar admin Penyelesaian COD → PR #72**. Reviewer LULUS, Evidence 12 skenario lulus.
+  - **T-052c pesanan individu → picking & daftar antar → PR #73** (migrasi 0023; perbaikan klaim stok cut-off). Reviewer LULUS putaran 2, Auditor LULUS.
+- #70 (T-042) hijau & siap merge. Urutan merge: #70, #71, #72, #73. #70 dan #73 saling konflik kecil — setelah #70 masuk, main digabung ke #73.
+- Keputusan baru Randy: AL-01..03, AC-02, IND-02..05, IND-07, IND-08. Task baru T-053.
+
 **Update 24 Des WIB:**
 - Manusia: #67 (T-034 COD) dan #69 (T-051 pesanan individu + COD) di-merge → **47/52 done**.
 - #70 (T-042) sempat konflik setelah #69; main digabung ke branch (kedua sisi dipertahankan), menunggu CI.

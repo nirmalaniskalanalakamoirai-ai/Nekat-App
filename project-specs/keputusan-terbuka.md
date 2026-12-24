@@ -645,3 +645,22 @@ Efan sudah keluar dari tim: butir bisnis ke Randy; butir teknis Joseph mengikuti
 | CD-11 | COD ditolak bila saldo menutup seluruh tagihan (`COD_LUNAS_DENGAN_SALDO`) | Joseph | **DIPUTUSKAN 2026-12-22: sesuai default (persetujuan 21 Des)** |
 | CD-12 | Minggu tanpa versi KPI sah dilewati (alert P1), tidak memblokir minggu berikutnya; 0 pesanan = gagal (konsisten §2); TIDAK_DIAMBIL = gagal KPI (K-52) | Randy | terbuka — rekomendasi: setuju |
 | CD-13 | WA-21 hanya untuk minggu lalu (minggu susulan lama tanpa WA); WA-20 tidak ke akun beku | Joseph | **DIPUTUSKAN 2026-12-22: sesuai default (persetujuan 21 Des)** |
+
+## Dari T-052a (alamat, PR #71), T-052b (admin COD, PR #72), T-052c (individu → picking, PR #73) — 24 Des
+
+| # | Keputusan | Pemilik | Status |
+|---|---|---|---|
+| AL-01 | Batas 10 alamat aktif per akun | Randy | terbuka — rekomendasi: 10 |
+| AL-02 | Titik lokasi diatur pembeli dan memengaruhi ongkir (bisa digeser mendekati gudang). Opsi: verifikasi kurir saat antar dan/atau ongkir minimum per zona | Randy | terbuka — rekomendasi: verifikasi kurir + ongkir minimum per zona (angka diisi pemilik) |
+| AL-03 | Alamat di luar zona ditolak (tidak disimpan); daftar tunggu F-18 terpisah. Belum ada edit alamat (hapus lalu tambah) | Randy | terbuka — rekomendasi: setuju |
+| AL-04 | Pembersihan alamat terhapus yang tidak dirujuk pesanan (minimisasi data) | Joseph | **DIPUTUSKAN 2026-12-24: sesuai default — job pembersihan di task lanjutan (persetujuan 21 Des)** |
+| AC-01 | Filter daftar COD admin di sisi klien (maks. 100 baris); filter server menyusul bila volume naik | Joseph | **DIPUTUSKAN 2026-12-24: sesuai default (persetujuan 21 Des)** |
+| AC-02 | Alur "selisih tunai" COD (§10.3) belum ada; jumlah tunai wajib = sisa bayar | Randy | terbuka — rekomendasi: task lanjutan, selisih dicatat sebagai piutang/kerugian dengan persetujuan owner |
+| IND-01 | Kontrak Gudang: pesanan individu dikirim sebagai grup satu anggota (`grupId` = `anggotaId` = invoice_id) | Joseph | **DIPUTUSKAN 2026-12-24: sesuai default (persetujuan 21 Des)** |
+| IND-02 | Picking individu menunggu cut-off slot (dibayar setelah cut-off → langsung) | Randy | terbuka — rekomendasi: setuju |
+| IND-03 | Jumlah tunai COD di daftar antar terlihat oleh pemegang `pengiriman.lihat` (nominal saja) | Randy | terbuka — rekomendasi: setuju |
+| IND-04 | Jadwal ulang COD gagal antar: paket tetap DIKIRIM, belum ada status kembali ke dikemas | Randy | terbuka — rekomendasi: task lanjutan |
+| IND-05 | Barang kembali setelah COD ditolak/batal pasca-picking: belum dimodelkan (tanpa retur stok) | Randy | terbuka — rekomendasi: task lanjutan (retur stok + status paket KEMBALI) |
+| IND-06 | WA status pengiriman untuk pesanan individu belum dikirim | Joseph | **DIPUTUSKAN 2026-12-24: sesuai default — task lanjutan (persetujuan 21 Des)** |
+| IND-07 | Hitungan "{{3}} pesanan" di WA-30 tidak termasuk pesanan individu (hanya di panel) | Randy | terbuka — rekomendasi: tetap grup sampai pilot berjalan |
+| IND-08 | Slot batal (F-21) yang berisi pesanan individu belum ditangani | Randy | terbuka — rekomendasi: task lanjutan (batal + saldo kembali) |

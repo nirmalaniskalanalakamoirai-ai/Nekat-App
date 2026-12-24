@@ -13,7 +13,7 @@ export type KelasRute =
   /** Sesi pembeli, tanpa id di path: data selalu milik akun sesi (daftar tidak memuat milik akun lain). */
   | { readonly jenis: "PEMBELI" }
   /** Sesi pembeli + id/kode milik akun tertentu: akun lain → 404 IDENTIK dengan id yang tidak ada. */
-  | { readonly jenis: "PEMBELI_ID"; readonly sumber: "TAGIHAN" | "PESANAN" | "GRUP" }
+  | { readonly jenis: "PEMBELI_ID"; readonly sumber: "TAGIHAN" | "PESANAN" | "GRUP" | "ALAMAT" }
   /** Kode grup = kapabilitas link undangan (T-024): non-anggota boleh melihat ringkasan / bergabung. */
   | { readonly jenis: "PEMBELI_KAPABILITAS"; readonly alasan: string }
   /** Langkah masuk admin (kata sandi, TOTP). */
@@ -61,12 +61,16 @@ export const INVENTARIS_RUTE: Readonly<Record<string, KelasRute>> = {
   "POST /api/pesanan-individu/pratinjau": { jenis: "PEMBELI" },
   "POST /api/pesanan-individu": { jenis: "PEMBELI" },
   "GET /api/pesanan-individu": { jenis: "PEMBELI" },
+  // T-052a alamat pembeli: daftar & tambah selalu milik akun sesi.
+  "GET /api/alamat": { jenis: "PEMBELI" },
+  "POST /api/alamat": { jenis: "PEMBELI" },
 
   // ---- Pembeli ber-id (anti-IDOR) ----
   "POST /api/tagihan/:id/bayar": { jenis: "PEMBELI_ID", sumber: "TAGIHAN" },
   "GET /api/tagihan/:id/pembayaran": { jenis: "PEMBELI_ID", sumber: "TAGIHAN" },
   "GET /api/pesanan/:id": { jenis: "PEMBELI_ID", sumber: "PESANAN" },
   "GET /api/pesanan-individu/:id": { jenis: "PEMBELI_ID", sumber: "PESANAN" },
+  "DELETE /api/alamat/:id": { jenis: "PEMBELI_ID", sumber: "ALAMAT" },
   "PUT /api/grup/:kode/keranjang/:satuanJualId": { jenis: "PEMBELI_ID", sumber: "GRUP" },
   "DELETE /api/grup/:kode/keranjang/:satuanJualId": { jenis: "PEMBELI_ID", sumber: "GRUP" },
   "POST /api/grup/:kode/keluar": { jenis: "PEMBELI_ID", sumber: "GRUP" },
