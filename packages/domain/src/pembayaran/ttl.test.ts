@@ -582,7 +582,13 @@ describe("alertCutoffTertahan", () => {
     const repo = new RepoPalsu();
     const cutOff = new Date("2031-01-01T00:00:00Z");
     repo.tertahan = [
-      { grupId: GRUP, status: "TAGIHAN_TERBIT", alasan: "MENUNGGU_TAGIHAN", cutOffPada: cutOff },
+      {
+        grupId: GRUP,
+        status: "TAGIHAN_TERBIT",
+        alasan: "MENUNGGU_TAGIHAN",
+        alasanTahan: null,
+        cutOffPada: cutOff,
+      },
     ];
     const alert: PermintaanAlert[] = [];
     const jalan = (jam: Date) =>
@@ -604,7 +610,7 @@ describe("alertCutoffTertahan", () => {
     expect(alert[0]).toMatchObject({
       kode: "CUTOFF_TERTAHAN",
       refJenis: "grup",
-      data: { status: "TAGIHAN_TERBIT", alasan: "MENUNGGU_TAGIHAN" },
+      data: { status: "TAGIHAN_TERBIT", alasan: "MENUNGGU_TAGIHAN", alasanTahan: null },
     });
   });
 
@@ -616,15 +622,26 @@ describe("alertCutoffTertahan", () => {
         grupId: GRUP,
         status: "DITAHAN",
         alasan: "DITAHAN",
+        alasanTahan: "HARGA_TIDAK_TERSEDIA",
         cutOffPada: new Date("2031-01-01T00:00:00Z"),
       },
     ];
+    const alert: PermintaanAlert[] = [];
     const r = await alertCutoffTertahan({
       repo,
-      alert: () => Promise.resolve(true),
+      alert: (a) => {
+        alert.push(a);
+        return Promise.resolve(true);
+      },
       opsi: { batasMenit: 5, jendelaMenit: 60 },
       jam: () => new Date("2031-01-01T00:05:00Z"),
     });
     expect(r).toEqual({ diperiksa: 1, dikirim: 1 });
+    // T-059: alasan tahan ikut di data alert.
+    expect(alert[0]?.data).toEqual({
+      status: "DITAHAN",
+      alasan: "DITAHAN",
+      alasanTahan: "HARGA_TIDAK_TERSEDIA",
+    });
   });
 });

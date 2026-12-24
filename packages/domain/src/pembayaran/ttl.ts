@@ -661,6 +661,11 @@ export interface GrupTertahan {
   readonly status: string;
   /** MENUNGGU_TAGIHAN (tagihan DITERBITKAN / peserta MENUNGGU_BAYAR), DITAHAN, atau BELUM_FINAL. */
   readonly alasan: "MENUNGGU_TAGIHAN" | "DITAHAN" | "BELUM_FINAL";
+  /**
+   * Alasan tahan grup (`grup.alasan_status`, mis. `HARGA_TIDAK_TERSEDIA`, `DI_BAWAH_MODAL`) bila DITAHAN;
+   * null untuk status lain (T-059, tindak lanjut T-023b: admin langsung tahu sebab tanpa membuka grup).
+   */
+  readonly alasanTahan: string | null;
   readonly cutOffPada: Date;
 }
 
@@ -715,7 +720,7 @@ export async function alertCutoffTertahan(d: {
       ref: g.grupId,
       jendela,
       jendelaAgregat: jamWibAlert(sekarang),
-      data: { status: g.status, alasan: g.alasan },
+      data: { status: g.status, alasan: g.alasan, alasanTahan: g.alasanTahan },
     });
     if (baru) {
       dikirim++;
