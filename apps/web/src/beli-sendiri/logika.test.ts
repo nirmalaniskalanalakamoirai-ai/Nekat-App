@@ -1,6 +1,6 @@
 // Tes logika layar "Beli sendiri" (T-051). Angka = data uji.
 import { describe, expect, it } from "vitest";
-import type { PesananIndividu, PratinjauIndividu, StatusCod } from "./api";
+import type { PesananIndividu, PesananIndividuDetail, PratinjauIndividu, StatusCod } from "./api";
 import {
   barisDariKeranjang,
   catatanCod,
@@ -125,55 +125,136 @@ describe("putaran 1: kunci, keranjang, teks", () => {
 });
 
 describe("garis waktu detail pesanan individu (T-053a)", () => {
+  type Paket = NonNullable<PesananIndividuDetail["paket"]>;
+  const paket = (x: Partial<Paket>): Paket => ({
+    status: "DIKEMAS",
+    dikemasPada: "2026-12-24T05:00:00.000Z",
+    dikirimPada: null,
+    siapDiambilPada: null,
+    diterimaPada: null,
+    tidakDiambilPada: null,
+    ...x,
+  });
   const dasar = {
     diterbitkanPada: "2026-12-24T03:00:00.000Z",
     lunasPada: null as string | null,
-    caraKirim: "ANTAR_RUMAH" as const,
+    caraKirim: "ANTAR_RUMAH" as "ANTAR_RUMAH" | "DROP_POINT",
+    paket: null as PesananIndividuDetail["paket"],
   };
   const ringkas = (l: ReturnType<typeof langkahIndividu>) => l.map((x) => `${x.kode}:${x.keadaan}`);
 
-  it("Xendit: menunggu bayar → lunas (kirim aktif, diterima belum); kedaluwarsa berhenti", () => {
+  it("Xendit: menunggu bayar → lunas → dikemas → dikirim → diterima (waktu dari paket)", () => {
     expect(
       ringkas(langkahIndividu({ ...dasar, status: "DITERBITKAN", metodeBayar: "XENDIT" })),
-    ).toEqual(["DIBUAT:selesai", "BAYAR:aktif", "KIRIM:belum", "DITERIMA:belum"]);
-    const lunas = langkahIndividu({
+    ).toEqual(["DIBUAT:selesai", "BAYAR:aktif", "DIKEMAS:belum", "KIRIM:belum", "DITERIMA:belum"]);
+    const lunas = {
+      ...dasar,
+      status: "LUNAS",
+      metodeBayar: "XENDIT" as const,
+      lunasPada: "2026-12-24T03:10:00.000Z",
+    };
+    expect(ringkas(langkahIndividu(lunas))).toEqual([
+      "DIBUAT:selesai",
+      "BAYAR:selesai",
+      "DIKEMAS:aktif",
+      "KIRIM:belum",
+      "DITERIMA:belum",
+    ]);
+    const dikirim = langkahIndividu({
+      ...lunas,
+      paket: paket({ status: "DIKIRIM", dikirimPada: "2026-12-25T02:00:00.000Z" }),
+    });
+    expect(ringkas(dikirim)).toEqual([
+      "DIBUAT:selesai",
+      "BAYAR:selesai",
+      "DIKEMAS:selesai",
+      "KIRIM:selesai",
+      "DITERIMA:aktif",
+    ]);
+    expect(dikirim[3]).toMatchObject({
+      label: "Dikirim ke alamatmu",
+      waktu: "2026-12-25T02:00:00.000Z",
+    });
+    const diterima = langkahIndividu({
+      ...lunas,
+      paket: paket({
+        status: "DITERIMA",
+        dikirimPada: "2026-12-25T02:00:00.000Z",
+        diterimaPada: "2026-12-25T03:00:00.000Z",
+      }),
+    });
+    expect(diterima.every((l) => l.keadaan === "selesai")).toBe(true);
+    expect(diterima[4]?.waktu).toBe("2026-12-25T03:00:00.000Z");
+  });
+
+  it("Xendit drop point: siap diambil → tidak diambil berhenti; kedaluwarsa berhenti di bayar", () => {
+    const l = langkahIndividu({
       ...dasar,
       caraKirim: "DROP_POINT",
       status: "LUNAS",
       metodeBayar: "XENDIT",
       lunasPada: "2026-12-24T03:10:00.000Z",
+      paket: paket({
+        status: "TIDAK_DIAMBIL",
+        siapDiambilPada: "2026-12-25T02:00:00.000Z",
+        tidakDiambilPada: "2026-12-26T02:00:00.000Z",
+      }),
     });
-    expect(ringkas(lunas)).toEqual([
+    expect(ringkas(l)).toEqual([
       "DIBUAT:selesai",
       "BAYAR:selesai",
-      "KIRIM:aktif",
-      "DITERIMA:belum",
+      "DIKEMAS:selesai",
+      "KIRIM:selesai",
+      "DITERIMA:berhenti",
     ]);
-    expect(lunas[1]?.waktu).toBe("2026-12-24T03:10:00.000Z");
-    expect(lunas[2]?.label).toBe("Diambil di drop point");
+    expect(l[3]?.label).toBe("Siap diambil di drop point");
+    expect(l[4]?.label).toBe("Tidak diambil");
     expect(
       ringkas(langkahIndividu({ ...dasar, status: "KEDALUWARSA", metodeBayar: "XENDIT" })),
     ).toEqual(["DIBUAT:selesai", "BAYAR:berhenti"]);
   });
 
-  it("COD: diantar aktif → LUNAS = diterima & dibayar tunai; dibatalkan berhenti; tanpa langkah tebakan", () => {
+  it("COD: dikemas → dikirim → diterima & dibayar tunai; batal setelah kirim berhenti di diterima", () => {
     expect(
       ringkas(langkahIndividu({ ...dasar, status: "DITERBITKAN", metodeBayar: "COD" })),
-    ).toEqual(["DIBUAT:selesai", "KIRIM:aktif", "DITERIMA:belum"]);
+    ).toEqual(["DIBUAT:selesai", "DIKEMAS:aktif", "KIRIM:belum", "DITERIMA:belum"]);
+    const dikirim = paket({ status: "DIKIRIM", dikirimPada: "2026-12-25T02:00:00.000Z" });
     const lunas = langkahIndividu({
       ...dasar,
       status: "LUNAS",
       metodeBayar: "COD",
       lunasPada: "2026-12-25T04:00:00.000Z",
+      paket: dikirim,
     });
-    expect(ringkas(lunas)).toEqual(["DIBUAT:selesai", "KIRIM:selesai", "DITERIMA:selesai"]);
-    expect(lunas[2]).toMatchObject({
+    expect(ringkas(lunas)).toEqual([
+      "DIBUAT:selesai",
+      "DIKEMAS:selesai",
+      "KIRIM:selesai",
+      "DITERIMA:selesai",
+    ]);
+    expect(lunas[3]).toMatchObject({
       label: "Diterima & dibayar tunai",
       waktu: "2026-12-25T04:00:00.000Z",
     });
     expect(
-      ringkas(langkahIndividu({ ...dasar, status: "DIBATALKAN", metodeBayar: "COD" })),
-    ).toEqual(["DIBUAT:selesai", "KIRIM:berhenti"]);
+      ringkas(
+        langkahIndividu({ ...dasar, status: "DIBATALKAN", metodeBayar: "COD", paket: dikirim }),
+      ),
+    ).toEqual(["DIBUAT:selesai", "DIKEMAS:selesai", "KIRIM:selesai", "DITERIMA:berhenti"]);
+    // COD lunas tanpa data paket (data lama): langkah sebelumnya selesai tanpa waktu, tidak ditebak.
+    const lama = langkahIndividu({
+      ...dasar,
+      status: "LUNAS",
+      metodeBayar: "COD",
+      lunasPada: "2026-12-25T04:00:00.000Z",
+    });
+    expect(ringkas(lama)).toEqual([
+      "DIBUAT:selesai",
+      "DIKEMAS:selesai",
+      "KIRIM:selesai",
+      "DITERIMA:selesai",
+    ]);
+    expect(lama[1]?.waktu).toBeNull();
   });
 
   it("tautan detail memakai id invoice di jalur terpisah dari detail grup", () => {

@@ -92,6 +92,15 @@ export interface PesananIndividuRingkas extends PesananIndividu {
 export interface PesananIndividuDetail extends PesananIndividuRingkas {
   readonly diterbitkanPada: string;
   readonly lunasPada: string | null;
+  /** Paket individu (T-052c); null = belum dikemas. */
+  readonly paket: {
+    readonly status: "DIKEMAS" | "DIKIRIM" | "SIAP_DIAMBIL" | "DITERIMA" | "TIDAK_DIAMBIL";
+    readonly dikemasPada: string;
+    readonly dikirimPada: string | null;
+    readonly siapDiambilPada: string | null;
+    readonly diterimaPada: string | null;
+    readonly tidakDiambilPada: string | null;
+  } | null;
   readonly baris: readonly {
     readonly nama: string;
     readonly qty: number;

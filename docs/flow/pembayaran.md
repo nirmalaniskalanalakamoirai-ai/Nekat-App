@@ -498,6 +498,11 @@ Catatan implementasi T-052c (migrasi 0023, `packages/db/src/repo/pesanan-individ
 - Picking diterima → `reservasi_stok` invoice FOR UPDATE → invoice FOR SHARE → outbox TERKIRIM → paket individu DIKEMAS (`paket.invoice_id`, nomor 1) + reservasi AKTIF → TERPAKAI. Pesanan yang sudah batal: tanpa paket; picking MENUNGGU-nya → KEDALUWARSA.
 - Daftar antar J-08 memuat paket individu di slotnya; COD yang belum dikonfirmasi tunai bertanda `bayarTunaiRp` (hanya jumlah). Tidak ada perubahan uang/harga: COD tetap LUNAS hanya lewat konfirmasi tunai (K-60).
 
+
+Catatan implementasi T-053a (tanpa migrasi; `packages/db/src/repo/kpi-cod.ts`, `packages/domain/src/notifikasi/individu-wa.ts`):
+- `SUMBER_KPI_COD_INDIVIDU` masuk `SUMBER_KPI_COD_BAWAAN` (K-52 DEFAULT). Selesai = COD LUNAS (`lunas_pada`, konfirmasi tunai) / XENDIT paket individu DITERIMA. Penolakan = `kejadian_antar_cod` DITOLAK. Batal setelah kirim = COD dibatalkan lewat gagal antar setelah paket DIKIRIM (`dikirim_pada` ≤ waktu kejadian). Gagal lain = XENDIT paket TIDAK_DIAMBIL, atau gagal antar final tanpa paket berangkat. Jadwal ulang, batal karena NEKAT, XENDIT tanpa paket akhir: tidak dihitung.
+- WA pesanan individu (IND-06): `individu_pembayaran_diterima` (webhook LUNAS, kunci per pembayaran), `individu_tagihan_kedaluwarsa(_poin)` (J-01, kunci per tagihan), `individu_cod_diterbitkan` ("siapkan uang tunai Rp{sisa}", basi = akhir slot). Semua kritis, tanpa tombol, payload tanpa grup id; jadwal dari slot `pesanan_individu`. Menunggu persetujuan Meta.
+
 ---
 
 ## 13. Status terlihat (ringkas)

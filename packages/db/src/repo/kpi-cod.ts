@@ -18,9 +18,7 @@
 //     "dianggap diterima"). Grup BATAL/GAGAL, stok habis, slot batal tidak pernah punya paket berstatus akhir →
 //     tidak dihitung. Penolakan & batal setelah kirim belum ada sumbernya di pesanan grup (tidak ada status
 //     paket "ditolak"; K-40 tidak bisa batal setelah bayar) → 0.
-//   - `SUMBER_KPI_COD_INDIVIDU` (T-053a): pesanan individu COD (T-051, migrasi 0022) — lihat komentar sumber.
-//     Pesanan individu XENDIT belum dihitung: status "diterima" individu baru ada setelah paket individu
-//     (T-052c / PR #73); sumber ini diperluas di sana (paket DITERIMA / TIDAK_DIAMBIL milik invoice individu).
+//   - `SUMBER_KPI_COD_INDIVIDU` (T-053a): pesanan individu (T-051 + paket individu T-052c) — lihat komentar sumber.
 import {
   evaluasiMingguCod,
   galatAmbangKpiCod,
@@ -106,16 +104,20 @@ export const SUMBER_KPI_COD_GRUP: SumberKpiCod = {
 };
 
 /**
- * Pesanan individu COD (T-051; pembayaran.md §10.3; K-52 DEFAULT). Satu invoice COD paling banyak satu status akhir:
- *   - selesai          = invoice COD LUNAS (`lunas_pada`): hanya lewat konfirmasi tunai DISETUJUI (trigger
- *                        `invoice_cod_lunas`), artinya barang diterima & tunai lunas di tempat.
+ * Pesanan individu (T-051, paket individu T-052c / 0023; pembayaran.md §10.3; K-52 DEFAULT). Satu invoice paling
+ * banyak satu status akhir:
+ *   - selesai          = COD: invoice LUNAS (`lunas_pada`; hanya lewat konfirmasi tunai DISETUJUI, trigger
+ *                        `invoice_cod_lunas` = barang diterima & tunai lunas). XENDIT: paket individu DITERIMA
+ *                        (`diterima_pada`), sama dengan grup. Paket COD yang DITERIMA tidak dihitung lagi (tunai
+ *                        yang menutup pesanan COD).
+ *   - gagal lain       = XENDIT: paket individu TIDAK_DIAMBIL (`tidak_diambil_pada`, K-52 b, seperti grup).
+ *                        COD: gagal antar yang MEMBATALKAN tanpa paket yang sudah DIKIRIM (tidak terbukti dikirim).
  *   - penolakan        = `kejadian_antar_cod` DITOLAK (`dibuat_pada`; selalu membatalkan, CHECK DB).
- *   - gagal lain       = `kejadian_antar_cod` GAGAL_ANTAR yang MEMBATALKAN (batas jadwal ulang terlampaui;
- *                        "ikut K-52": disamakan dengan TIDAK_DIAMBIL grup — gagal, tetapi bukan penolakan dan bukan
- *                        pembatalan oleh pembeli). Gagal antar yang dijadwal ulang belum status akhir.
- *   - batal setelah kirim = 0: pesanan individu belum punya status "dikirim" di main (paket individu T-052c /
- *                        PR #73) dan pembeli tidak bisa membatalkan pesanan individu; pembatalan admin karena
- *                        NEKAT (stok habis, slot batal) tidak dihitung (K-52 b).
+ *   - batal setelah kirim = COD dibatalkan lewat gagal antar (batas jadwal ulang terlampaui) SETELAH paketnya
+ *                        DIKIRIM (`paket.dikirim_pada` ≤ waktu kejadian). Satu-satunya jalur batal COD di main
+ *                        adalah `catatAntar`; XENDIT tidak bisa batal setelah bayar (K-40); pembeli tidak bisa
+ *                        membatalkan pesanan individu. Pembatalan karena NEKAT (stok habis, slot batal) tidak
+ *                        dihitung (K-52 b).
  * Waktu = waktu status akhir; jendela minggu WIB [mulai, akhir) sama dengan sumber grup.
  */
 export const SUMBER_KPI_COD_INDIVIDU: SumberKpiCod = {
@@ -131,6 +133,13 @@ export const SUMBER_KPI_COD_INDIVIDU: SumberKpiCod = {
         SELECT i.pembayar_akun_id
           FROM kejadian_antar_cod e JOIN invoice i ON i.id = e.invoice_id
          WHERE e.membatalkan AND e.dibuat_pada >= ${r.mulai} AND e.dibuat_pada < ${r.akhir}
+        UNION
+        SELECT i.pembayar_akun_id
+          FROM paket p JOIN invoice i ON i.id = p.invoice_id
+         WHERE p.invoice_id IS NOT NULL AND i.metode_bayar = 'XENDIT'
+           AND ((p.status = 'DITERIMA' AND p.diterima_pada >= ${r.mulai} AND p.diterima_pada < ${r.akhir})
+             OR (p.status = 'TIDAK_DIAMBIL' AND p.tidak_diambil_pada >= ${r.mulai}
+                 AND p.tidak_diambil_pada < ${r.akhir}))
       ) x
        WHERE ${setelahSql(sql.raw("akun_id"), setelah)}
        ORDER BY akun_id
@@ -138,28 +147,45 @@ export const SUMBER_KPI_COD_INDIVIDU: SumberKpiCod = {
     return h.rows.map((b) => b.akun_id);
   },
   async hitung(tx, akunId, r) {
-    const h = await tx.execute<{ selesai: number; penolakan: number; gagal_antar: number }>(sql`
-      SELECT count(*) FILTER (WHERE i.status = 'LUNAS' AND i.lunas_pada >= ${r.mulai}
-                                AND i.lunas_pada < ${r.akhir})::int AS selesai,
+    const h = await tx.execute<{
+      selesai: number;
+      tidak_diambil: number;
+      penolakan: number;
+      gagal_tanpa_kirim: number;
+      batal_setelah_kirim: number;
+    }>(sql`
+      SELECT count(*) FILTER (WHERE (i.metode_bayar = 'COD' AND i.status = 'LUNAS'
+                                     AND i.lunas_pada >= ${r.mulai} AND i.lunas_pada < ${r.akhir})
+                                 OR (i.metode_bayar = 'XENDIT' AND pk.status = 'DITERIMA'
+                                     AND pk.diterima_pada >= ${r.mulai} AND pk.diterima_pada < ${r.akhir})
+                             )::int AS selesai,
+             count(*) FILTER (WHERE i.metode_bayar = 'XENDIT' AND pk.status = 'TIDAK_DIAMBIL'
+                                AND pk.tidak_diambil_pada >= ${r.mulai}
+                                AND pk.tidak_diambil_pada < ${r.akhir})::int AS tidak_diambil,
              count(*) FILTER (WHERE e.jenis = 'DITOLAK')::int AS penolakan,
-             count(*) FILTER (WHERE e.jenis = 'GAGAL_ANTAR')::int AS gagal_antar
-        FROM pesanan_individu p
-        JOIN invoice i ON i.id = p.invoice_id
+             count(*) FILTER (WHERE e.jenis = 'GAGAL_ANTAR'
+                                AND (pk.dikirim_pada IS NULL OR pk.dikirim_pada > e.dibuat_pada))::int
+               AS gagal_tanpa_kirim,
+             count(*) FILTER (WHERE e.jenis = 'GAGAL_ANTAR'
+                                AND pk.dikirim_pada <= e.dibuat_pada)::int AS batal_setelah_kirim
+        FROM pesanan_individu pi
+        JOIN invoice i ON i.id = pi.invoice_id
+        LEFT JOIN paket pk ON pk.invoice_id = i.id
         LEFT JOIN kejadian_antar_cod e
           ON e.invoice_id = i.id AND e.membatalkan
          AND e.dibuat_pada >= ${r.mulai} AND e.dibuat_pada < ${r.akhir}
-       WHERE p.akun_id = ${akunId} AND i.metode_bayar = 'COD'`);
+       WHERE pi.akun_id = ${akunId}`);
     const b = h.rows[0];
     return {
-      ...MENTAH_KPI_COD_KOSONG,
       selesai: b?.selesai ?? 0,
+      gagalLain: (b?.tidak_diambil ?? 0) + (b?.gagal_tanpa_kirim ?? 0),
       penolakan: b?.penolakan ?? 0,
-      gagalLain: b?.gagal_antar ?? 0,
+      batalSetelahKirim: b?.batal_setelah_kirim ?? 0,
     };
   },
 };
 
-/** Sumber yang tersedia saat ini: pesanan grup (paket T-040) + pesanan individu COD (T-051). */
+/** Sumber yang tersedia saat ini: pesanan grup (paket T-040) + pesanan individu (T-051/T-052c). */
 export const SUMBER_KPI_COD_BAWAAN: readonly SumberKpiCod[] = [
   SUMBER_KPI_COD_GRUP,
   SUMBER_KPI_COD_INDIVIDU,

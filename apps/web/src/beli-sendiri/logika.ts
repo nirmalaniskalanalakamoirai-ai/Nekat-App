@@ -69,10 +69,13 @@ export const T_BELI_SENDIRI = {
     MENUNGGU_BAYAR: "Menunggu pembayaran",
     KEDALUWARSA: "Waktu bayar habis",
     DIBATALKAN: "Dibatalkan",
-    ANTAR_RUMAH: "Diantar ke alamatmu",
-    DROP_POINT: "Diambil di drop point",
+    DIKEMAS: "Dikemas",
+    DIKIRIM: "Dikirim ke alamatmu",
+    SIAP_DIAMBIL: "Siap diambil di drop point",
     DITERIMA: "Diterima",
+    DIAMBIL: "Sudah diambil",
     DITERIMA_TUNAI: "Diterima & dibayar tunai",
+    TIDAK_DIAMBIL: "Tidak diambil",
   },
   tunaiDisiapkan: (sisa: string) => `Siapkan uang tunai ${sisa} saat pesanan diantar.`,
   tidakDitemukan: "Pesanan tidak ditemukan.",
@@ -188,7 +191,7 @@ export function tujuanSetelahTerbit(p: PesananIndividu): string | null {
 export type KeadaanLangkahIndividu = "selesai" | "aktif" | "belum" | "berhenti";
 
 export interface LangkahIndividu {
-  readonly kode: "DIBUAT" | "BAYAR" | "KIRIM" | "DITERIMA";
+  readonly kode: "DIBUAT" | "BAYAR" | "DIKEMAS" | "KIRIM" | "DITERIMA";
   readonly label: string;
   readonly keadaan: KeadaanLangkahIndividu;
   /** ISO; null = tidak tercatat / belum terjadi. */
@@ -196,69 +199,101 @@ export interface LangkahIndividu {
 }
 
 /**
- * Garis waktu pesanan individu (T-053a) dari data yang SUDAH ada di server: dibuat → bayar (Xendit) → kirim →
- * diterima. Status paket individu (dikemas/dikirim/diterima) belum ada di API (paket individu T-052c), sehingga
- * langkah kirim hanya "aktif" setelah lunas dan "Diterima" hanya pasti untuk COD LUNAS (tunai dikonfirmasi =
- * barang diterima). Tidak ada langkah yang ditebak selesai.
+ * Garis waktu pesanan individu (T-053a) dari data server: dibuat → dibayar (Xendit) → dikemas → dikirim / siap
+ * diambil → diterima (paket individu T-052c). COD: "diterima" = tunai dikonfirmasi (invoice LUNAS). Langkah
+ * pertama yang belum terjadi = "aktif"; pesanan kedaluwarsa/dibatalkan/tidak diambil → langkah itu "berhenti" dan
+ * langkah sesudahnya tidak ditampilkan. Langkah yang terlewati sebelum langkah selesai dianggap selesai tanpa waktu.
  */
 export function langkahIndividu(
   p: Pick<
     PesananIndividuDetail,
-    "status" | "metodeBayar" | "caraKirim" | "diterbitkanPada" | "lunasPada"
+    "status" | "metodeBayar" | "caraKirim" | "diterbitkanPada" | "lunasPada" | "paket"
   >,
 ): LangkahIndividu[] {
   const L = T_BELI_SENDIRI.langkah;
-  const dibuat: LangkahIndividu = {
-    kode: "DIBUAT",
-    label: L.DIBUAT,
-    keadaan: "selesai",
-    waktu: p.diterbitkanPada,
-  };
-  const berhenti = p.status === "KEDALUWARSA" || p.status === "DIBATALKAN";
-  if (p.metodeBayar === "COD") {
-    if (berhenti) {
-      return [dibuat, { kode: "KIRIM", label: L.DIBATALKAN, keadaan: "berhenti", waktu: null }];
-    }
-    const lunas = p.status === "LUNAS";
-    return [
-      dibuat,
-      { kode: "KIRIM", label: L.ANTAR_RUMAH, keadaan: lunas ? "selesai" : "aktif", waktu: null },
-      {
-        kode: "DITERIMA",
-        label: L.DITERIMA_TUNAI,
-        keadaan: lunas ? "selesai" : "belum",
-        waktu: lunas ? p.lunasPada : null,
-      },
-    ];
-  }
-  if (berhenti) {
-    return [
-      dibuat,
-      {
-        kode: "BAYAR",
-        label: p.status === "KEDALUWARSA" ? L.KEDALUWARSA : L.DIBATALKAN,
-        keadaan: "berhenti",
-        waktu: null,
-      },
-    ];
-  }
+  const cod = p.metodeBayar === "COD";
+  const pk = p.paket;
   const lunas = p.status === "LUNAS";
-  return [
-    dibuat,
-    {
-      kode: "BAYAR",
-      label: lunas ? L.DIBAYAR : L.MENUNGGU_BAYAR,
-      keadaan: lunas ? "selesai" : "aktif",
-      waktu: lunas ? p.lunasPada : null,
-    },
-    {
-      kode: "KIRIM",
-      label: p.caraKirim === "DROP_POINT" ? L.DROP_POINT : L.ANTAR_RUMAH,
-      keadaan: lunas ? "aktif" : "belum",
-      waktu: null,
-    },
-    { kode: "DITERIMA", label: L.DITERIMA, keadaan: "belum", waktu: null },
+  interface Calon {
+    kode: LangkahIndividu["kode"];
+    label: string;
+    waktu: string | null;
+    jadi: boolean;
+  }
+  const calon: Calon[] = [
+    { kode: "DIBUAT", label: L.DIBUAT, waktu: p.diterbitkanPada, jadi: true },
   ];
+  if (!cod) calon.push({ kode: "BAYAR", label: L.DIBAYAR, waktu: p.lunasPada, jadi: lunas });
+  calon.push({
+    kode: "DIKEMAS",
+    label: L.DIKEMAS,
+    waktu: pk?.dikemasPada ?? null,
+    jadi: pk !== null,
+  });
+  const dp = p.caraKirim === "DROP_POINT" || (pk?.siapDiambilPada ?? null) !== null;
+  calon.push(
+    p.caraKirim === "DROP_POINT"
+      ? {
+          kode: "KIRIM",
+          label: L.SIAP_DIAMBIL,
+          waktu: pk?.siapDiambilPada ?? null,
+          jadi: pk?.siapDiambilPada != null,
+        }
+      : {
+          kode: "KIRIM",
+          label: L.DIKIRIM,
+          waktu: pk?.dikirimPada ?? null,
+          jadi: pk?.dikirimPada != null,
+        },
+  );
+  calon.push(
+    cod
+      ? { kode: "DITERIMA", label: L.DITERIMA_TUNAI, waktu: p.lunasPada, jadi: lunas }
+      : {
+          kode: "DITERIMA",
+          label: dp ? L.DIAMBIL : L.DITERIMA,
+          waktu: pk?.diterimaPada ?? null,
+          jadi: pk?.status === "DITERIMA",
+        },
+  );
+  // Langkah sebelum langkah terakhir yang selesai = selesai (mis. COD lunas tanpa data paket lama).
+  let terakhir = -1;
+  calon.forEach((c, i) => {
+    if (c.jadi) terakhir = i;
+  });
+  const alasanBerhenti =
+    p.status === "KEDALUWARSA"
+      ? L.KEDALUWARSA
+      : p.status === "DIBATALKAN"
+        ? L.DIBATALKAN
+        : pk?.status === "TIDAK_DIAMBIL"
+          ? L.TIDAK_DIAMBIL
+          : null;
+  const hasil: LangkahIndividu[] = [];
+  let aktifSudah = false;
+  for (const [i, c] of calon.entries()) {
+    if (i <= terakhir) {
+      hasil.push({
+        kode: c.kode,
+        label: c.label,
+        keadaan: "selesai",
+        waktu: c.jadi ? c.waktu : null,
+      });
+      continue;
+    }
+    if (alasanBerhenti !== null) {
+      hasil.push({ kode: c.kode, label: alasanBerhenti, keadaan: "berhenti", waktu: null });
+      break;
+    }
+    hasil.push({
+      kode: c.kode,
+      label: !aktifSudah && c.kode === "BAYAR" ? L.MENUNGGU_BAYAR : c.label,
+      keadaan: aktifSudah ? "belum" : "aktif",
+      waktu: null,
+    });
+    aktifSudah = true;
+  }
+  return hasil;
 }
 
 /** Tautan detail pesanan individu (dipisah dari `/pesanan/:id` grup yang memakai id peserta). */

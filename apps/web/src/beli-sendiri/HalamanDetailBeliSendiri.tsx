@@ -1,6 +1,6 @@
 // Detail pesanan "Beli sendiri" `/pesanan/sendiri/:id` (T-053a; pola H-11 T-035). Data dari
-// `GET /api/pesanan-individu/:id` (bukan milik → 404). Garis waktu hanya dari data server (`langkahIndividu`);
-// status paket individu (dikemas/dikirim) menyusul paket individu T-052c.
+// `GET /api/pesanan-individu/:id` (bukan milik → 404). Garis waktu hanya dari data server (`langkahIndividu`):
+// invoice + paket individu T-052c (dikemas → dikirim / siap diambil → diterima).
 import { useQuery } from "@tanstack/react-query";
 import { Link, Navigate, useLocation, useParams } from "react-router";
 import { GalatGrup } from "../grup/api";

@@ -10,9 +10,10 @@
 //     berurutan; log_status_cod tetap satu rantai sebelum → sesudah
 //   - versi KPI (CD-02 DEFAULT): versi yang disimpan di tengah minggu baru dipakai minggu berikutnya (TC-COD-10)
 //   - job end-to-end: minggu terlewat dievaluasi berurutan, `job_run(kpi-cod:YYYY-Www)` SELESAI, rerun no-op
-//   - T-053a sumber individu COD: LUNAS tunai = selesai, DITOLAK = penolakan, gagal antar yang membatalkan =
-//     gagal lain; jadwal ulang / batal karena NEKAT / Xendit individu / minggu lain tidak dihitung; batas
-//     minggu WIB [Senin 00.00, Senin berikutnya); grup + individu dijumlahkan
+//   - T-053a sumber individu: COD LUNAS tunai = selesai, DITOLAK = penolakan, gagal antar final setelah paket
+//     DIKIRIM = batal setelah kirim (tanpa paket berangkat = gagal lain); XENDIT paket DITERIMA / TIDAK_DIAMBIL;
+//     jadwal ulang / batal karena NEKAT / XENDIT tanpa paket akhir / minggu lain tidak dihitung; batas minggu
+//     WIB [Senin 00.00, Senin berikutnya); grup + individu dijumlahkan
 // Jalan bila DATABASE_URL_TEST diisi. SEMUA DATA FIKTIF.
 import { randomBytes } from "node:crypto";
 import {
@@ -600,7 +601,12 @@ describe.skipIf(!URL_ADMIN)("T-053a sumber KPI COD pesanan individu (PostgreSQL 
   });
 
   /** Pesanan individu COD fiktif (antar rumah) yang mencapai `hasil` pada `waktu`, lewat baris sah (trigger 0022). */
-  async function codIndividu(akun: AkunUji, hasil: HasilCod, waktu: Date): Promise<string> {
+  async function codIndividu(
+    akun: AkunUji,
+    hasil: HasilCod,
+    waktu: Date,
+    o: { dikirimPada?: Date } = {},
+  ): Promise<string> {
     const alamat = await f.satu(
       `INSERT INTO alamat (akun_id, zona_id, label, alamat_teks, lat, lng)
        VALUES ($1, $2, 'Rumah', 'Jalan Palsu 1', -6.2010, 106.8010) RETURNING id`,
@@ -619,6 +625,18 @@ describe.skipIf(!URL_ADMIN)("T-053a sumber KPI COD pesanan individu (PostgreSQL 
        VALUES ($1, $2, $3, $4, $5, $6, 'ANTAR_RUMAH', $7, '{"label":"Rumah"}'::jsonb)`,
       [inv, akun.id, `uji-kpi-${String(++nKunci)}-${hex()}`, f.id.zona, f.id.gudang, slot, alamat],
     );
+    if (o.dikirimPada) {
+      // Paket individu T-052c (trigger 0023: baru DIKEMAS saat COD DITERBITKAN), lalu berangkat (DIKIRIM).
+      await f.q(
+        `INSERT INTO paket (invoice_id, slot_kirim_id, nomor, cara_kirim, drop_point_id, status)
+         VALUES ($1, $2, 1, 'ANTAR_RUMAH', NULL, 'DIKEMAS')`,
+        [inv, slot],
+      );
+      await f.q(`UPDATE paket SET status = 'DIKIRIM', dikirim_pada = $2 WHERE invoice_id = $1`, [
+        inv,
+        o.dikirimPada,
+      ]);
+    }
     const kejadian = (jenis: "DITOLAK" | "GAGAL_ANTAR", batal: boolean) =>
       f.q(
         `INSERT INTO kejadian_antar_cod (invoice_id, jenis, alasan, admin_id, percobaan_ke, membatalkan, dibuat_pada)
@@ -645,8 +663,12 @@ describe.skipIf(!URL_ADMIN)("T-053a sumber KPI COD pesanan individu (PostgreSQL 
     return inv;
   }
 
-  /** Pesanan individu XENDIT yang LUNAS (belum ada status diterima di main → tidak dihitung). */
-  async function xenditLunas(akun: AkunUji, waktu: Date): Promise<void> {
+  /** Pesanan individu XENDIT (drop point) yang LUNAS; tanpa `paketAkhir` = belum ada status akhir kirim. */
+  async function xenditLunas(
+    akun: AkunUji,
+    waktu: Date,
+    paketAkhir?: "DITERIMA" | "TIDAK_DIAMBIL",
+  ): Promise<void> {
     const slot = await f.slot(CUTOFF);
     const terbit = new Date(waktu.getTime() - 30 * MENIT);
     const inv = await f.satu(
@@ -661,7 +683,24 @@ describe.skipIf(!URL_ADMIN)("T-053a sumber KPI COD pesanan individu (PostgreSQL 
        VALUES ($1, $2, $3, $4, $5, $6, 'DROP_POINT', $7)`,
       [inv, akun.id, `uji-kpi-${String(++nKunci)}-${hex()}`, f.id.zona, f.id.gudang, slot, f.id.dp],
     );
-    await f.q(`UPDATE invoice SET status = 'LUNAS', lunas_pada = $2 WHERE id = $1`, [inv, waktu]);
+    await f.q(`UPDATE invoice SET status = 'LUNAS', lunas_pada = $2 WHERE id = $1`, [inv, terbit]);
+    if (paketAkhir) {
+      await f.q(
+        `INSERT INTO paket (invoice_id, slot_kirim_id, nomor, cara_kirim, drop_point_id, status)
+         VALUES ($1, $2, 1, 'DROP_POINT', $3, 'DIKEMAS')`,
+        [inv, slot, f.id.dp],
+      );
+      await f.q(
+        `UPDATE paket SET status = 'SIAP_DIAMBIL', siap_diambil_pada = $2 WHERE invoice_id = $1`,
+        [inv, new Date(waktu.getTime() - JAM)],
+      );
+      await f.q(
+        paketAkhir === "DITERIMA"
+          ? `UPDATE paket SET status = 'DITERIMA', diterima_pada = $2 WHERE invoice_id = $1`
+          : `UPDATE paket SET status = 'TIDAK_DIAMBIL', tidak_diambil_pada = $2 WHERE invoice_id = $1`,
+        [inv, waktu],
+      );
+    }
   }
 
   const evaluasi = async (akun: string, n: number) => {
@@ -747,6 +786,52 @@ describe.skipIf(!URL_ADMIN)("T-053a sumber KPI COD pesanan individu (PostgreSQL 
       batal_setelah_kirim: 0,
       sukses_persen: "66.66",
     });
+  });
+
+  it("COD gagal antar final SETELAH paket DIKIRIM = batal setelah kirim; DITOLAK setelah kirim tetap penolakan", async () => {
+    const a = await f.akun();
+    await codIndividu(a, "LUNAS", dalam(6, 1));
+    await codIndividu(a, "LUNAS", dalam(6, 2));
+    await codIndividu(a, "GAGAL_FINAL", dalam(6, 4), { dikirimPada: dalam(6, 3) });
+    await codIndividu(a, "DITOLAK", dalam(6, 5), { dikirimPada: dalam(6, 4) });
+    // Paket COD yang berangkat lalu lunas tunai: dihitung SEKALI (tunai), bukan dua kali.
+    await codIndividu(a, "LUNAS", dalam(6, 3), { dikirimPada: dalam(6, 2) });
+    expect(await hitung(a.id, 6)).toEqual({
+      selesai: 3,
+      gagalLain: 0,
+      penolakan: 1,
+      batalSetelahKirim: 1,
+    });
+    expect(await evaluasi(a.id, 6)).toMatchObject({
+      jenis: "DIEVALUASI",
+      lolos: false,
+      alasanGagal: expect.arrayContaining([
+        "PENOLAKAN_MELEBIHI",
+        "BATAL_SETELAH_KIRIM_MELEBIHI",
+      ]) as unknown,
+    });
+    expect(await kpi(a.id, 6)).toMatchObject({
+      pesanan_selesai: 3,
+      pesanan_total: 5,
+      penolakan: 1,
+      batal_setelah_kirim: 1,
+    });
+  });
+
+  it("XENDIT individu: paket DITERIMA = selesai, TIDAK_DIAMBIL = gagal lain (menurut waktu paket)", async () => {
+    const a = await f.akun();
+    await xenditLunas(a, dalam(7, 1), "DITERIMA");
+    await xenditLunas(a, dalam(7, 2), "DITERIMA");
+    await xenditLunas(a, dalam(7, 3), "TIDAK_DIAMBIL");
+    await xenditLunas(a, dalam(8, 0), "DITERIMA");
+    expect(await repo.kandidat(minggu(7), null, 500)).toContain(a.id);
+    expect(await hitung(a.id, 7)).toEqual({
+      selesai: 2,
+      gagalLain: 1,
+      penolakan: 0,
+      batalSetelahKirim: 0,
+    });
+    expect(await hitung(a.id, 8)).toMatchObject({ selesai: 1 });
   });
 
   it("akun hanya dengan penolakan tetap jadi kandidat (tanpa status_cod)", async () => {

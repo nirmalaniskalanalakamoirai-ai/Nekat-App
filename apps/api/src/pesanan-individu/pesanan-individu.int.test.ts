@@ -835,6 +835,9 @@ describe.skipIf(!URL_ADMIN)("pesanan individu T-051 (PostgreSQL nyata)", () => {
       },
     });
     expect(JSON.stringify(wa[0]?.["payload"])).not.toMatch(/grup/i);
+    // Detail pesanan: paket individu (T-052c) belum ada → null (garis waktu web: dikemas = aktif).
+    const det = await minta(pembeli, "GET", `/api/pesanan-individu/${lunas.invoiceId}`);
+    expect(det.json).toMatchObject({ status: "LUNAS", paket: null });
 
     // 2. TTL J-01: tanpa saldo → individu_tagihan_kedaluwarsa; dengan saldo kembali → varian _poin.
     const repoTtl = buatRepoTtl(db);
