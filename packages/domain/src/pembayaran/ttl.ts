@@ -249,11 +249,13 @@ export type KodeAlertTtl =
   // T-042 (J-11 KPI COD mingguan): tidak ada versi ambang sah untuk minggu itu / akun gagal dievaluasi.
   | "KPI_COD_TANPA_AMBANG"
   | "KPI_COD_GAGAL"
-  | "KPI_COD_GAGAL_BERULANG";
+  | "KPI_COD_GAGAL_BERULANG"
+  // T-059 (audit T-046 #7): timpaan modal aktif di bawah modal Gudang terkini — laporan harian, tanpa perubahan.
+  | "TIMPAAN_DI_BAWAH_MODAL_GUDANG";
 
 export interface PermintaanAlert {
   readonly kode: KodeAlertTtl;
-  readonly refJenis: "invoice" | "grup" | "konfigurasi" | "slot" | "kpi_cod";
+  readonly refJenis: "invoice" | "grup" | "konfigurasi" | "slot" | "kpi_cod" | "timpaan";
   readonly ref: string;
   /** Identitas jendela dedup (mis. jam WIB atau `w{n}`); satu alert per (kode, ref, jendela). */
   readonly jendela: string;

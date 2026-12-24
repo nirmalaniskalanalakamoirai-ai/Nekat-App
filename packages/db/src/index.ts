@@ -292,6 +292,12 @@ export {
   type HasilCekSimpanHarga,
   type RepoAdminHarga,
 } from "./repo/admin-harga.js";
+// T-059 (audit T-046 #7): timpaan modal aktif di bawah modal Gudang (job harian worker, alert admin).
+export {
+  buatRepoTimpaanModal,
+  type HasilTimpaanDiBawahModal,
+  type RepoTimpaanModal,
+} from "./repo/timpaan-modal.js";
 // T-038 impor CSV produk (pratinjau → konfirmasi, idempoten, savepoint per produk + pagar DB IMMEDIATE).
 export {
   buatRepoImporProduk,
