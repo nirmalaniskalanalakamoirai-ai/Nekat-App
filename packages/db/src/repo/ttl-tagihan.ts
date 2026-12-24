@@ -15,14 +15,19 @@
 // T-051 (K-57): invoice INDIVIDU (grup_id NULL): reservasi_stok invoice (posisi "stok SKU", urut id) →
 //   invoice FOR UPDATE → pembayaran FOR UPDATE → UPDATE status → kunciLedgerBatch (akun → akun_saldo).
 //   Tanpa peserta & evaluasi grup. Invoice COD TIDAK PERNAH disentuh (sapuan, ringkasan, dan transaksi ini
-//   memfilter `metode_bayar = 'COD'`; §7 langkah 1). WA kedaluwarsa individu menunggu templat WA individu.
+//   memfilter `metode_bayar = 'COD'`; §7 langkah 1). T-053a: WA `individu_tagihan_kedaluwarsa(_poin)` ke pembayar
+//   (kunci per tagihan, payload tanpa grupId).
 // Idempotensi: update bersyarat (invoice/pembayaran `WHERE status = asal`, peserta MENUNGGU_BAYAR), ledger
 // `saldo-balik:{invoice_id}` (T-021), outbox `wa:tagihan_kedaluwarsa:…` & `batal-xendit:…` (UK), tinjauan
 // (unik terbuka). Evaluasi grup memakai fungsi T-023 (`batalkanGrupKurangLunasDalamTx`) di savepoint: galat
 // di sana tidak membatalkan kedaluwarsa (J-05 tetap mengevaluasi grup saat cut-off).
 import {
+  BASI_WA_INDIVIDU_JAM,
   KUNCI_KONFIG_TTL,
+  kunciWaIndividuKedaluwarsa,
   kunciWaKedaluwarsa,
+  payloadWaIndividu,
+  templateWaKedaluwarsaIndividu,
   type GrupTertahan,
   type HasilGrupSetelahTtl,
   type HasilKedaluwarsakan,
@@ -483,6 +488,25 @@ async function kedaluwarsakanIndividu(
       })
       .onConflictDoNothing({ target: outbox.kunciIdempotensi });
   }
+  // T-053a (IND-06): WA ke pembayar; poin kembali > 0 → varian `_poin` (satu kunci untuk keduanya). Akun tidak
+  // AKTIF disaring pengirim (PENERIMA_TIDAK_AKTIF), sama dengan jalur lain.
+  await tx
+    .insert(outbox)
+    .values({
+      jenis: "WA",
+      kunciIdempotensi: kunciWaIndividuKedaluwarsa(m.invoiceId, inv.pembayar_akun_id),
+      payload: payloadWaIndividu({
+        template: templateWaKedaluwarsaIndividu(saldoBalikRp),
+        peristiwa: "PESANAN_INDIVIDU_KEDALUWARSA",
+        akunId: inv.pembayar_akun_id,
+        ref: { jenis: "invoice", id: m.invoiceId },
+        invoiceId: m.invoiceId,
+        nominalRp: saldoBalikRp,
+      }),
+      kirimSetelah: m.sekarang,
+      kedaluwarsaPesan: new Date(m.sekarang.getTime() + BASI_WA_INDIVIDU_JAM * JAM_MS),
+    })
+    .onConflictDoNothing({ target: outbox.kunciIdempotensi });
   await tx.insert(logAudit).values({
     jenis: "TTL_TAGIHAN_KEDALUWARSA",
     aktor: "SISTEM",

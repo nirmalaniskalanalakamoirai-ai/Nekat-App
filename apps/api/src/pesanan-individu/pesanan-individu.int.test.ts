@@ -3,7 +3,8 @@
 // webhook T-030 (invoice individu tanpa grup), job TTL J-01 (individu dikedaluwarsakan, COD TIDAK disentuh),
 // penerbitan COD (`cekKelayakanCodDalamTx` di dalam transaksi, event CodDiterbitkan), dan panel admin
 // penyelesaian COD (login kata sandi + TOTP, izin per tindakan, TOTP ulang, four-eyes K-60, gagal antar /
-// penolakan → batal + SALDO_BALIK). Jalan bila DATABASE_URL_TEST diisi.
+// penolakan → batal + SALDO_BALIK). T-053a: WA individu (pembayaran diterima, tagihan kedaluwarsa, COD
+// diterbitkan) lewat outbox + pengirim nyata (mode log). Jalan bila DATABASE_URL_TEST diisi.
 // SEMUA ANGKA FIKTIF: harga/modal/tarif/TTL/batas = data uji, bukan angka NEKAT.
 import { randomBytes } from "node:crypto";
 import { buatPemeriksaTokenCallback, XenditGateway } from "@nekat/adapters";
@@ -14,6 +15,7 @@ import {
   buatRepoAuthAdmin,
   buatRepoKatalog,
   buatRepoKonfirmasi,
+  buatRepoOutboxWa,
   buatRepoPembayaran,
   buatRepoPenyelesaianCod,
   buatRepoPesananIndividu,
@@ -27,11 +29,15 @@ import {
   type Db,
 } from "@nekat/db";
 import {
+  kirimBatchWa,
   KONFIG_PENGINGAT_WA_BAWAAN,
   KONFIGURASI_HARGA_BAWAAN,
   LayananBayar,
   LayananKonfirmasi,
   sumberJarakGarisLurus,
+  type HasilKirimWa,
+  type PesanTemplate,
+  type WhatsAppGateway,
 } from "@nekat/domain";
 import type { KonfigLokasi } from "@nekat/shared";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -793,6 +799,157 @@ describe.skipIf(!URL_ADMIN)("pesanan individu T-051 (PostgreSQL nyata)", () => {
         gagalDitutup: [],
       }),
     ).toEqual({ jenis: "DILEWATI", status: "COD" });
+  });
+
+  it("T-053a WA individu: LUNAS, kedaluwarsa (+poin), COD terbit → outbox tanpa grup, kunci deterministik; pengirim nyata", async () => {
+    const optin = (akun: string) =>
+      q(
+        `INSERT INTO akun_notifikasi (akun_id, wa_optin_pada, wa_optin_sumber) VALUES ($1, now(), 'LOGIN_OTP')`,
+        [akun],
+      );
+    const waAkun = (akun: string) =>
+      q(
+        `SELECT kunci_idempotensi, grup_id, akun_id, kritis, payload, kedaluwarsa_pesan
+           FROM outbox WHERE jenis = 'WA' AND akun_id = $1 ORDER BY kunci_idempotensi`,
+        [akun],
+      );
+
+    // 1. XENDIT → webhook PAID → individu_pembayaran_diterima (kunci per pembayaran, nominal = pembayaran).
+    const pembeli = await buatAkun();
+    await optin(pembeli);
+    const lunas = pesanan(await terbit(pembeli));
+    await bayarLunas(pembeli, lunas.invoiceId);
+    const [bayar] = await q(`SELECT id, jumlah_rp FROM pembayaran WHERE invoice_id = $1`, [
+      lunas.invoiceId,
+    ]);
+    let wa = await waAkun(pembeli);
+    expect(wa).toHaveLength(1);
+    expect(wa[0]).toMatchObject({
+      kunci_idempotensi: `wa:individu_pembayaran_diterima:pembayaran:${String(bayar?.["id"])}:${pembeli}`,
+      grup_id: null,
+      kritis: true,
+      payload: {
+        template: "individu_pembayaran_diterima",
+        ref: { jenis: "pembayaran", id: bayar?.["id"] },
+        parameter: { invoiceId: lunas.invoiceId, nominalRp: Number(bayar?.["jumlah_rp"]) },
+      },
+    });
+    expect(JSON.stringify(wa[0]?.["payload"])).not.toMatch(/grup/i);
+
+    // 2. TTL J-01: tanpa saldo → individu_tagihan_kedaluwarsa; dengan saldo kembali → varian _poin.
+    const repoTtl = buatRepoTtl(db);
+    const nanti = new Date(Date.now() + 3 * 3_600_000);
+    const kedaluwarsakan = (invoiceId: string) =>
+      repoTtl.kedaluwarsakan({
+        invoiceId,
+        sekarang: nanti,
+        tenggangDetik: 0,
+        diperiksa: [],
+        gagalDitutup: [],
+      });
+    const tanpaSaldo = pesanan(await terbit(pembeli));
+    expect(await kedaluwarsakan(tanpaSaldo.invoiceId)).toMatchObject({ jenis: "KEDALUWARSA" });
+    const berSaldo = await buatAkun();
+    await optin(berSaldo);
+    await isiSaldo(berSaldo, 1_000);
+    const poin = pesanan(await terbit(berSaldo, { pakaiSaldo: true }));
+    expect(await kedaluwarsakan(poin.invoiceId)).toMatchObject({ saldoBalikRp: 1000 });
+    // Ulang (job ganda) → tidak ada WA kedua.
+    await kedaluwarsakan(poin.invoiceId);
+    wa = await waAkun(pembeli);
+    expect(
+      wa.find((w) => String(w["kunci_idempotensi"]).includes(tanpaSaldo.invoiceId)),
+    ).toMatchObject({
+      kunci_idempotensi: `wa:individu_tagihan_kedaluwarsa:invoice:${tanpaSaldo.invoiceId}:${pembeli}`,
+      grup_id: null,
+      payload: { template: "individu_tagihan_kedaluwarsa", parameter: { nominalRp: 0 } },
+    });
+    const waPoin = await waAkun(berSaldo);
+    expect(waPoin).toHaveLength(1);
+    expect(waPoin[0]).toMatchObject({
+      kunci_idempotensi: `wa:individu_tagihan_kedaluwarsa:invoice:${poin.invoiceId}:${berSaldo}`,
+      payload: { template: "individu_tagihan_kedaluwarsa_poin", parameter: { nominalRp: 1000 } },
+    });
+
+    // 3. COD terbit → individu_cod_diterbitkan: nominal = sisa tunai milik pembeli, basi = akhir slot.
+    const layak = await akunLayak();
+    await optin(layak);
+    await isiSaldo(layak, 500);
+    const cod = pesanan(
+      await terbit(layak, {
+        metode: "COD",
+        pakaiSaldo: true,
+        tujuan: { jenis: "ALAMAT", alamatId: await alamat(layak) },
+      }),
+    );
+    expect(cod.sisaBayarRp).toBe(cod.totalRp - 500);
+    const [akhirSlot] = await q(
+      `SELECT ((tanggal + selesai) AT TIME ZONE 'Asia/Jakarta') AS t FROM slot_kirim WHERE id = $1`,
+      [v("slot")],
+    );
+    const waCod = await waAkun(layak);
+    expect(waCod).toHaveLength(1);
+    expect(waCod[0]).toMatchObject({
+      kunci_idempotensi: `wa:individu_cod_diterbitkan:invoice:${cod.invoiceId}:${layak}`,
+      grup_id: null,
+      kritis: true,
+      payload: {
+        template: "individu_cod_diterbitkan",
+        peristiwa: "COD_DITERBITKAN",
+        parameter: { invoiceId: cod.invoiceId, nominalRp: cod.sisaBayarRp },
+      },
+    });
+    expect(new Date(waCod[0]?.["kedaluwarsa_pesan"] as string).getTime()).toBe(
+      new Date(akhirSlot?.["t"] as string).getTime(),
+    );
+
+    // 4. Pengirim outbox nyata (WA_MODE=log): teks katalog, jadwal slot dari pesanan_individu, tanpa tombol.
+    const terkirim: PesanTemplate[] = [];
+    const gw: WhatsAppGateway = {
+      mode: "log",
+      kirimOtp: () => Promise.reject(new Error("tidak dipakai")),
+      kirimTemplate: (pesan: PesanTemplate): Promise<HasilKirimWa> => {
+        terkirim.push(pesan);
+        return Promise.resolve({ idPesanPenyedia: `uji.${randomBytes(4).toString("hex")}` });
+      },
+    };
+    for (let i = 0; i < 20; i++) {
+      const h = await kirimBatchWa({
+        repo: buatRepoOutboxWa(db),
+        gateway: gw,
+        pemegang: `uji-${randomBytes(3).toString("hex")}`,
+        // Setelah waktu kedaluwarsa uji (`kirim_setelah` WA kedaluwarsa = waktu job), sebelum basi.
+        jam: () => new Date(nanti.getTime() + 60_000),
+        tidur: () => Promise.resolve(),
+        acak: () => 0.5,
+      });
+      if (h.diklaim === 0) break;
+    }
+    const nomorDari = async (a: string) =>
+      String((await q(`SELECT nomor_hp_e164 AS n FROM akun WHERE id = $1`, [a]))[0]?.["n"]);
+    const nomorPembeli = await nomorDari(pembeli);
+    const nomorSaldo = await nomorDari(berSaldo);
+    const nomorLayak = await nomorDari(layak);
+    const ke = (nomor: string) =>
+      terkirim
+        .filter((t) => t.nomorE164 === nomor)
+        .map((t) => [t.namaTemplate, t.parameterBody, t.parameterTombolUrl ?? null])
+        .sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+    const jadwal = expect.stringMatching(
+      /^\d{1,2} [A-Z][a-z]{2} pukul \d{2}\.\d{2}–\d{2}\.\d{2}$/,
+    ) as unknown;
+    expect(ke(nomorPembeli)).toEqual([
+      [
+        "individu_pembayaran_diterima_v1",
+        [Number(bayar?.["jumlah_rp"]).toLocaleString("id-ID"), jadwal],
+        null,
+      ],
+      ["individu_tagihan_kedaluwarsa_v1", [], null],
+    ]);
+    expect(ke(nomorSaldo)).toEqual([["individu_tagihan_kedaluwarsa_poin_v1", ["1.000"], null]]);
+    expect(ke(nomorLayak)).toEqual([
+      ["individu_cod_diterbitkan_v1", [cod.sisaBayarRp.toLocaleString("id-ID"), jadwal], null],
+    ]);
   });
 
   it("COD: tidak layak 403; drop point 422; melebihi batas 422 (+batas); layak → terbit tanpa TTL + CodDiterbitkan", async () => {

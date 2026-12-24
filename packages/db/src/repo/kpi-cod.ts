@@ -18,9 +18,9 @@
 //     "dianggap diterima"). Grup BATAL/GAGAL, stok habis, slot batal tidak pernah punya paket berstatus akhir →
 //     tidak dihitung. Penolakan & batal setelah kirim belum ada sumbernya di pesanan grup (tidak ada status
 //     paket "ditolak"; K-40 tidak bisa batal setelah bayar) → 0.
-//   - Pesanan individu / COD (T-051, belum ada): T-051 menambah sumber kedua (LUNAS tunai = selesai,
-//     `catatPenolakan` = penolakan, batal setelah DIKIRIM = batal setelah kirim, gagal antar final = ikut K-52)
-//     dan mendaftarkannya di `buatRepoKpiCod(db, { sumber: [...SUMBER_KPI_COD_BAWAAN, sumberIndividu] })`.
+//   - `SUMBER_KPI_COD_INDIVIDU` (T-053a): pesanan individu COD (T-051, migrasi 0022) — lihat komentar sumber.
+//     Pesanan individu XENDIT belum dihitung: status "diterima" individu baru ada setelah paket individu
+//     (T-052c / PR #73); sumber ini diperluas di sana (paket DITERIMA / TIDAK_DIAMBIL milik invoice individu).
 import {
   evaluasiMingguCod,
   galatAmbangKpiCod,
@@ -105,8 +105,65 @@ export const SUMBER_KPI_COD_GRUP: SumberKpiCod = {
   },
 };
 
-/** Sumber yang tersedia saat ini. Pesanan individu (T-051) ditambahkan di sini saat alurnya ada. */
-export const SUMBER_KPI_COD_BAWAAN: readonly SumberKpiCod[] = [SUMBER_KPI_COD_GRUP];
+/**
+ * Pesanan individu COD (T-051; pembayaran.md §10.3; K-52 DEFAULT). Satu invoice COD paling banyak satu status akhir:
+ *   - selesai          = invoice COD LUNAS (`lunas_pada`): hanya lewat konfirmasi tunai DISETUJUI (trigger
+ *                        `invoice_cod_lunas`), artinya barang diterima & tunai lunas di tempat.
+ *   - penolakan        = `kejadian_antar_cod` DITOLAK (`dibuat_pada`; selalu membatalkan, CHECK DB).
+ *   - gagal lain       = `kejadian_antar_cod` GAGAL_ANTAR yang MEMBATALKAN (batas jadwal ulang terlampaui;
+ *                        "ikut K-52": disamakan dengan TIDAK_DIAMBIL grup — gagal, tetapi bukan penolakan dan bukan
+ *                        pembatalan oleh pembeli). Gagal antar yang dijadwal ulang belum status akhir.
+ *   - batal setelah kirim = 0: pesanan individu belum punya status "dikirim" di main (paket individu T-052c /
+ *                        PR #73) dan pembeli tidak bisa membatalkan pesanan individu; pembatalan admin karena
+ *                        NEKAT (stok habis, slot batal) tidak dihitung (K-52 b).
+ * Waktu = waktu status akhir; jendela minggu WIB [mulai, akhir) sama dengan sumber grup.
+ */
+export const SUMBER_KPI_COD_INDIVIDU: SumberKpiCod = {
+  nama: "individu",
+  async akunBerpesanan(q, r, setelah, batas) {
+    const h = await q.execute<{ akun_id: string }>(sql`
+      SELECT akun_id FROM (
+        SELECT i.pembayar_akun_id AS akun_id
+          FROM invoice i
+         WHERE i.jenis_pesanan = 'INDIVIDU' AND i.metode_bayar = 'COD' AND i.status = 'LUNAS'
+           AND i.lunas_pada >= ${r.mulai} AND i.lunas_pada < ${r.akhir}
+        UNION
+        SELECT i.pembayar_akun_id
+          FROM kejadian_antar_cod e JOIN invoice i ON i.id = e.invoice_id
+         WHERE e.membatalkan AND e.dibuat_pada >= ${r.mulai} AND e.dibuat_pada < ${r.akhir}
+      ) x
+       WHERE ${setelahSql(sql.raw("akun_id"), setelah)}
+       ORDER BY akun_id
+       LIMIT ${batas}`);
+    return h.rows.map((b) => b.akun_id);
+  },
+  async hitung(tx, akunId, r) {
+    const h = await tx.execute<{ selesai: number; penolakan: number; gagal_antar: number }>(sql`
+      SELECT count(*) FILTER (WHERE i.status = 'LUNAS' AND i.lunas_pada >= ${r.mulai}
+                                AND i.lunas_pada < ${r.akhir})::int AS selesai,
+             count(*) FILTER (WHERE e.jenis = 'DITOLAK')::int AS penolakan,
+             count(*) FILTER (WHERE e.jenis = 'GAGAL_ANTAR')::int AS gagal_antar
+        FROM pesanan_individu p
+        JOIN invoice i ON i.id = p.invoice_id
+        LEFT JOIN kejadian_antar_cod e
+          ON e.invoice_id = i.id AND e.membatalkan
+         AND e.dibuat_pada >= ${r.mulai} AND e.dibuat_pada < ${r.akhir}
+       WHERE p.akun_id = ${akunId} AND i.metode_bayar = 'COD'`);
+    const b = h.rows[0];
+    return {
+      ...MENTAH_KPI_COD_KOSONG,
+      selesai: b?.selesai ?? 0,
+      penolakan: b?.penolakan ?? 0,
+      gagalLain: b?.gagal_antar ?? 0,
+    };
+  },
+};
+
+/** Sumber yang tersedia saat ini: pesanan grup (paket T-040) + pesanan individu COD (T-051). */
+export const SUMBER_KPI_COD_BAWAAN: readonly SumberKpiCod[] = [
+  SUMBER_KPI_COD_GRUP,
+  SUMBER_KPI_COD_INDIVIDU,
+];
 
 export type HasilEvaluasiAkunKpi =
   | {

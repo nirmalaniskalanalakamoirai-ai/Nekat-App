@@ -12,11 +12,14 @@
 // Tidak ada HTTP di dalam transaksi. Harga (snapshot katalog segar) & ongkir disiapkan pemanggil SEBELUM
 // transaksi; di dalam kunci tujuan/gudang/modal dibaca ulang (beda → `RencanaBasi`, pemanggil mengulang).
 // Klien tidak pernah mengirim harga, ongkir, atau nominal; `totalDilihatRp` hanya batas persetujuan (probe R4).
+// T-053a: COD → outbox WA `individu_cod_diterbitkan` (kunci per invoice) bersama event CodDiterbitkan.
 import {
   cekSlotIndividu,
   GalatCheckout,
   JENIS_AUDIT_TERBIT_INDIVIDU,
   kunciCodDiterbitkan,
+  kunciWaIndividuCod,
+  payloadWaIndividu,
   PESAN_TOLAK_COD,
   type CaraKirimIndividu,
   type HasilKelayakanCod,
@@ -392,9 +395,15 @@ async function terbitkanDalam(
   }
 
   // 1. slot_kirim FOR SHARE (status/cut-off tidak berubah sampai commit).
-  const sr = await tx.execute<{ zona_id: string; status: string; cut_off_pada: Date | string }>(
-    sql`SELECT zona_id, status, cut_off_pada FROM slot_kirim WHERE id = ${p.slotId} FOR SHARE`,
-  );
+  const sr = await tx.execute<{
+    zona_id: string;
+    status: string;
+    cut_off_pada: Date | string;
+    slot_selesai: Date | string;
+  }>(sql`
+    SELECT zona_id, status, cut_off_pada,
+           ((tanggal + selesai) AT TIME ZONE 'Asia/Jakarta') AS slot_selesai
+      FROM slot_kirim WHERE id = ${p.slotId} FOR SHARE`);
   const slot = sr.rows[0];
   if (!slot) throw new GalatCheckout("SLOT_TIDAK_TERSEDIA");
   cekSlotIndividu({
@@ -551,6 +560,25 @@ async function terbitkanDalam(
           caraKirim: t.caraKirim,
         },
         kirimSetelah: m.sekarang,
+      })
+      .onConflictDoNothing({ target: outbox.kunciIdempotensi });
+    // T-053a (IND-06): WA "siapkan uang tunai Rp{sisa}" ke pembeli sendiri (nominal miliknya, tanpa grupId).
+    // Basi = akhir slot kirim (setelah barang diantar pesan ini tidak berguna lagi).
+    await tx
+      .insert(outbox)
+      .values({
+        jenis: "WA",
+        kunciIdempotensi: kunciWaIndividuCod(invoiceId, m.akunId),
+        payload: payloadWaIndividu({
+          template: "individu_cod_diterbitkan",
+          peristiwa: "COD_DITERBITKAN",
+          akunId: m.akunId,
+          ref: { jenis: "invoice", id: invoiceId },
+          invoiceId,
+          nominalRp: rencana.totalRp - saldoDipakai,
+        }),
+        kirimSetelah: m.sekarang,
+        kedaluwarsaPesan: waktu(slot.slot_selesai),
       })
       .onConflictDoNothing({ target: outbox.kunciIdempotensi });
   }

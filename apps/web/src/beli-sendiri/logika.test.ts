@@ -6,6 +6,8 @@ import {
   catatanCod,
   kunciBaru,
   kunciPerluDiganti,
+  langkahIndividu,
+  linkDetailIndividu,
   metodeSah,
   namaBarangBermasalah,
   sisaKeranjang,
@@ -119,5 +121,62 @@ describe("putaran 1: kunci, keranjang, teks", () => {
       /pembayaran/,
     );
     expect(teksStatusIndividu({ status: "LUNAS", metodeBayar: "XENDIT" })).not.toMatch(/grup/i);
+  });
+});
+
+describe("garis waktu detail pesanan individu (T-053a)", () => {
+  const dasar = {
+    diterbitkanPada: "2026-12-24T03:00:00.000Z",
+    lunasPada: null as string | null,
+    caraKirim: "ANTAR_RUMAH" as const,
+  };
+  const ringkas = (l: ReturnType<typeof langkahIndividu>) => l.map((x) => `${x.kode}:${x.keadaan}`);
+
+  it("Xendit: menunggu bayar → lunas (kirim aktif, diterima belum); kedaluwarsa berhenti", () => {
+    expect(
+      ringkas(langkahIndividu({ ...dasar, status: "DITERBITKAN", metodeBayar: "XENDIT" })),
+    ).toEqual(["DIBUAT:selesai", "BAYAR:aktif", "KIRIM:belum", "DITERIMA:belum"]);
+    const lunas = langkahIndividu({
+      ...dasar,
+      caraKirim: "DROP_POINT",
+      status: "LUNAS",
+      metodeBayar: "XENDIT",
+      lunasPada: "2026-12-24T03:10:00.000Z",
+    });
+    expect(ringkas(lunas)).toEqual([
+      "DIBUAT:selesai",
+      "BAYAR:selesai",
+      "KIRIM:aktif",
+      "DITERIMA:belum",
+    ]);
+    expect(lunas[1]?.waktu).toBe("2026-12-24T03:10:00.000Z");
+    expect(lunas[2]?.label).toBe("Diambil di drop point");
+    expect(
+      ringkas(langkahIndividu({ ...dasar, status: "KEDALUWARSA", metodeBayar: "XENDIT" })),
+    ).toEqual(["DIBUAT:selesai", "BAYAR:berhenti"]);
+  });
+
+  it("COD: diantar aktif → LUNAS = diterima & dibayar tunai; dibatalkan berhenti; tanpa langkah tebakan", () => {
+    expect(
+      ringkas(langkahIndividu({ ...dasar, status: "DITERBITKAN", metodeBayar: "COD" })),
+    ).toEqual(["DIBUAT:selesai", "KIRIM:aktif", "DITERIMA:belum"]);
+    const lunas = langkahIndividu({
+      ...dasar,
+      status: "LUNAS",
+      metodeBayar: "COD",
+      lunasPada: "2026-12-25T04:00:00.000Z",
+    });
+    expect(ringkas(lunas)).toEqual(["DIBUAT:selesai", "KIRIM:selesai", "DITERIMA:selesai"]);
+    expect(lunas[2]).toMatchObject({
+      label: "Diterima & dibayar tunai",
+      waktu: "2026-12-25T04:00:00.000Z",
+    });
+    expect(
+      ringkas(langkahIndividu({ ...dasar, status: "DIBATALKAN", metodeBayar: "COD" })),
+    ).toEqual(["DIBUAT:selesai", "KIRIM:berhenti"]);
+  });
+
+  it("tautan detail memakai id invoice di jalur terpisah dari detail grup", () => {
+    expect(linkDetailIndividu("abc/1")).toBe("/pesanan/sendiri/abc%2F1");
   });
 });

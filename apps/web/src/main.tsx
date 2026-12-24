@@ -56,6 +56,12 @@ const HalamanPesanan = lazy(() =>
 const HalamanDetailPesanan = lazy(() =>
   import("./pesanan/HalamanDetailPesanan").then((m) => ({ default: m.HalamanDetailPesanan })),
 );
+// T-053a: detail pesanan "Beli sendiri", lazy.
+const HalamanDetailBeliSendiri = lazy(() =>
+  import("./beli-sendiri/HalamanDetailBeliSendiri").then((m) => ({
+    default: m.HalamanDetailBeliSendiri,
+  })),
+);
 const memuat = (
   <p className="l-container" role="status">
     Memuat…
@@ -114,6 +120,11 @@ const HALAMAN_JADI: Record<string, ReactElement> = {
   "/pesanan": (
     <Suspense fallback={memuat}>
       <HalamanPesanan />
+    </Suspense>
+  ),
+  "/pesanan/sendiri/:id": (
+    <Suspense fallback={memuat}>
+      <HalamanDetailBeliSendiri />
     </Suspense>
   ),
   "/pesanan/:id": (

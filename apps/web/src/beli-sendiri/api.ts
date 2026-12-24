@@ -88,6 +88,19 @@ export interface PesananIndividuRingkas extends PesananIndividu {
   readonly ongkirRp: number;
 }
 
+/** T-053a: detail satu pesanan (`GET /api/pesanan-individu/:id`; bukan milik → 404). */
+export interface PesananIndividuDetail extends PesananIndividuRingkas {
+  readonly diterbitkanPada: string;
+  readonly lunasPada: string | null;
+  readonly baris: readonly {
+    readonly nama: string;
+    readonly qty: number;
+    readonly hargaRp: number;
+    readonly subtotalRp: number;
+    readonly dibatalkan: boolean;
+  }[];
+}
+
 export interface PermintaanTerbit {
   readonly baris: readonly BarisPesanan[];
   readonly tujuan: TujuanIndividu;
@@ -102,6 +115,8 @@ export const apiBeliSendiri = {
   pratinjau: (baris: readonly BarisPesanan[], tujuan: TujuanIndividu) =>
     mintaGrup<PratinjauIndividu>("POST", "/api/pesanan-individu/pratinjau", { baris, tujuan }),
   daftar: () => mintaGrup<{ pesanan: PesananIndividuRingkas[] }>("GET", "/api/pesanan-individu"),
+  detail: (id: string) =>
+    mintaGrup<PesananIndividuDetail>("GET", `/api/pesanan-individu/${encodeURIComponent(id)}`),
   terbit: (p: PermintaanTerbit) =>
     mintaGrup<{ ulang: boolean; pesanan: PesananIndividu }>("POST", "/api/pesanan-individu", p),
 };
