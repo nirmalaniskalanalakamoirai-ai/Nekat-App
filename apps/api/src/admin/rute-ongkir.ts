@@ -1,15 +1,17 @@
 // Rute panel admin armada & tarif ongkir (T-031), didaftarkan DI DALAM plugin `ruteAdmin` sehingga
 // mewarisi semua lapis T-036: sesi penuh ber-TOTP (H9), CSRF untuk mutasi, origin, batas laju, RBAC.
 //   GET   /api/admin/ongkir                       daftar armada + versi tarif ADMIN yang berlaku
-//   PATCH /api/admin/ongkir/armada/:kode          kapasitas / aktif (kunci optimistik `versiSebelum`)
-//   POST  /api/admin/ongkir/armada/:kode/tarif    versi tarif baru (append-only, kunci `tarifIdSebelum`)
+//   PATCH /api/admin/ongkir/armada/:kode          kapasitas / aktif (kunci optimistik `versiSebelum`) + TOTP
+//   POST  /api/admin/ongkir/armada/:kode/tarif    versi tarif baru (append-only, kunci `tarifIdSebelum`) + TOTP
 //
 // Izin `ongkir.ubah` (seed T-013). Alasan WAJIB. Setiap perubahan → log_admin + log_audit (repo).
+// T-057 (CWE-308): mutasi WAJIB TOTP ulang sekali pakai `kodeTotp`; prasyarat (armada ada, versi/tarif
+// cocok, ada perubahan) dicek SEBELUM kode TOTP dipakai, repo mengulang di bawah kunci baris.
 // Field boleh dikosongkan (null = belum diatur) selama armada nonaktif. TIDAK ada angka bawaan:
 // isian kosong dikirim sebagai null, bukan diganti 0.
-import type { KonteksLog, RepoAdminOngkir } from "@nekat/db";
-import { BATAS_TEKNIS_ONGKIR, IZIN, tarifLengkap } from "@nekat/domain";
-import type { FastifyRequest } from "fastify";
+import { GalatRepoAdmin, type ArmadaAdmin, type KonteksLog, type RepoAdminOngkir } from "@nekat/db";
+import { BATAS_TEKNIS_ONGKIR, cekKeadaanArmadaAdmin, IZIN, tarifLengkap } from "@nekat/domain";
+import type { FastifyReply, FastifyRequest } from "fastify";
 import type { FastifyPluginCallbackZod } from "fastify-type-provider-zod";
 import { z } from "zod";
 
@@ -18,7 +20,15 @@ type Router = Parameters<FastifyPluginCallbackZod>[0];
 export interface DepRuteOngkirAdmin {
   readonly ongkir: RepoAdminOngkir | null;
   readonly konteks: (req: FastifyRequest, izinKode: string, alasan: string) => KonteksLog;
+  /** TOTP ulang per mutasi (T-057); false = kode salah / sudah dipakai / akun terkunci. */
+  readonly verifikasiTotp: (req: FastifyRequest, kode: string) => Promise<boolean>;
 }
+
+const GALAT_TOTP = {
+  kode: "TOTP_TIDAK_VALID",
+  pesan:
+    "Kode authenticator salah atau sudah dipakai. Tunggu kode berikutnya (30 detik) lalu coba lagi.",
+} as const;
 
 const GALAT_BELUM_SIAP = {
   kode: "ONGKIR_ADMIN_BELUM_SIAP",
@@ -27,6 +37,7 @@ const GALAT_BELUM_SIAP = {
 
 const kodeArmada = z.string().regex(/^[A-Z][A-Z0-9_]{0,31}$/);
 const alasanWajib = z.string().trim().min(3).max(500);
+const kodeTotp = z.string().regex(/^\d{6}$/);
 const kapasitas = z.number().int().min(1).max(BATAS_TEKNIS_ONGKIR.kapasitasGramMaks);
 const tarifRp = z.number().int().min(0).max(BATAS_TEKNIS_ONGKIR.tarifRpMaks).nullable();
 
@@ -37,6 +48,7 @@ const skemaUbahArmada = z
     /** `versi` armada yang sedang dilihat admin (kunci optimistik, tahan ABA). */
     versiSebelum: z.string().regex(/^\d{1,20}$/),
     alasan: alasanWajib,
+    kodeTotp,
   })
   .refine((b) => b.kapasitasGram !== undefined || b.aktif !== undefined, {
     message: "Tidak ada isian yang diubah",
@@ -50,6 +62,7 @@ const skemaTarif = z.strictObject({
   tarifPerKmRp: tarifRp,
   tarifIdSebelum: z.uuid().nullable(),
   alasan: alasanWajib,
+  kodeTotp,
 });
 
 const skemaDaftar = z.object({
@@ -81,6 +94,18 @@ const skemaDaftar = z.object({
 export function daftarRuteOngkirAdmin(r: Router, dep: DepRuteOngkirAdmin): void {
   const O = IZIN.ONGKIR_UBAH;
   const repo = (): RepoAdminOngkir | null => dep.ongkir;
+
+  async function armadaAda(o: RepoAdminOngkir, kode: string): Promise<ArmadaAdmin> {
+    const a = (await o.daftarArmada()).find((x) => x.kode === kode);
+    if (!a) throw new GalatRepoAdmin("TIDAK_ADA", "Armada tidak ditemukan.");
+    return a;
+  }
+  /** TOTP ulang; false = balasan 403 sudah dikirim. Dipanggil SETELAH semua prasyarat lolos. */
+  async function totpLolos(req: FastifyRequest, reply: FastifyReply, kode: string) {
+    if (await dep.verifikasiTotp(req, kode)) return true;
+    void reply.code(403).send(GALAT_TOTP);
+    return false;
+  }
 
   r.get(
     "/ongkir",
@@ -127,6 +152,27 @@ export function daftarRuteOngkirAdmin(r: Router, dep: DepRuteOngkirAdmin): void 
       const o = repo();
       if (!o) return reply.code(503).send(GALAT_BELUM_SIAP);
       const b = req.body;
+      // Prasyarat sebelum TOTP dipakai (repo mengulang di bawah kunci baris).
+      const a = await armadaAda(o, req.params.kode);
+      if (a.versi !== b.versiSebelum) {
+        throw new GalatRepoAdmin(
+          "KONFLIK",
+          "Armada sudah diubah orang lain. Muat ulang lalu coba lagi.",
+        );
+      }
+      if (
+        (b.kapasitasGram === undefined || b.kapasitasGram === a.kapasitasGram) &&
+        (b.aktif === undefined || b.aktif === a.aktif)
+      ) {
+        throw new GalatRepoAdmin("DITOLAK", "Tidak ada perubahan.");
+      }
+      const keadaan = cekKeadaanArmadaAdmin({
+        kapasitasGram: b.kapasitasGram !== undefined ? b.kapasitasGram : a.kapasitasGram,
+        aktif: b.aktif ?? a.aktif,
+        tarif: a.tarif,
+      });
+      if (!keadaan.ok) throw new GalatRepoAdmin("DITOLAK", keadaan.alasan);
+      if (!(await totpLolos(req, reply, b.kodeTotp))) return reply;
       await o.ubahArmada(
         req.params.kode,
         {
@@ -150,6 +196,35 @@ export function daftarRuteOngkirAdmin(r: Router, dep: DepRuteOngkirAdmin): void 
       const o = repo();
       if (!o) return reply.code(503).send(GALAT_BELUM_SIAP);
       const b = req.body;
+      const a = await armadaAda(o, req.params.kode);
+      if ((a.tarif?.id ?? null) !== b.tarifIdSebelum) {
+        throw new GalatRepoAdmin(
+          "KONFLIK",
+          "Tarif sudah diubah orang lain. Muat ulang lalu coba lagi.",
+        );
+      }
+      if (
+        a.tarif?.dasarRp === b.tarifDasarRp &&
+        a.tarif.perKgRp === b.tarifPerKgRp &&
+        a.tarif.perKmRp === b.tarifPerKmRp
+      ) {
+        throw new GalatRepoAdmin("DITOLAK", "Tarif sama dengan yang sedang berlaku.");
+      }
+      if (
+        !a.tarif &&
+        b.tarifDasarRp === null &&
+        b.tarifPerKgRp === null &&
+        b.tarifPerKmRp === null
+      ) {
+        throw new GalatRepoAdmin("DITOLAK", "Tidak ada perubahan: semua tarif masih kosong.");
+      }
+      const keadaan = cekKeadaanArmadaAdmin({
+        aktif: a.aktif,
+        kapasitasGram: a.kapasitasGram,
+        tarif: { dasarRp: b.tarifDasarRp, perKgRp: b.tarifPerKgRp, perKmRp: b.tarifPerKmRp },
+      });
+      if (!keadaan.ok) throw new GalatRepoAdmin("DITOLAK", keadaan.alasan);
+      if (!(await totpLolos(req, reply, b.kodeTotp))) return reply;
       const id = await o.simpanTarif(
         req.params.kode,
         { dasarRp: b.tarifDasarRp, perKgRp: b.tarifPerKgRp, perKmRp: b.tarifPerKmRp },

@@ -3,10 +3,13 @@
 // (= belum diatur), tidak pernah diganti angka. Alasan wajib, tercatat di log perubahan.
 // Armada aktif wajib punya kapasitas & tarif lengkap (server menolak bila tidak).
 // Galat isian ditampilkan per form; menonaktifkan armada aktif terakhir minta konfirmasi.
+// T-057: setiap simpan wajib kode authenticator baru (TOTP ulang, tindakan yang memengaruhi uang).
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { apiAdmin, GalatAdmin, nilaiForm, type ArmadaOngkir } from "./api";
+import { InputKodeTotp } from "./KodeTotp";
 import { bacaAngkaAtauKosong, menonaktifkanTerakhir, pratinjauKg, tampilAngka } from "./ongkir";
+import { GalatKodeTotp, kodeTotpDariForm } from "./totp";
 
 const KUNCI = ["admin", "ongkir"] as const;
 
@@ -127,6 +130,13 @@ function FormArmada({
           setGalat(`Kapasitas: ${kap.pesan}`);
           return;
         }
+        let kodeTotp: string;
+        try {
+          kodeTotp = kodeTotpDariForm(f);
+        } catch (err) {
+          setGalat(err instanceof GalatKodeTotp ? err.message : "Isian tidak valid.");
+          return;
+        }
         const aktif = f.get("aktif") === "on";
         if (
           menonaktifkanTerakhir(daftar, a.kode, aktif) &&
@@ -143,6 +153,7 @@ function FormArmada({
           // Kunci optimistik versi baris (409 bila sudah diubah admin lain, termasuk A→B→A).
           versiSebelum: a.versi,
           alasan: nilaiForm(f, "alasan"),
+          kodeTotp,
         });
       }}
     >
@@ -176,6 +187,7 @@ function FormArmada({
         placeholder="Alasan perubahan"
         aria-label={`Alasan ubah armada ${a.nama}`}
       />
+      <InputKodeTotp />
       <button className="btn btn--secondary" disabled={ubah.isPending}>
         Simpan armada
       </button>
@@ -218,6 +230,13 @@ function FormTarif({ a, batas }: { a: ArmadaOngkir; batas: Batas }) {
           }
           nilai.push(h.nilai);
         }
+        let kodeTotp: string;
+        try {
+          kodeTotp = kodeTotpDariForm(f);
+        } catch (err) {
+          setGalat(err instanceof GalatKodeTotp ? err.message : "Isian tidak valid.");
+          return;
+        }
         setGalat(null);
         tarif.mutate({
           tarifDasarRp: nilai[0] ?? null,
@@ -225,6 +244,7 @@ function FormTarif({ a, batas }: { a: ArmadaOngkir; batas: Batas }) {
           tarifPerKmRp: nilai[2] ?? null,
           tarifIdSebelum: t?.id ?? null,
           alasan: nilaiForm(f, "alasan"),
+          kodeTotp,
         });
       }}
     >
@@ -255,6 +275,7 @@ function FormTarif({ a, batas }: { a: ArmadaOngkir; batas: Batas }) {
         placeholder="Alasan perubahan"
         aria-label={`Alasan ubah tarif ${a.nama}`}
       />
+      <InputKodeTotp />
       <button className="btn btn--secondary" disabled={tarif.isPending}>
         Simpan tarif
       </button>

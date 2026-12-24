@@ -66,6 +66,12 @@ describe.skipIf(!URL_ADMIN)("ongkir T-031 (PostgreSQL nyata)", () => {
   const q = async (s: string) => (await db.$client.query<Record<string, unknown>>(s)).rows;
   const satu = async (s: string) => String((await q(s))[0]?.["id"]);
   let h: Record<string, string> = {};
+  const rahasia = buatRahasiaTotp();
+  /** T-057: kode TOTP ulang langkah berikutnya (mutasi armada/tarif wajib `kodeTotp`, sekali pakai). */
+  const totp = () => {
+    jam = new Date(jam.getTime() + 31_000);
+    return kodeTotp(rahasia, langkahTotp(jam));
+  };
 
   const pratinjau = (payload: unknown) =>
     app.inject({ method: "POST", url: "/api/ongkir/pratinjau", payload: payload as object });
@@ -125,7 +131,6 @@ describe.skipIf(!URL_ADMIN)("ongkir T-031 (PostgreSQL nyata)", () => {
       VALUES ('${s}', 'PCS_1', 1, 5000, true) RETURNING id`);
 
     const repoAuth = buatRepoAuthAdmin(db);
-    const rahasia = buatRahasiaTotp();
     const dibuat = await buatAdminBaru(
       repoAuth,
       KONFIG_UJI,
@@ -246,6 +251,7 @@ describe.skipIf(!URL_ADMIN)("ongkir T-031 (PostgreSQL nyata)", () => {
         kapasitasGram: 20_000,
         versiSebelum: await versi("MOTOR"),
         alasan: "Isi kapasitas motor uji",
+        kodeTotp: totp(),
       },
     });
     expect(k.statusCode).toBe(204);
@@ -257,6 +263,7 @@ describe.skipIf(!URL_ADMIN)("ongkir T-031 (PostgreSQL nyata)", () => {
         aktif: true,
         versiSebelum: await versi("MOTOR"),
         alasan: "Aktifkan",
+        kodeTotp: totp(),
       },
     });
     expect(aktif.statusCode).toBe(422);
@@ -273,6 +280,7 @@ describe.skipIf(!URL_ADMIN)("ongkir T-031 (PostgreSQL nyata)", () => {
         tarifPerKmRp: 2_000,
         tarifIdSebelum: null,
         alasan: "Tarif motor uji",
+        kodeTotp: totp(),
       },
     });
     expect(t.statusCode).toBe(201);
@@ -286,6 +294,7 @@ describe.skipIf(!URL_ADMIN)("ongkir T-031 (PostgreSQL nyata)", () => {
         tarifPerKmRp: 2_000,
         tarifIdSebelum: null,
         alasan: "Basi",
+        kodeTotp: totp(),
       },
     });
     expect(ulang.statusCode).toBe(409);
@@ -297,6 +306,7 @@ describe.skipIf(!URL_ADMIN)("ongkir T-031 (PostgreSQL nyata)", () => {
         aktif: true,
         versiSebelum: await versi("MOTOR"),
         alasan: "Aktifkan motor",
+        kodeTotp: totp(),
       },
     });
     expect(a.statusCode).toBe(204);
@@ -338,6 +348,7 @@ describe.skipIf(!URL_ADMIN)("ongkir T-031 (PostgreSQL nyata)", () => {
         tarifPerKmRp: 3_000,
         tarifIdSebelum: null,
         alasan: "Sebagian dulu",
+        kodeTotp: totp(),
       },
     });
     expect(t.statusCode).toBe(201);

@@ -1,6 +1,7 @@
 // Tes integrasi T-032 terhadap PostgreSQL NYATA: owner (CLI → kata sandi + TOTP, izin dari seed DB)
 // mengatur β, membuat & mengaktifkan aturan diskon/gratis ongkir lewat /api/admin/promo (CSRF, alasan),
-// lalu log_admin + log_audit terbaca. Admin tanpa izin promo.ubah ditolak. SEMUA DATA & ANGKA FIKTIF.
+// lalu log_admin + log_audit terbaca. Admin tanpa izin promo.ubah ditolak. T-057: setiap mutasi wajib TOTP
+// ulang (`kodeTotp`, sekali pakai, tercatat TINDAKAN_TOTP_GAGAL bila salah). SEMUA DATA & ANGKA FIKTIF.
 import { randomBytes } from "node:crypto";
 import {
   buatDb,
@@ -61,16 +62,22 @@ describe.skipIf(!URL_ADMIN)("panel promo T-032 (PostgreSQL nyata)", () => {
         "x-csrf-token": r1.json<{ csrfToken: string }>().csrfToken,
         origin: ORIGIN,
       },
-      payload: { kode: kodeTotp(rahasia, langkahTotp(jam)) },
+      // Langkah TOTP baru: langkah yang sudah dipakai tindakan (T-057) tidak diterima lagi.
+      payload: { kode: totp(rahasia) },
     });
     expect(r2.statusCode).toBe(200);
-    jam = new Date(jam.getTime() + 31_000); // langkah TOTP berikutnya untuk login berikutnya
     return {
       cookie: `${COOKIE_SESI}=${cookieDari(r2.headers["set-cookie"], COOKIE_SESI)}`,
       "x-csrf-token": r2.json<{ csrfToken: string }>().csrfToken,
       origin: ORIGIN,
     };
   }
+
+  /** Kode TOTP langkah berikutnya (satu langkah hanya diterima sekali per admin). */
+  const totp = (rahasia: Buffer) => {
+    jam = new Date(jam.getTime() + 31_000);
+    return kodeTotp(rahasia, langkahTotp(jam));
+  };
 
   const rahasiaOwner = buatRahasiaTotp();
   const rahasiaAdmin = buatRahasiaTotp();
@@ -156,7 +163,7 @@ describe.skipIf(!URL_ADMIN)("panel promo T-032 (PostgreSQL nyata)", () => {
       method: "POST",
       url: "/api/admin/promo/diskon",
       headers: admin,
-      payload: DISKON,
+      payload: { ...DISKON, kodeTotp: totp(rahasiaAdmin) },
     });
     expect([r0.statusCode, r0.json<{ kode: string }>().kode]).toEqual([
       422,
@@ -167,14 +174,40 @@ describe.skipIf(!URL_ADMIN)("panel promo T-032 (PostgreSQL nyata)", () => {
       method: "PUT",
       url: "/api/admin/promo/konfigurasi",
       headers: admin,
-      payload: { batasBawahBp: 500, versiSebelum: null, alasan: "uji β admin" },
+      payload: {
+        batasBawahBp: 500,
+        versiSebelum: null,
+        alasan: "uji β admin",
+        kodeTotp: totp(rahasiaAdmin),
+      },
     });
     expect(kAdmin.statusCode).toBe(403);
+    const kSalah = await app.inject({
+      method: "PUT",
+      url: "/api/admin/promo/konfigurasi",
+      headers: owner,
+      payload: {
+        batasBawahBp: 500,
+        versiSebelum: null,
+        alasan: "Isi β sesuai K-16",
+        kodeTotp: "000000",
+      },
+    });
+    // TOTP salah → 403, β tidak berubah, gagal tercatat di log_audit.
+    expect([kSalah.statusCode, kSalah.json<{ kode: string }>().kode]).toEqual([
+      403,
+      "TOTP_TIDAK_VALID",
+    ]);
     const kOwner = await app.inject({
       method: "PUT",
       url: "/api/admin/promo/konfigurasi",
       headers: owner,
-      payload: { batasBawahBp: 500, versiSebelum: null, alasan: "Isi β sesuai K-16" },
+      payload: {
+        batasBawahBp: 500,
+        versiSebelum: null,
+        alasan: "Isi β sesuai K-16",
+        kodeTotp: totp(rahasiaOwner),
+      },
     });
     expect(kOwner.statusCode).toBe(204);
 
@@ -182,7 +215,7 @@ describe.skipIf(!URL_ADMIN)("panel promo T-032 (PostgreSQL nyata)", () => {
       method: "POST",
       url: "/api/admin/promo/diskon",
       headers: admin,
-      payload: DISKON,
+      payload: { ...DISKON, kodeTotp: totp(rahasiaAdmin) },
     });
     expect(r1.statusCode).toBe(201);
     const id = r1.json<{ id: string }>().id;
@@ -200,14 +233,24 @@ describe.skipIf(!URL_ADMIN)("panel promo T-032 (PostgreSQL nyata)", () => {
       method: "PATCH",
       url: `/api/admin/promo/diskon/${id}/status`,
       headers: admin,
-      payload: { aktif: false, versiSebelum: a?.versi, alasan: "Hentikan promo" },
+      payload: {
+        aktif: false,
+        versiSebelum: a?.versi,
+        alasan: "Hentikan promo",
+        kodeTotp: totp(rahasiaAdmin),
+      },
     });
     expect(nonaktif.statusCode).toBe(200);
     const lagi = await app.inject({
       method: "PATCH",
       url: `/api/admin/promo/diskon/${id}/status`,
       headers: admin,
-      payload: { aktif: true, versiSebelum: a?.versi, alasan: "Versi lama" },
+      payload: {
+        aktif: true,
+        versiSebelum: a?.versi,
+        alasan: "Versi lama",
+        kodeTotp: totp(rahasiaAdmin),
+      },
     });
     expect(lagi.statusCode).toBe(409);
 
@@ -228,6 +271,7 @@ describe.skipIf(!URL_ADMIN)("panel promo T-032 (PostgreSQL nyata)", () => {
         maksPerAkun: null,
         aktif: true,
         alasan: "Gratis ongkir uji",
+        kodeTotp: totp(rahasiaAdmin),
       },
     });
     expect(g.statusCode).toBe(201);
@@ -251,6 +295,10 @@ describe.skipIf(!URL_ADMIN)("panel promo T-032 (PostgreSQL nyata)", () => {
       `SELECT izin_kode, alasan FROM log_admin WHERE entitas_jenis = 'konfigurasi'`,
     );
     expect(la).toEqual([{ izin_kode: "konfigurasi.ubah", alasan: "Isi β sesuai K-16" }]);
+    const gagal = await q(
+      "SELECT data->>'alasan' AS alasan FROM log_audit WHERE jenis = 'TINDAKAN_TOTP_GAGAL'",
+    );
+    expect(gagal).toEqual([{ alasan: "TOTP_SALAH" }]);
   }, 60_000);
 
   it("admin tanpa izin promo.ubah (dicabut dari peran) → 403", async () => {

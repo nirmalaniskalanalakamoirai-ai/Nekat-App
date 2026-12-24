@@ -256,6 +256,14 @@ export interface DampakPromo {
   peringatanTerpotong: boolean;
 }
 
+/** Aktifkan/nonaktifkan aturan promo (T-032); `kodeTotp` wajib sejak T-057. */
+export interface StatusPromo {
+  aktif: boolean;
+  versiSebelum: string;
+  alasan: string;
+  kodeTotp: string;
+}
+
 export interface DataPromo {
   konfigurasi: { batasBawahBp: number | null; rusak: boolean; versi: string | null };
   diskon: AturanDiskonAdmin[];
@@ -335,6 +343,8 @@ export const apiAdmin = {
       aktif?: boolean;
       versiSebelum: string;
       alasan: string;
+      /** T-057: TOTP ulang (tindakan uang). */
+      kodeTotp: string;
     },
   ) => minta<undefined>("PATCH", `/ongkir/armada/${encodeURIComponent(kode)}`, data),
   simpanTarif: (
@@ -345,6 +355,7 @@ export const apiAdmin = {
       tarifPerKmRp: number | null;
       tarifIdSebelum: string | null;
       alasan: string;
+      kodeTotp: string;
     },
   ) => minta<{ id: string }>("POST", `/ongkir/armada/${encodeURIComponent(kode)}/tarif`, data),
 
@@ -353,21 +364,27 @@ export const apiAdmin = {
     batasBawahBp: number | null;
     versiSebelum: string | null;
     alasan: string;
+    kodeTotp: string;
   }) => minta<undefined>("PUT", "/promo/konfigurasi", data),
   pratinjauDiskon: (data: Record<string, unknown>) =>
     minta<DampakPromo>("POST", "/promo/diskon/pratinjau", data),
-  buatDiskon: (data: Record<string, unknown>) =>
+  // T-057: semua mutasi promo wajib `kodeTotp` (TOTP ulang, tindakan uang).
+  buatDiskon: (data: Record<string, unknown> & { alasan: string; kodeTotp: string }) =>
     minta<{ id: string; dampak: DampakPromo | null }>("POST", "/promo/diskon", data),
-  ubahDiskon: (id: string, data: Record<string, unknown>) =>
-    minta<{ dampak: DampakPromo | null }>("PUT", `/promo/diskon/${id}`, data),
-  statusDiskon: (id: string, data: { aktif: boolean; versiSebelum: string; alasan: string }) =>
-    minta<{ dampak: DampakPromo | null }>("PATCH", `/promo/diskon/${id}/status`, data),
-  buatGratisOngkir: (data: Record<string, unknown>) =>
-    minta<{ id: string }>("POST", "/promo/gratis-ongkir", data),
-  statusGratisOngkir: (
+  ubahDiskon: (
     id: string,
-    data: { aktif: boolean; versiSebelum: string; alasan: string },
-  ) => minta<undefined>("PATCH", `/promo/gratis-ongkir/${id}/status`, data),
+    data: Record<string, unknown> & { versiSebelum: string; alasan: string; kodeTotp: string },
+  ) => minta<{ dampak: DampakPromo | null }>("PUT", `/promo/diskon/${id}`, data),
+  statusDiskon: (id: string, data: StatusPromo) =>
+    minta<{ dampak: DampakPromo | null }>("PATCH", `/promo/diskon/${id}/status`, data),
+  buatGratisOngkir: (data: Record<string, unknown> & { alasan: string; kodeTotp: string }) =>
+    minta<{ id: string }>("POST", "/promo/gratis-ongkir", data),
+  ubahGratisOngkir: (
+    id: string,
+    data: Record<string, unknown> & { versiSebelum: string; alasan: string; kodeTotp: string },
+  ) => minta<undefined>("PUT", `/promo/gratis-ongkir/${id}`, data),
+  statusGratisOngkir: (id: string, data: StatusPromo) =>
+    minta<undefined>("PATCH", `/promo/gratis-ongkir/${id}/status`, data),
 
   log: (sebelumId?: number) =>
     minta<{ log: BarisLog[]; berikutnya: number | null }>(

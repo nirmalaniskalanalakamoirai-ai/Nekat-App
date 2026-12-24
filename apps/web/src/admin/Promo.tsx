@@ -14,6 +14,7 @@ import {
   type DampakPromo,
   type DataPromo,
 } from "./api";
+import { InputKodeTotp } from "./KodeTotp";
 import { bacaAngkaAtauKosong, tampilAngka } from "./ongkir";
 import {
   bacaDaftarId,
@@ -26,6 +27,7 @@ import {
   persenKeBpBatas,
   wibKeIso,
 } from "./promo";
+import { kodeTotpDariForm } from "./totp";
 
 const KUNCI = ["admin", "promo"] as const;
 const fmtWaktu = new Intl.DateTimeFormat("id-ID", {
@@ -109,7 +111,12 @@ function KartuBatas({ d, boleh }: { d: DataPromo; boleh: boolean }) {
               const bp = persen === "" ? null : wajib(persenKeBpBatas(persen), "Batas bawah");
               setGalat(null);
               simpan.mutate(
-                { batasBawahBp: bp, versiSebelum: k.versi, alasan: nilaiForm(f, "alasan") },
+                {
+                  batasBawahBp: bp,
+                  versiSebelum: k.versi,
+                  alasan: nilaiForm(f, "alasan"),
+                  kodeTotp: kodeTotpDariForm(f),
+                },
                 {
                   onError: (err) => {
                     setGalat(pesanGalat(err, "Gagal menyimpan."));
@@ -129,6 +136,7 @@ function KartuBatas({ d, boleh }: { d: DataPromo; boleh: boolean }) {
             Alasan
             <input name="alasan" required minLength={3} maxLength={500} />
           </label>
+          <InputKodeTotp />
           <button type="submit" className="btn" disabled={simpan.isPending}>
             Simpan
           </button>
@@ -243,7 +251,10 @@ function FormDiskon() {
                 { onError: gagal },
               );
             } else {
-              buat.mutate({ ...d, alasan: nilaiForm(f, "alasan") }, { onError: gagal });
+              buat.mutate(
+                { ...d, alasan: nilaiForm(f, "alasan"), kodeTotp: kodeTotpDariForm(f) },
+                { onError: gagal },
+              );
             }
           } catch (err) {
             setGalat(err instanceof Error ? err.message : "Isian tidak valid.");
@@ -329,6 +340,7 @@ function FormDiskon() {
           Alasan
           <input name="alasan" required minLength={3} maxLength={500} />
         </label>
+        <InputKodeTotp label="Kode authenticator (6 digit, kode baru; tidak perlu untuk pratinjau)" />
         <div className="l-cluster">
           <button type="submit" value="pratinjau" className="btn btn--secondary" formNoValidate>
             Pratinjau dampak
@@ -353,7 +365,7 @@ function TombolStatus({
   ubah,
 }: {
   aktif: boolean;
-  ubah: (aktif: boolean, alasan: string) => Promise<unknown>;
+  ubah: (aktif: boolean, alasan: string, kodeTotp: string) => Promise<unknown>;
 }) {
   const [galat, setGalat] = useState<string | null>(null);
   const [sibuk, setSibuk] = useState(false);
@@ -362,9 +374,16 @@ function TombolStatus({
       className="l-cluster"
       onSubmit={(e) => {
         e.preventDefault();
-        const alasan = nilaiForm(new FormData(e.currentTarget), "alasan");
+        const f = new FormData(e.currentTarget);
+        let kodeTotp: string;
+        try {
+          kodeTotp = kodeTotpDariForm(f);
+        } catch (err) {
+          setGalat(err instanceof Error ? err.message : "Isian tidak valid.");
+          return;
+        }
         setSibuk(true);
-        ubah(!aktif, alasan)
+        ubah(!aktif, nilaiForm(f, "alasan"), kodeTotp)
           .then(() => {
             setGalat(null);
           })
@@ -380,6 +399,7 @@ function TombolStatus({
         Alasan
         <input name="alasan" required minLength={3} maxLength={500} />
       </label>
+      <InputKodeTotp />
       <button type="submit" className="btn btn--secondary" disabled={sibuk}>
         {aktif ? "Nonaktifkan" : "Aktifkan"}
       </button>
@@ -441,8 +461,13 @@ function KartuDiskon({ a }: { a: AturanDiskonAdmin }) {
       </dl>
       <TombolStatus
         aktif={a.aktif}
-        ubah={async (aktif, alasan) => {
-          const r = await apiAdmin.statusDiskon(a.id, { aktif, versiSebelum: a.versi, alasan });
+        ubah={async (aktif, alasan, kodeTotp) => {
+          const r = await apiAdmin.statusDiskon(a.id, {
+            aktif,
+            versiSebelum: a.versi,
+            alasan,
+            kodeTotp,
+          });
           setDampak(r.dampak);
           await qc.invalidateQueries({ queryKey: KUNCI });
         }}
@@ -499,6 +524,7 @@ function FormGratisOngkir() {
               ),
               aktif: f.get("aktif") === "on",
               alasan: nilaiForm(f, "alasan"),
+              kodeTotp: kodeTotpDariForm(f),
             };
             setGalat(null);
             buat.mutate(data, {
@@ -574,6 +600,7 @@ function FormGratisOngkir() {
           Alasan
           <input name="alasan" required minLength={3} maxLength={500} />
         </label>
+        <InputKodeTotp />
         <button type="submit" className="btn" disabled={buat.isPending}>
           Simpan
         </button>
@@ -622,8 +649,13 @@ function KartuGratis({ a }: { a: AturanGratisOngkirAdmin }) {
       </dl>
       <TombolStatus
         aktif={a.aktif}
-        ubah={async (aktif, alasan) => {
-          await apiAdmin.statusGratisOngkir(a.id, { aktif, versiSebelum: a.versi, alasan });
+        ubah={async (aktif, alasan, kodeTotp) => {
+          await apiAdmin.statusGratisOngkir(a.id, {
+            aktif,
+            versiSebelum: a.versi,
+            alasan,
+            kodeTotp,
+          });
           await qc.invalidateQueries({ queryKey: KUNCI });
         }}
       />

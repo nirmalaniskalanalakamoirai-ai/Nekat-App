@@ -31,7 +31,7 @@ jobs:
     # PostgreSQL nyata untuk tes integrasi skema (ADR-0001: tanpa mock DB untuk logika uang). T-013.
     services:
       postgres:
-        image: postgres:17
+        image: postgres:16
         env:
           POSTGRES_PASSWORD: uji
         ports:

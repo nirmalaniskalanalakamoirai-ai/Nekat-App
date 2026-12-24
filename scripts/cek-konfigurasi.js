@@ -101,19 +101,45 @@ if (/^postgres(ql)?:\/\//.test(db)) {
 
 const konfigAdmin = await muat("apps/api/dist/admin/konfig.js");
 const konfigMasuk = await muat("apps/api/dist/masuk/konfig.js");
-const host = env["HOST"] ?? "";
+const jaringan = await muat("apps/api/dist/konfig-jaringan.js");
+const host = env["HOST"] || (jaringan ? jaringan.hostBawaan(env["NODE_ENV"] ?? "") : "");
+const loopback = jaringan
+  ? jaringan.hostLoopback(host)
+  : host === "127.0.0.1" || host === "::1" || host === "localhost";
 const trust = (env["TRUST_PROXY"] ?? "")
   .split(",")
   .map((x) => x.trim())
   .filter((x) => x !== "");
+const tanpaProxy = env["TRUST_PROXY_TIDAK_ADA"] === "1";
 if (trust.length > 0) {
   const tidakSah = konfigAdmin ? trust.filter((x) => !konfigAdmin.alamatAtauCidr(x)) : [];
   if (tidakSah.length > 0) salah("TRUST_PROXY berisi entri tidak sah");
   else ok(`TRUST_PROXY=${trust.join(",")} (hanya proxy Vite lokal)`);
-  if (host === "127.0.0.1" || host === "::1")
-    ok(`HOST=${host} (API tidak bisa dihubungi langsung)`);
+  if (tanpaProxy) salah("TRUST_PROXY_TIDAK_ADA=1 bertentangan dengan TRUST_PROXY yang terisi");
+  if (loopback) ok(`HOST=${host} (API tidak bisa dihubungi langsung)`);
   else salah("TRUST_PROXY diisi tetapi HOST bukan loopback (127.0.0.1)");
-} else info("TRUST_PROXY kosong: semua permintaan terlihat dari IP proxy (satu bucket batas laju)");
+} else if (tanpaProxy) {
+  info(
+    "TRUST_PROXY_TIDAK_ADA=1: API dianggap langsung di internet tanpa proxy (bukan setelan Codespaces)",
+  );
+} else {
+  // T-057 (CWE-770/348): lingkungan uji ini SELALU di belakang proxy Vite → TRUST_PROXY wajib.
+  salah(
+    "TRUST_PROXY kosong: semua permintaan terlihat dari IP proxy (satu bucket batas laju). Jalankan ulang skrip mulai",
+  );
+}
+if (jaringan) {
+  // Validator yang SAMA dengan start API (server.ts): penolakan start terlihat lebih awal di sini.
+  const cek = jaringan.cekKonfigJaringan({
+    nodeEnv: env["NODE_ENV"] ?? "",
+    host,
+    trustProxy: trust,
+    tanpaProxy,
+    endpointDev: env["WA_MODE"] === "log",
+    adaTokenDev: /^[A-Za-z0-9_+/=.-]{24,512}$/.test(env["DEV_OTP_TOKEN"] ?? ""),
+  });
+  for (const p of cek.pesan) salah(`API akan menolak start: ${p}`);
+}
 
 const urlWeb = env["APP_BASE_URL"] ?? "";
 try {
