@@ -819,7 +819,14 @@ export const ruteAdmin: FastifyPluginCallbackZod<OpsiRuteAdmin> = (r, opsi, sele
 
   // ---------- Ongkir: armada & tarif (T-031) ----------
 
-  daftarRuteOngkirAdmin(r, { ongkir: opsi.ongkir ?? null, konteks });
+  daftarRuteOngkirAdmin(r, {
+    ongkir: opsi.ongkir ?? null,
+    konteks,
+    verifikasiTotp: (req, kode) => {
+      const a = wajib(auth);
+      return a.verifikasiTotpTindakan(sesiDari(req).adminId, kode, a.ipHmac(req.ip));
+    },
+  });
 
   // ---------- Diskon & gratis ongkir (T-032) ----------
 
@@ -827,6 +834,10 @@ export const ruteAdmin: FastifyPluginCallbackZod<OpsiRuteAdmin> = (r, opsi, sele
     promo: opsi.promo ?? null,
     dampak: opsi.dampakPromo ?? null,
     konteks,
+    verifikasiTotp: (req, kode) => {
+      const a = wajib(auth);
+      return a.verifikasiTotpTindakan(sesiDari(req).adminId, kode, a.ipHmac(req.ip));
+    },
   });
 
   // ---------- Grup & pesanan (T-039) ----------

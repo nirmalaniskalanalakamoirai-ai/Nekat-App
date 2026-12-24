@@ -121,6 +121,8 @@ function cookieDari(setCookie: string | string[] | undefined, nama: string): str
   return "";
 }
 
+const TOKEN_DEV = "token-dev-akses-lintas-akun-uji-0123456789";
+
 interface SesiPembeli {
   readonly cookie: string;
   readonly csrf: string;
@@ -525,7 +527,13 @@ describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQ
       logger: false,
       lokasi: LOKASI,
       katalog,
-      masuk: { layanan: masuk, originDiizinkan: [] },
+      // T-057: endpoint kode OTP dev ikut didaftarkan (rute opsional DEV_TOKEN tercakup TC-G12-24).
+      masuk: {
+        layanan: masuk,
+        originDiizinkan: [],
+        kodeDev: (nomor) => gw.ambilKodeTerakhir(nomor),
+        tokenDev: TOKEN_DEV,
+      },
       legal: new LayananLegalPg({ repo: buatRepoPersetujuanLegal(db), berkas }),
       saldo: { repo: buatRepoSaldo(db), ...auth },
       cod: { repo: buatRepoCodPembeli(db), ...auth },
@@ -1044,5 +1052,39 @@ describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQ
     const keluar = await mintaAdmin(adminRbac, "POST", "/api/admin/keluar");
     expect([200, 204]).toContain(keluar.statusCode);
     expect((await mintaAdmin(adminRbac, "GET", "/api/admin/saya")).statusCode).toBe(401);
+  });
+
+  it("TC-G12-24 (T-057): rute DEV_TOKEN tanpa/salah token → 404 identik rute tak dikenal (sesi pembeli/admin tidak membuka); token benar → 200", async () => {
+    const dev = rute((k) => k.jenis === "DEV_TOKEN");
+    expect(dev.map((r) => r.kunci)).toEqual(["POST /api/dev/otp-terakhir"]);
+    const nomor = "+6281288099999";
+    await minta(null, "POST", "/api/masuk/otp", { nomorHp: nomor });
+    const tidakDikenal = await minta(null, "POST", "/api/dev/tidak-ada", { nomorHp: nomor });
+    expect(tidakDikenal.status).toBe(404);
+    for (const r of dev) {
+      for (const [label, headers] of [
+        ["tanpa sesi", {}],
+        ["sesi pembeli A", { cookie: A.cookie, "x-csrf-token": A.csrf }],
+        ["sesi admin", adminRbac],
+        ["token salah", { "x-nekat-dev-token": `${TOKEN_DEV}x` }],
+      ] as const) {
+        const res = await app.inject({
+          method: r.method,
+          url: r.path,
+          headers: { "content-type": "application/json", ...headers },
+          payload: { nomorHp: nomor },
+        });
+        expect(res.statusCode, `${r.kunci} ${label}`).toBe(404);
+        expect(res.body, `${r.kunci} ${label}`).toBe(tidakDikenal.body);
+      }
+      const ok = await app.inject({
+        method: r.method,
+        url: r.path,
+        headers: { "content-type": "application/json", "x-nekat-dev-token": TOKEN_DEV },
+        payload: { nomorHp: nomor },
+      });
+      expect(ok.statusCode).toBe(200);
+      expect(ok.json<{ kode: string | null }>().kode).toBe(gw.ambilKodeTerakhir(nomor));
+    }
   });
 });

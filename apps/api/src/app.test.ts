@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { Writable } from "node:stream";
 import { afterAll, describe, expect, it } from "vitest";
-import { buatApp } from "./app.js";
+import { buatApp, HEADER_KEAMANAN_API, responsPublikBolehCache } from "./app.js";
 import { bacaKonfigLokasi } from "./lokasi.js";
 
 describe("GET /health", () => {
@@ -17,6 +17,66 @@ describe("GET /health", () => {
   it("rute tidak dikenal mengembalikan 404", async () => {
     const res = await app.inject({ method: "GET", url: "/tidak-ada" });
     expect(res.statusCode).toBe(404);
+  });
+});
+
+describe("header keamanan global (T-057)", () => {
+  const app = buatApp({ logger: false });
+  afterAll(() => app.close());
+
+  it("semua respons API: nosniff, no-referrer, anti-framing (termasuk 404 & 401 & 503)", async () => {
+    for (const [method, url] of [
+      ["GET", "/health"],
+      ["GET", "/tidak-ada"],
+      ["GET", "/api/saldo"],
+      ["GET", "/api/pesanan"],
+      ["GET", "/api/katalog/kategori"],
+      ["POST", "/api/grup"],
+      ["GET", "/api/admin/saya"],
+      ["POST", "/api/masuk/otp"],
+    ] as const) {
+      const res = await app.inject({ method, url, ...(method === "POST" ? { payload: {} } : {}) });
+      for (const [nama, nilai] of Object.entries(HEADER_KEAMANAN_API))
+        expect(res.headers[nama], `${method} ${url} ${nama}`).toBe(nilai);
+    }
+  });
+
+  it("respons pribadi/galat → Cache-Control no-store; publik (zona, katalog, legal, health) tidak dipaksa", async () => {
+    for (const url of [
+      "/api/saldo",
+      "/api/pesanan",
+      "/api/grup/saya",
+      "/api/alamat",
+      "/tidak-ada",
+    ]) {
+      const res = await app.inject({ method: "GET", url });
+      expect(res.headers["cache-control"], url).toBe("no-store");
+    }
+    const h = await app.inject({ method: "GET", url: "/health" });
+    expect(h.headers["cache-control"]).toBeUndefined();
+    expect(responsPublikBolehCache("GET", "/api/katalog/produk?q=beras")).toBe(true);
+    expect(responsPublikBolehCache("GET", "/api/legal/syarat")).toBe(true);
+    expect(responsPublikBolehCache("GET", "/api/zona")).toBe(true);
+    expect(responsPublikBolehCache("POST", "/api/zona/cek")).toBe(false);
+    expect(responsPublikBolehCache("GET", "/api/zonax")).toBe(false);
+    expect(responsPublikBolehCache("GET", "/api/persetujuan")).toBe(false);
+    expect(responsPublikBolehCache("GET", "/api/legal/syarat/lain")).toBe(false);
+  });
+
+  it("nilai yang sudah diisi plugin tidak ditimpa", async () => {
+    const a = buatApp({ logger: false });
+    a.get("/api/uji-header", (_req, reply) => {
+      void reply.header("cache-control", "private, max-age=5");
+      void reply.header("content-security-policy", "default-src 'none'; frame-ancestors 'none'");
+      return { ok: true };
+    });
+    const res = await a.inject({ method: "GET", url: "/api/uji-header" });
+    expect(res.headers["cache-control"]).toBe("private, max-age=5");
+    expect(res.headers["content-security-policy"]).toBe(
+      "default-src 'none'; frame-ancestors 'none'",
+    );
+    expect(res.headers["x-content-type-options"]).toBe("nosniff");
+    await a.close();
   });
 });
 

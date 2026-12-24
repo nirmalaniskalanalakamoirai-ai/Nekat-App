@@ -78,6 +78,28 @@ function serialisasiReq(req: FastifyRequest) {
 
 const skemaHealth = z.object({ status: z.literal("ok") });
 
+/**
+ * T-057: header keamanan bawaan SEMUA respons API (termasuk 404/galat). Diisi hanya bila belum diisi
+ * plugin/handler (admin, masuk, tagihan, ongkir, webhook tetap memakai nilainya sendiri; hook onSend plugin
+ * berjalan SETELAH hook root ini sehingga nilai plugin selalu menang).
+ */
+export const HEADER_KEAMANAN_API: Readonly<Record<string, string>> = {
+  "x-content-type-options": "nosniff",
+  "referrer-policy": "no-referrer",
+  "x-frame-options": "DENY",
+  "content-security-policy": "frame-ancestors 'none'",
+};
+
+/**
+ * Respons publik yang SAMA untuk semua orang (boleh di-cache browser/proxy): liveness, zona, katalog,
+ * teks legal. Selain ini (data akun, mutasi, admin, galat) → `Cache-Control: no-store` bila belum diisi.
+ */
+export function responsPublikBolehCache(method: string, url: string): boolean {
+  if (method !== "GET" && method !== "HEAD") return false;
+  const path = url.split("?")[0] ?? "";
+  return /^\/(health$|api\/zona$|api\/katalog\/|api\/legal\/[^/]+$)/.test(path);
+}
+
 export interface OpsiApp {
   /** `false` di tes agar output bersih; default logger JSON pino dengan redaksi. */
   readonly logger?: boolean;
@@ -248,6 +270,16 @@ export function buatApp(opsi: OpsiApp = {}) {
   }).withTypeProvider<ZodTypeProvider>();
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
+
+  // T-057: header keamanan global (nosniff, no-referrer, anti-framing; no-store untuk respons pribadi).
+  app.addHook("onSend", async (req, reply) => {
+    for (const [nama, nilai] of Object.entries(HEADER_KEAMANAN_API)) {
+      if (!reply.hasHeader(nama)) void reply.header(nama, nilai);
+    }
+    if (!reply.hasHeader("cache-control") && !responsPublikBolehCache(req.method, req.url)) {
+      void reply.header("cache-control", "no-store");
+    }
+  });
 
   // Liveness saja. `/ready` (cek DB) menyusul setelah T-013.
   // 404 rute tidak dikenal tanpa mencatat URL mentah (bawaan Fastify mencatat "Route … not found"

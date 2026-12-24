@@ -85,6 +85,14 @@ lengkapi_env_file() {
     echo "DEV_OTP_TOKEN='$(acak_base64 32)'" >>"$NEKAT_ENV_FILE"
     echo "✓ DEV_OTP_TOKEN ditambahkan ke .env.codespace (tidak dicetak)."
   fi
+  # T-057: cek-konfigurasi menolak TRUST_PROXY kosong; API di loopback di belakang proxy Vite.
+  if ! grep -q '^HOST=' "$NEKAT_ENV_FILE"; then
+    echo "HOST='127.0.0.1'" >>"$NEKAT_ENV_FILE"
+  fi
+  if ! grep -q '^TRUST_PROXY=' "$NEKAT_ENV_FILE"; then
+    echo "TRUST_PROXY='127.0.0.1,::1'" >>"$NEKAT_ENV_FILE"
+    echo "✓ TRUST_PROXY ditambahkan ke .env.codespace (proxy Vite lokal)."
+  fi
 }
 
 # Memuat env untuk proses app ke shell ini (export). Memutuskan gateway pembayaran.

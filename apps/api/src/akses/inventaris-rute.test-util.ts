@@ -10,6 +10,11 @@ export type KelasRute =
   | { readonly jenis: "PUBLIK"; readonly alasan: string }
   /** Webhook gateway: token callback, bukan sesi (API-E01). */
   | { readonly jenis: "WEBHOOK" }
+  /**
+   * T-057: rute khusus development/test (didaftarkan hanya dengan opsi tertentu, lihat RUTE_OPSIONAL),
+   * dibuka header token rahasia; tanpa token → 404 IDENTIK dengan rute tak dikenal. Sesi tidak berpengaruh.
+   */
+  | { readonly jenis: "DEV_TOKEN"; readonly alasan: string }
   /** Sesi pembeli, tanpa id di path: data selalu milik akun sesi (daftar tidak memuat milik akun lain). */
   | { readonly jenis: "PEMBELI" }
   /** Sesi pembeli + id/kode milik akun tertentu: akun lain → 404 IDENTIK dengan id yang tidak ada. */
@@ -45,6 +50,11 @@ export const INVENTARIS_RUTE: Readonly<Record<string, KelasRute>> = {
   "POST /api/masuk/verifikasi": publik("langkah login OTP (T-016)"),
   "POST /api/keluar": publik("logout idempoten: tanpa sesi = 204, tidak menyentuh data akun"),
   "POST /api/webhook/xendit": { jenis: "WEBHOOK" },
+  // T-050/T-057: hanya WA_MODE=log + NODE_ENV development/test (server.ts), token wajib bila HOST non-loopback.
+  "POST /api/dev/otp-terakhir": {
+    jenis: "DEV_TOKEN",
+    alasan: "kode OTP terakhir LogGateway untuk uji lokal/e2e; header x-nekat-dev-token",
+  },
 
   // ---- Pembeli tanpa id (data milik sesi) ----
   "GET /api/saya": { jenis: "PEMBELI" },
@@ -163,6 +173,15 @@ export const INVENTARIS_RUTE: Readonly<Record<string, KelasRute>> = {
   "POST /api/admin/cod/pesanan/:id/tunai": izin("cod.tunai_catat"),
   "POST /api/admin/cod/pesanan/:id/tunai/putuskan": izin("cod.tunai_setujui"),
   "POST /api/admin/cod/pesanan/:id/antar": izin("cod.antar_catat"),
+};
+
+/**
+ * T-057: rute yang HANYA didaftarkan bila opsi `buatApp` tertentu diisi (feature flag). Inventaris dicek
+ * dua kali (`inventaris-rute.test.ts`): `buatApp` bawaan = inventaris tanpa rute ini; `buatApp` dengan
+ * SEMUA opsi = inventaris penuh. Nilai = opsi yang mendaftarkannya.
+ */
+export const RUTE_OPSIONAL: Readonly<Record<string, string>> = {
+  "POST /api/dev/otp-terakhir": "masuk.kodeDev (WA_MODE=log + NODE_ENV development/test)",
 };
 
 /** Rute yang terdaftar langsung di root `buatApp` (sebelum hook `onRoute` sempat dipasang). */

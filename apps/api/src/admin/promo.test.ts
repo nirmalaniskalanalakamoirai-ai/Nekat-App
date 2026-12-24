@@ -1,10 +1,12 @@
 // Tes rute panel admin "Diskon & Gratis Ongkir" (T-032) dengan repo palsu: sesi ber-TOTP wajib (H9),
 // CSRF, RBAC `promo.ubah` / `konfigurasi.ubah`, alasan wajib, body ketat (null ≠ 0), aturan simpan
 // domain → 422, gerbang aktivasi (β wajib, pratinjau dampak pagar modal), galat repo → 404/409/422,
-// belum dikonfigurasi → 503. SEMUA ANGKA FIKTIF.
+// belum dikonfigurasi → 503. T-057: setiap mutasi wajib TOTP ulang (`kodeTotp`), prasyarat dicek sebelum
+// kode dipakai. SEMUA ANGKA FIKTIF.
 import {
   GalatRepoAdmin,
   type AturanDiskonTersimpan,
+  type AturanGratisOngkirTersimpan,
   type KonfigPromoTersimpan,
   type KonteksLog,
   type RepoAdminPromo,
@@ -62,6 +64,26 @@ const TERSIMPAN: AturanDiskonTersimpan = {
   diubahPada: new Date("2026-12-01T00:00:00Z"),
 };
 
+const ID_GRATIS = "0190f1a2-0000-7000-8000-000000000033";
+const TERSIMPAN_GRATIS: AturanGratisOngkirTersimpan = {
+  id: ID_GRATIS,
+  nama: "Gratis ongkir tersimpan",
+  minimalBelanjaRp: null,
+  zonaId: null,
+  level: null,
+  berlakuMulai: new Date("2026-12-01T00:00:00Z"),
+  berlakuSampai: new Date("2026-12-31T00:00:00Z"),
+  subsidiJenis: "PENUH",
+  subsidiMaksRp: null,
+  kuota: null,
+  terpakai: 0,
+  maksPerAkun: null,
+  aktif: false,
+  versi: "1796083200000005",
+  dibuatPada: new Date("2026-12-01T00:00:00Z"),
+  diubahPada: new Date("2026-12-01T00:00:00Z"),
+};
+
 function repoPromoPalsu(
   o: { beta?: number | null; galat?: GalatRepoAdmin } = {},
 ): RepoAdminPromo & { panggilan: Panggilan[] } {
@@ -82,7 +104,7 @@ function repoPromoPalsu(
     daftarDiskon: () => Promise.resolve([TERSIMPAN]),
     daftarGratisOngkir: () => Promise.resolve([]),
     ambilDiskon: (id) => Promise.resolve(id === ID ? TERSIMPAN : null),
-    ambilGratisOngkir: () => Promise.resolve(null),
+    ambilGratisOngkir: (id) => Promise.resolve(id === ID_GRATIS ? TERSIMPAN_GRATIS : null),
     buatDiskon(d, log) {
       panggilan.push({ jenis: "buatDiskon", d, log });
       return hasil(ID);
@@ -212,6 +234,11 @@ async function siapkan(
   return {
     app,
     promo: promo as ReturnType<typeof repoPromoPalsu> | null,
+    /** Kode TOTP langkah berikutnya (satu langkah hanya diterima sekali). */
+    totp: () => {
+      jam = new Date(jam.getTime() + 31_000);
+      return kodeTotp(rahasia, langkahTotp(jam));
+    },
     adminId: id,
     pra,
     csrfPra,
@@ -235,6 +262,7 @@ const DISKON = {
   maksPerAkun: null,
   aktif: false,
   alasan: "Siapkan aturan uji",
+  kodeTotp: "000000",
 };
 const GRATIS = {
   nama: "Gratis ongkir uji",
@@ -249,6 +277,7 @@ const GRATIS = {
   maksPerAkun: null,
   aktif: false,
   alasan: "Siapkan aturan uji",
+  kodeTotp: "000000",
 };
 
 describe("panel admin promo: sesi, TOTP, CSRF, izin", () => {
@@ -260,12 +289,12 @@ describe("panel admin promo: sesi, TOTP, CSRF, izin", () => {
       [
         "PUT",
         "/api/admin/promo/konfigurasi",
-        { batasBawahBp: 500, versiSebelum: null, alasan: "uji ya" },
+        { batasBawahBp: 500, versiSebelum: null, alasan: "uji ya", kodeTotp: "000000" },
       ],
       [
         "PATCH",
         `/api/admin/promo/diskon/${ID}/status`,
-        { aktif: true, versiSebelum: "1", alasan: "uji" },
+        { aktif: true, versiSebelum: "1", alasan: "uji", kodeTotp: "000000" },
       ],
       ["POST", "/api/admin/promo/gratis-ongkir", GRATIS],
     ] as const) {
@@ -326,7 +355,7 @@ describe("panel admin promo: sesi, TOTP, CSRF, izin", () => {
       method: "PUT",
       url: "/api/admin/promo/konfigurasi",
       headers: a.h,
-      payload: { batasBawahBp: 500, versiSebelum: null, alasan: "uji β" },
+      payload: { batasBawahBp: 500, versiSebelum: null, alasan: "uji β", kodeTotp: "000000" },
     });
     expect(k.statusCode).toBe(403);
     expect(a.promo?.panggilan).toHaveLength(0);
@@ -336,13 +365,18 @@ describe("panel admin promo: sesi, TOTP, CSRF, izin", () => {
       method: "PUT",
       url: "/api/admin/promo/konfigurasi",
       headers: o.h,
-      payload: { batasBawahBp: 500, versiSebelum: null, alasan: "Isi β sesuai K-16" },
+      payload: {
+        batasBawahBp: 600,
+        versiSebelum: "1",
+        alasan: "Isi β sesuai K-16",
+        kodeTotp: o.totp(),
+      },
     });
     expect(ko.statusCode).toBe(204);
     expect(o.promo?.panggilan[0]).toMatchObject({
       jenis: "konfig",
-      nilai: 500,
-      versi: null,
+      nilai: 600,
+      versi: "1",
       log: { adminId: o.adminId, izinKode: "konfigurasi.ubah", alasan: "Isi β sesuai K-16" },
     });
   });
@@ -372,7 +406,7 @@ describe("panel admin promo: validasi & penyimpanan", () => {
       method: "POST",
       url: "/api/admin/promo/diskon",
       headers: l.h,
-      payload: DISKON,
+      payload: { ...DISKON, kodeTotp: l.totp() },
     });
     expect(r.statusCode).toBe(201);
     expect(r.json()).toEqual({ id: ID, dampak: null });
@@ -408,6 +442,8 @@ describe("panel admin promo: validasi & penyimpanan", () => {
       { ...DISKON, berlakuMulai: "kemarin" },
       { ...DISKON, cakupanIds: ["bukan-uuid"] },
       { ...DISKON, labelTampil: "x".repeat(41) },
+      { ...DISKON, kodeTotp: undefined },
+      { ...DISKON, kodeTotp: "12a456" },
     ]) {
       const r = await kirim(salah);
       expect(r.statusCode).toBe(400);
@@ -474,6 +510,7 @@ describe("panel admin promo: validasi & penyimpanan", () => {
         ...aktif,
         cakupanJenis: "PRODUK",
         cakupanIds: ["0190f1a2-0000-7000-8000-0000000000a3"],
+        kodeTotp: l.totp(),
       },
     });
     // p-3 bukan uuid → tidak ada satuan terdampak → tidak ditolak; pakai cakupan SEMUA + satuan terblokir saja
@@ -498,7 +535,7 @@ describe("panel admin promo: validasi & penyimpanan", () => {
       method: "POST",
       url: "/api/admin/promo/diskon",
       headers: l.h,
-      payload: aktif,
+      payload: { ...aktif, kodeTotp: l.totp() },
     });
     expect(r2.statusCode).toBe(201);
     const b2 = r2.json<{
@@ -558,7 +595,12 @@ describe("panel admin promo: validasi & penyimpanan", () => {
       method: "PATCH",
       url: `/api/admin/promo/diskon/${ID}/status`,
       headers: l.h,
-      payload: { aktif: true, versiSebelum: TERSIMPAN.versi, alasan: "Mulai promo" },
+      payload: {
+        aktif: true,
+        versiSebelum: TERSIMPAN.versi,
+        alasan: "Mulai promo",
+        kodeTotp: l.totp(),
+      },
     });
     expect(s.statusCode).toBe(200);
     expect(l.promo?.panggilan[0]).toMatchObject({
@@ -572,7 +614,7 @@ describe("panel admin promo: validasi & penyimpanan", () => {
       method: "PATCH",
       url: "/api/admin/promo/diskon/0190f1a2-0000-7000-8000-000000000999/status",
       headers: l.h,
-      payload: { aktif: false, versiSebelum: "1", alasan: "Hentikan" },
+      payload: { aktif: false, versiSebelum: "1", alasan: "Hentikan", kodeTotp: "000000" },
     });
     expect(tidakAda.statusCode).toBe(404);
 
@@ -583,9 +625,10 @@ describe("panel admin promo: validasi & penyimpanan", () => {
       method: "PUT",
       url: `/api/admin/promo/diskon/${ID}`,
       headers: k.h,
-      payload: { ...DISKON, versiSebelum: "1" },
+      payload: { ...DISKON, versiSebelum: TERSIMPAN.versi, kodeTotp: k.totp() },
     });
     expect([r.statusCode, r.json<{ kode: string }>().kode]).toEqual([409, "KONFLIK"]);
+    expect(r.json<{ pesan: string }>().pesan).toBe("Sudah diubah");
   });
 
   it("GET: daftar + konfigurasi + batas teknis; log terbaca per entitas promo", async () => {
@@ -608,5 +651,145 @@ describe("panel admin promo: validasi & penyimpanan", () => {
       headers: l.h,
     });
     expect(log.statusCode).toBe(200);
+  });
+});
+
+describe("panel admin promo: TOTP ulang (T-057)", () => {
+  const MUTASI = [
+    [
+      "PUT",
+      "/api/admin/promo/konfigurasi",
+      { batasBawahBp: 600, versiSebelum: "1", alasan: "Ubah β" },
+    ],
+    ["POST", "/api/admin/promo/diskon", DISKON],
+    ["PUT", `/api/admin/promo/diskon/${ID}`, { ...DISKON, versiSebelum: TERSIMPAN.versi }],
+    [
+      "PATCH",
+      `/api/admin/promo/diskon/${ID}/status`,
+      { aktif: true, versiSebelum: TERSIMPAN.versi, alasan: "Mulai" },
+    ],
+    ["POST", "/api/admin/promo/gratis-ongkir", GRATIS],
+    [
+      "PUT",
+      `/api/admin/promo/gratis-ongkir/${ID_GRATIS}`,
+      { ...GRATIS, versiSebelum: TERSIMPAN_GRATIS.versi },
+    ],
+    [
+      "PATCH",
+      `/api/admin/promo/gratis-ongkir/${ID_GRATIS}/status`,
+      { aktif: true, versiSebelum: TERSIMPAN_GRATIS.versi, alasan: "Mulai" },
+    ],
+  ] as const;
+
+  it("semua mutasi: TOTP salah → 403 TOTP_TIDAK_VALID, tanpa kodeTotp → 400; repo tidak disentuh", async () => {
+    for (const [method, url, payload] of MUTASI) {
+      // Sesi baru per rute: TOTP salah berulang mengunci akun & mencabut sesi (CWE-307).
+      const l = await siapkan();
+      const salah = await l.app.inject({
+        method,
+        url,
+        headers: l.h,
+        payload: { ...payload, kodeTotp: "000000" },
+      });
+      expect([salah.statusCode, salah.json<{ kode: string }>().kode], url).toEqual([
+        403,
+        "TOTP_TIDAK_VALID",
+      ]);
+      const tanpa: Record<string, unknown> = { ...payload };
+      delete tanpa["kodeTotp"];
+      const r = await l.app.inject({ method, url, headers: l.h, payload: tanpa });
+      expect(r.statusCode, url).toBe(400);
+      expect(l.promo?.panggilan).toHaveLength(0);
+    }
+  });
+
+  it("semua mutasi lolos dengan TOTP baru; kode yang sama dipakai ulang → 403", async () => {
+    const l = await siapkan();
+    for (const [method, url, payload] of MUTASI) {
+      const r = await l.app.inject({
+        method,
+        url,
+        headers: l.h,
+        payload: { ...payload, kodeTotp: l.totp() },
+      });
+      expect(r.statusCode, url).toBeLessThan(300);
+    }
+    expect(l.promo?.panggilan.map((p) => p.jenis)).toEqual([
+      "konfig",
+      "buatDiskon",
+      "ubahDiskon",
+      "ubahDiskon",
+      "buatGratis",
+      "ubahGratis",
+      "ubahGratis",
+    ]);
+    const kode = l.totp();
+    const [method, url, payload] = MUTASI[1];
+    const a = await l.app.inject({
+      method,
+      url,
+      headers: l.h,
+      payload: { ...payload, kodeTotp: kode },
+    });
+    expect(a.statusCode).toBe(201);
+    const b = await l.app.inject({
+      method,
+      url,
+      headers: l.h,
+      payload: { ...payload, kodeTotp: kode },
+    });
+    expect([b.statusCode, b.json<{ kode: string }>().kode]).toEqual([403, "TOTP_TIDAK_VALID"]);
+  });
+
+  it("prasyarat dicek SEBELUM TOTP dipakai: versi basi 409, β tanpa perubahan 422, aturan tak ada 404", async () => {
+    const l = await siapkan();
+    const kode = l.totp();
+    for (const [method, url, payload, status] of [
+      [
+        "PUT",
+        "/api/admin/promo/konfigurasi",
+        { batasBawahBp: 600, versiSebelum: null, alasan: "Basi" },
+        409,
+      ],
+      [
+        "PUT",
+        "/api/admin/promo/konfigurasi",
+        { batasBawahBp: 500, versiSebelum: "1", alasan: "Sama" },
+        422,
+      ],
+      ["PUT", `/api/admin/promo/diskon/${ID}`, { ...DISKON, versiSebelum: "1" }, 409],
+      [
+        "PATCH",
+        `/api/admin/promo/diskon/${ID}/status`,
+        { aktif: true, versiSebelum: "1", alasan: "Basi" },
+        409,
+      ],
+      ["PUT", `/api/admin/promo/gratis-ongkir/${ID_GRATIS}`, { ...GRATIS, versiSebelum: "1" }, 409],
+      [
+        "PATCH",
+        `/api/admin/promo/gratis-ongkir/${ID_GRATIS}/status`,
+        { aktif: true, versiSebelum: "1", alasan: "Basi" },
+        409,
+      ],
+      ["PUT", `/api/admin/promo/gratis-ongkir/${ID}`, { ...GRATIS, versiSebelum: "1" }, 404],
+      ["POST", "/api/admin/promo/diskon", { ...DISKON, aktif: true }, 422],
+    ] as const) {
+      const r = await l.app.inject({
+        method,
+        url,
+        headers: l.h,
+        payload: { ...payload, kodeTotp: kode },
+      });
+      expect(r.statusCode, `${method} ${url}`).toBe(status);
+    }
+    expect(l.promo?.panggilan).toHaveLength(0);
+    // Kode belum terpakai: permintaan sah berikutnya dengan kode yang sama lolos.
+    const ok = await l.app.inject({
+      method: "PUT",
+      url: "/api/admin/promo/konfigurasi",
+      headers: l.h,
+      payload: { batasBawahBp: 600, versiSebelum: "1", alasan: "Ubah β", kodeTotp: kode },
+    });
+    expect(ok.statusCode).toBe(204);
   });
 });

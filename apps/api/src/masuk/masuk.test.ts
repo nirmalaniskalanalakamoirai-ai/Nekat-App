@@ -595,6 +595,24 @@ describe("rute masuk", () => {
     const ok = await minta({ "x-nekat-dev-token": TOKEN_DEV });
     expect(ok.statusCode).toBe(200);
     expect(ok.json()).toEqual({ kode: "424242" });
+
+    // T-057: tanpa token, Origin asing / jenis konten salah / body tidak sah tetap 404 identik rute tak
+    // dikenal (token dicek sebelum pemeriksaan lain → keberadaan endpoint tidak bocor lewat 403/415/400).
+    const tidakDikenal = await minta({}, "/api/dev/tidak-ada");
+    for (const r of [
+      await minta({ origin: "https://jahat.contoh" }),
+      await minta({ "sec-fetch-site": "cross-site" }),
+      await minta({ "content-type": "text/plain" }),
+      await app.inject({
+        method: "POST",
+        url: "/api/dev/otp-terakhir",
+        headers: JSON_H,
+        payload: { nomorHp: 1, lain: true },
+      }),
+    ]) {
+      expect(r.statusCode).toBe(404);
+      expect(r.body).toBe(tidakDikenal.body);
+    }
   });
 
   it("T-050: pemeriksa token dev constant-time menolak kosong/bukan string", () => {

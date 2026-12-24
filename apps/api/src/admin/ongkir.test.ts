@@ -1,6 +1,7 @@
 // Tes rute panel admin ongkir (T-031) dengan repo palsu: sesi ber-TOTP wajib (H9), CSRF, RBAC
 // `ongkir.ubah`, alasan wajib, validasi integer ≥ 0 + batas teknis, field kosong = null (bukan 0),
-// galat repo → 409/422, belum dikonfigurasi → 503. Angka FIKTIF.
+// galat repo → 409/422, belum dikonfigurasi → 503. T-057: mutasi wajib TOTP ulang (`kodeTotp`), prasyarat
+// dicek sebelum kode dipakai. Angka FIKTIF.
 import {
   GalatRepoAdmin,
   type ArmadaAdmin,
@@ -36,7 +37,7 @@ type Panggilan =
 
 function repoOngkirPalsu(galat?: GalatRepoAdmin): RepoAdminOngkir & { panggilan: Panggilan[] } {
   const panggilan: Panggilan[] = [];
-  const motor: ArmadaAdmin = {
+  let motor: ArmadaAdmin = {
     kode: "MOTOR",
     nama: "Motor",
     kapasitasGram: null,
@@ -50,11 +51,19 @@ function repoOngkirPalsu(galat?: GalatRepoAdmin): RepoAdminOngkir & { panggilan:
     daftarArmada: () => Promise.resolve([motor]),
     ubahArmada(kode, ubah, sebelum, log) {
       panggilan.push({ jenis: "ubahArmada", kode, ubah, sebelum, log });
-      return galat ? Promise.reject(galat) : Promise.resolve();
+      if (galat) return Promise.reject(galat);
+      // Seperti repo nyata: versi baris berubah di setiap simpan.
+      motor = { ...motor, ...ubah, versi: String(BigInt(motor.versi) + 1n) };
+      return Promise.resolve();
     },
     simpanTarif(kode, tarif, sebelum, log) {
       panggilan.push({ jenis: "simpanTarif", kode, tarif, sebelum, log });
-      return galat ? Promise.reject(galat) : Promise.resolve(TARIF_ID);
+      if (galat) return Promise.reject(galat);
+      motor = {
+        ...motor,
+        tarif: { id: TARIF_ID, ...tarif, berlakuMulai: new Date(), sumber: "ADMIN" },
+      };
+      return Promise.resolve(TARIF_ID);
     },
   };
 }
@@ -125,6 +134,11 @@ async function siapkan(opsi: { ongkir?: RepoAdminOngkir | null; tanpaIzin?: bool
   return {
     app,
     ongkir,
+    /** Kode TOTP langkah berikutnya (satu langkah hanya diterima sekali). */
+    totp: () => {
+      jam = new Date(jam.getTime() + 31_000);
+      return kodeTotp(rahasia, langkahTotp(jam));
+    },
     adminId: id,
     pra,
     csrfPra,
@@ -138,11 +152,13 @@ const TARIF_SAH = {
   tarifPerKmRp: null,
   tarifIdSebelum: null,
   alasan: "Isi tarif awal uji",
+  kodeTotp: "000000",
 };
 const UBAH_SAH = {
   kapasitasGram: 20_000,
   versiSebelum: "1796083200000000",
   alasan: "Isi kapasitas uji",
+  kodeTotp: "000000",
 };
 
 describe("panel admin ongkir: sesi, TOTP, CSRF, izin", () => {
@@ -235,7 +251,7 @@ describe("panel admin ongkir: isi & validasi", () => {
       method: "POST",
       url: "/api/admin/ongkir/armada/MOTOR/tarif",
       headers: l.h,
-      payload: TARIF_SAH,
+      payload: { ...TARIF_SAH, kodeTotp: l.totp() },
     });
     expect(r.statusCode).toBe(201);
     expect(r.json()).toEqual({ id: TARIF_ID });
@@ -257,7 +273,7 @@ describe("panel admin ongkir: isi & validasi", () => {
       method: "PATCH",
       url: "/api/admin/ongkir/armada/MOTOR",
       headers: l.h,
-      payload: UBAH_SAH,
+      payload: { ...UBAH_SAH, kodeTotp: l.totp() },
     });
     expect(a.statusCode).toBe(204);
     const b = await l.app.inject({
@@ -268,6 +284,7 @@ describe("panel admin ongkir: isi & validasi", () => {
         kapasitasGram: null,
         versiSebelum: "1796083200000001",
         alasan: "Kosongkan",
+        kodeTotp: l.totp(),
       },
     });
     expect(b.statusCode).toBe(204);
@@ -292,6 +309,8 @@ describe("panel admin ongkir: isi & validasi", () => {
       { ...TARIF_SAH, tarifPerKmRp: undefined },
       { ...TARIF_SAH, sumberAdapter: "EKSTERNAL" },
       { ...TARIF_SAH, tarifIdSebelum: "bukan-uuid" },
+      { ...TARIF_SAH, kodeTotp: undefined },
+      { ...TARIF_SAH, kodeTotp: "12345" },
     ];
     for (const payload of tarifSalah) {
       const r = await l.app.inject({
@@ -311,6 +330,7 @@ describe("panel admin ongkir: isi & validasi", () => {
       { ...UBAH_SAH, versiSebelum: "2026-12-01T00:00:00Z" },
       { ...UBAH_SAH, sebelum: { kapasitasGram: null, aktif: false } },
       { ...UBAH_SAH, aktif: "ya" },
+      { ...UBAH_SAH, kodeTotp: undefined },
     ];
     for (const payload of ubahSalah) {
       const r = await l.app.inject({
@@ -342,10 +362,88 @@ describe("panel admin ongkir: isi & validasi", () => {
         method: "POST",
         url: "/api/admin/ongkir/armada/MOTOR/tarif",
         headers: l.h,
-        payload: TARIF_SAH,
+        payload: { ...TARIF_SAH, kodeTotp: l.totp() },
       });
       expect(r.statusCode).toBe(status);
       expect(r.json()).toEqual({ kode, pesan: "uji" });
     }
+  });
+});
+
+describe("panel admin ongkir: TOTP ulang (T-057)", () => {
+  it("TOTP salah → 403 TOTP_TIDAK_VALID; kode yang sama dipakai ulang → 403; repo tidak disentuh", async () => {
+    const l = await siapkan();
+    const repo = l.ongkir as ReturnType<typeof repoOngkirPalsu>;
+    const salah = await l.app.inject({
+      method: "POST",
+      url: "/api/admin/ongkir/armada/MOTOR/tarif",
+      headers: l.h,
+      payload: TARIF_SAH,
+    });
+    expect([salah.statusCode, salah.json<{ kode: string }>().kode]).toEqual([
+      403,
+      "TOTP_TIDAK_VALID",
+    ]);
+    const kode = l.totp();
+    const r1 = await l.app.inject({
+      method: "PATCH",
+      url: "/api/admin/ongkir/armada/MOTOR",
+      headers: l.h,
+      payload: { ...UBAH_SAH, kodeTotp: kode },
+    });
+    expect(r1.statusCode).toBe(204);
+    const r2 = await l.app.inject({
+      method: "PATCH",
+      url: "/api/admin/ongkir/armada/MOTOR",
+      headers: l.h,
+      payload: {
+        ...UBAH_SAH,
+        kapasitasGram: 30_000,
+        versiSebelum: "1796083200000001",
+        kodeTotp: kode,
+      },
+    });
+    expect([r2.statusCode, r2.json<{ kode: string }>().kode]).toEqual([403, "TOTP_TIDAK_VALID"]);
+    expect(repo.panggilan).toHaveLength(1);
+  });
+
+  it("prasyarat dicek SEBELUM TOTP dipakai: versi basi 409, tanpa perubahan 422, armada tak dikenal 404", async () => {
+    const l = await siapkan();
+    const repo = l.ongkir as ReturnType<typeof repoOngkirPalsu>;
+    const kode = l.totp();
+    for (const [method, url, payload, status] of [
+      ["PATCH", "/api/admin/ongkir/armada/MOTOR", { ...UBAH_SAH, versiSebelum: "1" }, 409],
+      ["PATCH", "/api/admin/ongkir/armada/MOTOR", { ...UBAH_SAH, kapasitasGram: null }, 422],
+      ["PATCH", "/api/admin/ongkir/armada/MOBIL", UBAH_SAH, 404],
+      [
+        "POST",
+        "/api/admin/ongkir/armada/MOTOR/tarif",
+        { ...TARIF_SAH, tarifIdSebelum: TARIF_ID },
+        409,
+      ],
+      [
+        "POST",
+        "/api/admin/ongkir/armada/MOTOR/tarif",
+        { ...TARIF_SAH, tarifDasarRp: null, tarifPerKgRp: null, tarifPerKmRp: null },
+        422,
+      ],
+    ] as const) {
+      const r = await l.app.inject({
+        method,
+        url,
+        headers: l.h,
+        payload: { ...payload, kodeTotp: kode },
+      });
+      expect(r.statusCode, `${url} ${JSON.stringify(payload)}`).toBe(status);
+    }
+    expect(repo.panggilan).toHaveLength(0);
+    // Kode yang sama masih bisa dipakai: tidak terbuang oleh permintaan yang pasti ditolak.
+    const ok = await l.app.inject({
+      method: "PATCH",
+      url: "/api/admin/ongkir/armada/MOTOR",
+      headers: l.h,
+      payload: { ...UBAH_SAH, kodeTotp: kode },
+    });
+    expect(ok.statusCode).toBe(204);
   });
 });

@@ -70,6 +70,7 @@ import { BATAS_GRUP_BAWAAN, type OpsiRuteGrup } from "./grup/rute.js";
 import { LayananKatalog } from "./katalog/layanan.js";
 import { LayananPromoKatalog, sumberDampakKatalog } from "./katalog/promo.js";
 import { LayananLegalPg, type LayananLegal } from "./legal/layanan.js";
+import { cekKonfigJaringan, hostBawaan } from "./konfig-jaringan.js";
 import { muatKonfigLokasi } from "./lokasi.js";
 import { buatAutentikasiPembeli } from "./masuk/autentikasi.js";
 import { bacaKonfigMasuk, type KonfigMasuk } from "./masuk/konfig.js";
@@ -89,7 +90,8 @@ const angkaEnv = (min: number, maks: number, bawaan: number) =>
   );
 
 const skemaEnv = z.object({
-  HOST: z.string().min(1).default("0.0.0.0"),
+  // Kosong = bawaan per NODE_ENV (T-057): development/test → 127.0.0.1, staging/production → 0.0.0.0.
+  HOST: z.preprocess((v) => (v === "" ? undefined : v), z.string().min(1).optional()),
   // String kosong diperlakukan sebagai "tidak diisi" → default.
   PORT: z.preprocess(
     (v) => (v === "" ? undefined : v),
@@ -147,6 +149,11 @@ const skemaEnv = z.object({
             .filter((x) => x !== "")
         : [],
     z.array(z.string().refine(alamatAtauCidr)).max(16),
+  ),
+  // T-057: opt-out penjaga TRUST_PROXY ("1" = API langsung di internet tanpa reverse proxy).
+  TRUST_PROXY_TIDAK_ADA: z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z.enum(["0", "1"]).optional(),
   ),
   // T-033b: kunci HMAC `baris_invoice.versi_harga` (engine-harga §7). Kosong = checkout 503.
   VERSI_HARGA_KUNCI: z.preprocess(
@@ -305,6 +312,29 @@ if (db && konfigAdmin) {
   };
 }
 
+// T-057: HOST bawaan per NODE_ENV (dev/test loopback). NODE_ENV sudah divalidasi bacaKonfigWhatsApp.
+const host = env.data.HOST ?? hostBawaan(konfigWa.nodeEnv);
+// Endpoint kode OTP dev hanya mode log + NODE_ENV development/test (bukan staging/production).
+const endpointDev =
+  gatewayWa instanceof LogGateway && bolehEndpointDev(konfigWa.nodeEnv, konfigWa.mode);
+{
+  const cek = cekKonfigJaringan({
+    nodeEnv: konfigWa.nodeEnv,
+    host,
+    trustProxy: env.data.TRUST_PROXY,
+    tanpaProxy: env.data.TRUST_PROXY_TIDAK_ADA === "1",
+    // Didaftarkan hanya bila login pembeli aktif (DB + kunci masuk), sama dengan blok `masuk` di bawah.
+    endpointDev: endpointDev && db !== null && konfigMasuk !== null,
+    adaTokenDev: env.data.DEV_OTP_TOKEN !== undefined,
+  });
+  for (const p of cek.peringatan) console.warn(`Peringatan konfigurasi API: ${p}`);
+  if (cek.galat.length > 0) {
+    for (const p of cek.pesan) console.error(p);
+    console.error(`Konfigurasi API tidak valid: ${cek.galat.join(", ")}`);
+    process.exit(1);
+  }
+}
+
 let masuk: OpsiRuteMasuk | null = null;
 if (db && konfigMasuk) {
   // Alert bila status kirim OTP "tidak diketahui" berulang (mis. jaringan ke Meta putus):
@@ -344,12 +374,13 @@ if (db && konfigMasuk) {
     lapor,
     timeoutKirimMs: konfigWa.meta?.timeoutMs ?? 5_000,
   });
-  // Endpoint kode OTP dev: hanya mode log + NODE_ENV development/test (bukan staging/production).
-  const dev = gatewayWa instanceof LogGateway && bolehEndpointDev(konfigWa.nodeEnv, konfigWa.mode);
   masuk = {
     layanan,
     originDiizinkan: konfigMasuk.originDiizinkan,
-    kodeDev: dev ? (nomor) => gatewayWa.ambilKodeTerakhir(nomor) : null,
+    kodeDev:
+      endpointDev && gatewayWa instanceof LogGateway
+        ? (nomor) => gatewayWa.ambilKodeTerakhir(nomor)
+        : null,
     tokenDev: env.data.DEV_OTP_TOKEN ?? null,
   };
 }
@@ -603,7 +634,7 @@ if (db && lokasi) {
   })();
 }
 try {
-  await app.listen({ host: env.data.HOST, port: env.data.PORT });
+  await app.listen({ host, port: env.data.PORT });
 } catch (err) {
   // Mis. EADDRINUSE / ENOTFOUND: catat terstruktur lalu keluar, jangan stack mentah.
   app.log.fatal({ err }, "API gagal listen");

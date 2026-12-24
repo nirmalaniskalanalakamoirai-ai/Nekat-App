@@ -37,6 +37,9 @@ export interface OpsiRuteMasuk {
   readonly tokenDev?: string | null;
 }
 
+/** Path endpoint kode OTP dev (T-050). */
+const RUTE_DEV = "/api/dev/otp-terakhir";
+
 /** Header token endpoint kode dev (T-050). */
 export const HEADER_TOKEN_DEV = "x-nekat-dev-token";
 
@@ -129,6 +132,13 @@ function headerKeamanan(reply: FastifyReply): void {
 
 export const ruteMasuk: FastifyPluginCallbackZod<OpsiRuteMasuk> = (r, opsi, selesai) => {
   const { layanan } = opsi;
+  // Halaman/endpoint dev (T-010 §3.2: "OTP terlihat di halaman dev HANYA di mode log"). Tidak
+  // didaftarkan sama sekali di luar mode log + NODE_ENV development/test (server.ts).
+  const kodeDev = opsi.kodeDev;
+  const periksaTokenDev =
+    opsi.tokenDev !== undefined && opsi.tokenDev !== null && opsi.tokenDev !== ""
+      ? buatPemeriksaTokenDev(opsi.tokenDev)
+      : null;
 
   r.setErrorHandler((err, req, reply) => {
     if (hasZodFastifySchemaValidationErrors(err)) {
@@ -148,6 +158,16 @@ export const ruteMasuk: FastifyPluginCallbackZod<OpsiRuteMasuk> = (r, opsi, sele
 
   r.addHook("onRequest", async (req, reply) => {
     headerKeamanan(reply);
+    // T-057: token endpoint dev dicek PALING AWAL (sebelum jenis konten / Origin / validasi body), agar
+    // tanpa token jawabannya selalu 404 identik rute tak dikenal (keberadaan endpoint tidak bocor).
+    if (
+      kodeDev &&
+      periksaTokenDev &&
+      req.routeOptions.url === RUTE_DEV &&
+      !periksaTokenDev(req.headers[HEADER_TOKEN_DEV])
+    ) {
+      return reply.code(404).send({ kode: "TIDAK_DITEMUKAN", pesan: "Halaman tidak ditemukan." });
+    }
     if (!MUTASI.has(req.method)) return;
     // Wajib JSON (juga untuk body kosong): form HTML lintas situs tidak bisa memakai jenis ini.
     const jenis = req.headers["content-type"];
@@ -327,17 +347,10 @@ export const ruteMasuk: FastifyPluginCallbackZod<OpsiRuteMasuk> = (r, opsi, sele
     },
   );
 
-  // Halaman/endpoint dev (T-010 §3.2: "OTP terlihat di halaman dev HANYA di mode log"). Tidak
-  // didaftarkan sama sekali di luar mode log + NODE_ENV development/test (server.ts).
-  const kodeDev = opsi.kodeDev;
-  const periksaTokenDev =
-    opsi.tokenDev !== undefined && opsi.tokenDev !== null && opsi.tokenDev !== ""
-      ? buatPemeriksaTokenDev(opsi.tokenDev)
-      : null;
   if (kodeDev) {
     // POST + body (bukan query): URL tercatat di log permintaan, body tidak.
     r.post(
-      "/api/dev/otp-terakhir",
+      RUTE_DEV,
       {
         bodyLimit: BATAS_BODY,
         schema: {
