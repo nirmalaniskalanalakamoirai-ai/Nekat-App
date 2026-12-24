@@ -136,3 +136,17 @@ export function paketIndividuBolehDiubah(o: {
 }): boolean {
   return keputusanSiapIndividu({ jenisPesanan: "INDIVIDU", ...o }) === "SIAP";
 }
+
+/**
+ * Batas galat berulang (TEKNIS, bukan angka bisnis) sebelum satu pesanan individu berhenti dicoba setiap menit
+ * dan masuk antrean tinjauan admin (pil racun: event / invoice yang selalu gagal tidak berputar selamanya).
+ */
+export const MAKS_GALAT_SIAP_INDIVIDU = 10;
+
+/**
+ * Alasan "dilewati" yang butuh tinjauan admin: data rusak (pesanan/slot hilang, tanpa barang) atau slot antar
+ * sudah lewat (backfill / tertinggal). Dilewati karena status invoice (`STATUS_*`: batal, kedaluwarsa) = wajar.
+ */
+export function perluTinjauanSiapIndividu(alasan: string): boolean {
+  return !alasan.startsWith("STATUS_");
+}

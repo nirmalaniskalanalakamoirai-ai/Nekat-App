@@ -3,8 +3,8 @@
 -- dihapus, tidak ada data lama yang diubah (semua paket & outbox lama tetap sah: paket grup, outbox tanpa invoice).
 --   1. `paket.invoice_id`: paket pesanan individu (satu per invoice INDIVIDU, nomor 1). Sumber paket tepat SATU:
 --      grup+peserta (T-040) ATAU invoice individu (CHECK `paket_sumber`). `grup_id`/`peserta_id` boleh NULL tepat
---      untuk paket individu. Trigger INSERT: invoice wajib INDIVIDU dan slot/cara kirim/drop point sama dengan
---      `pesanan_individu` (lapis kedua setelah repo). `invoice_id` ikut identitas tetap (trigger status maju).
+--      untuk paket individu. Trigger INSERT: invoice wajib INDIVIDU yang masih siap diproses (COD DITERBITKAN/
+--      LUNAS, Xendit LUNAS) dan slot/cara kirim/drop point sama dengan `pesanan_individu` (lapis kedua). `invoice_id` ikut identitas tetap (trigger status maju).
 --   2. `outbox.invoice_id`: permintaan picking individu `picking:{invoice_id}:v1` menunjuk invoice-nya (grup_id
 --      NULL). Satu baris tidak pernah menunjuk grup DAN invoice sekaligus.
 --   3. Indeks sapuan "pesanan individu Xendit LUNAS yang belum masuk picking" (job pesanan-individu-siap).
@@ -39,11 +39,17 @@ BEGIN
   IF NEW.invoice_id IS NULL THEN
     RETURN NEW;
   END IF;
-  SELECT p.slot_kirim_id, p.cara_kirim, p.drop_point_id, i.jenis_pesanan INTO pi
+  SELECT p.slot_kirim_id, p.cara_kirim, p.drop_point_id, i.jenis_pesanan, i.metode_bayar, i.status INTO pi
     FROM public.pesanan_individu p JOIN public.invoice i ON i.id = p.invoice_id
    WHERE p.invoice_id = NEW.invoice_id;
   IF NOT FOUND OR pi.jenis_pesanan IS DISTINCT FROM 'INDIVIDU' THEN
     RAISE EXCEPTION 'paket_individu: invoice % bukan pesanan individu', NEW.invoice_id
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- Pesanan wajib masih siap diproses: COD DITERBITKAN/LUNAS atau Xendit LUNAS (bukan batal/kedaluwarsa).
+  IF NOT ((pi.metode_bayar = 'COD' AND pi.status IN ('DITERBITKAN', 'LUNAS'))
+          OR (pi.metode_bayar = 'XENDIT' AND pi.status = 'LUNAS')) THEN
+    RAISE EXCEPTION 'paket_individu: pesanan % tidak siap diproses (status %)', NEW.invoice_id, pi.status
       USING ERRCODE = 'check_violation';
   END IF;
   IF NEW.slot_kirim_id IS DISTINCT FROM pi.slot_kirim_id OR NEW.cara_kirim IS DISTINCT FROM pi.cara_kirim

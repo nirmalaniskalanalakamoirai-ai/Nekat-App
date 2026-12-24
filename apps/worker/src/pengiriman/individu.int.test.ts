@@ -24,7 +24,7 @@ import {
   type KonteksLog,
   type RepoAdminPengiriman,
 } from "@nekat/db";
-import { kunciPickingIndividu } from "@nekat/domain";
+import { kunciPickingIndividu, MAKS_GALAT_SIAP_INDIVIDU } from "@nekat/domain";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   siapkanFixtureGrupAdmin,
@@ -684,6 +684,145 @@ describe.skipIf(!URL_ADMIN)(
       await kirimPicking();
       // Picking diterima → reservasi TERPAKAI → tidak lagi diklaim (sama dengan grup DIPROSES).
       expect(await klaim()).toBe(0);
+    });
+
+    it("trigger: paket individu hanya untuk pesanan yang masih siap (Xendit belum bayar / batal ditolak)", async () => {
+      const slot = await fx.buatSlot();
+      const belum = await pesananIndividu({
+        slotId: slot,
+        metode: "XENDIT",
+        caraKirim: "DROP_POINT",
+        status: "DITERBITKAN",
+      });
+      const batal = await pesananIndividu({
+        slotId: slot,
+        metode: "COD",
+        caraKirim: "ANTAR_RUMAH",
+      });
+      await q(`UPDATE invoice SET status = 'DIBATALKAN' WHERE id = $1`, [batal.invoiceId]);
+      await expect(
+        q(
+          `INSERT INTO paket (invoice_id, slot_kirim_id, nomor, cara_kirim, drop_point_id) VALUES ($1, $2, 1, 'DROP_POINT', $3)`,
+          [belum.invoiceId, slot, fx.id["dp"]],
+        ),
+      ).rejects.toSatisfy((e: unknown) => kodePg(e) === "23514");
+      await expect(
+        q(
+          `INSERT INTO paket (invoice_id, slot_kirim_id, nomor, cara_kirim) VALUES ($1, $2, 1, 'ANTAR_RUMAH')`,
+          [batal.invoiceId, slot],
+        ),
+      ).rejects.toSatisfy((e: unknown) => kodePg(e) === "23514");
+    });
+
+    it("klaim (CWE-367): picking pesanan yang batal tidak diklaim; yang menunggu retry ikut dihentikan", async () => {
+      const slot = await fx.buatSlot();
+      const a = await pesananIndividu({ slotId: slot, metode: "COD", caraKirim: "ANTAR_RUMAH" });
+      const b = await pesananIndividu({ slotId: slot, metode: "COD", caraKirim: "ANTAR_RUMAH" });
+      await siap();
+      // b sedang menunggu retry (backoff): pernah dicoba, jatuh tempo lagi nanti.
+      await q(
+        `UPDATE outbox SET percobaan = 2, kirim_setelah = $2, galat_terakhir = 'DIBATASI'
+        WHERE jenis = 'PICKING' AND invoice_id = $1`,
+        [b.invoiceId, new Date(SETELAH.getTime() + 600_000)],
+      );
+      await q(`UPDATE invoice SET status = 'DIBATALKAN' WHERE id = ANY($1::uuid[])`, [
+        [a.invoiceId, b.invoiceId],
+      ]);
+      // Tanpa job penghenti: klaim sudah menolak picking a (tidak dikirim ke Gudang).
+      const h = await kirimPicking();
+      expect(h.terkirim).toBe(0);
+      expect((await pickingInvoice(a.invoiceId))[0]?.["status"]).toBe("MENUNGGU");
+      expect((await siap()).pickingDihentikan).toBe(2);
+      expect((await pickingInvoice(b.invoiceId))[0]?.["status"]).toBe("KEDALUWARSA");
+      expect(await paketInvoice(a.invoiceId)).toHaveLength(0);
+    });
+
+    it("backfill: slot sudah berakhir → tinjauan + alert, tanpa picking; tidak disapu berulang", async () => {
+      const slot = await fx.buatSlot();
+      const xen = await pesananIndividu({
+        slotId: slot,
+        metode: "XENDIT",
+        caraKirim: "DROP_POINT",
+      });
+      const cod = await pesananIndividu({ slotId: slot, metode: "COD", caraKirim: "ANTAR_RUMAH" });
+      const akhir = (
+        await q(
+          `SELECT ((tanggal + selesai) AT TIME ZONE 'Asia/Jakarta') AS a FROM slot_kirim WHERE id = $1`,
+          [slot],
+        )
+      )[0]?.["a"];
+      const lewat = new Date(new Date(String(akhir)).getTime() + 60_000);
+      const alert: string[] = [];
+      const h = await jalankanPesananIndividuSiap({
+        repo: repoSiap(),
+        sekarang: () => lewat,
+        alert: (x) => {
+          alert.push(`${x.kode}:${x.ref}:${String(x.data?.["alasan"])}`);
+          return Promise.resolve(true);
+        },
+      });
+      expect(h.tinjauanBaru).toBe(2);
+      expect(alert).toEqual(
+        expect.arrayContaining([
+          `PESANAN_INDIVIDU_PERLU_TINJAUAN:${xen.invoiceId}:SLOT_SUDAH_LEWAT`,
+          `PESANAN_INDIVIDU_PERLU_TINJAUAN:${cod.invoiceId}:SLOT_SUDAH_LEWAT`,
+        ]),
+      );
+      expect(await pickingInvoice(xen.invoiceId)).toHaveLength(0);
+      expect(await pickingInvoice(cod.invoiceId)).toHaveLength(0);
+      expect(
+        (
+          await q(`SELECT status FROM outbox WHERE kunci_idempotensi = $1`, [
+            `cod-terbit:${cod.invoiceId}`,
+          ])
+        )[0]?.["status"],
+      ).toBe("GAGAL");
+      expect(
+        await fx.angka(
+          `SELECT count(*)::int AS v FROM antrean_tinjauan WHERE jenis = 'PICKING_GAGAL' AND entitas_jenis = 'invoice'
+            AND entitas_id = ANY($1::uuid[])`,
+          [[xen.invoiceId, cod.invoiceId]],
+        ),
+      ).toBe(2);
+      // Putaran berikutnya: invoice bertinjauan tidak disapu lagi (tanpa alert baru).
+      expect((await siap(lewat)).tinjauanBaru).toBe(0);
+    });
+
+    it("pil racun: galat berulang → event COD GAGAL + tinjauan setelah batas; sapuan Xendit berhenti", async () => {
+      const slot = await fx.buatSlot();
+      const cod = await pesananIndividu({ slotId: slot, metode: "COD", caraKirim: "ANTAR_RUMAH" });
+      const xen = await pesananIndividu({
+        slotId: slot,
+        metode: "XENDIT",
+        caraKirim: "DROP_POINT",
+      });
+      // Galat buatan (hanya DB uji): INSERT picking untuk dua invoice ini selalu gagal.
+      await q(`CREATE OR REPLACE FUNCTION uji_tolak_picking() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF NEW.invoice_id IN ('${cod.invoiceId}', '${xen.invoiceId}') THEN
+          RAISE EXCEPTION 'galat uji';
+        END IF;
+        RETURN NEW;
+      END $$`);
+      await q(`CREATE TRIGGER uji_tolak_picking BEFORE INSERT ON outbox
+      FOR EACH ROW EXECUTE FUNCTION uji_tolak_picking()`);
+      try {
+        let tinjauan = 0;
+        for (let i = 0; i < MAKS_GALAT_SIAP_INDIVIDU; i++) tinjauan += (await siap()).tinjauanBaru;
+        expect(tinjauan).toBe(2);
+        expect(
+          (
+            await q(`SELECT status, percobaan FROM outbox WHERE kunci_idempotensi = $1`, [
+              `cod-terbit:${cod.invoiceId}`,
+            ])
+          )[0],
+        ).toMatchObject({ status: "GAGAL", percobaan: MAKS_GALAT_SIAP_INDIVIDU });
+        // Setelah tinjauan: tidak dicoba lagi (tidak ada galat baru).
+        const h = await siap();
+        expect(h.cod.gagal + h.xendit.gagal).toBe(0);
+      } finally {
+        await q(`DROP TRIGGER uji_tolak_picking ON outbox`);
+      }
     });
   },
 );

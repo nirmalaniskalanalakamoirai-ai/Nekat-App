@@ -243,7 +243,9 @@ export type KodeAlertTtl =
   | "CUTOFF_TERTAHAN"
   // T-040 (T-010 §4.2 J-06 tambahan / J-08).
   | "PICKING_BELUM_TERKIRIM"
-  | "DAFTAR_ANTAR_SIAP";
+  | "DAFTAR_ANTAR_SIAP"
+  // T-052c: pesanan individu tidak bisa masuk picking (data rusak / slot sudah lewat / galat berulang).
+  | "PESANAN_INDIVIDU_PERLU_TINJAUAN";
 
 export interface PermintaanAlert {
   readonly kode: KodeAlertTtl;

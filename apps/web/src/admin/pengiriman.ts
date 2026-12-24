@@ -1,5 +1,5 @@
 // Logika murni panel "Picking & antar" (T-040): format berat, ringkasan hitungan, peringatan slot.
-import { LABEL_STATUS_PAKET, type DetailPengirimanWeb } from "./api";
+import { LABEL_STATUS_GRUP, LABEL_STATUS_PAKET, type DetailPengirimanWeb } from "./api";
 
 const fmtAngka = new Intl.NumberFormat("id-ID", { maximumFractionDigits: 3 });
 
@@ -67,4 +67,48 @@ export function namaBerkas(
   kontak = false,
 ): string {
   return `${jenis}-${tanggal}${kontak ? "-BERISI-KONTAK" : ""}.csv`;
+}
+
+/**
+ * T-052c: tanda COD di lembar kurir, mis. "Bayar tunai Rp125.000" (titik ribuan, tanpa pembulatan). Salinan
+ * `teksBayarTunai` @nekat/domain (web tidak mengimpor domain, ADR-0001); dijaga tes yang sama.
+ */
+export function teksBayarTunai(rp: number): string {
+  const s = String(rp).replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+  return `Bayar tunai Rp${s}`;
+}
+
+/** Tanda COD untuk sel tabel/cetak: "" bila tidak ada tagihan tunai. */
+export function selBayarTunai(rp: number | null | undefined): string {
+  return rp === null || rp === undefined || !Number.isSafeInteger(rp) || rp <= 0
+    ? ""
+    : teksBayarTunai(rp);
+}
+
+/** Status tagihan pesanan individu (bahasa admin). */
+export const LABEL_STATUS_TAGIHAN_INDIVIDU: Record<string, string> = {
+  DITERBITKAN: "Belum lunas (bayar di tempat)",
+  LUNAS: "Lunas",
+  KEDALUWARSA: "Kedaluwarsa",
+  DIBATALKAN: "Dibatalkan",
+};
+
+/** Label baris permintaan picking: grup → "Grup KODE · status grup"; individu → "Pesanan individu NKT-… · status". */
+export function labelPemilikPicking(p: {
+  readonly jenis?: "GRUP" | "INDIVIDU";
+  readonly kodeGrup: string;
+  readonly statusGrup: string;
+}): { readonly jenis: string; readonly kode: string; readonly status: string } {
+  if (p.jenis === "INDIVIDU") {
+    return {
+      jenis: "Pesanan individu",
+      kode: p.kodeGrup,
+      status: LABEL_STATUS_TAGIHAN_INDIVIDU[p.statusGrup] ?? p.statusGrup,
+    };
+  }
+  return {
+    jenis: "Grup",
+    kode: p.kodeGrup,
+    status: LABEL_STATUS_GRUP[p.statusGrup] ?? p.statusGrup,
+  };
 }

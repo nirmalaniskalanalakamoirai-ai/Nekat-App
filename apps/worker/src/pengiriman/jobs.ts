@@ -123,15 +123,20 @@ export interface HasilPesananIndividuSiap {
     readonly gagal: number;
   };
   readonly pickingDihentikan: number;
+  /** Pesanan yang baru masuk antrean tinjauan (alert PESANAN_INDIVIDU_PERLU_TINJAUAN). */
+  readonly tinjauanBaru: number;
 }
 
 /**
  * Satu putaran (tiap menit, antrean singleton): event `cod-terbit:{invoice}` → picking; Xendit LUNAS yang belum
- * punya picking → picking; picking individu MENUNGGU yang pesanannya sudah batal → KEDALUWARSA. Semua langkah
- * idempoten (kunci outbox `picking:{invoice}:v1`, update bersyarat), jadi putaran ganda / worker ganda aman.
+ * punya picking → picking; picking individu MENUNGGU yang pesanannya sudah batal → KEDALUWARSA. Data rusak,
+ * slot yang sudah lewat, atau galat berulang → antrean tinjauan + alert (tidak dicoba tiap menit selamanya).
+ * Semua langkah idempoten (kunci outbox `picking:{invoice}:v1`, update bersyarat), jadi putaran ganda aman.
  */
 export async function jalankanPesananIndividuSiap(o: {
   readonly repo: RepoPesananIndividuSiap;
+  /** Alert operasional per invoice yang masuk tinjauan (sekali per invoice per jam WIB). */
+  readonly alert?: PencatatAlert;
   readonly sekarang?: () => Date;
   readonly batas?: number;
 }): Promise<HasilPesananIndividuSiap> {
@@ -140,9 +145,21 @@ export async function jalankanPesananIndividuSiap(o: {
   const cod = await o.repo.prosesCodDiterbitkan(batas, sekarang);
   const xendit = await o.repo.sapuLunasXendit(batas, sekarang);
   const pickingDihentikan = await o.repo.hentikanPickingBatal(batas, sekarang);
+  const tinjauan = [...cod.tinjauanBaru, ...xendit.tinjauanBaru];
+  for (const t of tinjauan) {
+    // Hanya id invoice & kode alasan (tanpa PII/nominal).
+    await o.alert?.({
+      kode: "PESANAN_INDIVIDU_PERLU_TINJAUAN",
+      refJenis: "invoice",
+      ref: t.invoiceId,
+      jendela: jamWibAlert(sekarang),
+      data: { alasan: t.alasan },
+    });
+  }
   return {
     cod: { diantrekan: cod.diantrekan, dilewati: cod.dilewati, gagal: cod.gagal },
     xendit: { diantrekan: xendit.diantrekan, dilewati: xendit.dilewati, gagal: xendit.gagal },
     pickingDihentikan,
+    tinjauanBaru: tinjauan.length,
   };
 }

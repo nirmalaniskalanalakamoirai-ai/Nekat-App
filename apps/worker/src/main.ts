@@ -232,9 +232,11 @@ await daftarkanJobPengiriman(boss, {
   alertPicking: () => jalankanAlertPicking({ repo: repoPengiriman, alert: alertPengiriman }),
   // T-052c: COD terbit / Xendit lunas → outbox picking individu (dikirim job picking T-019 yang sama).
   individuSiap: async () => {
-    const h = await jalankanPesananIndividuSiap({ repo: repoIndividuSiap });
+    const h = await jalankanPesananIndividuSiap({ repo: repoIndividuSiap, alert: alertPengiriman });
     const ada = h.cod.diantrekan + h.cod.gagal + h.xendit.diantrekan + h.xendit.gagal;
-    if (ada + h.pickingDihentikan > 0) console.info(JSON.stringify({ job: "individu-siap", ...h }));
+    if (ada + h.pickingDihentikan + h.tinjauanBaru > 0) {
+      console.info(JSON.stringify({ job: "individu-siap", ...h }));
+    }
   },
 });
 

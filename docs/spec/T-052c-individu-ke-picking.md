@@ -38,6 +38,15 @@ Keputusan siap diproses (`keputusanSiapIndividu`): COD DITERBITKAN/LUNAS → sia
 - Paket: `paket_invoice_uk` + `ON CONFLICT DO NOTHING`; penandaan TERKIRIM hanya oleh pemegang klaim (`milikKlaim` T-019).
 - Urutan kunci mengikuti pembayaran.md §3.5 (pesanan individu: invoice → …) dan sama dengan pembatalan COD (`reservasi_stok` → invoice), jadi pembatalan dan penandaan picking tidak saling mengunci mati.
 
+## 2a. Putaran perbaikan 1 (Code Review / Security Audit)
+
+- **TOCTOU (CWE-367):** `klaim` outbox picking hanya mengambil picking individu yang invoicenya masih siap (COD DITERBITKAN/LUNAS, Xendit LUNAS). `hentikanPickingBatal` menghentikan SEMUA picking individu MENUNGGU yang pesanannya batal, termasuk yang sedang menunggu retry.
+- **Trigger `paket_individu`:** juga mewajibkan pesanan masih siap (status di atas).
+- **Pil racun:** dilewati karena status (`STATUS_*`) → event KEDALUWARSA (wajar). Dilewati karena data rusak (pesanan/slot hilang, tanpa barang) atau slot lewat → event GAGAL + tinjauan `PICKING_GAGAL` (entitas invoice) + alert `PESANAN_INDIVIDU_PERLU_TINJAUAN`. Galat tak terduga berulang: setelah `MAKS_GALAT_SIAP_INDIVIDU` (10, teknis) → GAGAL + tinjauan + alert. Sapuan melewati invoice yang punya tinjauan `PICKING_GAGAL`.
+- **Sapuan dibatasi:** `lunas_pada` dalam `JENDELA_SAPUAN_LUNAS_HARI` (30 hari, teknis; indeks parsial).
+- **Backfill:** slot antar sudah berakhir dan belum ada picking → tidak dipicking; masuk tinjauan (`SLOT_SUDAH_LEWAT`).
+- **Web:** lembar cetak daftar antar, tabel paket, dan tabel stop menampilkan "Bayar tunai Rp…" (`teksBayarTunai` disalin di `apps/web/src/admin/pengiriman.ts`, ADR-0001, dites sama). Baris picking individu berlabel "Pesanan individu NKT-… · status tagihan". Tipe web memuat `jenis`, `invoiceId`, `grupId` nullable, `bayarTunaiRp`.
+
 ## 3. Kontrak Gudang (T-009)
 
 Kontrak `PermintaanPicking` hanya mengenal `grupId` dan `anggotaId`. Pesanan individu dikirim sebagai grup beranggota satu: `grupId` = `anggotaId` = `invoice_id` (UUID, tanpa PII, tanpa field `pesananId`). Nama field ini untuk Gudang = keputusan terbuka IND-01.

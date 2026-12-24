@@ -16,6 +16,9 @@
 import {
   keputusanSiapIndividu,
   kirimSetelahPickingIndividu,
+  kunciPickingIndividu,
+  MAKS_GALAT_SIAP_INDIVIDU,
+  perluTinjauanSiapIndividu,
   susunPickingIndividu,
 } from "@nekat/domain";
 import { sql } from "drizzle-orm";
@@ -71,12 +74,21 @@ export async function siapkanPickingIndividuDalamTx(
     mulai: string;
     selesai: string;
     cut_off_pada: Date | string;
+    akhir: Date | string;
   }>(sql`
     SELECT tanggal::text AS tanggal, to_char(mulai, 'HH24:MI') AS mulai, to_char(selesai, 'HH24:MI') AS selesai,
-           cut_off_pada
+           cut_off_pada, ((tanggal + selesai) AT TIME ZONE 'Asia/Jakarta') AS akhir
       FROM slot_kirim WHERE id = ${i.slot_kirim_id}`);
   const slot = s.rows[0];
   if (!slot) return { hasil: "DILEWATI", alasan: "SLOT_TIDAK_ADA" };
+  const kunci = kunciPickingIndividu(invoiceId);
+  const ada = await tx.execute(sql`SELECT 1 FROM outbox WHERE kunci_idempotensi = ${kunci}`);
+  if (ada.rows.length > 0) return { hasil: "SUDAH_ADA", kunci };
+  // Backfill / tertinggal: slot antar sudah berakhir → jangan picking sekarang (barang tidak akan sampai di
+  // slotnya); admin meninjau (antrean PICKING_GAGAL) dan menghubungi pembeli.
+  if (waktu(slot.akhir).getTime() <= sekarang.getTime()) {
+    return { hasil: "DILEWATI", alasan: "SLOT_SUDAH_LEWAT" };
+  }
   const b = await tx.execute<{ sku_id: string; qty: string }>(sql`
     SELECT sj.sku_id, SUM(b.qty::bigint * sj.isi_satuan_dasar)::text AS qty
       FROM baris_invoice b JOIN satuan_jual sj ON sj.id = b.satuan_jual_id
@@ -103,7 +115,7 @@ export async function siapkanPickingIndividuDalamTx(
     })
     .onConflictDoNothing({ target: outbox.kunciIdempotensi })
     .returning({ id: outbox.id });
-  if (masuk.length === 0) return { hasil: "SUDAH_ADA", kunci: payload.kunciIdempotensi };
+  if (masuk.length === 0) return { hasil: "SUDAH_ADA", kunci };
   await tx.insert(logAudit).values({
     jenis: "PESANAN_INDIVIDU_SIAP",
     aktor: "SISTEM",
@@ -124,28 +136,68 @@ export interface HasilPutaranSiap {
   readonly sudahAda: number;
   readonly dilewati: number;
   readonly gagal: number;
+  /** Invoice yang baru masuk antrean tinjauan (data rusak / slot lewat / galat berulang) → alert. */
+  readonly tinjauanBaru: readonly { readonly invoiceId: string; readonly alasan: string }[];
 }
 
 export interface RepoPesananIndividuSiap {
   /** Konsumen outbox `COD_DITERBITKAN` (MENUNGGU & jatuh tempo). */
   prosesCodDiterbitkan(batas: number, sekarang: Date): Promise<HasilPutaranSiap>;
-  /** Invoice INDIVIDU XENDIT LUNAS tanpa outbox picking. */
+  /** Invoice INDIVIDU XENDIT LUNAS (dalam jendela sapuan) tanpa outbox picking & tanpa tinjauan. */
   sapuLunasXendit(batas: number, sekarang: Date): Promise<HasilPutaranSiap>;
-  /** Picking individu MENUNGGU yang invoicenya tidak lagi boleh diproses → KEDALUWARSA. */
+  /** Picking individu MENUNGGU (termasuk yang menunggu retry) yang invoicenya tidak lagi siap → KEDALUWARSA. */
   hentikanPickingBatal(batas: number, sekarang: Date): Promise<number>;
 }
 
-const kosong = (): { diantrekan: number; sudahAda: number; dilewati: number; gagal: number } => ({
+/**
+ * Jendela sapuan Xendit LUNAS (TEKNIS, bukan angka bisnis): membatasi pindaian agar tidak tumbuh terus.
+ * Pesanan individu hanya bisa memilih slot DIBUKA yang cut-off-nya di depan, jadi invoice yang lunas jauh lebih
+ * lama dari ini pasti sudah lewat slotnya dan, tanpa picking, sudah masuk tinjauan (SLOT_SUDAH_LEWAT) di putaran
+ * sebelumnya. Jendela dibuat lebar agar worker yang mati beberapa hari tetap tersapu.
+ */
+export const JENDELA_SAPUAN_LUNAS_HARI = 30;
+
+interface Hitung {
+  diantrekan: number;
+  sudahAda: number;
+  dilewati: number;
+  gagal: number;
+  tinjauanBaru: { invoiceId: string; alasan: string }[];
+}
+const kosong = (): Hitung => ({
   diantrekan: 0,
   sudahAda: 0,
   dilewati: 0,
   gagal: 0,
+  tinjauanBaru: [],
 });
 
-function hitung(h: ReturnType<typeof kosong>, r: HasilSiapIndividu) {
+function hitung(h: Hitung, r: HasilSiapIndividu) {
   if (r.hasil === "DIANTREKAN") h.diantrekan++;
   else if (r.hasil === "SUDAH_ADA") h.sudahAda++;
   else if (r.hasil === "DILEWATI") h.dilewati++;
+}
+
+const alasanAman = (a: string) => (/^[A-Z_]{1,40}$/.test(a) ? a : "GALAT_LAIN");
+
+/** Tinjauan admin per invoice (PICKING_GAGAL; UK tinjauan terbuka). true = baris baru. */
+async function tinjauanInvoice(
+  tx: Tx | Db,
+  invoiceId: string,
+  alasan: string,
+  sumber: string,
+): Promise<boolean> {
+  const r = await tx
+    .insert(antreanTinjauan)
+    .values({
+      jenis: "PICKING_GAGAL",
+      entitasJenis: "invoice",
+      entitasId: invoiceId,
+      data: { galat: alasanAman(alasan), sumber },
+    })
+    .onConflictDoNothing()
+    .returning({ id: antreanTinjauan.id });
+  return r.length > 0;
 }
 
 export function buatRepoPesananIndividuSiap(db: Db): RepoPesananIndividuSiap {
@@ -184,43 +236,103 @@ export function buatRepoPesananIndividuSiap(db: Db): RepoPesananIndividuSiap {
           const r = await db.transaction(async (tx) => {
             // Invoice dikunci lebih dulu (di dalam fungsi), baru baris event ditandai: urutan invoice → anak.
             const hasil = await siapkanPickingIndividuDalamTx(tx, invoiceId, sekarang);
-            if (hasil.hasil === "TUNGGU") return hasil;
-            const ke = hasil.hasil === "DILEWATI" ? "KEDALUWARSA" : "TERKIRIM";
+            if (hasil.hasil === "TUNGGU") return { hasil, tinjauan: false };
+            // Dilewati karena status (batal) → KEDALUWARSA; karena data rusak / slot lewat → GAGAL + tinjauan.
+            const tinjau = hasil.hasil === "DILEWATI" && perluTinjauanSiapIndividu(hasil.alasan);
+            const ke = hasil.hasil === "DILEWATI" ? (tinjau ? "GAGAL" : "KEDALUWARSA") : "TERKIRIM";
             const u = await tx.execute(sql`
               UPDATE outbox SET status = ${ke}, terkirim_pada = ${ke === "TERKIRIM" ? sekarang : null},
-                     galat_terakhir = ${hasil.hasil === "DILEWATI" ? hasil.alasan.slice(0, 40) : null},
+                     galat_terakhir = ${hasil.hasil === "DILEWATI" ? alasanAman(hasil.alasan) : null},
                      percobaan = LEAST(percobaan + 1, 32767)
                WHERE id = ${c.id} AND status = 'MENUNGGU'`);
             // Konsumen lain sudah menandai event ini: picking (bila ada) sudah ditulis olehnya / kunci unik.
-            if ((u.rowCount ?? 0) === 0) return { hasil: "SUDAH_ADA", kunci: "" } as const;
-            return hasil;
+            if ((u.rowCount ?? 0) === 0) {
+              return { hasil: { hasil: "SUDAH_ADA", kunci: "" } as const, tinjauan: false };
+            }
+            const baru = tinjau
+              ? await tinjauanInvoice(tx, invoiceId, hasil.alasan, "COD_DITERBITKAN")
+              : false;
+            return { hasil, tinjauan: baru };
           });
-          hitung(h, r);
+          hitung(h, r.hasil);
+          if (r.tinjauan && r.hasil.hasil === "DILEWATI") {
+            h.tinjauanBaru.push({ invoiceId, alasan: alasanAman(r.hasil.alasan) });
+          }
         } catch {
-          // Galat DB sesaat: event tetap MENUNGGU, putaran berikutnya mencoba lagi.
+          // Galat sesaat: event tetap MENUNGGU, dicoba lagi putaran berikutnya. Pil racun (galat berulang):
+          // setelah MAKS_GALAT_SIAP_INDIVIDU percobaan → GAGAL + tinjauan + alert (tidak berputar selamanya).
           h.gagal++;
+          const t = await db
+            .transaction(async (tx) => {
+              const u = await tx.execute<{ percobaan: number }>(sql`
+                UPDATE outbox SET percobaan = LEAST(percobaan + 1, 32767), galat_terakhir = 'GALAT_LAIN',
+                       status = CASE WHEN percobaan + 1 >= ${MAKS_GALAT_SIAP_INDIVIDU} THEN 'GAGAL'
+                                     ELSE status END
+                 WHERE id = ${c.id} AND status = 'MENUNGGU'
+                 RETURNING percobaan`);
+              const n = u.rows[0]?.percobaan ?? 0;
+              if (n < MAKS_GALAT_SIAP_INDIVIDU) return false;
+              return tinjauanInvoice(tx, invoiceId, "GALAT_BERULANG", "COD_DITERBITKAN");
+            })
+            .catch(() => false);
+          if (t) h.tinjauanBaru.push({ invoiceId, alasan: "GALAT_BERULANG" });
         }
       }
       return h;
     },
 
     async sapuLunasXendit(batas, sekarang) {
+      const dari = new Date(sekarang.getTime() - JENDELA_SAPUAN_LUNAS_HARI * 86_400_000);
+      // Dibatasi jendela lunas_pada (indeks parsial invoice_individu_lunas_idx). Invoice yang sudah punya
+      // picking, paket, atau tinjauan PICKING_GAGAL (status apa pun) tidak disapu lagi.
       const calon = await db.execute<{ id: string }>(sql`
         SELECT i.id FROM invoice i
          WHERE i.jenis_pesanan = 'INDIVIDU' AND i.metode_bayar = 'XENDIT' AND i.status = 'LUNAS'
+           AND i.lunas_pada >= ${dari}
            AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.invoice_id = i.id AND o.jenis = 'PICKING')
            AND NOT EXISTS (SELECT 1 FROM paket p WHERE p.invoice_id = i.id)
+           AND NOT EXISTS (SELECT 1 FROM antrean_tinjauan t
+                            WHERE t.jenis = 'PICKING_GAGAL' AND t.entitas_jenis = 'invoice'
+                              AND t.entitas_id = i.id)
          ORDER BY i.lunas_pada, i.id
          LIMIT ${batas}`);
       const h = kosong();
       for (const c of calon.rows) {
         try {
-          hitung(
-            h,
-            await db.transaction((tx) => siapkanPickingIndividuDalamTx(tx, c.id, sekarang)),
-          );
+          const r = await db.transaction(async (tx) => {
+            const hasil = await siapkanPickingIndividuDalamTx(tx, c.id, sekarang);
+            // Sapuan hanya memilih LUNAS: setiap DILEWATI di sini = data rusak / slot lewat → tinjauan
+            // (deterministik; invoice itu tidak disapu lagi).
+            const baru =
+              hasil.hasil === "DILEWATI"
+                ? await tinjauanInvoice(tx, c.id, hasil.alasan, "XENDIT_LUNAS")
+                : false;
+            return { hasil, baru };
+          });
+          hitung(h, r.hasil);
+          if (r.baru && r.hasil.hasil === "DILEWATI") {
+            h.tinjauanBaru.push({ invoiceId: c.id, alasan: alasanAman(r.hasil.alasan) });
+          }
         } catch {
           h.gagal++;
+          // Galat berulang: dihitung lewat log_audit per invoice; setelah batas → tinjauan (sapuan berhenti).
+          const t = await db
+            .transaction(async (tx) => {
+              await tx.insert(logAudit).values({
+                jenis: "PESANAN_INDIVIDU_SIAP_GALAT",
+                aktor: "SISTEM",
+                refJenis: "invoice",
+                refId: c.id,
+                data: { sumber: "XENDIT_LUNAS" },
+              });
+              const n = await tx.execute<{ n: number }>(sql`
+                SELECT count(*)::int AS n FROM log_audit
+                 WHERE jenis = 'PESANAN_INDIVIDU_SIAP_GALAT' AND ref_jenis = 'invoice' AND ref_id = ${c.id}`);
+              if ((n.rows[0]?.n ?? 0) < MAKS_GALAT_SIAP_INDIVIDU) return false;
+              return tinjauanInvoice(tx, c.id, "GALAT_BERULANG", "XENDIT_LUNAS");
+            })
+            .catch(() => false);
+          if (t) h.tinjauanBaru.push({ invoiceId: c.id, alasan: "GALAT_BERULANG" });
         }
       }
       return h;
@@ -251,12 +363,12 @@ export function buatRepoPesananIndividuSiap(db: Db): RepoPesananIndividuSiap {
           ) {
             return;
           }
-          // Entri yang sedang diklaim worker picking (lease berjalan: percobaan > 0 dan kirim_setelah di depan)
-          // tidak disentuh; penandaan TERKIRIM-nya tidak membuat paket karena invoice sudah tidak SIAP.
+          // Semua entri MENUNGGU dihentikan, termasuk yang sedang menunggu retry (backoff). Klaim baru tidak
+          // mungkin lagi: `klaim` hanya mengambil picking individu yang invoicenya masih siap (CWE-367). Entri
+          // yang terlanjur diklaim sebelum batal: penandaannya kalah (bukan MENUNGGU) dan tidak membuat paket.
           const u = await tx.execute(sql`
-            UPDATE outbox SET status = 'KEDALUWARSA', galat_terakhir = ${`STATUS_${i.status}`.slice(0, 40)}
-             WHERE id = ${c.id} AND status = 'MENUNGGU'
-               AND (percobaan = 0 OR kirim_setelah <= ${sekarang})`);
+            UPDATE outbox SET status = 'KEDALUWARSA', galat_terakhir = ${alasanAman(`STATUS_${i.status}`)}
+             WHERE id = ${c.id} AND status = 'MENUNGGU'`);
           if ((u.rowCount ?? 0) === 0) return;
           await tx.insert(logAudit).values({
             jenis: "PICKING_INDIVIDU_DIHENTIKAN",

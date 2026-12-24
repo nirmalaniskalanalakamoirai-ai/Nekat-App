@@ -170,23 +170,40 @@ describe("alert picking pesanan individu (T-052c)", () => {
 });
 
 describe("jalankanPesananIndividuSiap (T-052c)", () => {
-  it("COD → Xendit → hentikan batal, dengan jam & batas yang sama", async () => {
+  it("COD → Xendit → hentikan batal, dengan jam & batas yang sama; alert per tinjauan baru", async () => {
     const urutan: string[] = [];
+    const alert: PermintaanAlert[] = [];
     const sekarang = new Date("2030-01-01T00:00:00Z");
     const h = await jalankanPesananIndividuSiap({
       repo: {
         prosesCodDiterbitkan: (b, t) => {
           urutan.push(`cod:${String(b)}:${t.toISOString()}`);
-          return Promise.resolve({ diantrekan: 2, sudahAda: 1, dilewati: 1, gagal: 0 });
+          return Promise.resolve({
+            diantrekan: 2,
+            sudahAda: 1,
+            dilewati: 1,
+            gagal: 0,
+            tinjauanBaru: [{ invoiceId: "inv-a", alasan: "SLOT_SUDAH_LEWAT" }],
+          });
         },
         sapuLunasXendit: (b) => {
           urutan.push(`xendit:${String(b)}`);
-          return Promise.resolve({ diantrekan: 1, sudahAda: 0, dilewati: 0, gagal: 1 });
+          return Promise.resolve({
+            diantrekan: 1,
+            sudahAda: 0,
+            dilewati: 0,
+            gagal: 1,
+            tinjauanBaru: [],
+          });
         },
         hentikanPickingBatal: () => {
           urutan.push("hentikan");
           return Promise.resolve(3);
         },
+      },
+      alert: (a) => {
+        alert.push(a);
+        return Promise.resolve(true);
       },
       sekarang: () => sekarang,
       batas: 7,
@@ -196,6 +213,16 @@ describe("jalankanPesananIndividuSiap (T-052c)", () => {
       cod: { diantrekan: 2, dilewati: 1, gagal: 0 },
       xendit: { diantrekan: 1, dilewati: 0, gagal: 1 },
       pickingDihentikan: 3,
+      tinjauanBaru: 1,
     });
+    expect(alert).toEqual([
+      {
+        kode: "PESANAN_INDIVIDU_PERLU_TINJAUAN",
+        refJenis: "invoice",
+        ref: "inv-a",
+        jendela: "2030-01-01T07+07",
+        data: { alasan: "SLOT_SUDAH_LEWAT" },
+      },
+    ]);
   });
 });

@@ -17,7 +17,14 @@ import {
 } from "./api";
 import { jadwalSlot, pesanGalat, waktu } from "./GrupUmum";
 import { Paginasi } from "./Paginasi";
-import { formatBerat, namaBerkas, peringatanSlot, ringkasHitungan } from "./pengiriman";
+import {
+  formatBerat,
+  labelPemilikPicking,
+  namaBerkas,
+  peringatanSlot,
+  ringkasHitungan,
+  selBayarTunai,
+} from "./pengiriman";
 
 const LABEL_PICKING: Record<string, string> = {
   MENUNGGU: "Menunggu",
@@ -223,34 +230,37 @@ function BagianPicking({ d, onCetak }: { d: DetailPengirimanWeb; onCetak: (c: Ce
         <table className="adm-tabel">
           <thead>
             <tr>
-              <th scope="col">Grup</th>
+              <th scope="col">Pesanan</th>
               <th scope="col">Permintaan ke gudang</th>
               <th scope="col">Percobaan</th>
               <th scope="col">Keterangan</th>
             </tr>
           </thead>
           <tbody>
-            {d.picking.map((p) => (
-              <tr key={p.kunci}>
-                <td data-label="Grup">
-                  <span className="adm-kode">{p.kodeGrup}</span> ·{" "}
-                  {LABEL_STATUS_GRUP[p.statusGrup] ?? p.statusGrup}
-                </td>
-                <td data-label="Permintaan ke gudang">
-                  <span className={p.status === "GAGAL" ? "chip chip--danger" : "chip"}>
-                    {LABEL_PICKING[p.status] ?? p.status}
-                  </span>
-                </td>
-                <td data-label="Percobaan">{p.percobaan}</td>
-                <td data-label="Keterangan">
-                  {p.status === "TERKIRIM"
-                    ? `Diterima gudang ${waktu(p.terkirimPada)}`
-                    : p.galatTerakhir
-                      ? `Galat: ${p.galatTerakhir}${p.status === "MENUNGGU" ? ` · coba lagi ${waktu(p.kirimSetelah)}` : ""}`
-                      : "Menunggu dikirim"}
-                </td>
-              </tr>
-            ))}
+            {d.picking.map((p) => {
+              const pemilik = labelPemilikPicking(p);
+              return (
+                <tr key={p.kunci}>
+                  <td data-label="Pesanan">
+                    {pemilik.jenis} <span className="adm-kode">{pemilik.kode}</span> ·{" "}
+                    {pemilik.status}
+                  </td>
+                  <td data-label="Permintaan ke gudang">
+                    <span className={p.status === "GAGAL" ? "chip chip--danger" : "chip"}>
+                      {LABEL_PICKING[p.status] ?? p.status}
+                    </span>
+                  </td>
+                  <td data-label="Percobaan">{p.percobaan}</td>
+                  <td data-label="Keterangan">
+                    {p.status === "TERKIRIM"
+                      ? `Diterima gudang ${waktu(p.terkirimPada)}`
+                      : p.galatTerakhir
+                        ? `Galat: ${p.galatTerakhir}${p.status === "MENUNGGU" ? ` · coba lagi ${waktu(p.kirimSetelah)}` : ""}`
+                        : "Menunggu dikirim"}
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       )}
@@ -408,6 +418,7 @@ function TabelStop({ stop }: { stop: readonly StopLike[] }) {
           <th scope="col">Tujuan</th>
           <th scope="col">Berat</th>
           <th scope="col">Status</th>
+          <th scope="col">Tagihan tunai</th>
         </tr>
       </thead>
       <tbody>
@@ -424,6 +435,13 @@ function TabelStop({ stop }: { stop: readonly StopLike[] }) {
             </td>
             <td data-label="Berat">{formatBerat(s.beratGram)}</td>
             <td data-label="Status">{LABEL_STATUS_PAKET[s.status] ?? s.status}</td>
+            <td data-label="Tagihan tunai">
+              {selBayarTunai(s.bayarTunaiRp) ? (
+                <strong>{selBayarTunai(s.bayarTunaiRp)}</strong>
+              ) : (
+                "—"
+              )}
+            </td>
           </tr>
         ))}
       </tbody>
@@ -439,6 +457,7 @@ interface StopLike {
   dropPoint: string | null;
   beratGram: number;
   status: string;
+  bayarTunaiRp: number | null;
 }
 
 function BagianPaket({ d }: { d: DetailPengirimanWeb }) {
@@ -457,6 +476,7 @@ function BagianPaket({ d }: { d: DetailPengirimanWeb }) {
               <th scope="col">Cara kirim</th>
               <th scope="col">Berat</th>
               <th scope="col">Status</th>
+              <th scope="col">Tagihan tunai</th>
               {d.bolehUbahStatus && <th scope="col">Tindakan</th>}
             </tr>
           </thead>
@@ -465,6 +485,7 @@ function BagianPaket({ d }: { d: DetailPengirimanWeb }) {
               <tr key={p.id}>
                 <td data-label="Paket">
                   <span className="adm-kode">{p.kode}</span>
+                  {p.jenis === "INDIVIDU" ? " · Pesanan individu" : ""}
                 </td>
                 <td data-label="Cara kirim">
                   {LABEL_CARA_KIRIM[p.caraKirim] ?? p.caraKirim}
@@ -477,6 +498,13 @@ function BagianPaket({ d }: { d: DetailPengirimanWeb }) {
                 </td>
                 <td data-label="Status">
                   <span className="chip">{LABEL_STATUS_PAKET[p.status] ?? p.status}</span>
+                </td>
+                <td data-label="Tagihan tunai">
+                  {selBayarTunai(p.bayarTunaiRp) ? (
+                    <strong>{selBayarTunai(p.bayarTunaiRp)}</strong>
+                  ) : (
+                    "—"
+                  )}
                 </td>
                 {d.bolehUbahStatus && (
                   <td data-label="Tindakan">
@@ -579,6 +607,9 @@ function FormStatus({
         {antarGagal
           ? "Penerima tidak bisa dihubungi: paket dibawa ke drop point zona, penerima mendapat WA tempat ambil. Tanpa ongkir tambahan."
           : PENJELASAN_KE[ke]}
+        {paket.jenis === "INDIVIDU"
+          ? " Pesanan individu: WA status kirim belum dikirim; tunai COD tetap dikonfirmasi di menu COD."
+          : ""}
       </p>
       <label className="adm-field">
         <span>Alasan / catatan (wajib, tercatat di log)</span>
@@ -661,6 +692,7 @@ function LembarCetak({ d, cetak }: { d: DetailPengirimanWeb; cetak: Cetak }) {
               <th>Paket</th>
               <th>Tujuan</th>
               <th>Berat</th>
+              <th>Tagihan tunai</th>
               {cetak.kontak && (
                 <>
                   <th>Penerima</th>
@@ -678,6 +710,9 @@ function LembarCetak({ d, cetak }: { d: DetailPengirimanWeb; cetak: Cetak }) {
                 <td>{b.kodePaket}</td>
                 <td>{b.dropPoint ? `Drop point ${b.dropPoint}` : "Antar ke rumah"}</td>
                 <td>{formatBerat(b.beratGram)}</td>
+                <td>
+                  <strong>{selBayarTunai(b.bayarTunaiRp)}</strong>
+                </td>
                 {cetak.kontak && (
                   <>
                     <td>{b.penerima ?? ""}</td>

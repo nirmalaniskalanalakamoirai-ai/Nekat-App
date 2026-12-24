@@ -58,6 +58,13 @@ export function buatRepoOutboxPicking(db: Db): RepoOutboxPicking {
         WHERE ${outbox.id} IN (
           SELECT id FROM ${outbox}
            WHERE jenis = 'PICKING' AND status = 'MENUNGGU' AND kirim_setelah <= ${sekarang}
+             -- T-052c (CWE-367): picking pesanan individu hanya diklaim bila pesanannya masih siap diproses
+             -- (COD DITERBITKAN/LUNAS, Xendit LUNAS). Yang sudah batal dihentikan job individu-siap.
+             AND (invoice_id IS NULL OR EXISTS (
+                   SELECT 1 FROM invoice i
+                    WHERE i.id = outbox.invoice_id
+                      AND ((i.metode_bayar = 'COD' AND i.status IN ('DITERBITKAN', 'LUNAS'))
+                           OR (i.metode_bayar = 'XENDIT' AND i.status = 'LUNAS'))))
            ORDER BY kirim_setelah
            LIMIT ${batas}
            FOR UPDATE SKIP LOCKED
