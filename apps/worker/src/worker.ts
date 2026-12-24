@@ -87,17 +87,24 @@ export async function daftarkanJobTahanan(
 export const ANTREAN_PENGIRIMAN = {
   daftarAntar: "pengiriman-daftar-antar",
   alertPicking: "pengiriman-alert-picking",
+  /** T-052c: pesanan individu (COD terbit / Xendit lunas) → outbox picking. */
+  individuSiap: "pengiriman-individu-siap",
 } as const;
 
-/** Tiap menit, antrean `singleton`; daftar antar idempoten per himpunan paket, alert sekali per jam per grup. */
+/**
+ * Tiap menit, antrean `singleton`; daftar antar idempoten per himpunan paket, alert sekali per jam per grup,
+ * pesanan individu siap idempoten per kunci outbox `picking:{invoice}:v1` (T-052c).
+ */
 export async function daftarkanJobPengiriman(
   boss: BossJob,
   job: {
     readonly daftarAntar: () => Promise<unknown>;
     readonly alertPicking: () => Promise<unknown>;
+    readonly individuSiap: () => Promise<unknown>;
   },
 ): Promise<void> {
   for (const [nama, kerja] of [
+    [ANTREAN_PENGIRIMAN.individuSiap, job.individuSiap],
     [ANTREAN_PENGIRIMAN.daftarAntar, job.daftarAntar],
     [ANTREAN_PENGIRIMAN.alertPicking, job.alertPicking],
   ] as const) {

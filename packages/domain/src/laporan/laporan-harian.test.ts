@@ -173,6 +173,29 @@ describe("susunLaporanHarian", () => {
     expect(n.kreditSaldoRp).toEqual({});
   });
 
+  it("T-052c pesanan individu: field opsional, definisi grup & WA-30 tidak berubah, angka tidak sah ditolak", () => {
+    const tanpa = susunLaporanHarian("2026-12-19", KOSONG).hitungan;
+    expect(tanpa.pesanan.individu).toBeUndefined();
+    expect(tanpa.operasional.codLewatSlot).toBeUndefined();
+    const { hitungan: h } = susunLaporanHarian("2026-12-19", {
+      ...ISI,
+      individu: { lunas: 4, codTerbit: 2, selesai: 3, codLewatSlot: 1 },
+    });
+    expect(h.pesanan).toMatchObject({
+      pesananLunas: 18,
+      individu: { lunas: 4, codTerbit: 2, selesai: 3 },
+    });
+    expect(h.operasional.codLewatSlot).toBe(1);
+    expect(h.wa.pesanan).toBe(18);
+    expect(h.biayaKirimPerOrder.status).toBe("BELUM_TERSEDIA");
+    expect(() =>
+      susunLaporanHarian("2026-12-19", {
+        ...ISI,
+        individu: { lunas: -1, codTerbit: 0, selesai: 0, codLewatSlot: 0 },
+      }),
+    ).toThrow();
+  });
+
   it("kohort grup tutup per status, tingkat tercapai, alasan batal (kode tak sah → TANPA_ALASAN)", () => {
     const { hitungan: h } = susunLaporanHarian("2026-12-19", ISI);
     expect(h.grup).toEqual({

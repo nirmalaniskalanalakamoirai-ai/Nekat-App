@@ -159,6 +159,7 @@ describe.skipIf(!URL_ADMIN)("T-041 laporan harian (PostgreSQL nyata)", () => {
       pesananLunas: 0,
       pembeliUnik: 0,
       pesananSelesai: 0,
+      individu: { lunas: 0, codTerbit: 0, selesai: 0 },
     });
     expect(hit.repeat.repeatRateBp).toBeNull();
     expect(hit.operasional.rekonsiliasi.status).toBe("TIDAK_ADA");
@@ -265,6 +266,7 @@ describe.skipIf(!URL_ADMIN)("T-041 laporan harian (PostgreSQL nyata)", () => {
       pesananLunas: 11,
       pembeliUnik: 10, // akun b ikut g1 & g2
       pesananSelesai: 3,
+      individu: { lunas: 0, codTerbit: 0, selesai: 0 },
     });
     expect(hit.repeat).toMatchObject({ pembeli: 3, pembeliBerulang: 1, repeatRateBp: 3333 });
     expect(hit.kreditSaldo).toEqual({ REFUND: 1, SELISIH_HARGA: 1 });

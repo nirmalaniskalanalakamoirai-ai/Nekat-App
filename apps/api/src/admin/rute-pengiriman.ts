@@ -90,6 +90,8 @@ export const KOLOM_CSV_ANTAR = [
   "status",
   "berat_gram",
   "jumlah_unit",
+  // T-052c: COD pesanan individu yang tunainya belum dikonfirmasi → jumlah yang ditagih kurir (hanya jumlah).
+  "bayar_tunai_rp",
 ] as const;
 export const KOLOM_CSV_KONTAK = ["penerima", "hp", "alamat", "patokan", "catatan_kurir"] as const;
 
@@ -127,6 +129,7 @@ export function csvAntar(baris: readonly BarisUnduhAntar[], kontak: boolean): st
       b.status,
       b.beratGram,
       b.jumlahUnit,
+      b.bayarTunaiRp,
     ];
     isi += barisCsv(
       kontak ? [...dasar, b.penerima, b.hp, b.alamat, b.patokan, b.catatanKurir] : dasar,

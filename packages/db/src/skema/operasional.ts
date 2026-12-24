@@ -18,6 +18,7 @@ import {
 import { dalam, idUuid, kolomAudit, kolomDibuat, ts } from "./_umum.js";
 import { akun } from "./akun.js";
 import { grup } from "./grup.js";
+import { invoice } from "./invoice.js";
 
 // CEK_PEMBAYARAN (T-030, migrasi 0009): permintaan durable job `cek:{pembayaran_id}` dari API (W5b, T-029
 // SEDANG_DIPERIKSA). Worker menyapunya ke antrean pg-boss `pembayaran-cek-status` (J-13).
@@ -50,6 +51,8 @@ export const outbox = pgTable(
   {
     id: idUuid(),
     grupId: uuid("grup_id").references(() => grup.id, { onDelete: "restrict" }),
+    // T-052c (0023): picking pesanan individu `picking:{invoice_id}:v1` (grup_id NULL; CHECK outbox_satu_induk).
+    invoiceId: uuid("invoice_id").references(() => invoice.id, { onDelete: "restrict" }),
     jenis: text("jenis").notNull(),
     kunciIdempotensi: text("kunci_idempotensi").notNull(),
     // Hanya id; PICKING tanpa nama/HP/alamat (T-009 §2).
@@ -78,6 +81,10 @@ export const outbox = pgTable(
       .on(t.kirimSetelah)
       .where(sql`status = 'MENUNGGU'`),
     index("outbox_grup_idx").on(t.grupId),
+    check("outbox_satu_induk", sql`grup_id IS NULL OR invoice_id IS NULL`),
+    index("outbox_invoice_idx")
+      .on(t.invoiceId)
+      .where(sql`invoice_id IS NOT NULL`),
     check("outbox_alasan_wa", sql`jenis <> 'WA' OR status <> 'KEDALUWARSA' OR alasan IS NOT NULL`),
     check("outbox_alasan_daftar", sql`alasan IS NULL OR ${dalam("alasan", ALASAN_OUTBOX_WA)}`),
     index("outbox_wa_antrean_idx")
