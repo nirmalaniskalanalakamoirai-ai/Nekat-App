@@ -22,3 +22,11 @@ Thumbs.db
 .vscode/*
 !.vscode/extensions.json
 .claude/worktrees/
+
+# Paket deploy server (T-045b): rahasia, data, dan status server tidak masuk git
+!deploy/.env.produksi.contoh
+deploy/cadangan/
+deploy/konfig/*
+!deploy/konfig/README.md
+deploy/.versi
+deploy/.versi-sebelumnya

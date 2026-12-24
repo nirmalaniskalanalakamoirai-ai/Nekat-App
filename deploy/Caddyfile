@@ -1,0 +1,122 @@
+# Caddy NEKAT (T-045b): HTTPS otomatis (Let's Encrypt), PWA statis, reverse proxy /api → api.
+# Nilai dari environment container web (diisi docker-compose.yml dari deploy/.env.produksi):
+#   NEKAT_DOMAIN   domain publik, mis. nekat.contoh.id. DNS: HANYA record A → IPv4 server (tanpa AAAA:
+#                  jaringan Docker stack ini tidak mengaktifkan IPv6, jadi klien/ACME lewat IPv6 akan gagal). WAJIB.
+#   ACME_EMAIL     email pemberitahuan sertifikat Let's Encrypt. WAJIB.
+#   NEKAT_API      alamat container api (bawaan api:3000).
+# Cek sintaks: docker compose run --rm web caddy validate --config /etc/caddy/Caddyfile
+{
+	email {$ACME_EMAIL}
+	# Admin API hanya di loopback container (untuk `caddy reload`); port 2019 tidak pernah dipublikasikan.
+	admin 127.0.0.1:2019
+	servers {
+		# Tanpa `trusted_proxies`: X-Forwarded-For kiriman klien DIABAIKAN, reverse_proxy mengirim IP asli
+		# klien ke API. Bila kelak memakai proxy/CDN (mis. Cloudflare), isi `trusted_proxies static <CIDR>`.
+		timeouts {
+			read_header 10s
+			# 2 menit: impor CSV admin (≤ 3 MiB) dari HP berjaringan lambat. Header tetap dibatasi 10 detik.
+			read_body 2m
+			idle 2m
+		}
+		# Batas header permintaan (ukuran body diatur per rute di bawah).
+		max_header_size 32KiB
+	}
+}
+
+# Pemeriksaan sehat container (HEALTHCHECK Dockerfile), hanya di loopback container.
+http://127.0.0.1:8081 {
+	bind 127.0.0.1
+	respond /sehat "ok" 200
+	respond 404
+}
+
+{$NEKAT_DOMAIN} {
+	encode zstd gzip
+
+	# --- Header keamanan (semua respons) ---------------------------------------------------------
+	# CSP: semua aset dari origin sendiri. Gambar produk = URL https:// yang diisi admin (KartuProduk), QR
+	# tagihan = blob: (Qr.tsx), ikon data:. Style dari berkas CSS + properti `style` React (CSSOM, tidak
+	# diblokir style-src). Tidak ada skrip/font/iframe pihak ketiga. Service worker PWA = 'self'.
+	header {
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob: https:; font-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; media-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests"
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Frame-Options "DENY"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		# geolocation=(self): form alamat & pilih zona memakai GPS (FormAlamat.tsx, PilihZona.tsx).
+		Permissions-Policy "geolocation=(self), camera=(), microphone=(), payment=(), usb=(), serial=(), bluetooth=(), magnetometer=(), gyroscope=(), accelerometer=(), browsing-topics=(), interest-cohort=()"
+		Cross-Origin-Opener-Policy "same-origin"
+		Cross-Origin-Resource-Policy "same-origin"
+		-Server
+		-Via
+	}
+
+	# --- API ------------------------------------------------------------------------------------
+	# Impor CSV admin (POST /api/admin/impor-produk/pratinjau & /terapkan, rute-impor.ts): berkas ≤ 2 MiB
+	# dikirim base64 ≈ 2,67 MiB + 64 KiB metadata (BATAS_BODY) → batas 3 MiB.
+	@impor path /api/admin/impor-produk/*
+	request_body @impor {
+		max_size 3MiB
+	}
+	# Rute API lain: ≤ 1 MiB (= batas bawaan Fastify 1048576 byte; webhook Xendit 32 KB, login 1 KB diatur API sendiri).
+	@apiLain {
+		path /api/*
+		not path /api/admin/impor-produk/*
+	}
+	request_body @apiLain {
+		max_size 1MiB
+	}
+
+	handle /api/* {
+		reverse_proxy {$NEKAT_API:api:3000} {
+			# X-Forwarded-For = IP klien asli (lihat client_ip_headers di atas). API mempercayai XFF HANYA
+			# dari IP container ini (TRUST_PROXY = alamat tetap Caddy di jaringan tepi, docker-compose.yml).
+			header_up -X-Real-IP
+			# Tanpa health check aktif (tidak membanjiri log API); API mati → 502, status lewat HEALTHCHECK.
+			# Jangan coba ulang otomatis: POST (bayar/checkout) tidak boleh terkirim dua kali.
+			lb_try_duration 0s
+			transport http {
+				dial_timeout 5s
+				response_header_timeout 60s
+			}
+		}
+	}
+
+	# --- PWA statis -----------------------------------------------------------------------------
+	handle {
+		# Halaman/aset statis tidak menerima body.
+		request_body {
+			max_size 64KiB
+		}
+		root * /srv/web
+
+		# Aset ber-hash (Vite) boleh di-cache lama; selain itu (index.html untuk semua rute SPA, sw.js,
+		# manifest, ikon) selalu divalidasi ulang agar versi baru langsung terpakai setelah update.
+		@asetHash {
+			path /assets/*
+			file
+		}
+		header @asetHash Cache-Control "public, max-age=31536000, immutable"
+		@selaluBaru not path /assets/*
+		header @selaluBaru Cache-Control "no-cache"
+		# Panel admin: jangan disimpan di cache peramban/proxy (catatan .env.example T-036).
+		@admin path /admin /admin/*
+		header @admin Cache-Control "no-store"
+
+		# Sourcemap tidak pernah disajikan (dibuang saat build; pagar tambahan).
+		@peta path *.map
+		respond @peta 404
+
+		# SPA: rute tanpa berkas → index.html. Kecuali /.well-known/ (berkas asosiasi app, T-024), aset
+		# ber-hash, dan .map: tidak ada = 404 (bukan index.html).
+		@spa {
+			not path /.well-known/* /assets/* *.map
+			not file
+		}
+		rewrite @spa /index.html
+		file_server
+	}
+
+	# Sengaja TANPA log akses Caddy: path bisa memuat kode grup (kapabilitas link /g/KODE, T-024). Log
+	# permintaan API sudah dicatat API dengan kode disamarkan. Galat Caddy tetap ke log container.
+}

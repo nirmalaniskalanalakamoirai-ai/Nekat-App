@@ -1,0 +1,239 @@
+# NEKAT di satu server Linux (T-045b). Staging ATAU production: satu stack per server.
+# Jalankan lewat skrip pembungkus (membaca deploy/.env.produksi untuk nilai ${...} di bawah):
+#   ./nekat.sh mulai            (panduan: docs/panduan/deploy-server.md)
+# Setara manual dari folder deploy/:
+#   docker compose --env-file .env.produksi up -d --build
+#
+# Urutan start: db sehat → siapkan (migrasi + data referensi, sekali jalan, harus sukses) → api & worker →
+# web (Caddy, HTTPS otomatis). backup jalan terus di latar (pg_dump harian + rotasi).
+#
+# Jaringan:
+#   tepi  (172.30.10.0/24) : web (Caddy, IP tetap .10) ↔ api (IP tetap .20). API HANYA mendengar di IP ini,
+#                            jadi container lain tidak bisa memalsukan X-Forwarded-For. TRUST_PROXY = IP Caddy.
+#   data  (internal)       : db ↔ siapkan/api/worker/backup. Tanpa akses internet; port 5432 TIDAK dibuka ke luar.
+#   keluar                 : akses internet worker (Xendit, WhatsApp, Gudang). api keluar lewat jaringan tepi.
+# Bila 172.30.10.0/24 bentrok dengan jaringan server, ganti subnet + ketiga alamat IP di bawah bersamaan.
+name: nekat
+
+x-log: &log
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+# Variabel yang TIDAK boleh sampai ke proses app (hanya untuk db/migrasi/operator). Nilai kosong
+# menimpa isi env_file (environment > env_file).
+x-tanpa-rahasia-operator: &tanpa-rahasia-operator
+  POSTGRES_PASSWORD: ""
+  DATABASE_URL_MIGRASI: ""
+  DATABASE_URL_ADMIN: ""
+  NEKAT_MIGRATOR_SANDI: ""
+  NEKAT_APP_SANDI: ""
+  RCLONE_TUJUAN: ""
+
+x-keras: &keras
+  restart: unless-stopped
+  # tini sebagai PID 1: sinyal stop diteruskan & proses zombie dibereskan.
+  init: true
+  read_only: true
+  tmpfs:
+    - /tmp:size=64m
+  cap_drop: [ALL]
+  security_opt:
+    - no-new-privileges:true
+  logging: *log
+
+services:
+  db:
+    # TODO T-045: pin digest (@sha256:…), lihat catatan di deploy/Dockerfile.
+    image: postgres:16.15-bookworm
+    restart: unless-stopped
+    command: ["postgres", "-c", "timezone=UTC", "-c", "log_timezone=UTC"]
+    environment:
+      POSTGRES_USER: nekat
+      POSTGRES_DB: nekat
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?isi POSTGRES_PASSWORD di .env.produksi}
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --data-checksums"
+      TZ: UTC
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks: [data]
+    shm_size: 128m
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U nekat -d nekat"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    logging: *log
+
+  # Sekali jalan setiap `up`: migrasi skema (DATABASE_URL_MIGRASI bila diisi, selain itu DATABASE_URL),
+  # seed referensi, sinkron zona (bila konfig/lokasi.json ada), muat dokumen legal. Gagal migrasi = api &
+  # worker tidak dijalankan.
+  siapkan:
+    <<: *keras
+    image: nekat-api:${NEKAT_VERSI:-lokal}
+    # Image yang sama dengan api (dibuat oleh build service api); jangan coba tarik dari registry.
+    pull_policy: never
+    restart: "no"
+    command: ["sh", "bin/siapkan-db.sh"]
+    env_file: .env.produksi
+    environment:
+      POSTGRES_PASSWORD: ""
+      DATABASE_URL_ADMIN: ""
+      NEKAT_MIGRATOR_SANDI: ""
+      NEKAT_APP_SANDI: ""
+      RCLONE_TUJUAN: ""
+    volumes:
+      - ./konfig:/app/konfig:ro
+    networks: [data]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  api:
+    <<: *keras
+    image: nekat-api:${NEKAT_VERSI:-lokal}
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: api
+    env_file: .env.produksi
+    environment:
+      <<: *tanpa-rahasia-operator
+      APP_BASE_URL: https://${NEKAT_DOMAIN:?isi NEKAT_DOMAIN di .env.produksi}
+      HOST: 172.30.10.20
+      PORT: "3000"
+      # Satu-satunya hop tepercaya = Caddy (IP tetap di jaringan tepi).
+      TRUST_PROXY: 172.30.10.10
+      LOKASI_CONFIG: konfig/lokasi.json
+      LEGAL_DIR: docs/legal
+      TZ: UTC
+    volumes:
+      - ./konfig:/app/konfig:ro
+    networks:
+      tepi:
+        ipv4_address: 172.30.10.20
+      data: {}
+    depends_on:
+      siapkan:
+        condition: service_completed_successfully
+
+  worker:
+    <<: *keras
+    image: nekat-worker:${NEKAT_VERSI:-lokal}
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: worker
+    env_file: .env.produksi
+    environment:
+      <<: *tanpa-rahasia-operator
+      # Worker tidak membaca token callback Xendit (least privilege, T-030) maupun token dev.
+      XENDIT_CALLBACK_TOKEN: ""
+      DEV_OTP_TOKEN: ""
+      TZ: UTC
+    networks: [data, keluar]
+    depends_on:
+      siapkan:
+        condition: service_completed_successfully
+
+  web:
+    image: nekat-web:${NEKAT_VERSI:-lokal}
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: web
+      args:
+        VITE_BASE_URL_PUBLIK: https://${NEKAT_DOMAIN:?isi NEKAT_DOMAIN di .env.produksi}
+    restart: unless-stopped
+    # TIDAK memakai env_file: Caddy hanya perlu domain & email, bukan rahasia app.
+    environment:
+      NEKAT_DOMAIN: ${NEKAT_DOMAIN:?isi NEKAT_DOMAIN di .env.produksi}
+      ACME_EMAIL: ${ACME_EMAIL:?isi ACME_EMAIL di .env.produksi}
+      NEKAT_API: 172.30.10.20:3000
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      # Sertifikat & kunci ACME. Jangan dihapus (batas penerbitan Let's Encrypt).
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      tepi:
+        ipv4_address: 172.30.10.10
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: 0
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      api:
+        condition: service_healthy
+    logging: *log
+
+  # pg_dump harian (jam CADANGAN_JAM_UTC, bawaan 19:30 UTC = 02:30 WIB) + rotasi 7 harian / 4 mingguan
+  # ke deploy/cadangan/ di server. Salinan luar server (rclone): deploy/backup/kirim-offsite.sh.
+  backup:
+    image: postgres:16.15-bookworm
+    restart: unless-stopped
+    # Mulai sebagai root HANYA untuk merapikan pemilik folder cadangan, lalu turun ke user postgres.
+    init: true
+    entrypoint:
+      [
+        "sh",
+        "-c",
+        "chown -R postgres:postgres /cadangan && chmod 700 /cadangan && exec gosu postgres sh /skrip/jadwal.sh",
+      ]
+    environment:
+      PGHOST: db
+      PGUSER: nekat
+      PGDATABASE: nekat
+      PGPASSWORD: ${POSTGRES_PASSWORD:?isi POSTGRES_PASSWORD di .env.produksi}
+      CADANGAN_DIR: /cadangan
+      CADANGAN_JAM_UTC: ${CADANGAN_JAM_UTC:-19:30}
+      CADANGAN_SIMPAN_HARIAN: ${CADANGAN_SIMPAN_HARIAN:-7}
+      CADANGAN_SIMPAN_MINGGUAN: ${CADANGAN_SIMPAN_MINGGUAN:-4}
+      # 1 = Senin … 7 = Minggu (date +%u): cadangan hari ini juga disimpan sebagai cadangan mingguan.
+      CADANGAN_HARI_MINGGUAN: ${CADANGAN_HARI_MINGGUAN:-7}
+      TZ: UTC
+    volumes:
+      - ./cadangan:/cadangan
+      - ./backup:/skrip:ro
+    networks: [data]
+    # Hanya hak yang dipakai entrypoint (chown -R folder cadangan, lalu gosu turun ke user postgres).
+    cap_drop: [ALL]
+    cap_add: [CHOWN, FOWNER, DAC_READ_SEARCH, SETUID, SETGID]
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      # Tidak sehat bila cadangan terakhir yang berhasil lebih tua dari 26 jam.
+      test: ["CMD", "sh", "/skrip/sehat.sh"]
+      interval: 10m
+      timeout: 10s
+      start_period: 10m
+      start_interval: 10s
+    depends_on:
+      db:
+        condition: service_healthy
+    logging: *log
+
+networks:
+  tepi:
+    ipam:
+      config:
+        - subnet: 172.30.10.0/24
+  data:
+    internal: true
+  keluar: {}
+
+volumes:
+  pgdata:
+  caddy-data:
+  caddy-config:

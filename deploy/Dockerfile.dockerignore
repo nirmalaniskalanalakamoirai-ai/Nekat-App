@@ -1,0 +1,21 @@
+# Daftar abaikan konteks build deploy/Dockerfile (konteks = akar repo). BuildKit membaca berkas ini
+# karena namanya <Dockerfile>.dockerignore. Rahasia & data server TIDAK BOLEH masuk image.
+**/node_modules
+**/dist
+**/coverage
+**/*.tsbuildinfo
+**/.vite
+.git
+.github
+.devcontainer
+.claude
+**/.env
+**/.env.*
+!.env.example
+deploy/.env*
+deploy/cadangan
+deploy/konfig
+deploy/.versi*
+laporan
+project-specs
+**/*.log

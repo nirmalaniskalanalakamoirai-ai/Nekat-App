@@ -1,5 +1,6 @@
-# Dependabot hanya untuk GitHub Actions: menjaga SHA yang dipin di workflow tetap mutakhir (T-045a).
-# Ekosistem npm sengaja tidak diaktifkan: lockfile dipin manual.
+# Dependabot untuk GitHub Actions (SHA yang dipin di workflow, T-045a) dan base image deploy/Dockerfile
+# (T-045b). Ekosistem npm sengaja tidak diaktifkan: lockfile dipin manual.
+# Image postgres di deploy/docker-compose.yml diperbarui manual (samakan dengan rilis minor PostgreSQL 16).
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -8,5 +9,14 @@ updates:
       interval: weekly
     commit-message:
       prefix: ci
+    labels:
+      - dependencies
+
+  - package-ecosystem: docker
+    directory: /deploy
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: deploy
     labels:
       - dependencies
