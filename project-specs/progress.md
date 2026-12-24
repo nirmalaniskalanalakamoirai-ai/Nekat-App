@@ -1,5 +1,15 @@
 # Progress
 
+**Update 24 Des WIB (malam):**
+- Manusia: #74 (T-054), #75 (T-043 E2E), #76 (T-053a), #77 (T-055) di-merge.
+- **Audit keamanan pra-rilis (persiapan T-046): NEEDS WORK** — kode aplikasi baik (tanpa temuan kritis/tinggi), yang kurang: peran DB least-privilege, konfigurasi deploy (CSP/HSTS), penjagaan TRUST_PROXY. Ditindaklanjuti:
+  - **#78 T-057** pengerasan aplikasi (TRUST_PROXY, TOTP pengaturan uang, OTP dev, header).
+  - **#79 T-045b** paket deploy (Docker, Caddy, backup, panduan server) — siap dipakai begitu ada server.
+  - **#80 T-056** pengerasan DB (peran nekat_app/nekat_migrator; auditor menemukan & ditutup: pembajakan search_path via skema pgboss, saldo tanpa ledger via set_config).
+  - **#81 T-043b** perbaikan E2E-33 (job E2E merah sejak #76).
+- Urutan merge: #81 dulu, lalu #78, #79, #80 (bebas konflik satu sama lain).
+- Sisa menuju gerbang rilis T-046: server staging (K-19) → Reality Checker di staging.
+
 **Update 24 Des WIB (sore):**
 - Manusia: #72 (T-052b) dan #73 (T-052c) di-merge. Pemilik proyek: "tidak perlu membatasi diri" → batas 3 PR/hari tidak dipakai lagi.
 - PR baru: **#74 T-054** (bug harga di bawah modal), **#75 T-043** (E2E, CI e2e hijau), **#76 T-053a** (KPI & WA pesanan individu; tes deadlock lama diberi batas 30 dtk karena timeout di runner CI), **#77 T-055** (CHECK PPN di DB, race timpaan, galat sementara; merge setelah #74). Semua Reviewer (+ Auditor bila harga/uang) LULUS.
