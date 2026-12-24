@@ -118,12 +118,16 @@ export type PortStokCutoff = (m: {
   readonly sekarang: Date;
 }) => Promise<ReadonlyMap<string, number> | null | "SEMENTARA">;
 
-/** Harga cut-off (engine harga, modal terkini) per satuan jual; `harga` null = gagal. */
+/**
+ * Harga cut-off (engine harga, modal terkini) per satuan jual. `harga` null = gagal tertutup (harga memang
+ * tidak tersedia / konfigurasi tidak sah → DITAHAN HARGA_TIDAK_TERSEDIA); `"SEMENTARA"` = galat sementara
+ * sumber (DB sibuk/putus, T-055) → dicoba putaran berikutnya, tidak pernah dipakai sebagai keputusan harga.
+ */
 export type PortHargaCutoff = (m: {
   readonly gudangId: string;
   readonly satuanJualIds: readonly string[];
   readonly sekarang: Date;
 }) => Promise<{
-  readonly harga: ReadonlyMap<string, HargaCutoffSatuan> | null;
+  readonly harga: ReadonlyMap<string, HargaCutoffSatuan> | null | "SEMENTARA";
   readonly ppnFaktor: Rasional | null;
 }>;

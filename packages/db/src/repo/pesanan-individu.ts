@@ -5,6 +5,7 @@
 // (FOR SHARE) → akun_saldo", dengan posisi global slot/stok dan `status_cod` T-034):
 //   kunci advisory `pesanan-individu:{akun}:{kunci}` (ruang nama khusus jalur ini; idempotensi klien)
 //   → slot_kirim FOR SHARE → stok SKU (`stok_lokasi` gudang zona FOR UPDATE, urut sku_id) → modal FOR SHARE
+//     (`satuan_jual` → modal_satuan_jual → modal_timpaan, urut satuan_jual_id; `bacaModalEfektifTerkunci`, T-055)
 //   → INSERT invoice (baris baru = terkunci transaksi ini)
 //   → [COD: `cekKelayakanCodDalamTx` = akun FOR SHARE → status_cod FOR SHARE]
 //   → pesanan_individu → baris_invoice → reservasi_stok (baris baru, tanpa tunggu kunci)

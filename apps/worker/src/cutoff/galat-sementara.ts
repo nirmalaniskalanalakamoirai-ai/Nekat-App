@@ -1,0 +1,32 @@
+// Klasifikasi galat sementara (balapan/beban DB atau jaringan) untuk job cut-off J-05 dan port-portnya.
+// Dipisah dari job.ts (T-055) agar port harga cut-off memakai klasifikasi yang SAMA: galat sementara →
+// SEMENTARA (diulang putaran berikutnya), bukan DITAHAN HARGA_TIDAK_TERSEDIA.
+
+/**
+ * SQLSTATE sementara (balapan/beban, bukan cacat data): tidak dihitung ke batas percobaan.
+ * 40001 serialisasi, 40P01 deadlock, 55P03 lock_timeout, 57014 statement_timeout, 57P01–03 admin/crash
+ * shutdown / cannot_connect_now, 08xxx koneksi.
+ */
+export const SQLSTATE_SEMENTARA = /^(40001|40P01|55P03|57014|57P0[1-3]|08\w{3})$/;
+/** Galat jaringan tanpa SQLSTATE (driver pg / Node): juga sementara (putaran 2 N4). */
+const KODE_JARINGAN =
+  /^(ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|EHOSTUNREACH|ENETUNREACH|EAI_AGAIN)$/;
+const PESAN_JARINGAN =
+  /connection terminated|connection ended|timeout exceeded when trying to connect/i;
+
+/**
+ * Galat sementara di rantai `cause` (drizzle membungkus galat pg; maks. 5 tingkat). Hanya kode & pesan driver
+ * yang diperiksa; galat lain (data rusak, bug) = BUKAN sementara.
+ */
+export function galatSementara(e: unknown): boolean {
+  let x: unknown = e;
+  for (let i = 0; i < 5 && x instanceof Error; i++) {
+    const kode = (x as Error & { code?: unknown }).code;
+    if (typeof kode === "string" && (SQLSTATE_SEMENTARA.test(kode) || KODE_JARINGAN.test(kode))) {
+      return true;
+    }
+    if (PESAN_JARINGAN.test(x.message)) return true;
+    x = x.cause;
+  }
+  return false;
+}

@@ -21,6 +21,7 @@ import {
   type RepoCutoff,
 } from "@nekat/domain";
 import { InventoryError } from "@nekat/shared";
+import { galatSementara } from "./galat-sementara.js";
 
 /** Batas slot per putaran (sisanya putaran berikutnya, cron tiap menit). */
 export const BATAS_SLOT_PER_PUTARAN = 50;
@@ -32,16 +33,6 @@ const AMBANG_TERLAMBAT_MS = 2 * 60_000;
  */
 export const BATAS_PERCOBAAN_GAGAL = 5;
 
-/**
- * SQLSTATE sementara (balapan/beban, bukan cacat data): tidak dihitung ke batas percobaan.
- * 40001 serialisasi, 40P01 deadlock, 55P03 lock_timeout, 57014 statement_timeout, 57P01/08xxx koneksi.
- */
-const SQLSTATE_SEMENTARA = /^(40001|40P01|55P03|57014|57P0[1-3]|08\w{3})$/;
-/** Galat jaringan tanpa SQLSTATE (driver pg / Node): juga sementara (putaran 2 N4). */
-const KODE_JARINGAN =
-  /^(ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|EHOSTUNREACH|ENETUNREACH|EAI_AGAIN)$/;
-const PESAN_JARINGAN =
-  /connection terminated|connection ended|timeout exceeded when trying to connect/i;
 /** Toleransi jam: `dataPada` di masa depan lebih dari ini dianggap tidak sah (SEMENTARA). */
 const TOLERANSI_JAM_MS = 60_000;
 
@@ -86,23 +77,6 @@ export interface HasilPutaranCutoff {
 /** Nama kelas galat saja (pesan bisa memuat data). */
 const kelasGalat = (e: unknown) => (e instanceof Error ? e.name : "GalatLain");
 
-/**
- * Galat sementara (balapan/beban DB atau jaringan) di rantai `cause` (drizzle membungkus galat pg):
- * tidak dihitung ke batas percobaan karena bukan cacat data grup.
- */
-function galatSementara(e: unknown): boolean {
-  let x: unknown = e;
-  for (let i = 0; i < 5 && x instanceof Error; i++) {
-    const kode = (x as Error & { code?: unknown }).code;
-    if (typeof kode === "string" && (SQLSTATE_SEMENTARA.test(kode) || KODE_JARINGAN.test(kode))) {
-      return true;
-    }
-    if (PESAN_JARINGAN.test(x.message)) return true;
-    x = x.cause;
-  }
-  return false;
-}
-
 async function prosesGrup(
   o: OpsiCutoff,
   g: { readonly id: string; readonly gudangId: string },
@@ -138,6 +112,10 @@ async function prosesGrup(
     satuanJualIds: awal.satuanJualIds,
     sekarang: sekarang(),
   });
+  // T-055: galat sementara port harga (DB sibuk/putus, SQLSTATE `SQLSTATE_SEMENTARA`) → diulang putaran
+  // berikutnya tanpa transaksi dan TANPA dihitung ke batas percobaan (sama dengan galat transaksi sementara),
+  // bukan DITAHAN HARGA_TIDAK_TERSEDIA. Harga yang memang tidak ada tetap gagal tertutup (`harga: null`).
+  if (harga.harga === "SEMENTARA") return { jenis: "BUTUH_EKSTERNAL" };
   const h = await o.repo.terapkan({
     grupId: g.id,
     eksternal: { stok, harga: harga.harga, ppnFaktor: harga.ppnFaktor },

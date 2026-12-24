@@ -126,6 +126,33 @@ describe("jalankanCutoff", () => {
     expect(r.percobaan.every((p) => p.endsWith("STOK_SEMENTARA:STOK_SEMENTARA"))).toBe(true);
   });
 
+  it("T-055: harga SEMENTARA (galat DB sementara di port harga) → tanpa transaksi, tidak dihitung, tidak DITAHAN", async () => {
+    const r = repoPalsu({ evaluasi: { [G1]: butuh }, grup: [G1] });
+    const o = {
+      ...dasar,
+      repo: r.repo,
+      harga: () => Promise.resolve({ harga: "SEMENTARA" as const, ppnFaktor: null }),
+    };
+    for (let i = 0; i < 7; i++) {
+      expect((await jalankanCutoff(o)).grup).toEqual({ BUTUH_EKSTERNAL: 1 });
+    }
+    expect(r.terapkan).toHaveLength(0);
+    expect(r.percobaan).toEqual([]);
+    // Pulih → harga dikunci seperti biasa (bukan DITAHAN HARGA_TIDAK_TERSEDIA).
+    expect((await jalankanCutoff({ ...dasar, repo: r.repo })).grup).toEqual({ HARGA_TERKUNCI: 1 });
+  });
+
+  it("T-055: harga null (memang tidak tersedia) tetap diteruskan ke terapkan (gagal tertutup di domain)", async () => {
+    const r = repoPalsu({ evaluasi: { [G1]: butuh }, grup: [G1] });
+    await jalankanCutoff({
+      ...dasar,
+      repo: r.repo,
+      harga: () => Promise.resolve({ harga: null, ppnFaktor: null }),
+    });
+    expect(r.terapkan).toHaveLength(1);
+    expect(r.terapkan[0]?.eksternal?.harga).toBeNull();
+  });
+
   it("galat berulang dihitung (log hanya nama kelas); setelah batas → DITAHAN; grup lain jalan", async () => {
     const r = repoPalsu({ gagal: [G1] });
     const log: PeristiwaCutoff[] = [];
