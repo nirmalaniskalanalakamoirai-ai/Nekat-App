@@ -12,7 +12,14 @@ const TS = ["**/*.ts", "**/*.tsx"];
 
 export default tseslint.config(
   {
-    ignores: ["**/dist/**", "**/coverage/**", "**/node_modules/**", "**/*.d.ts"],
+    ignores: [
+      "**/dist/**",
+      "**/coverage/**",
+      "**/node_modules/**",
+      "**/*.d.ts",
+      "apps/e2e/test-results/**",
+      "apps/e2e/playwright-report/**",
+    ],
   },
 
   js.configs.recommended,
@@ -122,6 +129,28 @@ export default tseslint.config(
     files: ["apps/web/src/**/*.{ts,tsx}"],
     extends: [reactHooks.configs.flat["recommended-latest"]],
     languageOptions: { globals: globals.browser },
+  },
+
+  // ---- E2E Playwright (T-043): tanpa jeda jam dinding; tunggu kondisi (rencana-tes.md Lampiran A) ----
+  {
+    files: ["apps/e2e/**/*.ts"],
+    rules: {
+      "no-restricted-properties": [
+        "error",
+        {
+          property: "waitForTimeout",
+          message:
+            "Dilarang di E2E: tunggu kondisi (expect/waitForResponse/expect.poll), bukan waktu.",
+        },
+      ],
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector: "CallExpression[callee.property.name='only']",
+          message: "test.only tidak boleh di-commit.",
+        },
+      ],
+    },
   },
 
   // ---- File konfigurasi JS di root (tanpa type-aware lint) ----
