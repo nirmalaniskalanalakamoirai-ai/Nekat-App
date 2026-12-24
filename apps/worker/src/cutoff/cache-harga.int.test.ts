@@ -19,6 +19,7 @@ import {
   type Barang,
   type FixtureSkenario,
 } from "./fixture-skenario.test-util.js";
+import { petaHarga } from "./harga-peta.test-util.js";
 import { buatPortHargaCutoff } from "./harga.js";
 import { jalankanCutoff } from "./job.js";
 
@@ -95,7 +96,7 @@ describe.skipIf(!URL_ADMIN)("T-054 cache harga cut-off (PostgreSQL nyata)", () =
     const t = f.waktuUji();
     const { port } = portSepertiMain();
     const awal = await panaskan(port, t, [lain, barang]);
-    expect(awal.harga?.get(barang.sj)?.hargaPerLevel["MITRA_GROSIR"]).toBe(1_100);
+    expect(petaHarga(awal)?.get(barang.sj)?.hargaPerLevel["MITRA_GROSIR"]).toBe(1_100);
 
     await setHargaMitra(barang, 900);
     const slot = await f.buatSlot();
@@ -114,7 +115,7 @@ describe.skipIf(!URL_ADMIN)("T-054 cache harga cut-off (PostgreSQL nyata)", () =
     const t = f.waktuUji();
     const { port } = portSepertiMain();
     const awal = await panaskan(port, t, [barang]);
-    expect(awal.harga?.get(barang.sj)?.modalRp).toBeNull();
+    expect(petaHarga(awal)?.get(barang.sj)?.modalRp).toBeNull();
 
     await f.q(
       `INSERT INTO harga_level (satuan_jual_id, level, mode, harga_jual_rp) VALUES
@@ -132,7 +133,7 @@ describe.skipIf(!URL_ADMIN)("T-054 cache harga cut-off (PostgreSQL nyata)", () =
     const barang = await f.buatBarang({ modal: 500 });
     const t = f.waktuUji();
     const { port } = portSepertiMain();
-    expect((await panaskan(port, t, [barang])).harga?.get(barang.sj)?.modalRp).toBe(500);
+    expect(petaHarga(await panaskan(port, t, [barang]))?.get(barang.sj)?.modalRp).toBe(500);
 
     await setModal(barang, 800, t);
     const slot = await f.buatSlot();
@@ -150,7 +151,7 @@ describe.skipIf(!URL_ADMIN)("T-054 cache harga cut-off (PostgreSQL nyata)", () =
     const barang = await f.buatBarang({ modal: 500 });
     const t = f.waktuUji();
     const { port } = portSepertiMain();
-    expect((await panaskan(port, t, [barang])).harga?.get(barang.sj)?.modalRp).toBe(500);
+    expect(petaHarga(await panaskan(port, t, [barang]))?.get(barang.sj)?.modalRp).toBe(500);
 
     // Modal terkini 1.050 > D 1.000: harga final apa pun ≤ D akan di bawah modal.
     await setModal(barang, 1_050, t);
@@ -190,7 +191,7 @@ describe.skipIf(!URL_ADMIN)("T-054 cache harga cut-off (PostgreSQL nyata)", () =
       satuanJualIds: [barang.sj],
       sekarang: new Date(t.getTime() + 2 * DI_DALAM_JENDELA_MS),
     });
-    expect(h.harga?.get(barang.sj)?.hargaPerLevel["MITRA_GROSIR"]).toBe(1_050);
+    expect(petaHarga(h)?.get(barang.sj)?.hargaPerLevel["MITRA_GROSIR"]).toBe(1_050);
     expect(hitung.muat).toBe(2);
   });
 
@@ -267,13 +268,13 @@ describe.skipIf(!URL_ADMIN)("T-054 cache harga cut-off (PostgreSQL nyata)", () =
     const t = f.waktuUji();
     const { port, hitung } = portSepertiMain();
     const modal = async (dtk: number) =>
-      (
+      petaHarga(
         await port({
           gudangId: f.gudang,
           satuanJualIds: [barang.sj],
           sekarang: new Date(t.getTime() + dtk * 1_000),
-        })
-      ).harga?.get(barang.sj)?.modalRp;
+        }),
+      )?.get(barang.sj)?.modalRp;
 
     expect(await modal(0)).toBe(500);
     const timpaan = await f.satu(
@@ -300,10 +301,13 @@ describe.skipIf(!URL_ADMIN)("T-054 cache harga cut-off (PostgreSQL nyata)", () =
         satuanJualIds: [barang.sj],
         sekarang: new Date(t.getTime() + dtk * 1_000),
       });
-    expect((await tanya(0)).harga?.get(barang.sj)?.modalRp).toBe(500);
+    expect(petaHarga(await tanya(0))?.get(barang.sj)?.modalRp).toBe(500);
     await f.q(`UPDATE kategori SET aktif = false WHERE kode = 'gula'`);
     try {
-      expect((await tanya(2)).harga?.get(barang.sj)).toEqual({ modalRp: null, hargaPerLevel: {} });
+      expect(petaHarga(await tanya(2))?.get(barang.sj)).toEqual({
+        modalRp: null,
+        hargaPerLevel: {},
+      });
     } finally {
       await f.q(`UPDATE kategori SET aktif = true WHERE kode = 'gula'`);
     }

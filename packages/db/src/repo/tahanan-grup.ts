@@ -8,7 +8,7 @@
 //     Data luar (InventorySource, engine harga) diambil worker DI LUAR transaksi, seperti J-05.
 //
 // URUTAN KUNCI (pembayaran.md §3.5, posisi T-023). Setiap transaksi mulai dari `grup` FOR UPDATE, lalu
-// `kunciTransaksiGrup`: slot_kirim FOR SHARE → reservasi_stok (urut id) → [G7: modal FOR SHARE, T-054] →
+// `kunciTransaksiGrup`: slot_kirim FOR SHARE → reservasi_stok (urut id) → [G7: satuan_jual → modal FOR SHARE, T-054/T-055] →
 // peserta_grup (urut id) → invoice →
 // akun FOR SHARE → akun_saldo. Baris milik SATU grup di tabel anak tanpa urutan global (permintaan_lepas_tahan,
 // antrean_tinjauan, outbox, log) dikunci/ditulis kapan pun SETELAH `grup` FOR UPDATE: worker G7 mengunci

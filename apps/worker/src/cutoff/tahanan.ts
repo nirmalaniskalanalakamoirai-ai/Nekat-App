@@ -70,6 +70,9 @@ async function prosesSatu(
     satuanJualIds: awal.satuanJualIds,
     sekarang: sekarang(),
   });
+  // T-055: galat sementara port harga → ditunda (dicoba lagi ≈ 1 menit, dihitung ke batas percobaan
+  // permintaan seperti STOK_SEMENTARA), bukan TIDAK_LOLOS karena harga dianggap tidak tersedia.
+  if (harga.harga === "SEMENTARA") return tunda("HARGA_SEMENTARA");
   const h = await o.repo.terapkan({
     permintaanId: p.id,
     grupId: p.grupId,

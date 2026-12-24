@@ -3,8 +3,8 @@
 //
 // URUTAN KUNCI satu transaksi grup (pembayaran.md §3.5 butir 5, posisi T-023 dicatat di sana):
 //   grup FOR UPDATE → slot_kirim FOR SHARE → reservasi_stok grup (posisi "stok SKU", urut id)
-//   → [kunci harga: modal_satuan_jual lalu modal_timpaan aktif FOR SHARE, urut satuan_jual_id — T-054,
-//      posisi yang SAMA dengan checkout `cekModalTerkiniBaris`]
+//   → [kunci harga: satuan_jual (T-055) lalu modal_satuan_jual lalu modal_timpaan aktif FOR SHARE, urut
+//      satuan_jual_id — T-054, posisi yang SAMA dengan checkout `cekModalTerkiniBaris`]
 //   → peserta_grup FOR UPDATE (urut id) → kunciLedgerBatch: invoice FOR UPDATE (urut id)
 //   → akun FOR SHARE (urut id) → akun_saldo FOR UPDATE (urut id).
 // Tutup slot: grup-grup slot FOR UPDATE (urut id) → slot_kirim FOR UPDATE → job_run.
@@ -43,6 +43,7 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import type { Db } from "../koneksi.js";
 import { antreanTinjauan, grup, logAudit, outbox, pesertaGrup } from "../skema/index.js";
 import { kredit, kunciLedgerBatch, type Tx } from "./ledger-saldo.js";
+import { bacaModalEfektifTerkunci } from "./modal-efektif.js";
 
 type Pembaca = Db | Tx;
 
@@ -465,6 +466,7 @@ async function terapkanDitahan(
   g: BarisGrupMentah,
   k: Extract<KeputusanCutoff, { jenis: "DITAHAN" }>,
   sekarang: Date,
+  rincian?: Readonly<Record<string, string | number>>,
 ): Promise<HasilTerapkanCutoff> {
   await ubahStatusGrup(tx, g.id, ["TAGIHAN_TERBIT"], {
     status: "DITAHAN",
@@ -478,11 +480,11 @@ async function terapkanDitahan(
       jenis: "GRUP_DITAHAN",
       entitasJenis: "grup",
       entitasId: g.id,
-      data: { alasan: k.alasan, sumber: "CUTOFF" },
+      data: { alasan: k.alasan, sumber: "CUTOFF", ...rincian },
     })
     .onConflictDoNothing();
   await sisipkanWa(tx, g.id, k.pesan, "GRUP_DITAHAN", sekarang);
-  await audit(tx, "CUTOFF_GRUP_DITAHAN", g.id, { alasan: k.alasan });
+  await audit(tx, "CUTOFF_GRUP_DITAHAN", g.id, { alasan: k.alasan, ...rincian });
   return { jenis: "DITAHAN", alasan: k.alasan };
 }
 
@@ -704,12 +706,20 @@ function catatPercobaanGagal(
     const percobaan = sebelum + 1;
     if (percobaan < m.batas || g.status !== "TAGIHAN_TERBIT") return { percobaan, ditahan: null };
     const alasan: AlasanDitahanCutoff =
-      m.jenis === "STOK_SEMENTARA" ? "STOK_TIDAK_TERKONFIRMASI" : "DATA_TIDAK_KONSISTEN";
+      m.jenis === "STOK_SEMENTARA"
+        ? "STOK_TIDAK_TERKONFIRMASI"
+        : m.jenis === "HARGA_SEMENTARA"
+          ? "HARGA_TIDAK_TERSEDIA"
+          : "DATA_TIDAK_KONSISTEN";
     await terapkanDitahan(
       tx,
       g,
       { jenis: "DITAHAN", alasan, pesan: await pesanDitahan(tx, m.grupId) },
       m.sekarang,
+      // T-055: penyebab jelas di tinjauan & audit (harga tidak bisa dibaca karena galat DB berulang).
+      m.jenis === "HARGA_SEMENTARA"
+        ? { penyebab: "HARGA_SEMENTARA_BERULANG", kelas: m.kelas, percobaan }
+        : undefined,
     );
     return { percobaan, ditahan: alasan };
   });
@@ -795,30 +805,19 @@ export interface SlotGrupTerkunci {
 }
 
 /**
- * T-054: modal efektif satuan jual baris BARANG grup FOR SHARE (urut satuan_jual_id; modal_satuan_jual lalu
- * modal_timpaan, sama dengan checkout `cekModalTerkiniBaris`). Penulis modal (admin harga T-037, impor
+ * T-054: modal efektif satuan jual baris BARANG grup FOR SHARE (`bacaModalEfektifTerkunci`: `satuan_jual` lalu
+ * modal_satuan_jual lalu modal_timpaan, urut satuan_jual_id — sama dengan checkout `cekModalTerkiniBaris`;
+ * kunci `satuan_jual` ditambahkan T-055 untuk race ganti timpaan). Penulis modal (admin harga T-037, impor
  * T-038, sinkron Gudang) tidak memegang kunci grup/peserta/invoice/saldo, jadi tidak ada siklus kunci.
  */
 async function kunciModalEfektifGrup(tx: Tx, grupId: string): Promise<Map<string, number>> {
   const sj = await tx.execute<{ id: string }>(sql`
       SELECT DISTINCT b.satuan_jual_id AS id FROM baris_invoice b JOIN invoice i ON i.id = b.invoice_id
        WHERE i.grup_id = ${grupId} AND b.jenis = 'BARANG' AND b.satuan_jual_id IS NOT NULL`);
-  const ids = sj.rows.map((r) => r.id).sort();
-  const efektif = new Map<string, number>();
-  if (ids.length === 0) return efektif;
-  const daftar = sql.join(
-    ids.map((x) => sql`${x}::uuid`),
-    sql`, `,
+  return bacaModalEfektifTerkunci(
+    tx,
+    sj.rows.map((r) => r.id),
   );
-  const m = await tx.execute<{ id: string; modal: string | null }>(sql`
-      SELECT satuan_jual_id AS id, modal_rp::text AS modal FROM modal_satuan_jual
-       WHERE satuan_jual_id IN (${daftar}) ORDER BY satuan_jual_id FOR SHARE`);
-  const t = await tx.execute<{ id: string; modal: string }>(sql`
-      SELECT satuan_jual_id AS id, modal_rp::text AS modal FROM modal_timpaan
-       WHERE satuan_jual_id IN (${daftar}) AND dicabut_pada IS NULL ORDER BY satuan_jual_id FOR SHARE`);
-  for (const r of m.rows) if (r.modal !== null) efektif.set(r.id, angka(r.modal));
-  for (const r of t.rows) efektif.set(r.id, angka(r.modal));
-  return efektif;
 }
 
 /**

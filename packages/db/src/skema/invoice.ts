@@ -161,6 +161,10 @@ export const invoice = pgTable(
     index("invoice_individu_lunas_idx")
       .on(t.lunasPada, t.id)
       .where(sql`jenis_pesanan = 'INDIVIDU' AND metode_bayar = 'XENDIT' AND status = 'LUNAS'`),
+    // T-055 (0024): kandidat KPI COD mingguan J-11 (sumber individu): COD LUNAS menurut lunas_pada.
+    index("invoice_individu_cod_lunas_idx")
+      .on(t.lunasPada)
+      .where(sql`jenis_pesanan = 'INDIVIDU' AND metode_bayar = 'COD' AND status = 'LUNAS'`),
     index("invoice_grup_idx").on(t.grupId),
     index("invoice_pembayar_idx").on(t.pembayarAkunId, t.diterbitkanPada.desc()),
   ],
@@ -258,6 +262,8 @@ export const barisInvoice = pgTable(
     dibatalkanAlasan: text("dibatalkan_alasan"), // mis. STOK_HABIS (K-29), DIGANTI (K-17)
     // T-033b (0014): snapshot φ PPN & β (K-16) per baris BARANG, sekali tulis. CHECK pagar tanpa PPN & β
     // berlaku bila terisi (migrasi 0014; tidak dimodelkan sebagai check Drizzle, sama seperti trigger).
+    // T-055 (0024): juga lantai harga final & nilai bersih final cut-off tanpa PPN
+    // (`baris_final_tanpa_ppn_di_atas_modal`, `baris_bersih_final_tanpa_ppn_tidak_di_bawah_modal`).
     ppnFaktorPembilang: integer("ppn_faktor_pembilang"),
     ppnFaktorPenyebut: integer("ppn_faktor_penyebut"),
     promoBatasBawahBp: integer("promo_batas_bawah_bp"),
