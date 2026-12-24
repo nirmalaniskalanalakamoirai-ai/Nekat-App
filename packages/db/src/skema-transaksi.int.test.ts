@@ -971,17 +971,22 @@ describe.skipIf(!URL_ADMIN)("skema database T-013b (PostgreSQL nyata)", () => {
       await kuotasi("NULL", "NULL");
     });
 
-    it("pangkas_webhook_payload menolak batas di dalam masa simpan minimal (bawaan 90 hari, bisa dikonfigurasi)", async () => {
+    it("pangkas_webhook_payload menolak batas di dalam masa simpan minimal (lantai 90 hari, konfigurasi hanya memperpanjang)", async () => {
       expect(await gagal(q("SELECT pangkas_webhook_payload(now() - interval '89 days')"))).toMatch(
         /masa simpan minimal 90 hari/,
       );
       expect(await gagal(q("SELECT pangkas_webhook_payload(NULL)"))).toMatch(/masa simpan minimal/);
       await q(
-        `INSERT INTO konfigurasi (kunci, nilai) VALUES ('retensi.webhook_payload_hari', '30')`,
+        `INSERT INTO konfigurasi (kunci, nilai) VALUES ('retensi.webhook_payload_hari', '120')`,
       );
-      await q("SELECT pangkas_webhook_payload(now() - interval '31 days')");
-      expect(await gagal(q("SELECT pangkas_webhook_payload(now() - interval '29 days')"))).toMatch(
-        /masa simpan minimal 30 hari/,
+      await q("SELECT pangkas_webhook_payload(now() - interval '121 days')");
+      expect(await gagal(q("SELECT pangkas_webhook_payload(now() - interval '119 days')"))).toMatch(
+        /masa simpan minimal 120 hari/,
+      );
+      // T-056 re-audit N1: nilai di bawah 90 (konfigurasi bisa ditulis aplikasi) tidak memperpendek.
+      await q(`UPDATE konfigurasi SET nilai = '1' WHERE kunci = 'retensi.webhook_payload_hari'`);
+      expect(await gagal(q("SELECT pangkas_webhook_payload(now() - interval '2 days')"))).toMatch(
+        /masa simpan minimal 90 hari/,
       );
       await q("DELETE FROM konfigurasi WHERE kunci = 'retensi.webhook_payload_hari'");
     });

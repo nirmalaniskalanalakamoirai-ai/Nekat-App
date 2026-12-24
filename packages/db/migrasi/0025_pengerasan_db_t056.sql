@@ -155,7 +155,35 @@ BEGIN
 END;
 $$;
 --> statement-breakpoint
-ALTER FUNCTION pangkas_webhook_payload(timestamptz) SECURITY DEFINER;
+-- Re-audit N1: `konfigurasi` bisa ditulis role aplikasi, jadi nilainya hanya boleh MEMPERPANJANG masa simpan;
+-- lantai 90 hari (T-004 §6.3) dikunci di sini. SECURITY DEFINER; EXECUTE hanya untuk pemilik (job retensi
+-- dijalankan sebagai migrator/operator — tidak ada kode aplikasi yang memanggilnya).
+CREATE OR REPLACE FUNCTION pangkas_webhook_payload(p_batas timestamptz) RETURNS integer
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+  n integer;
+  hari integer;
+BEGIN
+  SELECT CASE WHEN jsonb_typeof(k.nilai) = 'number' THEN (k.nilai #>> '{}')::integer END
+    INTO hari FROM konfigurasi k WHERE k.kunci = 'retensi.webhook_payload_hari';
+  hari := GREATEST(COALESCE(hari, 90), 90);
+  IF p_batas IS NULL OR p_batas > now() - make_interval(days => hari) THEN
+    RAISE EXCEPTION 'pangkas_webhook_payload: batas % lebih baru dari masa simpan minimal % hari', p_batas, hari
+      USING ERRCODE = 'check_violation';
+  END IF;
+  PERFORM set_config('nekat.retensi', 'on', true);
+  DELETE FROM webhook_payload WHERE dibuat_pada < p_batas;
+  GET DIAGNOSTICS n = ROW_COUNT;
+  PERFORM set_config('nekat.retensi', 'off', true);
+  INSERT INTO log_audit (jenis, aktor, data)
+  VALUES ('PANGKAS_WEBHOOK_PAYLOAD', 'SISTEM', jsonb_build_object('batas', p_batas, 'jumlah', n));
+  RETURN n;
+END;
+$$;
+--> statement-breakpoint
 --> statement-breakpoint
 REVOKE EXECUTE ON FUNCTION pangkas_webhook_payload(timestamptz) FROM PUBLIC;
 --> statement-breakpoint

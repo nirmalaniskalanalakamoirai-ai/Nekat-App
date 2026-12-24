@@ -17,6 +17,12 @@ describe("sqlSiapkanPeran (T-056)", () => {
     expect(tanpa).toMatch(/REVOKE TEMPORARY ON DATABASE "nekat" FROM PUBLIC/);
     expect(tanpa).toMatch(/REVOKE TRUNCATE, REFERENCES, TRIGGER ON ALL TABLES IN SCHEMA public/);
     expect(tanpa).toMatch(/CREATE SCHEMA "pgboss" AUTHORIZATION "nekat_migrator"/);
+    // Re-audit N2: fungsi khusus pemilik dicabut lagi SETELAH GRANT EXECUTE massal.
+    const iGrant = tanpa.indexOf("GRANT EXECUTE ON ALL ROUTINES IN SCHEMA public");
+    const iRevoke = tanpa.indexOf("'public.anonimkan_akun(uuid)'");
+    expect(iGrant).toBeGreaterThan(-1);
+    expect(iRevoke).toBeGreaterThan(iGrant);
+    expect(tanpa).toMatch(/'public\.pangkas_webhook_payload\(timestamptz\)'/);
     // Audit B1: app tidak pernah jadi pemilik skema apa pun.
     expect(tanpa).not.toMatch(/AUTHORIZATION "nekat_app"|OWNER TO "nekat_app"/);
     expect(tanpa).toMatch(/GRANT USAGE ON SCHEMA "pgboss" TO "nekat_app"/);

@@ -38,6 +38,12 @@ export const PERAN_APP_BAWAAN = "nekat_app";
 export const PERAN_MIGRATOR_BAWAAN = "nekat_migrator";
 export const SKEMA_ANTREAN_BAWAAN = "pgboss";
 
+/** Fungsi SECURITY DEFINER yang hanya boleh dijalankan pemilik (bukan nekat_app). */
+export const FUNGSI_KHUSUS_PEMILIK = [
+  "public.anonimkan_akun(uuid)",
+  "public.pangkas_webhook_payload(timestamptz)",
+] as const;
+
 const POLA_NAMA = /^[a-z_][a-z0-9_]{0,62}$/;
 
 function nama(n: string, label: string): string {
@@ -169,6 +175,17 @@ END $$`,
     `ALTER DEFAULT PRIVILEGES FOR ROLE ${mig} IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO ${app}`,
     // Fungsi SECURITY DEFINER (0025) mencabut EXECUTE dari PUBLIC; app tetap boleh memanggilnya.
     `ALTER DEFAULT PRIVILEGES FOR ROLE ${mig} IN SCHEMA public GRANT EXECUTE ON ROUTINES TO ${app}`,
+    // Re-audit N2: fungsi pemilik (retensi & anonimisasi) TIDAK untuk aplikasi — dicabut lagi setelah GRANT
+    // massal di atas (juga pada setiap jalan ulang). Dijalankan operator/job sebagai migrator.
+    `DO $$
+DECLARE f text;
+BEGIN
+  FOREACH f IN ARRAY ARRAY[${FUNGSI_KHUSUS_PEMILIK.map(lit).join(", ")}] LOOP
+    IF to_regprocedure(f) IS NOT NULL THEN
+      EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM %I', f, ${lit(peranApp)});
+    END IF;
+  END LOOP;
+END $$`,
     // Catatan migrasi hanya untuk migrator (tabel dibuat migrasi pertama; jalankan ulang setelahnya).
     `DO $$ BEGIN
   IF to_regclass('public.__drizzle_migrations') IS NOT NULL THEN

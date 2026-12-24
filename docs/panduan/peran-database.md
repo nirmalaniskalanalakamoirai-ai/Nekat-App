@@ -16,12 +16,19 @@ atau pemilik database). Tidak ada yang wajib diubah di sana.
 - **API dan worker menolak start** bila role yang dipakai punya setelan per-role, yaitu baris di
   `pg_db_role_setting` untuk role itu, global maupun per database (`periksaSetelanPeran`). Untuk memperbaiki:
   `ALTER ROLE nekat_app RESET ALL;` dan `ALTER ROLE nekat_app IN DATABASE nekat RESET ALL;`.
+- PostgreSQL tidak bisa mencegah `nekat_app` memasang setelan per-role untuk dirinya sendiri. Akibatnya
+  kini hanya DoS (start api/worker ditolak), bukan penyamaran tabel: `search_path` ditimpa opsi sesi, app
+  tidak bisa membuat objek di skema mana pun, dan pemeriksaan saat start menolak setelan itu.
 - **Penanda transaksi-lokal** `nekat.ledger`, `nekat.retensi`, `nekat.anonimisasi`, `nekat.lepas_pemakaian`
   hanya berlaku bila `current_user` adalah pemilik tabel (`jalur_pemilik`). Role aplikasi tidak bisa memakai
   `set_config` untuk melewati trigger. Jalur sahnya adalah fungsi `SECURITY DEFINER` milik migrator dengan
   `search_path` terkunci: `terapkan_ledger_saldo` (trigger ledger → saldo), `pangkas_webhook_payload`,
-  `anonimkan_akun`, dan `lepas_pemakaian_promo`. `EXECUTE` dicabut dari PUBLIC dan diberikan ke `nekat_app`
-  oleh `siapkan-peran`. Pada setup satu role (dev), pemilik = role aplikasi, jadi perilakunya sama seperti
+  `anonimkan_akun`, dan `lepas_pemakaian_promo`. `EXECUTE` dicabut dari PUBLIC. `siapkan-peran` memberi
+  `nekat_app` EXECUTE hanya untuk `lepas_pemakaian_promo`, yang dipakai repo promo. `anonimkan_akun` dan
+  `pangkas_webhook_payload` sengaja dicabut lagi dari `nekat_app` di setiap jalan ulang, karena tidak ada kode
+  aplikasi yang memanggilnya: job retensi dan anonimisasi dijalankan operator sebagai migrator. Masa simpan
+  payload webhook punya lantai tetap 90 hari. `konfigurasi.retensi.webhook_payload_hari` hanya bisa
+  memperpanjangnya, karena tabel itu bisa ditulis aplikasi. Pada setup satu role (dev), pemilik = role aplikasi, jadi perilakunya sama seperti
   sebelumnya.
 - **Trigger append-only (UPDATE/DELETE) dan `BEFORE TRUNCATE`** (migrasi 0025) berlaku untuk `nekat_app`
   dan `nekat_migrator`. Trigger ini **bukan** batas terhadap superuser (bisa

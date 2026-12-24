@@ -258,7 +258,11 @@ describe.skipIf(!URL_ADMIN)("role DB nekat_app / nekat_migrator (PostgreSQL nyat
     const r = await fp.db.$client.query<{ d: string }>(`SELECT current_database() AS d`);
     const u = new URL(URL_ADMIN ?? "");
     u.pathname = `/${r.rows[0]?.d ?? ""}`;
-    return { admin: u.toString(), app: urlSebagai(u.toString(), peran.app, peran.sandi) };
+    return {
+      admin: u.toString(),
+      app: urlSebagai(u.toString(), peran.app, peran.sandi),
+      migrator: urlSebagai(u.toString(), peran.migrator, peran.sandi),
+    };
   };
 
   it("nekat.ledger: saldo tanpa ledger ditolak; ledger sah (cut-off di atas) tetap jalan & saldo = Σ ledger", async () => {
@@ -284,7 +288,30 @@ describe.skipIf(!URL_ADMIN)("role DB nekat_app / nekat_migrator (PostgreSQL nyat
     ).toBeGreaterThan(0);
   });
 
-  it("nekat.retensi: hapus payload webhook langsung ditolak; pangkas_webhook_payload() sebagai app tetap menghapus", async () => {
+  /** Jalankan satu query sebagai `url` (koneksi tersendiri). */
+  const sebagai = async (url: string, sqlUji: string) => {
+    const k = await klien(url);
+    try {
+      return (await k.query(sqlUji)).rows;
+    } finally {
+      await k.end();
+    }
+  };
+  const mundurkanPayload = async (urlAdmin: string, hari: number) => {
+    const a = await klien(urlAdmin);
+    try {
+      await a.query("BEGIN");
+      await a.query("SET LOCAL session_replication_role = replica");
+      await a.query(`UPDATE webhook_payload SET dibuat_pada = now() - make_interval(days => $1)`, [
+        hari,
+      ]);
+      await a.query("COMMIT");
+    } finally {
+      await a.end();
+    }
+  };
+
+  it("nekat.retensi: hapus payload langsung ditolak; pangkas_webhook_payload() hanya untuk pemilik, lantai 90 hari", async () => {
     const u = await urlAppBayar();
     expect(
       Number((await fp.q(`SELECT count(*)::int AS n FROM webhook_payload`))[0]?.["n"]),
@@ -292,22 +319,32 @@ describe.skipIf(!URL_ADMIN)("role DB nekat_app / nekat_migrator (PostgreSQL nyat
     expect(await bypass(u.app, "nekat.retensi", `DELETE FROM webhook_payload`)).toMatch(
       /append-only/,
     );
+    // Re-audit N2: aplikasi tidak bisa memanggil fungsi retensi.
+    expect(
+      await galat(fp.q(`SELECT pangkas_webhook_payload(now() - interval '200 days')`)),
+    ).toMatch(/permission denied for function pangkas_webhook_payload/);
+    // Re-audit N1: konfigurasi (bisa ditulis aplikasi) 1 hari tidak menghapus payload berumur 10 hari.
+    await fp.q(`INSERT INTO konfigurasi (kunci, nilai) VALUES ('retensi.webhook_payload_hari', '1')
+      ON CONFLICT (kunci) DO UPDATE SET nilai = EXCLUDED.nilai`);
     // Umur payload dimundurkan sebagai superuser (trigger dilewati hanya di sesi uji ini).
-    const a = await klien(u.admin);
-    try {
-      await a.query("BEGIN");
-      await a.query("SET LOCAL session_replication_role = replica");
-      await a.query(`UPDATE webhook_payload SET dibuat_pada = now() - interval '400 days'`);
-      await a.query("COMMIT");
-    } finally {
-      await a.end();
-    }
-    const [r] = await fp.q(`SELECT pangkas_webhook_payload(now() - interval '200 days') AS n`);
-    expect(Number(r?.["n"])).toBeGreaterThan(0);
+    await mundurkanPayload(u.admin, 10);
+    const sebelum = Number(
+      (await fp.q(`SELECT count(*)::int AS n FROM webhook_payload`))[0]?.["n"],
+    );
+    expect(
+      await galat(sebagai(u.migrator, `SELECT pangkas_webhook_payload(now() - interval '5 days')`)),
+    ).toMatch(/masa simpan minimal 90 hari/);
+    expect((await fp.q(`SELECT count(*)::int AS n FROM webhook_payload`))[0]?.["n"]).toBe(sebelum);
+    await mundurkanPayload(u.admin, 400);
+    const [r] = await sebagai(
+      u.migrator,
+      `SELECT pangkas_webhook_payload(now() - interval '200 days') AS n`,
+    );
+    expect(Number(r?.["n"])).toBe(sebelum);
     expect((await fp.q(`SELECT count(*)::int AS n FROM webhook_payload`))[0]?.["n"]).toBe(0);
   });
 
-  it("nekat.anonimisasi: NULL-kan jejak IP persetujuan langsung ditolak; anonimkan_akun() sebagai app jalan", async () => {
+  it("nekat.anonimisasi: NULL-kan jejak IP persetujuan langsung ditolak; anonimkan_akun() hanya untuk pemilik", async () => {
     const u = await urlAppBayar();
     const akun = await fp.buatAkun();
     const dok = await fp.satu(
@@ -324,7 +361,10 @@ describe.skipIf(!URL_ADMIN)("role DB nekat_app / nekat_migrator (PostgreSQL nyat
         [akun],
       ),
     ).toMatch(/append-only/);
-    await fp.q(`SELECT anonimkan_akun('${akun}')`);
+    expect(await galat(fp.q(`SELECT anonimkan_akun('${akun}')`))).toMatch(
+      /permission denied for function anonimkan_akun/,
+    );
+    await sebagai(u.migrator, `SELECT anonimkan_akun('${akun}')`);
     const [r] = await fp.q(
       `SELECT a.status, p.ip_hmac FROM akun a JOIN persetujuan_legal p ON p.akun_id = a.id WHERE a.id = '${akun}'`,
     );
