@@ -1,4 +1,4 @@
-import type { Db } from "@nekat/db";
+import { buatDb, OPSI_SESI_DB, tutupDb, type Db } from "@nekat/db";
 import { PgBoss } from "pg-boss";
 import type { KonfigurasiWorker } from "./config.js";
 
@@ -15,8 +15,10 @@ export function buatWorker(
     connectionString: konfigurasi.databaseUrl,
     application_name: "nekat-worker",
     // T-056: `CREATE SCHEMA IF NOT EXISTS` butuh hak CREATE di database walau skemanya sudah ada. Role
-    // aplikasi `nekat_app` tidak punya hak itu; skema `pgboss` miliknya dibuat `cli.js siapkan-peran`.
+    // aplikasi `nekat_app` tidak punya hak itu; skema `pgboss` (milik nekat_migrator) dibuat
+    // `cli.js siapkan-peran` dan tabelnya dipasang `cli-antrean.js migrasi` sebagai migrator.
     createSchema: opsi.buatSkema ?? true,
+    ...OPSI_KONEKSI_PGBOSS,
   });
 }
 
@@ -24,8 +26,14 @@ export function buatWorker(
 export const SKEMA_PGBOSS = "pgboss";
 
 /**
- * T-056: pg-boss perlu membuat skemanya sendiri? false bila skema sudah ada (mis. disiapkan
- * `cli.js siapkan-peran` untuk role `nekat_app`), true bila belum (dev lokal: satu role pemilik).
+ * T-056 (audit B1): search_path sesi pg-boss dipaksa sama dengan koneksi aplikasi (`OPSI_SESI_DB`). pg-boss
+ * meneruskan seluruh konfigurasi ke `pg.Pool`, jadi `options` sampai ke parameter startup.
+ */
+const OPSI_KONEKSI_PGBOSS = { options: OPSI_SESI_DB } as Record<string, unknown>;
+
+/**
+ * T-056: pg-boss perlu membuat skemanya sendiri? false bila skema sudah ada (disiapkan
+ * `cli.js siapkan-peran`), true bila belum (dev lokal: satu role pemilik).
  */
 export async function perluBuatSkemaPgBoss(db: Db): Promise<boolean> {
   const r = await db.$client.query<{ ada: boolean }>(
@@ -33,6 +41,44 @@ export async function perluBuatSkemaPgBoss(db: Db): Promise<boolean> {
     [SKEMA_PGBOSS],
   );
   return r.rows[0]?.ada !== true;
+}
+
+/**
+ * T-056: pasang / migrasikan tabel pg-boss sebagai role PEMILIK (nekat_migrator) — langkah deploy, setelah
+ * `cli.js migrasi`. Worker (nekat_app) lalu hanya memakai tabel itu (DML). Menunggu indeks async pg-boss
+ * (tabel `bam`) selesai agar DDL tidak tertinggal untuk dijalankan worker tanpa hak DDL.
+ */
+export async function pasangSkemaAntrean(
+  databaseUrl: string,
+  opsi: { readonly tungguMs?: number; readonly tidur?: (ms: number) => Promise<void> } = {},
+): Promise<void> {
+  const db = buatDb(databaseUrl);
+  const boss = new PgBoss({
+    connectionString: databaseUrl,
+    application_name: "nekat-antrean-migrasi",
+    createSchema: await perluBuatSkemaPgBoss(db),
+    schedule: false,
+    ...OPSI_KONEKSI_PGBOSS,
+  });
+  boss.on("error", (galat: Error) => {
+    console.error(`[antrean] ${galat.name}: ${galat.message}`);
+  });
+  const tidur = opsi.tidur ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  try {
+    await boss.start();
+    const batas = Date.now() + (opsi.tungguMs ?? 600_000);
+    for (;;) {
+      const r = await db.$client.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM ${SKEMA_PGBOSS}.bam WHERE status IN ('pending', 'in_progress')`,
+      );
+      if ((r.rows[0]?.n ?? 0) === 0) break;
+      if (Date.now() > batas) throw new Error("indeks async pg-boss (bam) belum selesai");
+      await tidur(1_000);
+    }
+  } finally {
+    await boss.stop({ graceful: false });
+    await tutupDb(db);
+  }
 }
 
 /** Nama antrean pg-boss job inventori (T-019). */

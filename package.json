@@ -17,6 +17,7 @@
     "db:sinkron-lokasi": "node packages/db/dist/cli.js sinkron-lokasi",
     "db:muat-legal": "node packages/db/dist/cli.js muat-legal",
     "db:siapkan-peran": "node packages/db/dist/cli.js siapkan-peran",
+    "db:antrean-migrasi": "node apps/worker/dist/cli-antrean.js migrasi",
     "format": "prettier --write .",
     "format:check": "prettier --check ."
   },

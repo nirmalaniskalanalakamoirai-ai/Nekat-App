@@ -18,6 +18,14 @@
 --      T-055). Tanpa φ, CHECK lantai harga tanpa PPN (0014/0024) lolos begitu saja (cabang "φ kosong").
 --      Penulis production (checkout grup `repo/checkout.ts`, pesanan individu `repo/pesanan-individu.ts`)
 --      sudah selalu mengisi φ. Trigger BEFORE INSERT (bukan CHECK) agar baris lama tanpa φ tetap sah.
+--   5. Penanda transaksi-lokal `nekat.ledger` / `nekat.retensi` / `nekat.anonimisasi` /
+--      `nekat.lepas_pemakaian` tidak lagi cukup sendirian (CWE-863: role aplikasi bisa set_config sendiri lalu
+--      mengubah saldo tanpa ledger, menghapus payload webhook, dsb.). Jalur sah kini fungsi SECURITY DEFINER
+--      milik PEMILIK tabel (nekat_migrator; dev lokal: role tunggal), dan trigger penjaga mewajibkan
+--      penanda + `current_user` = pemilik tabel (`jalur_pemilik`). Di dalam fungsi SECURITY DEFINER
+--      current_user = pemilik fungsi. Fungsi: terapkan_ledger_saldo (trigger), pangkas_webhook_payload,
+--      anonimkan_akun, lepas_pemakaian_promo (baru, dipakai repo promo). EXECUTE dicabut dari PUBLIC;
+--      `cli.js siapkan-peran` memberi EXECUTE ke nekat_app.
 --   4. Satu kejadian antar COD yang MEMBATALKAN per invoice (indeks unik parsial). Sebelum deploy:
 --        SELECT invoice_id FROM kejadian_antar_cod WHERE membatalkan GROUP BY 1 HAVING count(*) > 1;
 --      (wajib kosong; belum ada production, jadi aman).
@@ -92,10 +100,127 @@ BEGIN
 END;
 $$;
 --> statement-breakpoint
-CREATE TRIGGER "baris_invoice_phi_wajib" BEFORE INSERT ON "baris_invoice"
+-- Juga pada UPDATE kolom yang menentukan (jenis tidak boleh diubah jadi BARANG tanpa φ; φ tidak bisa
+-- dikosongkan — cek_snapshot_pagar_baris sudah menolak, trigger ini jaring kedua).
+CREATE TRIGGER "baris_invoice_phi_wajib"
+  BEFORE INSERT OR UPDATE OF jenis, ppn_faktor_pembilang, ppn_faktor_penyebut ON "baris_invoice"
   FOR EACH ROW EXECUTE FUNCTION cek_phi_baris_barang();
 --> statement-breakpoint
 
 -- 4. satu kejadian pembatal per invoice ----------------------------------------------------------------
 CREATE UNIQUE INDEX "kejadian_antar_cod_batal_uk" ON "kejadian_antar_cod" USING btree ("invoice_id")
   WHERE membatalkan;
+--> statement-breakpoint
+
+-- 5. penanda GUC hanya sah lewat fungsi SECURITY DEFINER milik pemilik tabel ------------------------------
+CREATE OR REPLACE FUNCTION jalur_pemilik(p_tabel oid) RETURNS boolean
+LANGUAGE sql
+STABLE
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+  SELECT current_user::text = (SELECT pg_get_userbyid(c.relowner)::text FROM pg_class c WHERE c.oid = p_tabel);
+$$;
+--> statement-breakpoint
+CREATE OR REPLACE FUNCTION jaga_akun_saldo() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+BEGIN
+  IF TG_OP <> 'DELETE' AND current_setting('nekat.ledger', true) = 'on' AND jalur_pemilik(TG_RELID) THEN
+    RETURN NEW;
+  END IF;
+  -- Baris awal bersaldo 0 boleh dibuat langsung (mis. saat akun dibuat).
+  IF TG_OP = 'INSERT' AND NEW.saldo_rp = 0 THEN
+    RETURN NEW;
+  END IF;
+  RAISE EXCEPTION 'akun_saldo hanya berubah lewat ledger_saldo (%)', TG_OP
+    USING ERRCODE = 'insufficient_privilege';
+END;
+$$;
+--> statement-breakpoint
+ALTER FUNCTION terapkan_ledger_saldo() SECURITY DEFINER;
+--> statement-breakpoint
+REVOKE EXECUTE ON FUNCTION terapkan_ledger_saldo() FROM PUBLIC;
+--> statement-breakpoint
+CREATE OR REPLACE FUNCTION tolak_ubah_webhook_payload() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+BEGIN
+  IF TG_OP = 'DELETE' AND current_setting('nekat.retensi', true) = 'on' AND jalur_pemilik(TG_RELID) THEN
+    RETURN OLD;
+  END IF;
+  RAISE EXCEPTION 'tabel webhook_payload append-only: % hanya lewat pangkas_webhook_payload()', TG_OP
+    USING ERRCODE = 'insufficient_privilege';
+END;
+$$;
+--> statement-breakpoint
+ALTER FUNCTION pangkas_webhook_payload(timestamptz) SECURITY DEFINER;
+--> statement-breakpoint
+REVOKE EXECUTE ON FUNCTION pangkas_webhook_payload(timestamptz) FROM PUBLIC;
+--> statement-breakpoint
+CREATE OR REPLACE FUNCTION tolak_ubah_persetujuan_legal() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+BEGIN
+  IF TG_OP = 'UPDATE'
+     AND current_setting('nekat.anonimisasi', true) = 'on' AND jalur_pemilik(TG_RELID)
+     AND NEW.id = OLD.id AND NEW.akun_id = OLD.akun_id AND NEW.dokumen_legal_id = OLD.dokumen_legal_id
+     AND NEW.disetujui_pada = OLD.disetujui_pada AND NEW.kanal = OLD.kanal AND NEW.dibuat_pada = OLD.dibuat_pada
+     AND NEW.ip_hmac IS NULL AND NEW.user_agent_ringkas IS NULL THEN
+    RETURN NEW;
+  END IF;
+  RAISE EXCEPTION 'tabel persetujuan_legal append-only: % tidak diizinkan', TG_OP
+    USING ERRCODE = 'insufficient_privilege';
+END;
+$$;
+--> statement-breakpoint
+ALTER FUNCTION anonimkan_akun(uuid) SECURITY DEFINER;
+--> statement-breakpoint
+REVOKE EXECUTE ON FUNCTION anonimkan_akun(uuid) FROM PUBLIC;
+--> statement-breakpoint
+-- Lepas reservasi promo (repo `lepasPemakaian`): sempit — hanya DIRESERVASI di rantai tagihan DITERBITKAN.
+CREATE OR REPLACE FUNCTION lepas_pemakaian_promo(p_invoice uuid, p_pemakaian uuid) RETURNS boolean
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+  st text;
+  n integer;
+BEGIN
+  SELECT status INTO st FROM invoice WHERE id = p_invoice FOR SHARE;
+  IF st IS DISTINCT FROM 'DITERBITKAN' THEN
+    RETURN false;
+  END IF;
+  PERFORM set_config('nekat.lepas_pemakaian', 'on', true);
+  UPDATE pemakaian_promo SET status = 'DILEPAS', diubah_pada = now()
+   WHERE id = p_pemakaian AND status = 'DIRESERVASI'
+     AND invoice_id IN (SELECT id FROM rantai_invoice(p_invoice));
+  GET DIAGNOSTICS n = ROW_COUNT;
+  PERFORM set_config('nekat.lepas_pemakaian', 'off', true);
+  RETURN n = 1;
+END;
+$$;
+--> statement-breakpoint
+REVOKE EXECUTE ON FUNCTION lepas_pemakaian_promo(uuid, uuid) FROM PUBLIC;
+--> statement-breakpoint
+-- cek_pemakaian_promo_maju (0013) menerima perubahan status bila penanda `nekat.lepas_pemakaian` = on. Trigger
+-- tambahan ini mewajibkan jalur pemilik (fungsi di atas) untuk perubahan status langsung (bukan dari trigger
+-- status tagihan, pg_trigger_depth() >= 2).
+CREATE OR REPLACE FUNCTION cek_pemakaian_promo_jalur() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+BEGIN
+  IF NEW.status IS DISTINCT FROM OLD.status AND pg_trigger_depth() < 2 AND NOT jalur_pemilik(TG_RELID) THEN
+    RAISE EXCEPTION 'pemakaian_promo: status hanya diubah trigger tagihan atau lepas_pemakaian_promo()'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+--> statement-breakpoint
+CREATE TRIGGER "pemakaian_promo_jalur" BEFORE UPDATE ON "pemakaian_promo"
+  FOR EACH ROW EXECUTE FUNCTION cek_pemakaian_promo_jalur();

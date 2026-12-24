@@ -16,7 +16,14 @@ describe("sqlSiapkanPeran (T-056)", () => {
     expect(tanpa).not.toMatch(/PASSWORD/);
     expect(tanpa).toMatch(/REVOKE TEMPORARY ON DATABASE "nekat" FROM PUBLIC/);
     expect(tanpa).toMatch(/REVOKE TRUNCATE, REFERENCES, TRIGGER ON ALL TABLES IN SCHEMA public/);
-    expect(tanpa).toMatch(/CREATE SCHEMA "pgboss" AUTHORIZATION "nekat_app"/);
+    expect(tanpa).toMatch(/CREATE SCHEMA "pgboss" AUTHORIZATION "nekat_migrator"/);
+    // Audit B1: app tidak pernah jadi pemilik skema apa pun.
+    expect(tanpa).not.toMatch(/AUTHORIZATION "nekat_app"|OWNER TO "nekat_app"/);
+    expect(tanpa).toMatch(/GRANT USAGE ON SCHEMA "pgboss" TO "nekat_app"/);
+    // Reviewer: atribut role hanya diubah bila memang terpasang (non-superuser PG16+).
+    expect(tanpa).toMatch(
+      /IF EXISTS \(SELECT 1 FROM pg_roles WHERE rolname = 'nekat_app'\s+AND \(rolsuper/,
+    );
     const dengan = sqlSiapkanPeran({ database: "nekat", sandiApp: "a'b" }).join("\n");
     expect(dengan).toMatch(/ALTER ROLE "nekat_app" LOGIN PASSWORD 'a''b'/);
     expect(dengan).not.toMatch(/ALTER ROLE "nekat_migrator" LOGIN/);

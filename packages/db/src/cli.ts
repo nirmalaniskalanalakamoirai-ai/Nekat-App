@@ -27,7 +27,7 @@ import { parseArgs } from "node:util";
 import { bacaKonfigLokasi } from "@nekat/shared";
 import { buatDb, jalankanMigrasi } from "./koneksi.js";
 import { bacaDokumenLegal } from "./legal/manifes.js";
-import { siapkanPeran, sqlSiapkanPeran, type OpsiPeran } from "./peran.js";
+import { appMasihBisaTulisJurnal, siapkanPeran, sqlSiapkanPeran, type OpsiPeran } from "./peran.js";
 import { muatDokumenLegal } from "./repo/persetujuan-legal.js";
 import { jalankanSeed } from "./seed.js";
 import { sidikIsiKonfig, sinkronLokasi, teksPerubahanLokasi } from "./sinkron-lokasi.js";
@@ -170,6 +170,11 @@ try {
   if (perintah === "migrasi") {
     await jalankanMigrasi(db);
     console.log(`Migrasi selesai (${namaEnvUrl}).`);
+    if (await appMasihBisaTulisJurnal(db.$client)) {
+      console.warn(
+        "PERINGATAN: role nekat_app masih punya hak atas __drizzle_migrations. Jalankan `cli.js siapkan-peran` lagi.",
+      );
+    }
   } else if (argPeran) {
     await siapkanPeran(db.$client, argPeran.opsi);
     console.log(

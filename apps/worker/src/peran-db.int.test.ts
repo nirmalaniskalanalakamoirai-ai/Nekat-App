@@ -2,7 +2,16 @@
 // `nekat_migrator`, dan operasi berbahaya ditolak. PostgreSQL NYATA; role uji bernama acak (tingkat cluster)
 // dan dihapus di akhir. Jalan bila DATABASE_URL_TEST diisi (wajib superuser). SEMUA DATA FIKTIF.
 import { XenditGateway } from "@nekat/adapters";
-import { buatDb, buatRepoKonfirmasi, jalankanMigrasi, siapkanPeran, tutupDb } from "@nekat/db";
+import {
+  buatDb,
+  buatKuotaPromo,
+  buatRepoKonfirmasi,
+  GalatSetelanPeran,
+  jalankanMigrasi,
+  periksaSetelanPeran,
+  siapkanPeran,
+  tutupDb,
+} from "@nekat/db";
 import { LayananKonfirmasi, type HargaCutoffSatuan, type PortHargaCutoff } from "@nekat/domain";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
@@ -26,7 +35,7 @@ import {
   type FixtureSkenario,
 } from "./cutoff/fixture-skenario.test-util.js";
 import { jalankanCutoff } from "./cutoff/job.js";
-import { buatWorker, perluBuatSkemaPgBoss } from "./worker.js";
+import { buatWorker, pasangSkemaAntrean, perluBuatSkemaPgBoss } from "./worker.js";
 
 const URL_ADMIN = process.env["DATABASE_URL_TEST"];
 
@@ -183,8 +192,10 @@ describe.skipIf(!URL_ADMIN)("role DB nekat_app / nekat_migrator (PostgreSQL nyat
     expect(r).toEqual({ p: "LUNAS", i: "LUNAS", w: 1 });
   });
 
-  it("pg-boss worker sebagai nekat_app: skema `pgboss` milik app, start + antrean + kirim job", async () => {
+  it("pg-boss: skema `pgboss` milik migrator, dipasang sebagai migrator; worker nekat_app start + antrean + kirim job", async () => {
     expect(await perluBuatSkemaPgBoss(fs.db)).toBe(false);
+    await pasangSkemaAntrean(urlMigrator, { tungguMs: 30_000 });
+    await pasangSkemaAntrean(urlMigrator, { tungguMs: 30_000 }); // idempoten
     const boss = buatWorker({ databaseUrl: urlApp }, { buatSkema: false });
     boss.on("error", () => undefined);
     await boss.start();
@@ -194,6 +205,154 @@ describe.skipIf(!URL_ADMIN)("role DB nekat_app / nekat_migrator (PostgreSQL nyat
     } finally {
       await boss.stop({ graceful: false });
     }
+    const [r] = await fs.q(
+      `SELECT pg_get_userbyid(nspowner) AS pemilik,
+              (SELECT count(*)::int FROM pg_namespace WHERE pg_get_userbyid(nspowner) = current_user) AS milik_app,
+              (SELECT count(*)::int FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE pg_get_userbyid(c.relowner) = current_user) AS objek_app
+         FROM pg_namespace WHERE nspname = 'pgboss'`,
+    );
+    expect(r).toEqual({ pemilik: peran.migrator, milik_app: 0, objek_app: 0 });
+  });
+
+  it("audit B1: app tidak bisa membuat objek di pgboss; setelan per-role ditimpa opsi sesi & ditolak saat start", async () => {
+    const k = await klien(urlApp);
+    try {
+      expect(await galat(k.query(`CREATE TABLE pgboss.invoice (id uuid)`))).toMatch(
+        /42501.*schema pgboss/,
+      );
+      expect(await galat(k.query(`CREATE VIEW pgboss.akun AS SELECT 1 AS x`))).toMatch(/42501/);
+      // Role biasa BISA memasang setelan untuk dirinya sendiri — itulah sebabnya ada pagar di bawah.
+      await k.query(`ALTER ROLE CURRENT_USER SET search_path = pgboss, public`);
+    } finally {
+      await k.end();
+    }
+    const db = buatDb(urlApp);
+    try {
+      const sp = await db.$client.query<{ search_path: string }>(`SHOW search_path`);
+      expect(sp.rows[0]?.search_path).toBe("public,pg_temp");
+      await expect(periksaSetelanPeran(db)).rejects.toBeInstanceOf(GalatSetelanPeran);
+      await expect(periksaSetelanPeran(db)).rejects.toThrow(/\(search_path\)/);
+      await db.$client.query(`ALTER ROLE CURRENT_USER RESET ALL`);
+      await periksaSetelanPeran(db);
+    } finally {
+      await tutupDb(db);
+    }
+  });
+
+  // ---------- audit B2: penanda GUC tidak lagi cukup ----------
+
+  /** Jalankan `sqlUji` sebagai app dalam transaksi setelah set_config(penanda) — wajib ditolak. */
+  const bypass = async (url: string, penanda: string, sqlUji: string, p: unknown[] = []) => {
+    const k = await klien(url);
+    try {
+      await k.query("BEGIN");
+      await k.query(`SELECT set_config($1, 'on', true)`, [penanda]);
+      return await galat(k.query(sqlUji, p));
+    } finally {
+      await k.query("ROLLBACK").catch(() => undefined);
+      await k.end();
+    }
+  };
+  const urlAppBayar = async () => {
+    const r = await fp.db.$client.query<{ d: string }>(`SELECT current_database() AS d`);
+    const u = new URL(URL_ADMIN ?? "");
+    u.pathname = `/${r.rows[0]?.d ?? ""}`;
+    return { admin: u.toString(), app: urlSebagai(u.toString(), peran.app, peran.sandi) };
+  };
+
+  it("nekat.ledger: saldo tanpa ledger ditolak; ledger sah (cut-off di atas) tetap jalan & saldo = Σ ledger", async () => {
+    const akun = (await fs.q(`SELECT id FROM akun LIMIT 1`))[0]?.["id"];
+    await fs.q(`INSERT INTO akun_saldo (akun_id, saldo_rp) VALUES ($1, 0) ON CONFLICT DO NOTHING`, [
+      akun,
+    ]);
+    expect(
+      await bypass(
+        urlApp,
+        "nekat.ledger",
+        `UPDATE akun_saldo SET saldo_rp = saldo_rp + 1000000 WHERE akun_id = $1`,
+        [akun],
+      ),
+    ).toMatch(/hanya berubah lewat ledger_saldo/);
+    const [x] = await fs.q(
+      `SELECT count(*)::int AS n FROM akun_saldo s
+        WHERE s.saldo_rp <> (SELECT COALESCE(SUM(l.jumlah_rp), 0) FROM ledger_saldo l WHERE l.akun_id = s.akun_id)`,
+    );
+    expect(x?.["n"]).toBe(0);
+    expect(
+      Number((await fs.q(`SELECT count(*)::int AS n FROM ledger_saldo`))[0]?.["n"]),
+    ).toBeGreaterThan(0);
+  });
+
+  it("nekat.retensi: hapus payload webhook langsung ditolak; pangkas_webhook_payload() sebagai app tetap menghapus", async () => {
+    const u = await urlAppBayar();
+    expect(
+      Number((await fp.q(`SELECT count(*)::int AS n FROM webhook_payload`))[0]?.["n"]),
+    ).toBeGreaterThan(0);
+    expect(await bypass(u.app, "nekat.retensi", `DELETE FROM webhook_payload`)).toMatch(
+      /append-only/,
+    );
+    // Umur payload dimundurkan sebagai superuser (trigger dilewati hanya di sesi uji ini).
+    const a = await klien(u.admin);
+    try {
+      await a.query("BEGIN");
+      await a.query("SET LOCAL session_replication_role = replica");
+      await a.query(`UPDATE webhook_payload SET dibuat_pada = now() - interval '400 days'`);
+      await a.query("COMMIT");
+    } finally {
+      await a.end();
+    }
+    const [r] = await fp.q(`SELECT pangkas_webhook_payload(now() - interval '200 days') AS n`);
+    expect(Number(r?.["n"])).toBeGreaterThan(0);
+    expect((await fp.q(`SELECT count(*)::int AS n FROM webhook_payload`))[0]?.["n"]).toBe(0);
+  });
+
+  it("nekat.anonimisasi: NULL-kan jejak IP persetujuan langsung ditolak; anonimkan_akun() sebagai app jalan", async () => {
+    const u = await urlAppBayar();
+    const akun = await fp.buatAkun();
+    const dok = await fp.satu(
+      `INSERT INTO dokumen_legal (jenis, versi, hash_isi, berlaku_mulai, wajib_setuju_ulang)
+       VALUES ('SYARAT_KETENTUAN', 'uji-${akun.slice(-6)}', '\\x0102', now() - interval '1 day', false) RETURNING id`,
+    );
+    await fp.q(`INSERT INTO persetujuan_legal (akun_id, dokumen_legal_id, disetujui_pada, kanal, ip_hmac)
+      VALUES ('${akun}', '${dok}', now(), 'PWA', '\\x0a0b')`);
+    expect(
+      await bypass(
+        u.app,
+        "nekat.anonimisasi",
+        `UPDATE persetujuan_legal SET ip_hmac = NULL, user_agent_ringkas = NULL WHERE akun_id = $1`,
+        [akun],
+      ),
+    ).toMatch(/append-only/);
+    await fp.q(`SELECT anonimkan_akun('${akun}')`);
+    const [r] = await fp.q(
+      `SELECT a.status, p.ip_hmac FROM akun a JOIN persetujuan_legal p ON p.akun_id = a.id WHERE a.id = '${akun}'`,
+    );
+    expect(r).toEqual({ status: "DIHAPUS", ip_hmac: null });
+  });
+
+  it("nekat.lepas_pemakaian: lepas reservasi promo langsung ditolak; repo lepasPemakaian (fungsi definer) jalan", async () => {
+    const u = await urlAppBayar();
+    const t = await fp.buatTagihan();
+    const aturan =
+      await fp.satu(`INSERT INTO aturan_diskon (nama, jenis, berlaku_mulai, berlaku_sampai)
+      VALUES ('Promo uji peran', 'NOMINAL', now(), now() + interval '1 day') RETURNING id`);
+    const pakai = await fp.satu(`INSERT INTO pemakaian_promo (aturan_diskon_id, invoice_id, akun_id)
+      VALUES ('${aturan}', '${t.invoiceId}', '${t.akunId}') RETURNING id`);
+    expect(
+      await bypass(
+        u.app,
+        "nekat.lepas_pemakaian",
+        `UPDATE pemakaian_promo SET status = 'DILEPAS' WHERE id = $1`,
+        [pakai],
+      ),
+    ).toMatch(/lepas_pemakaian_promo/);
+    expect(await buatKuotaPromo().lepasPemakaian(fp.db, t.invoiceId, pakai)).toBe(true);
+    expect(
+      (await fp.q(`SELECT status FROM pemakaian_promo WHERE id = '${pakai}'`))[0]?.["status"],
+    ).toBe("DILEPAS");
+    // Fungsi definer tetap sempit: status bukan DIRESERVASI → false.
+    expect(await buatKuotaPromo().lepasPemakaian(fp.db, t.invoiceId, pakai)).toBe(false);
   });
 
   // ---------- ditolak untuk nekat_app ----------
@@ -315,7 +474,7 @@ describe.skipIf(!URL_ADMIN)("role DB nekat_app / nekat_migrator (PostgreSQL nyat
                 (SELECT pg_get_userbyid(relowner) FROM pg_class WHERE oid = 'pgboss.lama'::regclass) AS t
            FROM pg_namespace n WHERE n.nspname = 'pgboss'`,
       );
-      expect(q.rows[0]).toEqual({ s: peran.app, t: peran.app });
+      expect(q.rows[0]).toEqual({ s: peran.migrator, t: peran.migrator });
     } finally {
       await tutupDb(lama);
     }
@@ -327,9 +486,60 @@ describe.skipIf(!URL_ADMIN)("role DB nekat_app / nekat_migrator (PostgreSQL nyat
         n: 0,
       });
       expect(await galat(app.query(`TRUNCATE log_audit`))).toMatch(/42501/);
+      expect((await app.query(`SELECT count(*)::int AS n FROM pgboss.lama`)).rows[0]).toEqual({
+        n: 0,
+      });
     } finally {
       await app.end();
       await tutupDb(m);
+    }
+  });
+
+  it("reviewer: siapkanPeran oleh pemilik database NON-superuser ber-CREATEROLE (PG16+) → migrasi & app jalan", async () => {
+    const akhiran = peran.app.slice(-8);
+    const adm = `nekat_adm_uji_${akhiran}`;
+    const p2 = { app: `nekat_app2_uji_${akhiran}`, migrator: `nekat_mig2_uji_${akhiran}` };
+    const nama = `nekat_uji_peran_nonsu_${akhiran}`;
+    dbLain.push(nama);
+    await admin(`CREATE ROLE ${adm} LOGIN CREATEROLE PASSWORD '${peran.sandi}'`);
+    try {
+      await admin(`CREATE DATABASE ${nama} OWNER ${adm}`);
+      const u = new URL(URL_ADMIN ?? "");
+      u.pathname = `/${nama}`;
+      const urlAdm = urlSebagai(u.toString(), adm, peran.sandi);
+      const opsi = {
+        database: nama,
+        peranApp: p2.app,
+        peranMigrator: p2.migrator,
+        sandiApp: peran.sandi,
+        sandiMigrator: peran.sandi,
+      };
+      const a = buatDb(urlAdm);
+      try {
+        await siapkanPeran(a.$client, opsi);
+        const m = buatDb(urlSebagai(u.toString(), p2.migrator, peran.sandi));
+        try {
+          await jalankanMigrasi(m);
+        } finally {
+          await tutupDb(m);
+        }
+        await siapkanPeran(a.$client, opsi);
+      } finally {
+        await tutupDb(a);
+      }
+      const app = await klien(urlSebagai(u.toString(), p2.app, peran.sandi));
+      try {
+        expect((await app.query(`SELECT count(*)::int AS n FROM log_audit`)).rows[0]).toEqual({
+          n: 0,
+        });
+        expect(await galat(app.query(`CREATE TEMP TABLE t (i int)`))).toMatch(/42501/);
+        expect(await galat(app.query(`SELECT * FROM __drizzle_migrations`))).toMatch(/42501/);
+      } finally {
+        await app.end();
+      }
+    } finally {
+      await admin(`DROP DATABASE IF EXISTS ${nama} WITH (FORCE)`);
+      for (const r of [p2.app, p2.migrator, adm]) await admin(`DROP ROLE IF EXISTS ${r}`);
     }
   });
 

@@ -9,6 +9,7 @@ import {
 } from "@nekat/adapters";
 import {
   buatDb,
+  periksaSetelanPeran,
   buatPembacaSnapshotInventori,
   buatPembacaVersiHarga,
   buatRepoJobPembayaran,
@@ -78,6 +79,14 @@ try {
 }
 
 const db = buatDb(konfigurasi.databaseUrl);
+// T-056 (audit B1): role DB dengan setelan per-role (mis. search_path) → tolak start.
+try {
+  await periksaSetelanPeran(db);
+} catch (e) {
+  console.error(`[worker] menolak start: ${(e as Error).message}`);
+  await db.$client.end();
+  process.exit(1);
+}
 const idempotensi = buatPenyimpanIdempotensiPg(db);
 
 /** Log peristiwa inventori: hanya kode & ID (tanpa token/URL/PII). */

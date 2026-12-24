@@ -2,15 +2,17 @@
 // (role adalah objek tingkat cluster). Dev lokal & tes tetap memakai satu DATABASE_URL (superuser/pemilik).
 //
 //   nekat_migrator  pemilik objek & DDL. Dipakai HANYA oleh `cli.js migrasi` lewat DATABASE_URL_MIGRASI.
-//   nekat_app       DML saja (SELECT/INSERT/UPDATE/DELETE + USAGE sequence). Tanpa CREATE di public, tanpa
-//                   TEMP, tanpa TRUNCATE/REFERENCES/TRIGGER, bukan pemilik tabel (jadi tidak bisa
-//                   ALTER/DISABLE TRIGGER). Dipakai api & worker lewat DATABASE_URL.
-//                   Pengecualian sempit: pemilik skema antrean pg-boss (`pgboss`) karena pg-boss memasang &
-//                   memigrasi tabel antreannya sendiri saat start; tabel bisnis tetap di public.
+//   nekat_app       DML saja (SELECT/INSERT/UPDATE/DELETE + USAGE sequence + EXECUTE) di public dan di skema
+//                   antrean pg-boss (`pgboss`). TIDAK memiliki skema/objek apa pun (putaran 1 audit B1: skema
+//                   milik app + ALTER ROLE … SET search_path bisa membayangi tabel public). Tanpa CREATE, TEMP,
+//                   TRUNCATE/REFERENCES/TRIGGER. Dipakai api & worker lewat DATABASE_URL.
+//                   Skema `pgboss` milik nekat_migrator; tabel pg-boss dipasang/dimigrasi sebagai migrator
+//                   (`apps/worker` cli-antrean.js migrasi).
 //
-// Semua pernyataan idempoten (aman dijalankan ulang). Jalankan sebagai superuser / role ber-CREATEROLE yang
-// juga pemilik database: SEBELUM migrasi pertama dan SEKALI LAGI SETELAH migrasi pertama (mencabut hak
-// nekat_app atas `__drizzle_migrations`). Panduan: docs/panduan/peran-database.md.
+// Semua pernyataan idempoten (aman dijalankan ulang). Jalankan sebagai superuser, atau sebagai pemilik
+// database ber-CREATEROLE (PG16+: `createrole_self_grant = 'set, inherit'` dipasang otomatis untuk sesi itu
+// agar role yang dibuatnya bisa di-SET/diwarisi): SEBELUM migrasi pertama dan SEKALI LAGI SETELAH migrasi
+// (mencabut hak nekat_app atas `__drizzle_migrations`). Panduan: docs/panduan/peran-database.md.
 import pg from "pg";
 
 export interface OpsiPeran {
@@ -23,11 +25,11 @@ export interface OpsiPeran {
   /** Diisi → role diberi LOGIN + password ini. Kosong → role baru NOLOGIN; role lama tidak diubah. */
   readonly sandiApp?: string | undefined;
   readonly sandiMigrator?: string | undefined;
-  /** Skema antrean pg-boss milik nekat_app. Bawaan `pgboss`; null = tidak dibuat. */
+  /** Skema antrean pg-boss (milik migrator, DML untuk app). Bawaan `pgboss`; null = tidak dibuat. */
   readonly skemaAntrean?: string | null;
   /**
-   * true → pemilik SEMUA objek di public dialihkan ke nekat_migrator dan objek di skema antrean ke
-   * nekat_app. Untuk database lama yang dimigrasi dengan role lain (mis. postgres). Bawaan false.
+   * true → pemilik SEMUA objek di public dan di skema antrean dialihkan ke nekat_migrator. Untuk database
+   * lama yang dimigrasi dengan role lain (mis. postgres). Bawaan false.
    */
   readonly alihkanPemilik?: boolean;
 }
@@ -54,7 +56,14 @@ function sqlRole(peran: string, sandi: string | undefined): string[] {
     CREATE ROLE ${id} NOLOGIN;
   END IF;
 END $$`,
-    `ALTER ROLE ${id} NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS INHERIT`,
+    // Atribut berbahaya dicabut HANYA bila memang terpasang: non-superuser ber-CREATEROLE (PG16+) tidak boleh
+    // menyebut SUPERUSER/CREATEDB/REPLICATION/BYPASSRLS sama sekali, walau nilainya sudah NO.
+    `DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = ${lit(peran)}
+              AND (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)) THEN
+    ALTER ROLE ${id} NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+  END IF;
+END $$`,
   ];
   if (sandi !== undefined && sandi !== "") {
     s.push(`ALTER ROLE ${id} LOGIN PASSWORD ${pg.escapeLiteral(sandi)}`);
@@ -118,6 +127,14 @@ export function sqlSiapkanPeran(o: OpsiPeran): string[] {
   const skemaAntrean = o.skemaAntrean === undefined ? SKEMA_ANTREAN_BAWAAN : o.skemaAntrean;
 
   const s: string[] = [
+    // PG16+: role buatan admin non-superuser ber-CREATEROLE hanya diberi ADMIN OPTION. Tanpa SET/INHERIT admin
+    // tidak bisa CREATE SCHEMA … AUTHORIZATION migrator / ALTER DEFAULT PRIVILEGES FOR ROLE migrator.
+    `DO $$ BEGIN
+  IF current_setting('server_version_num')::int >= 160000
+     AND NOT (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) THEN
+    PERFORM set_config('createrole_self_grant', 'set, inherit', false);
+  END IF;
+END $$`,
     ...sqlRole(peranMigrator, o.sandiMigrator),
     ...sqlRole(peranApp, o.sandiApp),
   ];
@@ -150,6 +167,8 @@ export function sqlSiapkanPeran(o: OpsiPeran): string[] {
     `ALTER DEFAULT PRIVILEGES FOR ROLE ${mig} IN SCHEMA public
        GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO ${app}`,
     `ALTER DEFAULT PRIVILEGES FOR ROLE ${mig} IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO ${app}`,
+    // Fungsi SECURITY DEFINER (0025) mencabut EXECUTE dari PUBLIC; app tetap boleh memanggilnya.
+    `ALTER DEFAULT PRIVILEGES FOR ROLE ${mig} IN SCHEMA public GRANT EXECUTE ON ROUTINES TO ${app}`,
     // Catatan migrasi hanya untuk migrator (tabel dibuat migrasi pertama; jalankan ulang setelahnya).
     `DO $$ BEGIN
   IF to_regclass('public.__drizzle_migrations') IS NOT NULL THEN
@@ -167,13 +186,26 @@ END $$`,
     s.push(
       `DO $$ BEGIN
   IF to_regnamespace(${lit(skemaAntrean)}) IS NULL THEN
-    CREATE SCHEMA ${q} AUTHORIZATION ${app};
+    CREATE SCHEMA ${q} AUTHORIZATION ${mig};
   ELSE
-    ALTER SCHEMA ${q} OWNER TO ${app};
+    ALTER SCHEMA ${q} OWNER TO ${mig};
   END IF;
 END $$`,
+      `REVOKE CREATE ON SCHEMA ${q} FROM PUBLIC`,
+      `REVOKE CREATE ON SCHEMA ${q} FROM ${app}`,
+      `GRANT USAGE ON SCHEMA ${q} TO ${app}`,
     );
-    if (o.alihkanPemilik) s.push(sqlAlihkanPemilik(skemaAntrean, peranApp));
+    if (o.alihkanPemilik) s.push(sqlAlihkanPemilik(skemaAntrean, peranMigrator));
+    s.push(
+      `GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA ${q} TO ${app}`,
+      `REVOKE TRUNCATE, REFERENCES, TRIGGER ON ALL TABLES IN SCHEMA ${q} FROM ${app}`,
+      `GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA ${q} TO ${app}`,
+      `GRANT EXECUTE ON ALL ROUTINES IN SCHEMA ${q} TO ${app}`,
+      `ALTER DEFAULT PRIVILEGES FOR ROLE ${mig} IN SCHEMA ${q}
+       GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO ${app}`,
+      `ALTER DEFAULT PRIVILEGES FOR ROLE ${mig} IN SCHEMA ${q} GRANT USAGE, SELECT ON SEQUENCES TO ${app}`,
+      `ALTER DEFAULT PRIVILEGES FOR ROLE ${mig} IN SCHEMA ${q} GRANT EXECUTE ON ROUTINES TO ${app}`,
+    );
   }
   return s;
 }
@@ -192,4 +224,27 @@ export async function siapkanPeran(klien: pg.Pool | pg.ClientBase, o: OpsiPeran)
   } finally {
     if (klien instanceof pg.Pool) (k as pg.PoolClient).release();
   }
+}
+
+/**
+ * true bila role app masih punya hak apa pun atas `__drizzle_migrations` (siapkan-peran belum dijalankan ulang
+ * setelah migrasi pertama). false bila role atau tabel tidak ada (dev lokal satu role).
+ */
+export async function appMasihBisaTulisJurnal(
+  klien: pg.Pool | pg.ClientBase,
+  peranApp: string = PERAN_APP_BAWAAN,
+): Promise<boolean> {
+  // Dua langkah: has_table_privilege galat bila role/tabel tidak ada (CASE tidak menjamin urutan evaluasi).
+  const ada = await klien.query<{ ada: boolean }>(
+    `SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)
+            AND to_regclass('public.__drizzle_migrations') IS NOT NULL AS ada`,
+    [peranApp],
+  );
+  if (ada.rows[0]?.ada !== true) return false;
+  const r = await klien.query<{ ada: boolean }>(
+    `SELECT has_table_privilege($1, 'public.__drizzle_migrations',
+                                'SELECT, INSERT, UPDATE, DELETE, TRUNCATE') AS ada`,
+    [peranApp],
+  );
+  return r.rows[0]?.ada === true;
 }

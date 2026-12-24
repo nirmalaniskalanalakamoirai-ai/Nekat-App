@@ -19,7 +19,7 @@ export {
 } from "./koneksi.js";
 export { jalankanSeed, SEED_KATEGORI, SEED_ARMADA, KATA_TERLARANG } from "./seed.js";
 // T-016c: tutup pool dengan aman (teardown tes / shutdown).
-export { tutupDb } from "./koneksi.js";
+export { tutupDb, periksaSetelanPeran, GalatSetelanPeran, OPSI_SESI_DB } from "./koneksi.js";
 export { buatRepoInventoriLokal } from "./repo/inventori-lokal.js";
 export { buatPenyimpanIdempotensiPg } from "./repo/idempotensi-inventori.js";
 export { buatRepoKatalog } from "./repo/katalog.js";
@@ -384,6 +384,7 @@ export {
 } from "./repo/alamat.js";
 // T-056: role database terpisah (opsional; migrator DDL vs aplikasi DML).
 export {
+  appMasihBisaTulisJurnal,
   siapkanPeran,
   sqlSiapkanPeran,
   PERAN_APP_BAWAAN,

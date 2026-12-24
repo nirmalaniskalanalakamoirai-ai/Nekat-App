@@ -745,17 +745,13 @@ export function buatKuotaPromo(): PortKuotaPromo<EksekutorPromo> {
           sql`SELECT status FROM invoice WHERE id = ${invoiceId}::uuid FOR SHARE`,
         );
         if (inv?.["status"] !== "DITERBITKAN") return false;
-        // Penanda jalur sah untuk jaring DB `cek_pemakaian_promo_maju` (SET LOCAL, dimatikan lagi segera).
-        await tx.execute(sql`SELECT set_config('nekat.lepas_pemakaian', 'on', true)`);
-        const r = await baris(
+        // T-056: jalur sah = fungsi SECURITY DEFINER milik pemilik tabel (penanda GUC saja tidak lagi cukup;
+        // role aplikasi bisa set_config sendiri).
+        const [r] = await baris(
           tx,
-          sql`UPDATE pemakaian_promo SET status = 'DILEPAS', diubah_pada = now()
-               WHERE id = ${pemakaianId}::uuid AND status = 'DIRESERVASI'
-                 AND invoice_id IN (SELECT id FROM rantai_invoice(${invoiceId}::uuid))
-           RETURNING id`,
+          sql`SELECT lepas_pemakaian_promo(${invoiceId}::uuid, ${pemakaianId}::uuid) AS ok`,
         );
-        await tx.execute(sql`SELECT set_config('nekat.lepas_pemakaian', 'off', true)`);
-        return r.length === 1;
+        return r?.["ok"] === true;
       });
     },
 

@@ -124,14 +124,35 @@ describe.skipIf(!URL_ADMIN)("pengerasan DB T-056 (PostgreSQL nyata)", () => {
       await expect(sisipBarang([1, 1])).resolves.toBeDefined();
     });
 
-    it("baris non-barang tidak butuh φ", async () => {
+    it("baris non-barang tidak butuh φ; UPDATE jenis → BARANG tanpa φ ditolak", async () => {
+      const [o] = await f.q(
+        `INSERT INTO baris_invoice (invoice_id, peserta_id, jenis, nama_snapshot, nilai_rp)
+         VALUES ($1, $2, 'ONGKIR', 'Ongkir', 5000) RETURNING id`,
+        [inv, pesertaId],
+      );
       await expect(
+        f.q(`UPDATE baris_invoice SET jenis = 'BARANG' WHERE id = $1`, [o?.["id"]]),
+      ).rejects.toThrow(/baris_invoice_phi_wajib/);
+    });
+
+    it("produk kena PPN (bebas_ppn = false, φ uji 111/100): CHECK termasuk PPN dan tanpa PPN masing-masing menolak", async () => {
+      const kenaPpn = (harga: number) =>
         f.q(
-          `INSERT INTO baris_invoice (invoice_id, peserta_id, jenis, nama_snapshot, nilai_rp)
-           VALUES ($1, $2, 'ONGKIR', 'Ongkir', 5000)`,
-          [inv, pesertaId],
-        ),
-      ).resolves.toBeDefined();
+          `INSERT INTO baris_invoice (invoice_id, peserta_id, jenis, satuan_jual_id, nama_snapshot, qty,
+             level_harga, harga_dibayar_rp, modal_snapshot_rp, versi_harga, bebas_ppn,
+             ppn_faktor_pembilang, ppn_faktor_penyebut, nilai_rp)
+           VALUES ($1, $2, 'BARANG', $3, 'Barang uji', 1, 'MITRA_GROSIR', $4, 1000, 'v-uji', false, 111, 100, $4)`,
+          [inv, pesertaId, f.id.sj, harga],
+        );
+      // harga = modal: ditolak (CHECK lama termasuk PPN maupun pasangan tanpa PPN gagal; PG melaporkan yang
+      // pertama menurut nama). Dengan φ > 1 CHECK tanpa PPN selalu lebih ketat, jadi tidak ada baris yang HANYA
+      // ditolak CHECK termasuk PPN; kasus 1.105 di bawah membuktikan arah sebaliknya.
+      await expect(kenaPpn(1_000)).rejects.toThrow(
+        /baris_(bersih_tanpa_ppn_tidak_di_bawah_modal|harga_di_atas_modal|harga_tanpa_ppn_di_atas_modal)/,
+      );
+      // 1.105 > 1.000 (lolos CHECK lama) tetapi 1.105 / 1,11 < 1.000 → hanya CHECK tanpa PPN yang menolak.
+      await expect(kenaPpn(1_105)).rejects.toThrow(/baris_(harga|bersih)_tanpa_ppn_/);
+      await expect(kenaPpn(1_200)).resolves.toBeDefined();
     });
   });
 
