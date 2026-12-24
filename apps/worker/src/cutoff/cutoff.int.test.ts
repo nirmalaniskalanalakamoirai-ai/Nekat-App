@@ -16,6 +16,7 @@ import {
 import type { HargaCutoffSatuan, PortHargaCutoff, RepoCutoff } from "@nekat/domain";
 import { InventoryError, permintaanPickingSchema } from "@nekat/shared";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { selaraskanModalUji } from "./fixture-skenario.test-util.js";
 import { buatPortStokCutoff, jalankanCutoff, type OpsiCutoff } from "./job.js";
 
 const URL_ADMIN = process.env["DATABASE_URL_TEST"];
@@ -252,11 +253,12 @@ describe.skipIf(!URL_ADMIN)("T-023 cut-off grup J-05 (PostgreSQL nyata)", () => 
   let stokUji = 1_000_000;
   let hargaUji: HargaCutoffSatuan = { modalRp: 500, hargaPerLevel: { MITRA_GROSIR: 1_000 } };
   let panggilanStok = 0;
-  const portHarga: PortHargaCutoff = ({ satuanJualIds }) =>
-    Promise.resolve({
-      harga: new Map(satuanJualIds.map((s) => [s, hargaUji])),
-      ppnFaktor: null,
-    });
+  // T-054: modal yang dilaporkan port juga ada di DB (repo membacanya ulang di dalam kunci).
+  const portHarga: PortHargaCutoff = async ({ satuanJualIds }) => {
+    const h = hargaUji;
+    await selaraskanModalUji(db, satuanJualIds, h.modalRp);
+    return { harga: new Map(satuanJualIds.map((s) => [s, h])), ppnFaktor: null };
+  };
 
   const opsi = (sekarang: Date, over: Partial<OpsiCutoff> = {}): OpsiCutoff => ({
     repo,
@@ -685,6 +687,7 @@ describe.skipIf(!URL_ADMIN)("T-023 cut-off grup J-05 (PostgreSQL nyata)", () => 
     const grupA = await buatGrup(slot, [{ qty: 2 }, { qty: 2 }, { qty: 2 }]);
     const grupB = await buatGrup(slot, [{ qty: 1 }, { qty: 1 }]); // gagal → refund
     hargaUji = { modalRp: 500, hargaPerLevel: { MITRA_GROSIR: 800 } };
+    await selaraskanModalUji(db, [grupA.sj], hargaUji.modalRp);
     const sekarang = waktuUji();
     const eksternal = {
       stok: new Map([[grupA.sku, 1_000_000]]),
@@ -752,6 +755,7 @@ describe.skipIf(!URL_ADMIN)("T-023 cut-off grup J-05 (PostgreSQL nyata)", () => 
     expect(panggilanStok).toBe(1);
     const stok = stokMentah instanceof Map ? stokMentah : null;
     expect(stok?.get(sku)).toBe(11 - 5);
+    await selaraskanModalUji(db, [sj], hargaUji.modalRp);
     const r = await repo.terapkan({
       grupId,
       eksternal: { stok, harga: new Map([[sj, hargaUji]]), ppnFaktor: null },
@@ -1010,6 +1014,7 @@ describe.skipIf(!URL_ADMIN)("T-023 cut-off grup J-05 (PostgreSQL nyata)", () => 
     // A: 10 − klaim B (AKTIF 6) = 4 → lalu "rollback" (tidak diterapkan).
     expect(nilai(await port({ ...konfA, cutOffPada: CUTOFF, sekarang: tA1 }))).toBe(4);
     // B mengunci 6, lalu dipicking: DIPROSES → keluar dari klaim; stok riil kini 4.
+    await selaraskanModalUji(db, [A.sj], hargaUji.modalRp);
     const rB = await repo.terapkan({
       grupId: B.grupId,
       eksternal: {

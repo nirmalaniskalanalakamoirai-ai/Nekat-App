@@ -193,4 +193,119 @@ describe.skipIf(!URL_ADMIN)("T-054 cache harga cut-off (PostgreSQL nyata)", () =
     expect(h.harga?.get(barang.sj)?.hargaPerLevel["MITRA_GROSIR"]).toBe(1_050);
     expect(hitung.muat).toBe(2);
   });
+
+  // ---------- Celah sisa: modal berubah ANTARA port harga dan transaksi cut-off ----------
+
+  /** Port nyata yang menaikkan modal SETELAH membaca (meniru penulisan modal sebelum kunci diambil). */
+  const portLaluModalNaik = (port: PortHargaCutoff, b: Barang, rp: number, pada: Date) => {
+    let sekali = true;
+    const p: PortHargaCutoff = async (m) => {
+      const h = await port(m);
+      if (sekali) {
+        sekali = false;
+        await setModal(b, rp, pada);
+      }
+      return h;
+    };
+    return p;
+  };
+
+  it("modal naik antara port harga dan transaksi cut-off → tidak dikunci; putaran berikutnya mengunci dengan modal baru", async () => {
+    const barang = await f.buatBarang({ modal: 500 });
+    const slot = await f.buatSlot();
+    const { grupId } = await f.buatGrupLunas(slot, [{}, {}, {}], barang);
+    const t = f.waktuUji();
+    const { port } = portSepertiMain();
+    const pemegang = `uji-${grupId}`;
+
+    await jalankanCutoff(f.opsi(t, portLaluModalNaik(port, barang, 800, t), { pemegang }));
+    // Port membaca modal 500, di dalam kunci modal efektif 800 → BUTUH_EKSTERNAL, tanpa efek.
+    expect((await f.grup(grupId)).status).toBe("TAGIHAN_TERBIT");
+    expect(await f.ledgerGrup(grupId)).toBe(0);
+    for (const b of await barisFinal(grupId)) expect(b["mc"]).toBeNull();
+
+    // Putaran berikutnya (worker yang sama memegang lease slot).
+    await jalankanCutoff(f.opsi(new Date(t.getTime() + 60_000), port, { pemegang }));
+    expect((await f.grup(grupId)).status).toBe("HARGA_TERKUNCI");
+    for (const b of await barisFinal(grupId)) expect(Number(b["mc"])).toBe(800);
+  });
+
+  it("modal naik melewati harga antara port harga dan transaksi cut-off → tidak pernah terkunci di bawah modal; putaran berikutnya DITAHAN", async () => {
+    const barang = await f.buatBarang({ modal: 500 });
+    const slot = await f.buatSlot();
+    const { grupId } = await f.buatGrupLunas(slot, [{}, {}, {}], barang);
+    const t = f.waktuUji();
+    const { port } = portSepertiMain();
+    const pemegang = `uji-${grupId}`;
+
+    await jalankanCutoff(f.opsi(t, portLaluModalNaik(port, barang, 1_200, t), { pemegang }));
+    expect((await f.grup(grupId)).status).toBe("TAGIHAN_TERBIT");
+    for (const b of await barisFinal(grupId)) expect(b["f"]).toBeNull();
+
+    // Putaran berikutnya (worker yang sama memegang lease slot).
+    await jalankanCutoff(f.opsi(new Date(t.getTime() + 60_000), port, { pemegang }));
+    const g = await f.grup(grupId);
+    expect(g.status).toBe("DITAHAN");
+    expect(["DI_BAWAH_MODAL", "HARGA_TIDAK_TERSEDIA"]).toContain(g.alasan);
+    expect(await f.ledgerGrup(grupId)).toBe(0);
+    expect(
+      await f.q(
+        `SELECT 1 FROM baris_invoice b JOIN invoice i ON i.id = b.invoice_id
+          WHERE i.grup_id = $1 AND b.harga_final_rp IS NOT NULL`,
+        [grupId],
+      ),
+    ).toEqual([]);
+  });
+
+  // ---------- Invalidasi cache oleh timpaan modal & kategori ----------
+
+  it("timpaan modal dipasang lalu dicabut di dalam jendela → setiap panggilan memakai modal efektif terkini", async () => {
+    const barang = await f.buatBarang({ modal: 500 });
+    const admin = await f.satu(
+      `INSERT INTO admin (nama, nomor_hp_e164) VALUES ('Admin Uji', '+6280000005401') RETURNING id`,
+    );
+    const t = f.waktuUji();
+    const { port, hitung } = portSepertiMain();
+    const modal = async (dtk: number) =>
+      (
+        await port({
+          gudangId: f.gudang,
+          satuanJualIds: [barang.sj],
+          sekarang: new Date(t.getTime() + dtk * 1_000),
+        })
+      ).harga?.get(barang.sj)?.modalRp;
+
+    expect(await modal(0)).toBe(500);
+    const timpaan = await f.satu(
+      `INSERT INTO modal_timpaan (satuan_jual_id, modal_rp, catatan, dibuat_oleh)
+       VALUES ($1, 700, 'uji fiktif', $2) RETURNING id`,
+      [barang.sj, admin],
+    );
+    expect(await modal(2)).toBe(700);
+    await f.q(`UPDATE modal_timpaan SET dicabut_pada = now(), dicabut_oleh = $2 WHERE id = $1`, [
+      timpaan,
+      admin,
+    ]);
+    expect(await modal(4)).toBe(500);
+    expect(hitung.muat).toBe(3);
+  });
+
+  it("kategori dinonaktifkan di dalam jendela → satuan tidak tayang (modal null, gagal tertutup)", async () => {
+    const barang = await f.buatBarang({ modal: 500 });
+    const t = f.waktuUji();
+    const { port } = portSepertiMain();
+    const tanya = (dtk: number) =>
+      port({
+        gudangId: f.gudang,
+        satuanJualIds: [barang.sj],
+        sekarang: new Date(t.getTime() + dtk * 1_000),
+      });
+    expect((await tanya(0)).harga?.get(barang.sj)?.modalRp).toBe(500);
+    await f.q(`UPDATE kategori SET aktif = false WHERE kode = 'gula'`);
+    try {
+      expect((await tanya(2)).harga?.get(barang.sj)).toEqual({ modalRp: null, hargaPerLevel: {} });
+    } finally {
+      await f.q(`UPDATE kategori SET aktif = true WHERE kode = 'gula'`);
+    }
+  });
 });

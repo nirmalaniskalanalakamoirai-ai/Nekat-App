@@ -15,6 +15,11 @@
 // dan kenaikan modal di jendela itu tidak terlihat oleh pagar PG-1 (harga bisa terkunci di bawah modal
 // terkini; pemeriksaan USIA modal P-10 tidak menangkapnya karena modal lama masih "segar"). Tanpa
 // pembaca versi → tanpa cache (setiap panggilan menyusun ulang).
+// INVARIAN: setiap masukan harga baru yang dibaca dari DB/konfigurasi atau bergantung waktu (harga
+// terjadwal, jendela promo, PPN dari DB/konfigurasi per K-46, dsb.) WAJIB ikut sidik `PembacaVersiHarga`
+// (atau membuat cache tidak dipakai), kalau tidak cache bisa kembali menyajikan harga basi.
+// Celah antara port ini dan transaksi cut-off ditutup repo: modal efektif dibaca ulang FOR SHARE di dalam
+// kunci (`kunciTransaksiGrup` + `modalCutoffBasi`); beda → BUTUH_EKSTERNAL, diulang putaran berikutnya.
 //
 // Catatan: pemuatan snapshot sama dengan `LayananKatalog#susun` (apps/api); menyatukan keduanya ke
 // satu modul bersama dicatat sebagai utang teknis di spes T-023 §9 (CO-08).
