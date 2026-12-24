@@ -103,6 +103,8 @@ export interface KonteksWa {
   readonly jadwalBaru: { readonly mulai: Date; readonly selesai: Date } | null;
   readonly namaDropPoint: string | null;
   readonly namaProduk: string | null;
+  /** T-053a: slot kirim pesanan individu (`pesanan_individu` → `slot_kirim`, WIB); kosong untuk grup. */
+  readonly jadwalKirim?: { readonly mulai: Date; readonly selesai: Date } | null;
 }
 
 export type HasilMulaiKirim =
@@ -471,6 +473,12 @@ export function susunParameterWa(
           k.jadwalBaru === null
             ? null
             : `${formatTanggalJamWibWa(k.jadwalBaru.mulai)}–${formatJamWibWa(k.jadwalBaru.selesai)} WIB`;
+        break;
+      case "jadwalKirim":
+        v =
+          k.jadwalKirim === null || k.jadwalKirim === undefined
+            ? null
+            : `${formatTanggalJamWibWa(k.jadwalKirim.mulai)}–${formatJamWibWa(k.jadwalKirim.selesai)}`;
         break;
       case "namaDropPoint":
         v = teksAman(k.namaDropPoint, 40);

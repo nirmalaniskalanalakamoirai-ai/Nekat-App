@@ -183,6 +183,17 @@ const skemaPesanan = z.object({
   kedaluwarsaPada: z.string().nullable(),
   lunasPada: z.string().nullable(),
   slot: skemaSlot,
+  // T-053a: status paket individu (T-052c); null = belum dikemas.
+  paket: z
+    .object({
+      status: z.enum(["DIKEMAS", "DIKIRIM", "SIAP_DIAMBIL", "DITERIMA", "TIDAK_DIAMBIL"]),
+      dikemasPada: z.string(),
+      dikirimPada: z.string().nullable(),
+      siapDiambilPada: z.string().nullable(),
+      diterimaPada: z.string().nullable(),
+      tidakDiambilPada: z.string().nullable(),
+    })
+    .nullable(),
   baris: z.array(
     z.object({
       nama: z.string(),
@@ -222,6 +233,17 @@ const kePesanan = (p: PesananIndividuRingkas) => ({
   kedaluwarsaPada: iso(p.kedaluwarsaPada),
   lunasPada: iso(p.lunasPada),
   slot: keSlot(p.slot),
+  paket:
+    p.paket === null
+      ? null
+      : {
+          status: p.paket.status,
+          dikemasPada: p.paket.dikemasPada.toISOString(),
+          dikirimPada: iso(p.paket.dikirimPada),
+          siapDiambilPada: iso(p.paket.siapDiambilPada),
+          diterimaPada: iso(p.paket.diterimaPada),
+          tidakDiambilPada: iso(p.paket.tidakDiambilPada),
+        },
   baris: p.baris.map((b) => ({ ...b })),
 });
 

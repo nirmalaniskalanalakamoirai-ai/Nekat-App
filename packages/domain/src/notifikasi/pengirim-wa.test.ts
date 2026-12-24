@@ -84,6 +84,11 @@ describe("katalog template (TC-NJ-27)", () => {
     // T-042 (J-11 COD, CD-04)
     "WA-20",
     "WA-21",
+    // T-053a pesanan individu (T-010 §1.4 catatan `individu_*`; menunggu persetujuan Meta)
+    "WA-02i",
+    "WA-03i",
+    "WA-03si",
+    "WA-04i",
   ];
   const semua: DefinisiTemplateWa[] = Object.values(KATALOG_TEMPLATE_WA);
 
@@ -283,6 +288,46 @@ describe("susun parameter", () => {
     expect(
       susunParameterWa(def("tagihan_dibayar_host"), {}, { ...KONTEKS, pesertaId: null }),
     ).toMatchObject({ ok: false, parameter: "tombol" });
+  });
+
+  it("T-053a individu: jadwal slot dari konteks, nominal milik penerima, tanpa grup & tanpa tombol", () => {
+    const jadwal = {
+      mulai: new Date(Date.UTC(2031, 2, 4, 2)), // 4 Mar 09.00 WIB
+      selesai: new Date(Date.UTC(2031, 2, 4, 5)), // 12.00 WIB
+    };
+    const k: KonteksWa = { ...KONTEKS, kodeGrup: null, pesertaId: null, jadwalKirim: jadwal };
+    expect(susunParameterWa(def("individu_cod_diterbitkan"), { nominalRp: 125000 }, k)).toEqual({
+      ok: true,
+      parameterBody: ["125.000", "4 Mar pukul 09.00–12.00"],
+    });
+    expect(susunParameterWa(def("individu_pembayaran_diterima"), { nominalRp: 30000 }, k)).toEqual({
+      ok: true,
+      parameterBody: ["30.000", "4 Mar pukul 09.00–12.00"],
+    });
+    expect(susunParameterWa(def("individu_tagihan_kedaluwarsa"), {}, k)).toEqual({
+      ok: true,
+      parameterBody: [],
+    });
+    expect(
+      susunParameterWa(def("individu_tagihan_kedaluwarsa_poin"), { nominalRp: 5000 }, k),
+    ).toEqual({ ok: true, parameterBody: ["5.000"] });
+    // Tanpa jadwal (invoice grup / data hilang) atau nominal 0 → tidak dikirim (tanpa tebakan).
+    expect(
+      susunParameterWa(def("individu_cod_diterbitkan"), { nominalRp: 125000 }, KONTEKS),
+    ).toMatchObject({ ok: false, parameter: "jadwalKirim" });
+    expect(
+      susunParameterWa(def("individu_tagihan_kedaluwarsa_poin"), { nominalRp: 0 }, k),
+    ).toMatchObject({ ok: false, parameter: "poin" });
+    for (const kode of [
+      "individu_pembayaran_diterima",
+      "individu_tagihan_kedaluwarsa",
+      "individu_tagihan_kedaluwarsa_poin",
+      "individu_cod_diterbitkan",
+    ]) {
+      expect(def(kode).kritis, kode).toBe(true);
+      expect(def(kode).tombol, kode).toBeNull();
+      expect(def(kode).teks, kode).not.toMatch(/grup/i);
+    }
   });
 
   it("T-042 WA-20/21: tanggal WIB & alasan KPI dari daftar tetap; tanpa tombol; kode asing ditolak", () => {
