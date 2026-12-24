@@ -24,6 +24,7 @@ const dasar: MasukanKelayakanCod = {
   totalSebelumSaldoRp: 100_000,
   caraKirim: "ANTAR_RUMAH",
   batasRp: BATAS_COD_KEPUTUSAN_RP,
+  jumlahCodTerbuka: 0,
 };
 const kode = (m: Partial<MasukanKelayakanCod>) => {
   const h = cekKelayakanCod({ ...dasar, ...m });
@@ -64,6 +65,18 @@ describe("T-034 kelayakan COD", () => {
     expect(kode({ batasRp: 600_000 })).toBe("COD_BELUM_DIKONFIGURASI");
     expect(kode({ totalSebelumSaldoRp: 0 })).toBe("NOMINAL_TIDAK_VALID");
     expect(kode({ totalSebelumSaldoRp: 1.5 })).toBe("NOMINAL_TIDAK_VALID");
+  });
+
+  it("CD-10: maks. 1 pesanan COD terbuka per akun; hitungan rusak → ditolak (gagal tertutup)", () => {
+    expect(kode({ jumlahCodTerbuka: 0 })).toBe("BOLEH");
+    expect(kode({ jumlahCodTerbuka: 1 })).toBe("COD_MASIH_ADA_TERBUKA");
+    expect(kode({ jumlahCodTerbuka: 3 })).toBe("COD_MASIH_ADA_TERBUKA");
+    for (const n of [-1, 0.5, Number.NaN]) {
+      expect(kode({ jumlahCodTerbuka: n })).toBe("COD_MASIH_ADA_TERBUKA");
+    }
+    // Urutan tetap: alasan kelayakan/batas lebih dulu (tidak membocorkan pesanan lain ke akun tak layak).
+    expect(kode({ jumlahCodTerbuka: 1, statusCod: null })).toBe("COD_TIDAK_LAYAK");
+    expect(kode({ jumlahCodTerbuka: 1, totalSebelumSaldoRp: 600_000 })).toBe("COD_MELEBIHI_BATAS");
   });
 
   it("batas dari konfigurasi: gagal tertutup untuk kosong / rusak / di atas keputusan", () => {

@@ -54,6 +54,14 @@ describe("opsi cara bayar", () => {
       batasRp: null,
     });
     expect(catatanCod(dp)).toBe("hanya antar rumah");
+    // CD-10: masih ada pesanan COD terbuka → alasan ditampilkan ke akun layak.
+    const terbuka = pratinjau({
+      tersedia: false,
+      kode: "COD_MASIH_ADA_TERBUKA",
+      pesan: "masih ada pesanan bayar di tempat",
+      batasRp: null,
+    });
+    expect(catatanCod(terbuka)).toBe("masih ada pesanan bayar di tempat");
     expect(opsiMetode(pratinjau(COD_TIDAK_LAYAK, false), rp)).toEqual([]);
   });
   it("metode terpilih dipertahankan bila masih sah", () => {

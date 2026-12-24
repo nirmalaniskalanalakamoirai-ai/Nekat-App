@@ -157,6 +157,7 @@ unit    = n_penuh × armada terbesar (B_u = Kmax) + (R > 0 ? armada terkecil yan
   4. Insert `pemakaian_slot` **selalu**, juga saat `kapasitas_gram` NULL (kapasitas yang diisi belakangan langsung menghitung muatan yang sudah ada).
 - Baris `berat_gram = 0` tetap boleh terbit untuk drop point, tetapi masuk antrean `BERAT_KOSONG` dan `pemakaian_slot.berat_tidak_lengkap = true`; panel menandai slot "kapasitas tidak lengkap".
 - Pengurangan **dihitung ulang** dari baris tagihan grup yang masih aktif (`berat_gram = Σ berat × qty aktif/teralokasi`), bukan dikurangi selisih — idempoten saat diulang. Pemicu (transaksi yang sama): peserta dikeluarkan (K-12), baris stok habis (K-29), alokasi parsial cut-off (F-09); grup batal (K-11, F-13) → `status = DILEPAS`.
+- **Implementasi T-060 (CD-06, DIPUTUSKAN 24 Des 2026 sementara):** kapasitas ditegakkan di transaksi penerbitan tagihan grup **dan** pesanan individu, tanpa tabel `pemakaian_slot`: muatan slot dihitung ulang dari baris BARANG aktif tagihan hidup (`DITERBITKAN`/`LUNAS`; grup di slot kecuali `BATAL`/`GAGAL` + `pesanan_individu.slot_kirim_id`), `berat_gram × COALESCE(qty_teralokasi, qty)`. Karena dihitung dari baris, pengurangan (peserta keluar, baris batal, tagihan kedaluwarsa/batal, pindah slot) otomatis tanpa pemicu terpisah. Kunci: `slot_kirim` tetap FOR SHARE (kapasitas tidak berubah selama transaksi) + kunci advisory `slot-kapasitas:{slot}` (hanya bila kapasitas terisi) sesudah posisi modal, sebelum peserta/invoice — serial antarpenerbit slot yang sama tanpa meng-upgrade kunci slot (FOR SHARE → FOR UPDATE akan deadlock antarpemegang FOR SHARE). Gagal → 409 `SLOT_PENUH` (rollback penuh). Berat 0 dihitung 0. Penanda `berat_tidak_lengkap` & chip "Penuh" di pemilih slot belum dibangun.
 - Tampilan slot (U-06): `bisaDipilih = false` + chip "Penuh" bila terpakai ≥ kapasitas; tanpa angka sisa. Grup `DIBUKA` belum mereservasi, jadi slot bisa penuh sebelum tagihan grup terbit → §9 CG-05.
 
 ### 5.4 Batal operasional (F-21)
@@ -183,7 +184,7 @@ unit    = n_penuh × armada terbesar (B_u = Kmax) + (R > 0 ? armada terkecil yan
 | Mode bayar | Tagihan |
 |---|---|
 | `HOST` | Satu ongkir grup di invoice gabungan host (tampil satu angka). Baris `ONGKIR` tetap ditulis **per peserta antar rumah** dengan bagian di bawah, agar refund per peserta bisa dihitung |
-| `SENDIRI` | Ongkir grup dibagi rata ke peserta `ANTAR_RUMAH` saja (**DEFAULT SEMENTARA K-44**); peserta drop point = 0 |
+| `SENDIRI` | Ongkir grup dibagi rata ke peserta `ANTAR_RUMAH` saja (**K-44, DIPUTUSKAN 24 Des 2026 sementara**); peserta drop point = 0 |
 
 Pembagian integer, tanpa pembulatan:
 ```
@@ -191,7 +192,7 @@ n = jumlah peserta ANTAR_RUMAH ber-tagihan;  q = ongkir_grup div n;  r = ongkir_
 bagian(p) = q              untuk semua p
 bagian(penerima_sisa) += r
 ```
-- `penerima_sisa` = host (**DEFAULT SEMENTARA K-44**). Host memilih drop point → **menunggu O-04** (DEFAULT SEMENTARA: peserta antar rumah yang paling awal bergabung).
+- `penerima_sisa` = host (**K-44**). Host memilih drop point → peserta antar rumah yang paling awal bergabung (**O-04**); seri → id terkecil. K-44 & O-04 DIPUTUSKAN 24 Des 2026 (sementara, keputusan.md §17); kode: `bagiOngkir`/`tentukanPenerimaSisa` (T-031) dipakai `susunTagihanGrup` (T-033b), diuji T-060.
 - Pembagian dilakukan **per unit kuotasi** (`bagiOngkir` per baris `kuotasi_ongkir`, satu baris `kuotasi_invoice` per unit × peserta), lalu dijumlah menjadi satu baris `ONGKIR` per peserta. Hasil sama dengan membagi ongkir grup sekaligus kecuali sisa: penerima sisa bisa menerima sisa dari beberapa unit (tetap < n per unit).
 - `n = 0` (semua drop point) → tidak ada kuotasi, tidak ada baris `ONGKIR`.
 - Σ bagian = ongkir grup (invarian, diuji).

@@ -10,6 +10,9 @@
 //         memberi COD manual (tidak ada fungsi "beri/aktifkan COD" di sini).
 //   K-56  "total" untuk batas = `invoice.total_rp` (barang − diskon + biaya admin + ongkir − subsidi ongkir).
 //   K-54  pesanan COD yang sudah terbit tetap COD saat status dicabut (kelayakan dinilai saat checkout).
+// DIPUTUSKAN 24 Des 2026 (sementara, keputusan.md §17):
+//   CD-10 eksposur COD per akun: maks. 1 pesanan COD TERBUKA (invoice COD `DITERBITKAN`, belum LUNAS/ditutup);
+//         pesanan COD baru ditolak selama masih ada yang terbuka (`COD_MASIH_ADA_TERBUKA`).
 
 /** Keputusan §2: lolos 3 minggu berturut-turut. Angka keputusan, bukan konfigurasi panel. */
 export const MINGGU_LOLOS_SYARAT_COD = 3;
@@ -58,7 +61,11 @@ export type KodeTolakCod =
   | "COD_HANYA_ANTAR_RUMAH"
   | "COD_BELUM_DIKONFIGURASI"
   | "COD_MELEBIHI_BATAS"
+  | "COD_MASIH_ADA_TERBUKA"
   | "NOMINAL_TIDAK_VALID";
+
+/** CD-10: batas pesanan COD terbuka per akun (angka keputusan, bukan konfigurasi panel). */
+export const MAKS_COD_TERBUKA_PER_AKUN = 1;
 
 export interface MasukanKelayakanCod {
   readonly jenisPesanan: JenisPesananCod;
@@ -70,6 +77,11 @@ export interface MasukanKelayakanCod {
   readonly caraKirim: CaraKirimCod;
   /** Hasil `bacaBatasCod`; null = belum dikonfigurasi → ditolak. */
   readonly batasRp: number | null;
+  /**
+   * CD-10: jumlah pesanan COD akun ini yang masih TERBUKA (invoice COD `DITERBITKAN`), dibaca di bawah kunci
+   * `status_cod` FOR UPDATE saat penerbitan. Bukan bilangan bulat ≥ 0 → ditolak (gagal tertutup).
+   */
+  readonly jumlahCodTerbuka: number;
 }
 
 export type HasilKelayakanCod =
@@ -87,12 +99,14 @@ export const PESAN_TOLAK_COD: Readonly<Record<KodeTolakCod, string>> = {
   COD_BELUM_DIKONFIGURASI: "Bayar di tempat sedang tidak tersedia.",
   COD_MELEBIHI_BATAS:
     "Bayar di tempat belum tersedia untuk pesanan ini: total belanja melebihi batas bayar di tempat.",
+  COD_MASIH_ADA_TERBUKA:
+    "Bayar di tempat belum tersedia untuk pesanan ini: kamu masih punya pesanan bayar di tempat yang belum selesai. Selesaikan pesanan itu dulu atau pilih bayar online.",
   NOMINAL_TIDAK_VALID: "Bayar di tempat belum tersedia untuk pesanan ini.",
 };
 
 /**
  * Guard server COD (pembayaran.md §10.2, §12.4 `COD.cekKelayakan`). Urutan tetap: jenis pesanan → status akun
- * → kelayakan → cara kirim → konfigurasi batas → nominal. WAJIB dipanggil ulang di dalam transaksi penerbitan
+ * → kelayakan → cara kirim → konfigurasi batas → nominal → pesanan COD terbuka (CD-10). WAJIB dipanggil ulang di dalam transaksi penerbitan
  * dengan data yang dikunci (repo `cekKelayakanCodDalamTx`); hasil cek di FE tidak pernah cukup.
  */
 export function cekKelayakanCod(m: MasukanKelayakanCod): HasilKelayakanCod {
@@ -110,6 +124,10 @@ export function cekKelayakanCod(m: MasukanKelayakanCod): HasilKelayakanCod {
   const t = m.totalSebelumSaldoRp;
   if (!Number.isSafeInteger(t) || t <= 0) return tolak("NOMINAL_TIDAK_VALID");
   if (t > m.batasRp) return tolak("COD_MELEBIHI_BATAS");
+  const n = m.jumlahCodTerbuka;
+  if (!Number.isSafeInteger(n) || n < 0 || n >= MAKS_COD_TERBUKA_PER_AKUN) {
+    return tolak("COD_MASIH_ADA_TERBUKA");
+  }
   return { boleh: true, batasRp: m.batasRp };
 }
 

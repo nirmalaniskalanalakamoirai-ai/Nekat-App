@@ -358,6 +358,7 @@ export {
 export {
   buatRepoPesananIndividu,
   GalatCodTerbit,
+  type DataPromoIndividu,
   type HasilTerbitIndividu,
   type PerintahTerbitIndividu,
   type PesananIndividuRingkas,

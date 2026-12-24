@@ -1,4 +1,4 @@
-// T-042: minggu WIB (K-52 c DEFAULT), label ISO, pemilihan versi KPI (CD-02 DEFAULT), hitung KPI (§2 / §14 "2").
+// T-042: minggu WIB (K-52 c DEFAULT), label ISO, pemilihan versi KPI (CD-02), hitung KPI (§2 / §14 "2").
 import { describe, expect, it } from "vitest";
 import { AMBANG_KPI_COD_KEPUTUSAN, evaluasiMingguCod, type NilaiAmbangKpiCod } from "./aturan.js";
 import {
@@ -67,7 +67,7 @@ describe("minggu WIB (K-52 c DEFAULT: Senin 00.00 – Minggu 23.59 WIB)", () => 
   });
 });
 
-describe("CD-02 DEFAULT: versi KPI = versi berlaku di AWAL minggu yang dievaluasi", () => {
+describe("CD-02: versi KPI = versi berlaku di AWAL minggu yang dievaluasi", () => {
   it("acuan = Senin 00.00 WIB minggu itu (versi yang disimpan di tengah minggu → minggu berikutnya)", () => {
     expect(waktuPemilihanAmbangKpiCod("2026-12-14").toISOString()).toBe("2026-12-13T17:00:00.000Z");
   });

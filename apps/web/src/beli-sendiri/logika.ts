@@ -27,6 +27,9 @@ export const T_BELI_SENDIRI = {
   rincian: "Rincian biaya",
   subtotal: "Subtotal barang",
   ongkir: "Ongkir",
+  // CD-07: promo pesanan individu tampil terpisah (harga barang tetap harga kartu).
+  diskon: "Diskon promo",
+  gratisOngkir: "Gratis ongkir",
   total: "Total",
   jadwal: "Jadwal kirim",
   tanpaJadwal: "Belum ada jadwal kirim yang bisa dipilih di zonamu.",
@@ -163,7 +166,13 @@ export function opsiMetode(p: PratinjauIndividu, rupiah: (n: number) => string):
 export function catatanCod(p: PratinjauIndividu): string | null {
   const c = p.metode.cod;
   if (c.tersedia) return null;
-  return c.kode === "COD_HANYA_ANTAR_RUMAH" || c.kode === "COD_MELEBIHI_BATAS" ? c.pesan : null;
+  // Alasan per pesanan untuk akun yang sudah layak (urutan cek server: kelayakan lebih dulu, jadi kode ini
+  // tidak pernah muncul untuk akun belum layak). CD-10: masih ada pesanan COD yang belum selesai.
+  return c.kode === "COD_HANYA_ANTAR_RUMAH" ||
+    c.kode === "COD_MELEBIHI_BATAS" ||
+    c.kode === "COD_MASIH_ADA_TERBUKA"
+    ? c.pesan
+    : null;
 }
 
 /** Metode terpilih tetap sah setelah pratinjau dimuat ulang; selain itu opsi pertama (atau null). */
