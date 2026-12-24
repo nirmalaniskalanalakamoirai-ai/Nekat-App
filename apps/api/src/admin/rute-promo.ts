@@ -15,6 +15,8 @@
 // diskon menjalankan pratinjau dampak: semua SKU terdampak pasti terblokir pagar → 422
 // `PROMO_DI_BAWAH_BATAS`; sebagian dibatasi → disimpan + daftar peringatan (engine-harga §6.4).
 import {
+  aturanDiskonSama,
+  aturanGratisOngkirSama,
   GalatRepoAdmin,
   type AturanDiskonTersimpan,
   type AturanGratisOngkirTersimpan,
@@ -192,6 +194,8 @@ function keDampak(h: HasilDampak, satuan: readonly SatuanDampakBernama[]) {
 }
 
 const iso = (d: Date) => d.toISOString();
+/** T-059: pra-cek "tidak ada perubahan" SEBELUM TOTP (definisi sama dengan repo; repo tetap mengulang). */
+const TIDAK_ADA_PERUBAHAN = () => new GalatRepoAdmin("DITOLAK", "Tidak ada perubahan.");
 const KONFLIK_ATURAN = () =>
   new GalatRepoAdmin("KONFLIK", "Aturan sudah diubah orang lain. Muat ulang lalu coba lagi.");
 const angkaAtauNull = (n: number | null) => (n === null || Number.isNaN(n) ? null : n);
@@ -399,6 +403,7 @@ export function daftarRutePromoAdmin(r: Router, dep: DepRutePromoAdmin): void {
       if (!lama) throw new GalatRepoAdmin("TIDAK_ADA", "Aturan diskon tidak ditemukan.");
       if (lama.versi !== versiSebelum) throw KONFLIK_ATURAN();
       const d = keDataDiskon(isi);
+      if (aturanDiskonSama(lama, d)) throw TIDAK_ADA_PERUBAHAN();
       cekDiskon(d, lama.terpakai);
       const dampak = await gerbangDiskon(d, o, reply);
       if (dampak === null) return reply;
@@ -418,6 +423,7 @@ export function daftarRutePromoAdmin(r: Router, dep: DepRutePromoAdmin): void {
       if (!lama) throw new GalatRepoAdmin("TIDAK_ADA", "Aturan diskon tidak ditemukan.");
       if (lama.versi !== req.body.versiSebelum) throw KONFLIK_ATURAN();
       const d = { ...dariDiskon(lama), aktif: req.body.aktif };
+      if (aturanDiskonSama(lama, d)) throw TIDAK_ADA_PERUBAHAN();
       cekDiskon(d, lama.terpakai);
       const dampak = await gerbangDiskon(d, o, reply);
       if (dampak === null) return reply;
@@ -467,6 +473,7 @@ export function daftarRutePromoAdmin(r: Router, dep: DepRutePromoAdmin): void {
       if (!lama) throw new GalatRepoAdmin("TIDAK_ADA", "Aturan gratis ongkir tidak ditemukan.");
       if (lama.versi !== versiSebelum) throw KONFLIK_ATURAN();
       const d = keDataGratis(isi);
+      if (aturanGratisOngkirSama(lama, d)) throw TIDAK_ADA_PERUBAHAN();
       cekGratis(d, lama.terpakai);
       if (!(await totpLolos(req, reply, kode))) return reply;
       await o.ubahGratisOngkir(req.params.id, d, versiSebelum, dep.konteks(req, P, alasan));
@@ -484,6 +491,7 @@ export function daftarRutePromoAdmin(r: Router, dep: DepRutePromoAdmin): void {
       if (!lama) throw new GalatRepoAdmin("TIDAK_ADA", "Aturan gratis ongkir tidak ditemukan.");
       if (lama.versi !== req.body.versiSebelum) throw KONFLIK_ATURAN();
       const d = { ...dariGratis(lama), aktif: req.body.aktif };
+      if (aturanGratisOngkirSama(lama, d)) throw TIDAK_ADA_PERUBAHAN();
       cekGratis(d, lama.terpakai);
       if (!(await totpLolos(req, reply, req.body.kodeTotp))) return reply;
       await o.ubahGratisOngkir(

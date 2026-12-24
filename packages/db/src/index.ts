@@ -200,6 +200,8 @@ export {
 } from "./repo/ongkir.js";
 // T-032: aturan diskon & gratis ongkir (panel admin, konfigurasi β K-16, bacaan katalog, kuota).
 export {
+  aturanDiskonSama,
+  aturanGratisOngkirSama,
   buatKuotaPromo,
   buatRepoAdminPromo,
   buatRepoPromoKatalog,
