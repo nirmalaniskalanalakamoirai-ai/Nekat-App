@@ -1,6 +1,7 @@
 # Caddy NEKAT (T-045b): HTTPS otomatis (Let's Encrypt), PWA statis, reverse proxy /api → api.
 # Nilai dari environment container web (diisi docker-compose.yml dari deploy/.env.produksi):
-#   NEKAT_DOMAIN   domain publik, mis. nekat.contoh.id (DNS A/AAAA → IP server). WAJIB.
+#   NEKAT_DOMAIN   domain publik, mis. nekat.contoh.id. DNS: HANYA record A → IPv4 server (tanpa AAAA:
+#                  jaringan Docker stack ini tidak mengaktifkan IPv6, jadi klien/ACME lewat IPv6 akan gagal). WAJIB.
 #   ACME_EMAIL     email pemberitahuan sertifikat Let's Encrypt. WAJIB.
 #   NEKAT_API      alamat container api (bawaan api:3000).
 # Cek sintaks: docker compose run --rm web caddy validate --config /etc/caddy/Caddyfile
@@ -13,11 +14,12 @@
 		# klien ke API. Bila kelak memakai proxy/CDN (mis. Cloudflare), isi `trusted_proxies static <CIDR>`.
 		timeouts {
 			read_header 10s
-			read_body 30s
+			# 2 menit: impor CSV admin (≤ 3 MiB) dari HP berjaringan lambat. Header tetap dibatasi 10 detik.
+			read_body 2m
 			idle 2m
 		}
 		# Batas header permintaan (ukuran body diatur per rute di bawah).
-		max_header_size 32KB
+		max_header_size 32KiB
 	}
 }
 
@@ -50,18 +52,19 @@ http://127.0.0.1:8081 {
 	}
 
 	# --- API ------------------------------------------------------------------------------------
-	# Impor CSV admin: berkas ≤ 2 MB dikirim base64 (≈ 2,7 MB + metadata, BATAS_BODY rute-impor.ts).
-	@impor path /api/admin/impor /api/admin/impor/*
+	# Impor CSV admin (POST /api/admin/impor-produk/pratinjau & /terapkan, rute-impor.ts): berkas ≤ 2 MiB
+	# dikirim base64 ≈ 2,67 MiB + 64 KiB metadata (BATAS_BODY) → batas 3 MiB.
+	@impor path /api/admin/impor-produk/*
 	request_body @impor {
-		max_size 3MB
+		max_size 3MiB
 	}
-	# Rute API lain: ≤ 1 MB (= batas bawaan Fastify; webhook Xendit 32 KB, login 1 KB diatur API sendiri).
+	# Rute API lain: ≤ 1 MiB (= batas bawaan Fastify 1048576 byte; webhook Xendit 32 KB, login 1 KB diatur API sendiri).
 	@apiLain {
 		path /api/*
-		not path /api/admin/impor /api/admin/impor/*
+		not path /api/admin/impor-produk/*
 	}
 	request_body @apiLain {
-		max_size 1MB
+		max_size 1MiB
 	}
 
 	handle /api/* {
@@ -83,7 +86,7 @@ http://127.0.0.1:8081 {
 	handle {
 		# Halaman/aset statis tidak menerima body.
 		request_body {
-			max_size 64KB
+			max_size 64KiB
 		}
 		root * /srv/web
 

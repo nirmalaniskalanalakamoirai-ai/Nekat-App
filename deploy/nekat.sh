@@ -73,18 +73,18 @@ siapkan_env() {
   sandi="$(acak_hex 24)"
   lama="$(umask)"
   umask 077
-  # Salin contoh; isi baris [otomatis] dengan nilai acak. Nilai tidak pernah dicetak ke layar.
-  awk -v pg="$sandi" \
-    -v hp="$(acak_base64 32)" -v otp="$(acak_base64 32)" -v sesi="$(acak_base64 32)" \
-    -v totp="$(acak_base64 32)" -v ahmac="$(acak_base64 32)" -v harga="$(acak_base64 48)" '
-    /^POSTGRES_PASSWORD=$/ { print "POSTGRES_PASSWORD=" pg; next }
-    /^DATABASE_URL=$/ { print "DATABASE_URL=postgres://nekat:" pg "@db:5432/nekat"; next }
-    /^HP_HMAC_KUNCI=$/ { print "HP_HMAC_KUNCI=" hp; next }
-    /^OTP_KODE_KUNCI=$/ { print "OTP_KODE_KUNCI=" otp; next }
-    /^SESI_PEMBELI_KUNCI=$/ { print "SESI_PEMBELI_KUNCI=" sesi; next }
-    /^ADMIN_TOTP_KUNCI=$/ { print "ADMIN_TOTP_KUNCI=" totp; next }
-    /^ADMIN_HMAC_KUNCI=$/ { print "ADMIN_HMAC_KUNCI=" ahmac; next }
-    /^VERSI_HARGA_KUNCI=$/ { print "VERSI_HARGA_KUNCI=" harga; next }
+  # Salin contoh; isi baris [otomatis] dengan nilai acak. Nilai tidak pernah dicetak ke layar, dan
+  # diteruskan ke awk lewat ENVIRON (bukan `-v`, yang terlihat di daftar proses `ps`).
+  N_PG="$sandi" N_HP="$(acak_base64 32)" N_OTP="$(acak_base64 32)" N_SESI="$(acak_base64 32)" \
+    N_TOTP="$(acak_base64 32)" N_AHMAC="$(acak_base64 32)" N_HARGA="$(acak_base64 48)" awk '
+    /^POSTGRES_PASSWORD=$/ { print "POSTGRES_PASSWORD=" ENVIRON["N_PG"]; next }
+    /^DATABASE_URL=$/ { print "DATABASE_URL=postgres://nekat:" ENVIRON["N_PG"] "@db:5432/nekat"; next }
+    /^HP_HMAC_KUNCI=$/ { print "HP_HMAC_KUNCI=" ENVIRON["N_HP"]; next }
+    /^OTP_KODE_KUNCI=$/ { print "OTP_KODE_KUNCI=" ENVIRON["N_OTP"]; next }
+    /^SESI_PEMBELI_KUNCI=$/ { print "SESI_PEMBELI_KUNCI=" ENVIRON["N_SESI"]; next }
+    /^ADMIN_TOTP_KUNCI=$/ { print "ADMIN_TOTP_KUNCI=" ENVIRON["N_TOTP"]; next }
+    /^ADMIN_HMAC_KUNCI=$/ { print "ADMIN_HMAC_KUNCI=" ENVIRON["N_AHMAC"]; next }
+    /^VERSI_HARGA_KUNCI=$/ { print "VERSI_HARGA_KUNCI=" ENVIRON["N_HARGA"]; next }
     { print }
   ' "$CONTOH" >"$ENV_FILE.baru"
   mv "$ENV_FILE.baru" "$ENV_FILE"
@@ -127,18 +127,26 @@ tunggu_sehat() {
   return 1
 }
 
+bangun_versi() {
+  # $1 = versi image. Gagal = return 1 (container yang sedang jalan TIDAK disentuh).
+  local versi="$1" s
+  echo "→ Build image versi ${versi} (pertama kali bisa 5–15 menit)"
+  # Satu per satu (bukan paralel) agar muat di VM kecil ber-RAM 1 GB (+ swap, panduan §2d).
+  for s in api worker web; do
+    if ! NEKAT_VERSI="$versi" dc build "$s"; then
+      echo "✗ Build image ${s} versi ${versi} GAGAL. Aplikasi yang sedang jalan tidak diubah."
+      return 1
+    fi
+  done
+}
+
 jalankan_versi() {
   # $1 = versi image, $2 = build|tanpa-build
   local versi="$1"
   mkdir -p "$DIR_DEPLOY/konfig" "$DIR_DEPLOY/cadangan"
   export NEKAT_VERSI="$versi"
   if [[ "$2" == "build" ]]; then
-    echo "→ Build image versi ${versi} (pertama kali bisa 5–15 menit)"
-    # Satu per satu (bukan paralel) agar muat di VM kecil ber-RAM 1 GB (+ swap, panduan §2).
-    local s
-    for s in api worker web; do
-      dc build "$s"
-    done
+    bangun_versi "$versi" || return 1
   fi
   echo "→ Menjalankan versi ${versi}"
   if ! dc up -d --remove-orphans; then
@@ -207,7 +215,12 @@ perbarui() {
     jalankan_versi "$baru" tanpa-build
     return
   fi
-  if jalankan_versi "$baru" build; then
+  # Build dulu, terpisah: build gagal = berhenti di sini, versi lama tetap jalan tanpa disentuh.
+  if ! bangun_versi "$baru"; then
+    echo "✗ Update dibatalkan; tetap di versi ${lama:-?}. Kode di folder sudah ${baru}: perbaiki lalu ulangi."
+    exit 1
+  fi
+  if jalankan_versi "$baru" tanpa-build; then
     catat_versi "$baru"
     bersihkan_image
     echo "✓ Update selesai: ${lama:-?} → ${baru}"
@@ -259,11 +272,24 @@ pulihkan() {
   export NEKAT_VERSI
   NEKAT_VERSI="$(versi_aktif)"
   NEKAT_VERSI="${NEKAT_VERSI:-lokal}"
-  echo "→ Cadangan pengaman isi sekarang (gagal pun lanjut)"
-  dc exec -T -u postgres backup sh /skrip/cadangkan.sh || echo "  ⚠ cadangan pengaman gagal"
+  echo "→ Cadangan pengaman isi sekarang (sebelum database dihapus)"
+  if ! dc exec -T -u postgres backup sh /skrip/cadangkan.sh; then
+    echo "✗ Cadangan pengaman GAGAL. Tanpa itu, isi database sekarang tidak bisa dikembalikan bila pemulihan salah."
+    echo "   Normalnya: BATALKAN, perbaiki dulu (./nekat.sh log backup). Lanjut hanya bila database sekarang memang"
+    echo "   rusak/tidak bisa dibaca dan Anda yakin."
+    read -r -p "   Ketik LANJUT-TANPA-CADANGAN untuk tetap lanjut, atau Enter untuk batal: " jawab
+    [[ "$jawab" == "LANJUT-TANPA-CADANGAN" ]] || {
+      echo "Dibatalkan. Database tidak diubah."
+      exit 1
+    }
+  fi
   echo "→ Menghentikan api & worker"
   dc stop api worker
-  dc exec -T -u postgres -e NEKAT_KONFIRMASI_PULIH=PULIHKAN backup sh /skrip/pulihkan.sh "$berkas"
+  if ! dc exec -T -u postgres -e NEKAT_KONFIRMASI_PULIH=PULIHKAN backup sh /skrip/pulihkan.sh "$berkas"; then
+    echo "✗ Pemulihan GAGAL; api & worker masih dihentikan. Pulihkan cadangan pengaman yang baru dibuat"
+    echo "   (berkas terbaru di ./nekat.sh daftar-cadangan) dengan perintah yang sama."
+    exit 1
+  fi
   echo "→ Menjalankan lagi (migrasi menyesuaikan skema bila cadangan lebih lama)"
   dc up -d
   tunggu_sehat 300 && echo "✓ Selesai. Cek: ./nekat.sh cek" || echo "✗ API belum sehat: ./nekat.sh log api"

@@ -128,7 +128,11 @@ Di pengelola DNS domain Anda, buat record:
 
 | Type | Name | Value |
 |---|---|---|
-| `A` | `nekat` (atau `@` untuk domain utama, `staging` untuk staging) | Alamat IP publik server |
+| `A` | `nekat` (atau `@` untuk domain utama, `staging` untuk staging) | Alamat IP publik server (IPv4) |
+
+**Hanya record `A`, jangan tambah `AAAA` (IPv6)**, walau server punya alamat IPv6. Stack Docker ini tidak
+mengaktifkan IPv6, jadi pengunjung — dan Let's Encrypt saat menerbitkan sertifikat — yang mencoba lewat IPv6
+akan gagal. Bila penyedia DNS otomatis membuat `AAAA`, hapus.
 
 Tunggu 5–60 menit. Cek di server (ganti dengan domain Anda):
 
@@ -181,6 +185,9 @@ nano .env.produksi
 (Di nano: geser dengan tombol panah; simpan **Ctrl+O** lalu **Enter**; keluar **Ctrl+X**. Di Termux/Cloud
 Shell, tombol Ctrl ada di baris tombol tambahan.)
 
+Isi **untuk start pertama** (aplikasi menolak start bila ada isian setengah jadi, jadi bagian yang belum
+siap dibiarkan kosong dulu):
+
 | Variabel | Staging | Production |
 |---|---|---|
 | `NODE_ENV` | `staging` | `production` |
@@ -188,12 +195,20 @@ Shell, tombol Ctrl ada di baris tombol tambahan.)
 | `ACME_EMAIL` | email pengelola (pemberitahuan sertifikat) | sama |
 | `NEKAT_IZINKAN_DATA_UJI` | `1` bila memakai contoh zona fiktif | **`0`** |
 | `NEKAT_IZINKAN_DRAF_LEGAL` | `1` (S&K masih draf) | **`0`** (menunggu SK-02) |
-| `PEMBAYARAN_GATEWAY` | `xendit` | `xendit` |
-| `PEMBAYARAN_NAMA_MERCHANT` | nama badan usaha (3–64 karakter) | sama |
-| `XENDIT_SECRET_KEY` | kunci **Test** `xnd_development_…` (langkah 7) | kunci **Live** `xnd_production_…` |
-| `XENDIT_CALLBACK_TOKEN` | verification token mode Test | verification token mode Live |
-| `WA_MODE` | `sandbox` (+ `WA_SANDBOX_NOMOR_IZIN`) | `meta` |
-| `WA_API_VERSI`, `WA_PHONE_NUMBER_ID`, `WA_ACCESS_TOKEN` | dari WhatsApp Manager (lihat `.env.example`) | sama |
+| `PEMBAYARAN_GATEWAY`, `XENDIT_SECRET_KEY`, `XENDIT_CALLBACK_TOKEN` | **biarkan kosong** — diisi di §8 | **biarkan kosong** — diisi di §8 |
+| `PEMBAYARAN_NAMA_MERCHANT` | nama badan usaha (3–64 karakter), boleh diisi sekarang | sama |
+| `WA_MODE` | `log` dulu (lihat catatan di bawah) | **`meta`**, WAJIB dari start pertama |
+| `WA_API_VERSI`, `WA_PHONE_NUMBER_ID`, `WA_ACCESS_TOKEN` | kosong selama `log` | **WAJIB** diisi dari WhatsApp Manager (lihat `.env.example`) |
+
+Catatan WhatsApp:
+
+- **Staging**: `WA_MODE=log` membuat aplikasi bisa start walau kredensial Meta belum ada, tetapi kode OTP
+  **tidak terkirim**, jadi belum ada yang bisa login sebagai pembeli (`./nekat.sh cek` menandai ✗ — itu memang
+  diharapkan di tahap ini). Setelah kredensial Meta ada: `WA_MODE=sandbox`, isi tiga variabel WA di atas +
+  `WA_SANDBOX_NOMOR_IZIN` (hanya nomor penguji), lalu `./nekat.sh mulai`.
+- **Production**: aplikasi **menolak start** tanpa `WA_MODE=meta` lengkap dengan kredensialnya (`log` dan
+  `sandbox` ditolak di production). Siapkan akun WhatsApp Business badan usaha sebelum server production
+  dinyalakan.
 
 Penjelasan setiap variabel ada di `.env.example` (akar repo). Jangan mengubah baris kunci acak yang sudah
 terisi (`HP_HMAC_KUNCI`, `ADMIN_TOTP_KUNCI`, dst.): menggantinya setelah aplikasi dipakai membuat akun lama
@@ -226,7 +241,8 @@ Pertama kali 5–15 menit (membuat image). Selesai bila tampil `✓ API sehat` d
 ./nekat.sh cek
 ```
 
-Hasilnya hanya ✓/✗, tanpa isi kunci. Bagian **Alamat** menampilkan alamat aplikasi, panel admin, dan
+Hasilnya hanya ✓/✗, tanpa isi kunci. Pada start pertama wajar ada dua hal belum ✓: Pembayaran ("gateway
+nonaktif", diisi di §8) dan — di staging — WhatsApp `log`. Bagian **Alamat** menampilkan alamat aplikasi, panel admin, dan
 **Webhook URL untuk Xendit**. Buka alamat aplikasi di HP: harus tampil gembok (HTTPS) tanpa peringatan.
 
 Catatan: bila `cek` menulis alamat publik "tidak bisa dihubungi dari dalam server", buka alamat itu dari HP.
@@ -246,12 +262,14 @@ pengelola sandi. Panel admin: `https://DOMAIN/admin`.
 
 1. Dashboard Xendit: **Test Mode** untuk staging, **Live Mode** untuk production (tombol di atas).
 2. **Settings → Developers → API Keys → Generate secret key**, izin **Money-in: Write**, lainnya **None**.
-   Salin kunci → isi `XENDIT_SECRET_KEY` di `.env.produksi` (langkah 6b). Kunci hanya tampil sekali.
+   Salin kunci → `nano .env.produksi`, isi `XENDIT_SECRET_KEY` dan ubah `PEMBAYARAN_GATEWAY=xendit` (keduanya
+   bersama `XENDIT_CALLBACK_TOKEN` dari langkah 3 — jangan start dengan salah satu saja). Kunci hanya tampil
+   sekali. Staging: kunci Test `xnd_development_…`; production: kunci Live `xnd_production_…`.
 3. **Settings → Developers → Webhooks**: salin **Webhook verification token** → isi `XENDIT_CALLBACK_TOKEN`.
 4. Di halaman yang sama, kolom produk **Payments / Payment Request (API v3)** (peristiwa pembayaran berhasil,
    gagal, kedaluwarsa): isi `https://DOMAIN/api/webhook/xendit` (persis seperti tampil di `./nekat.sh cek`).
    Simpan.
-5. Setelah mengubah `.env.produksi`, terapkan: `./nekat.sh mulai`, lalu `./nekat.sh cek` (bagian Pembayaran ✓).
+5. Pastikan `PEMBAYARAN_NAMA_MERCHANT` terisi. Setelah mengubah `.env.produksi`, terapkan: `./nekat.sh mulai`, lalu `./nekat.sh cek` (bagian Pembayaran ✓).
 6. Tombol **Test** di Xendit: `200`/`400` = jalur & token benar; `401` = token beda dengan dashboard (atau
    beda mode Test/Live); `503` = gateway belum aktif (lihat `./nekat.sh cek`); gagal terhubung = DNS/port 443.
 
@@ -292,12 +310,17 @@ Cadangan di server ikut hilang bila server rusak/terhapus. Kirim salinan terenkr
 
 1. `sudo apt-get install -y rclone`
 2. `sudo rclone config` → buat remote penyimpanan (mis. nama `gdrive`), lalu remote jenis **crypt** di atasnya
-   (mis. nama `nekat-aman`, tujuan `gdrive:nekat-cadangan`, buat sandi enkripsi baru dan simpan di pengelola
-   sandi). Cadangan berisi data pribadi pembeli: **wajib lewat remote crypt**.
+   (mis. nama `nekat-aman`, tujuan `gdrive:nekat-cadangan`). rclone meminta **dua** sandi: `password` dan
+   `password2` (salt). Pilih sandi acak dan **simpan keduanya** di pengelola sandi: tanpa keduanya cadangan di
+   luar server tidak bisa dibuka dari server baru. Cadangan berisi data pribadi pembeli: **wajib lewat remote crypt**.
 3. Isi `RCLONE_TUJUAN=nekat-aman:` di `.env.produksi`.
 4. Coba: `sudo bash /opt/nekat/deploy/backup/kirim-offsite.sh`
 5. Otomatis tiap hari: `sudo crontab -e`, tambahkan baris
    `30 20 * * * cd /opt/nekat/deploy && bash backup/kirim-offsite.sh >> /var/log/nekat-offsite.log 2>&1`
+6. Retensi di tujuan: skrip hanya **menyalin** (berkas lama di tujuan tidak ikut terhapus saat dirotasi di
+   server). Saran: simpan harian 30 hari dan mingguan 6 bulan — sebulan sekali jalankan
+   `sudo rclone delete nekat-aman:harian --min-age 30d` dan `sudo rclone delete nekat-aman:mingguan --min-age 180d`.
+   Lama penyimpanan data pribadi mengikuti Kebijakan Privasi; angka final diputuskan pemilik.
 
 ### 9d. Memulihkan database (keadaan darurat)
 
@@ -311,6 +334,8 @@ Cadangan di server ikut hilang bila server rusak/terhapus. Kirim salinan terenkr
 
 Skrip meminta Anda mengetik `PULIHKAN`, membuat cadangan pengaman isi sekarang, menghentikan api & worker,
 memulihkan, lalu menjalankan lagi (migrasi menyesuaikan skema). Akhiri dengan `./nekat.sh cek`.
+Bila cadangan pengaman **gagal**, skrip berhenti sebelum database dihapus. Lanjut hanya bila database sekarang
+memang rusak, dengan mengetik `LANJUT-TANPA-CADANGAN`.
 
 ### 9e. Server hilang total
 
@@ -332,8 +357,9 @@ cd /opt/nekat/deploy
 ./nekat.sh perbarui
 ```
 
-Urutannya: cadangan pengaman → `git pull` → build image versi baru → jalankan → tunggu API sehat. Bila versi
-baru tidak sehat dalam 5 menit, skrip **otomatis kembali** ke versi sebelumnya.
+Urutannya: cadangan pengaman → `git pull` → build image versi baru → jalankan → tunggu API sehat. Cadangan
+atau build gagal = berhenti, versi lama tetap jalan tanpa disentuh. Bila versi baru tidak sehat dalam 5 menit,
+skrip **otomatis kembali** ke versi sebelumnya.
 
 Kembali manual ke versi sebelumnya (tanpa build, < 1 menit):
 
@@ -413,8 +439,8 @@ aplikasi memakai `nekat_app` yang tidak bisa mengubah struktur tabel.
   Bila kelak di belakang CDN/Cloudflare: tambah `trusted_proxies` di Caddyfile.
 - Header: CSP `default-src 'self'` (img `https:` untuk URL gambar produk dari admin, `blob:` untuk QR tagihan,
   `data:`), HSTS 1 tahun, `X-Frame-Options: DENY` + `frame-ancestors 'none'`, Referrer-Policy,
-  Permissions-Policy `geolocation=(self)`, COOP/CORP. Batas body: `/api/admin/impor*` 3 MB, `/api/*` 1 MB,
-  statis 64 KB. Tidak ada log akses Caddy (path bisa memuat kode grup).
+  Permissions-Policy `geolocation=(self)`, COOP/CORP. Batas body: `/api/admin/impor-produk/*` 3 MiB, `/api/*` 1 MiB,
+  statis 64 KiB; `read_body` 2 menit (impor dari HP lambat). Tidak ada log akses Caddy (path bisa memuat kode grup).
 - Urutan start: `db` sehat → `siapkan` (migrasi dengan `DATABASE_URL_MIGRASI` bila diisi, selain itu
   `DATABASE_URL`; seed; sinkron-lokasi; muat-legal) harus exit 0 → `api`, `worker` → `web` setelah api sehat.
   Variabel operator (`POSTGRES_PASSWORD`, `DATABASE_URL_MIGRASI`, `DATABASE_URL_ADMIN`, sandi role) dikosongkan

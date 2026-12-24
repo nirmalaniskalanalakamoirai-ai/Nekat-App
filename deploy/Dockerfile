@@ -95,8 +95,10 @@ CMD ["node", "dist/main.js"]
 FROM caddy:2.10.2-alpine AS web
 ENV XDG_CONFIG_HOME=/config \
     XDG_DATA_HOME=/data
-# User tanpa hak root. Port 80/443 tetap bisa dibuka: compose memberi NET_BIND_SERVICE saja
-# (+ sysctl ip_unprivileged_port_start=0 sebagai cadangan).
+# User tanpa hak root. Port 80/443 tetap bisa dibuka karena biner caddy image resmi membawa file capability
+# cap_net_bind_service. compose: cap_drop ALL + cap_add NET_BIND_SERVICE (capability itu wajib tetap ada di
+# bounding set, kalau tidak exec biner ber-file-capability ditolak kernel) + sysctl
+# ip_unprivileged_port_start=0 (cadangan bila file capability hilang, mis. image dibangun ulang tanpa setcap).
 RUN addgroup -S -g 10001 caddy \
  && adduser -S -D -H -u 10001 -G caddy caddy \
  && mkdir -p /data/caddy /config/caddy \

@@ -36,8 +36,14 @@ pg_restore --list "$berkas" >/dev/null
 
 peran="${berkas%.dump}.peran.sql"
 if [ -f "$peran" ]; then
-  echo "→ Role (yang sudah ada dilewati; password tidak ikut dicadangkan)"
-  psql --no-password -X -q -d postgres -f "$peran" >/dev/null 2>&1 || true
+  echo "→ Role dari cadangan (password tidak ikut dicadangkan)"
+  # Galat "role … already exists" wajar (role sudah ada); galat lain ditampilkan sebagai peringatan.
+  galat_peran="$(psql --no-password -X -q -d postgres -f "$peran" 2>&1 >/dev/null | grep -v 'already exists' || true)"
+  if [ -n "$galat_peran" ]; then
+    echo "  ⚠ sebagian role tidak bisa dibuat (pemulihan tetap lanjut; cek pesan di bawah):"
+    printf '%s\n' "$galat_peran" | head -n 20 | sed 's/^/    /'
+  fi
+  echo "  • Role baru dari cadangan tanpa password: setelah ini jalankan ./nekat.sh siapkan-peran bila memakai role T-056."
 fi
 
 echo "→ Mengganti database ${DB}"

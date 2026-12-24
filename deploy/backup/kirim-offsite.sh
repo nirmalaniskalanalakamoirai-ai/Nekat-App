@@ -7,6 +7,9 @@
 #   sudo rclone config          → buat remote penyimpanan (mis. Google Drive "gdrive"), lalu remote TERENKRIPSI
 #                                 jenis "crypt" di atasnya (mis. "nekat-aman" → gdrive:nekat-cadangan).
 #                                 Cadangan berisi data pribadi pembeli: WAJIB lewat remote crypt.
+#                                 Simpan DUA nilai crypt di pengelola sandi: `password` DAN `password2` (salt).
+#                                 Keduanya wajib untuk membaca cadangan dari server baru; hilang = cadangan
+#                                 luar server tidak bisa dibuka.
 #   isi RCLONE_TUJUAN di deploy/.env.produksi, mis. RCLONE_TUJUAN=nekat-aman:
 #
 # Jalankan (sebagai root, karena berkas cadangan milik user postgres container dan hanya bisa dibaca root):
@@ -32,8 +35,11 @@ fi
 if [[ "$tujuan" == *: ]]; then dasar="$tujuan"; else dasar="${tujuan%/}/"; fi
 
 echo "→ $(date -u +%FT%TZ) kirim cadangan ke ${tujuan%%:*}: (isi berkas tidak dicetak)"
-# copy (bukan sync): berkas yang dirotasi di server TIDAK ikut terhapus di tujuan. Hapus manual / atur
-# lifecycle di penyimpanan tujuan bila kuota menipis.
+# copy (bukan sync): berkas yang dirotasi di server TIDAK ikut terhapus di tujuan (melindungi dari
+# penghapusan tak sengaja di server). Retensi di tujuan diatur terpisah: saran simpan harian 30 hari dan
+# mingguan 6 bulan, mis. bulanan jalankan
+#   sudo rclone delete <RCLONE_TUJUAN>harian --min-age 30d; sudo rclone delete <RCLONE_TUJUAN>mingguan --min-age 180d
+# (hanya bila disetujui pemilik: data pribadi tidak disimpan lebih lama dari perlu, Kebijakan Privasi).
 rclone copy cadangan/harian "${dasar}harian" --include 'nekat-*' --immutable --log-level NOTICE
 rclone copy cadangan/mingguan "${dasar}mingguan" --include 'nekat-*' --immutable --log-level NOTICE
 echo "✓ selesai"

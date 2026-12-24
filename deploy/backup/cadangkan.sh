@@ -26,6 +26,9 @@ sementara="$DIR/harian/.${nama}.sebagian"
 
 hapus_sementara() { rm -f "$sementara" "$sementara.peran"; }
 trap hapus_sementara EXIT
+trap 'exit 1' INT TERM
+# Sisa berkas setengah jadi dari proses yang dulu terputus (mis. container dimatikan saat pg_dump).
+find "$DIR/harian" -maxdepth 1 -name '.nekat-*.sebagian*' -mmin +60 -exec rm -f {} + 2>/dev/null || true
 
 echo "[cadangan] mulai ${nama}"
 # --create: ikut menyimpan CREATE DATABASE + hak tingkat database (mis. GRANT CREATE untuk nekat_migrator,

@@ -33,6 +33,8 @@ x-tanpa-rahasia-operator: &tanpa-rahasia-operator
 
 x-keras: &keras
   restart: unless-stopped
+  # tini sebagai PID 1: sinyal stop diteruskan & proses zombie dibereskan.
+  init: true
   read_only: true
   tmpfs:
     - /tmp:size=64m
@@ -182,6 +184,7 @@ services:
     image: postgres:16.15-bookworm
     restart: unless-stopped
     # Mulai sebagai root HANYA untuk merapikan pemilik folder cadangan, lalu turun ke user postgres.
+    init: true
     entrypoint:
       [
         "sh",
@@ -204,6 +207,9 @@ services:
       - ./cadangan:/cadangan
       - ./backup:/skrip:ro
     networks: [data]
+    # Hanya hak yang dipakai entrypoint (chown -R folder cadangan, lalu gosu turun ke user postgres).
+    cap_drop: [ALL]
+    cap_add: [CHOWN, FOWNER, DAC_READ_SEARCH, SETUID, SETGID]
     security_opt:
       - no-new-privileges:true
     healthcheck:
