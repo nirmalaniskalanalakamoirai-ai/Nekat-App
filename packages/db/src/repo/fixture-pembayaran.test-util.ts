@@ -4,6 +4,7 @@
 import { randomBytes } from "node:crypto";
 import { buatDb, jalankanMigrasi, type Db } from "../koneksi.js";
 import { jalankanSeed } from "../seed.js";
+import { siapkanDbBerperan, type PeranUji } from "./peran-uji.test-util.js";
 
 export interface TagihanUji {
   readonly akunId: string;
@@ -43,6 +44,7 @@ export interface FixturPembayaran {
 export async function siapkanFixturPembayaran(
   urlAdmin: string,
   awalan: string,
+  opsi: { readonly peran?: PeranUji } = {},
 ): Promise<FixturPembayaran> {
   const namaDb = `${awalan}_${randomBytes(4).toString("hex")}`;
   const a = buatDb(urlAdmin);
@@ -50,8 +52,14 @@ export async function siapkanFixturPembayaran(
   await a.$client.end();
   const u = new URL(urlAdmin);
   u.pathname = `/${namaDb}`;
-  const db = buatDb(u.toString());
-  await jalankanMigrasi(db);
+  // T-056: `peran` → migrasi sebagai role migrator, semua query fixture & repo sebagai role aplikasi.
+  let db: Db;
+  if (opsi.peran) {
+    db = buatDb((await siapkanDbBerperan(u.toString(), opsi.peran)).urlApp);
+  } else {
+    db = buatDb(u.toString());
+    await jalankanMigrasi(db);
+  }
   await jalankanSeed(db);
 
   const q = async (s: string) => (await db.$client.query<Record<string, unknown>>(s)).rows;

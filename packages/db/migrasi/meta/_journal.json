@@ -176,6 +176,13 @@
       "when": 1797400000000,
       "tag": "0024_pengerasan_harga_t055",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1797500000000,
+      "tag": "0025_pengerasan_db_t056",
+      "breakpoints": true
     }
   ]
 }

@@ -18,9 +18,17 @@ export interface OpsiDb {
   readonly statementTimeoutMs?: number;
 }
 
+/**
+ * T-056 (audit B1, CWE-427): search_path sesi DIPAKSA lewat parameter startup, mengalahkan
+ * `ALTER ROLE … SET search_path` / `ALTER DATABASE … SET` yang mungkin dipasang role aplikasi untuk dirinya
+ * sendiri. pg_temp ditulis eksplisit di akhir agar TEMP TABLE tidak pernah membayangi tabel public.
+ */
+export const OPSI_SESI_DB = "-c search_path=public,pg_temp";
+
 export function buatDb(databaseUrl: string, opsi: OpsiDb = {}): Db {
   const pool = new pg.Pool({
     connectionString: databaseUrl,
+    options: OPSI_SESI_DB,
     max: 10,
     ...(opsi.lockTimeoutMs !== undefined ? { lock_timeout: opsi.lockTimeoutMs } : {}),
     ...(opsi.statementTimeoutMs !== undefined
@@ -141,4 +149,30 @@ export async function tutupDb(db: Db): Promise<void> {
   db.$client.removeAllListeners("error");
   db.$client.on("error", () => undefined);
   await db.$client.end();
+}
+
+/**
+ * T-056 (audit B1): tolak start bila role yang dipakai punya setelan per-role (`ALTER ROLE … SET …`, juga per
+ * database). Role aplikasi bisa memasang setelan untuk dirinya sendiri tanpa hak khusus (mis. search_path
+ * yang membayangi tabel public); setelan sah tidak dibutuhkan aplikasi — semua diatur lewat env/koneksi.
+ * Melempar galat yang hanya memuat NAMA parameter (tanpa nilai).
+ */
+export class GalatSetelanPeran extends Error {
+  override readonly name = "GalatSetelanPeran";
+}
+
+export async function periksaSetelanPeran(db: Db): Promise<void> {
+  const r = await db.$client.query<{ nama: string }>(
+    `SELECT DISTINCT split_part(c, '=', 1) AS nama
+       FROM pg_db_role_setting s, unnest(s.setconfig) AS c
+      WHERE s.setrole = (SELECT oid FROM pg_roles WHERE rolname = current_user)
+        AND s.setdatabase IN (0, (SELECT oid FROM pg_database WHERE datname = current_database()))
+      ORDER BY 1`,
+  );
+  if (r.rows.length > 0) {
+    throw new GalatSetelanPeran(
+      `Role database punya setelan per-role (${r.rows.map((x) => x.nama).join(", ")}); hapus dengan ` +
+        "ALTER ROLE … RESET ALL (dan ALTER ROLE … IN DATABASE … RESET ALL) sebelum menjalankan aplikasi.",
+    );
+  }
 }

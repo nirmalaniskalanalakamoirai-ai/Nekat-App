@@ -47,13 +47,29 @@ async function sqlAdmin(urlAdmin: string, s: string, params: unknown[] = []) {
   }
 }
 
-export async function siapkanFixtureSkenario(urlAdmin: string, awalan: string) {
+export async function siapkanFixtureSkenario(
+  urlAdmin: string,
+  awalan: string,
+  opsi: {
+    /**
+     * T-056: siapkan database (role + migrasi sebagai migrator) dan kembalikan URL role aplikasi. Kosong =
+     * migrasi & query dengan URL admin (bawaan). Callback, bukan impor, agar build worker tidak menarik
+     * berkas uji paket lain.
+     */
+    readonly siapkanDb?: (urlDb: string) => Promise<string>;
+  } = {},
+) {
   const namaDb = `nekat_uji_${awalan}_${hex()}`;
   await sqlAdmin(urlAdmin, `CREATE DATABASE ${namaDb}`);
   const u = new URL(urlAdmin);
   u.pathname = `/${namaDb}`;
-  const db: Db = buatDb(u.toString());
-  await jalankanMigrasi(db);
+  let db: Db;
+  if (opsi.siapkanDb) {
+    db = buatDb(await opsi.siapkanDb(u.toString()));
+  } else {
+    db = buatDb(u.toString());
+    await jalankanMigrasi(db);
+  }
   await jalankanSeed(db);
   const repo: RepoCutoff = buatRepoCutoff(db);
 
@@ -223,11 +239,24 @@ export async function siapkanFixtureSkenario(urlAdmin: string, awalan: string) {
         );
         const barisId = await satu(
           `INSERT INTO baris_invoice (invoice_id, peserta_id, jenis, satuan_jual_id, nama_snapshot, qty,
-             level_harga, harga_dibayar_rp, modal_snapshot_rp, versi_harga, bebas_ppn, nilai_rp,
-             potongan_baris_rp, subsidi_ongkir_baris_rp)
-           VALUES ($1, $2, 'BARANG', $3, 'Barang uji', $4, 'MITRA_GROSIR', $5, $6, 'v-uji', true, $7, $8, $9)
+             level_harga, harga_dibayar_rp, modal_snapshot_rp, versi_harga, bebas_ppn, ppn_faktor_pembilang, ppn_faktor_penyebut, nilai_rp,
+             potongan_baris_rp, subsidi_ongkir_baris_rp, promo_batas_bawah_bp)
+           VALUES ($1, $2, 'BARANG', $3, 'Barang uji', $4, 'MITRA_GROSIR', $5, $6, 'v-uji', true, 1, 1, $7, $8, $9,
+                   $10)
            RETURNING id`,
-          [invoiceId, pesertaId, barang.sj, qty, harga, modal, subtotal, pot, sub],
+          // T-056: φ wajib (bebas PPN = 1/1); baris berpromo wajib β (0 = tanpa batas tambahan, data uji).
+          [
+            invoiceId,
+            pesertaId,
+            barang.sj,
+            qty,
+            harga,
+            modal,
+            subtotal,
+            pot,
+            sub,
+            pot + sub > 0 ? 0 : null,
+          ],
         );
         for (const [jenis, nilai] of [
           ["DISKON", -pot],

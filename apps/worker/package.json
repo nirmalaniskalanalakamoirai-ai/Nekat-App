@@ -6,7 +6,8 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json",
-    "start": "node dist/main.js"
+    "start": "node dist/main.js",
+    "antrean:migrasi": "node dist/cli-antrean.js migrasi"
   },
   "dependencies": {
     "@nekat/adapters": "workspace:*",

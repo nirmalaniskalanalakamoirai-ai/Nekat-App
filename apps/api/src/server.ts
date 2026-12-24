@@ -43,7 +43,9 @@ import {
   buatRepoCodPembeli,
   buatRepoSaldo,
   catatPembatalanGagalDb,
+  GalatSetelanPeran,
   jadwalkanCekDb,
+  periksaSetelanPeran,
   rencanakanSinkronLokasi,
   teksPerubahanLokasi,
   type Db,
@@ -632,6 +634,22 @@ if (db && lokasi) {
       app.log.warn({ err }, "lokasi: cek sinkron config → DB gagal");
     }
   })();
+}
+// T-056 (audit B1): role DB dengan setelan per-role (mis. search_path) → tolak start. DB tidak terjangkau saat
+// start tidak menggagalkan API (rute DB menjawab galat seperti biasa); hanya dicatat.
+if (db) {
+  try {
+    await periksaSetelanPeran(db);
+  } catch (err) {
+    if (err instanceof GalatSetelanPeran) {
+      app.log.fatal({ msg: err.message }, "API menolak start: setelan role database");
+      process.exit(1);
+    }
+    app.log.warn(
+      { type: (err as Error).name },
+      "cek setelan role database gagal (DB tidak terjangkau?)",
+    );
+  }
 }
 try {
   await app.listen({ host, port: env.data.PORT });

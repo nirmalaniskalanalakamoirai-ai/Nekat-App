@@ -205,8 +205,8 @@ export async function siapkanFixtureGrupAdmin(
         );
         const barisId = await satu(
           `INSERT INTO baris_invoice (invoice_id, peserta_id, jenis, satuan_jual_id, nama_snapshot, qty,
-             level_harga, harga_dibayar_rp, modal_snapshot_rp, versi_harga, bebas_ppn, nilai_rp)
-           VALUES ($1, $2, 'BARANG', $3, 'Barang uji', $4, 'MITRA_GROSIR', $5, $6, 'v-uji', true, $7) RETURNING id`,
+             level_harga, harga_dibayar_rp, modal_snapshot_rp, versi_harga, bebas_ppn, ppn_faktor_pembilang, ppn_faktor_penyebut, nilai_rp)
+           VALUES ($1, $2, 'BARANG', $3, 'Barang uji', $4, 'MITRA_GROSIR', $5, $6, 'v-uji', true, 1, 1, $7) RETURNING id`,
           [invoiceId, a.pesertaId, barang.sj, qty, harga, s.modal ?? harga - 1, subtotal],
         );
         for (const [jenis, nilai] of [
