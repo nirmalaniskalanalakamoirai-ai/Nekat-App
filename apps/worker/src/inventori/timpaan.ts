@@ -66,6 +66,7 @@ export async function daftarkanJobCekTimpaan(
     missed: "once",
   });
   await boss.work(ANTREAN_CEK_TIMPAAN, async (jobs) => {
-    for (let i = 0; i < jobs.length; i++) await kerja();
+    // Tanpa data masukan: beberapa job dalam satu batch cukup satu cek (hasilnya sama; alert dedup per hari).
+    if (jobs.length > 0) await kerja();
   });
 }

@@ -85,8 +85,8 @@ describe.skipIf(!URL_ADMIN)("job timpaan di bawah modal Gudang (PostgreSQL nyata
       });
     const jam = new Date("2026-12-24T22:43:00Z"); // 05.43 WIB 25 Des
     const [a, b] = await Promise.all([jalan(jam), jalan(jam)]);
-    expect([a?.alertBaru, b?.alertBaru].sort()).toEqual([false, true]);
-    expect(a?.jumlah).toBe(2);
+    expect([a.alertBaru, b.alertBaru].sort()).toEqual([false, true]);
+    expect(a.jumlah).toBe(2);
     const baris = await f.q(
       `SELECT ref_jenis, ref_id, data FROM log_audit WHERE jenis = 'ALERT_TIMPAAN_DI_BAWAH_MODAL_GUDANG'`,
     );

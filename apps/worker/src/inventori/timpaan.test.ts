@@ -19,7 +19,7 @@ const repoDari = (h: HasilTimpaanDiBawahModal, batasDiminta: number[] = []): Rep
 });
 
 describe("daftarkanJobCekTimpaan", () => {
-  it("antrean singleton + jadwal harian WIB missed once (menit bukan :00); pekerja memanggil kerja per job", async () => {
+  it("antrean singleton + jadwal harian WIB missed once (menit bukan :00); satu batch job → satu cek", async () => {
     const dibuat: [string, Record<string, unknown>][] = [];
     const jadwal: unknown[][] = [];
     let pekerja: ((j: unknown[]) => Promise<void>) | null = null;
@@ -50,8 +50,11 @@ describe("daftarkanJobCekTimpaan", () => {
       [ANTREAN_CEK_TIMPAAN, CRON_CEK_TIMPAAN, null, { tz: "Asia/Jakarta", missed: "once" }],
     ]);
     expect(CRON_CEK_TIMPAAN.startsWith("0 ")).toBe(false);
-    await (pekerja as unknown as (j: unknown[]) => Promise<void>)([{}, {}]);
-    expect(n).toBe(2);
+    const kerjakan = pekerja as unknown as (j: unknown[]) => Promise<void>;
+    await kerjakan([{}, {}]);
+    expect(n).toBe(1);
+    await kerjakan([]);
+    expect(n).toBe(1);
   });
 });
 
