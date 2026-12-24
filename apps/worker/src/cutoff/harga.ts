@@ -41,7 +41,7 @@ import {
   type StokKatalog,
 } from "@nekat/domain";
 import { isRupiah, type NamaSumberInventory } from "@nekat/shared";
-import { galatSementara } from "./galat-sementara.js";
+import { kodeGalatSementara } from "./galat-sementara.js";
 
 export interface OpsiPortHarga {
   readonly repo: RepoKatalog;
@@ -192,7 +192,8 @@ export function buatPortHargaCutoff(o: OpsiPortHarga): PortHargaCutoff {
       // T-055: galat sementara (SQLSTATE/jaringan, `galatSementara` — klasifikasi SAMA dengan job J-05) →
       // SEMENTARA: diulang putaran berikutnya. Galat lain → null (gagal tertutup): grup DITAHAN
       // HARGA_TIDAK_TERSEDIA (bila ada unit teralokasi).
-      if (galatSementara(e)) return { harga: "SEMENTARA", ppnFaktor };
+      const kode = kodeGalatSementara(e);
+      if (kode !== null) return { harga: "SEMENTARA", ppnFaktor, galat: kode };
       return { harga: null, ppnFaktor };
     }
   };

@@ -174,7 +174,25 @@ await daftarkanJobCutoff(boss, async () => {
     // Hanya kode & ID (tanpa PII/nominal).
     catat: (p) => {
       if (p.kode === "CUTOFF_GRUP") return;
-      console.warn(`[worker] ${p.kode} slot=${p.slotId}${p.grupId ? ` grup=${p.grupId}` : ""}`);
+      // T-055: grup DITAHAN karena harga SEMENTARA berulang → alert operasional (sekali per grup: grup
+      // sudah DITAHAN, tidak diproses J-05 lagi). Kejadian SEMENTARA biasa → warn dengan kode galat.
+      if (p.kode === "CUTOFF_HARGA_SEMENTARA_DITAHAN") {
+        console.error(
+          JSON.stringify({
+            alert: true,
+            kode: p.kode,
+            ref: p.grupId,
+            sumber: "cutoff",
+            galat: p.keterangan,
+          }),
+        );
+        return;
+      }
+      console.warn(
+        `[worker] ${p.kode} slot=${p.slotId}${p.grupId ? ` grup=${p.grupId}` : ""}${
+          p.kode === "CUTOFF_HARGA_SEMENTARA" && p.keterangan ? ` galat=${p.keterangan}` : ""
+        }`,
+      );
     },
   });
   if (h.slotDiproses > 0) console.info(`[worker] cut-off: ${JSON.stringify(h)}`);

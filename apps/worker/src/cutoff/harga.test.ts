@@ -286,8 +286,24 @@ describe("buatPortHargaCutoff — galat sementara (T-055)", () => {
   ])("%s → SEMENTARA", async (_n, galat) => {
     const r = await portGagal(galat);
     expect(r.harga).toBe("SEMENTARA");
+    expect(typeof r.galat).toBe("string");
     expect(r.ppnFaktor).toEqual(KONFIGURASI_HARGA_BAWAAN.ppnFaktor);
   });
+
+  it("kode galat dibawa untuk log/alert: SQLSTATE dari rantai cause, PESAN_JARINGAN bila hanya pesan", async () => {
+    expect((await portGagal(dibungkus(galatPg("40P01")))).galat).toBe("40P01");
+    expect((await portGagal(new Error("Connection terminated unexpectedly"))).galat).toBe(
+      "PESAN_JARINGAN",
+    );
+    expect((await portGagal(new Error("db"))).galat).toBeUndefined();
+  });
+
+  it.each(["08000", "08001", "08003", "08004", "08006"])(
+    "kode koneksi %s → SEMENTARA",
+    async (kode) => {
+      expect((await portGagal(galatPg(kode))).harga).toBe("SEMENTARA");
+    },
+  );
 
   it.each(["versi", "snapshot"] as const)(
     "galat sementara di pembaca %s → SEMENTARA",
@@ -301,6 +317,8 @@ describe("buatPortHargaCutoff — galat sementara (T-055)", () => {
     ["23514 check_violation (cacat data)", galatPg("23514")],
     ["42P01 tabel tidak ada", dibungkus(galatPg("42P01"))],
     ["22003 angka di luar batas", galatPg("22003")],
+    ["08P01 protocol_violation (kelas 08 bukan koneksi)", galatPg("08P01")],
+    ["08007 transaction_resolution_unknown", galatPg("08007")],
     ["bukan Error", "teks"],
   ])("%s → null (gagal tertutup, HARGA_TIDAK_TERSEDIA)", async (_n, galat) => {
     expect((await portGagal(galat)).harga).toBeNull();

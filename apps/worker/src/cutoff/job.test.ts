@@ -64,7 +64,9 @@ function repoPalsu(o: {
         n >= (o.ditahanSetelah ?? m.batas)
           ? m.jenis === "STOK_SEMENTARA"
             ? "STOK_TIDAK_TERKONFIRMASI"
-            : "DATA_TIDAK_KONSISTEN"
+            : m.jenis === "HARGA_SEMENTARA"
+              ? "HARGA_TIDAK_TERSEDIA"
+              : "DATA_TIDAK_KONSISTEN"
           : null;
       return Promise.resolve({ percobaan: n, ditahan });
     },
@@ -126,20 +128,45 @@ describe("jalankanCutoff", () => {
     expect(r.percobaan.every((p) => p.endsWith("STOK_SEMENTARA:STOK_SEMENTARA"))).toBe(true);
   });
 
-  it("T-055: harga SEMENTARA (galat DB sementara di port harga) → tanpa transaksi, tidak dihitung, tidak DITAHAN", async () => {
+  it("T-055: harga SEMENTARA → tanpa transaksi, dicatat (kode galat) dengan hitungan terpisah; batas → DITAHAN", async () => {
+    const r = repoPalsu({ evaluasi: { [G1]: butuh }, grup: [G1] });
+    const peristiwa: PeristiwaCutoff[] = [];
+    const o = {
+      ...dasar,
+      repo: r.repo,
+      batasHargaSementara: 4,
+      harga: () =>
+        Promise.resolve({ harga: "SEMENTARA" as const, ppnFaktor: null, galat: "57014" }),
+      catat: (p: PeristiwaCutoff) => peristiwa.push(p),
+    };
+    for (let i = 0; i < 3; i++) {
+      expect((await jalankanCutoff(o)).grup).toEqual({ BUTUH_EKSTERNAL: 1 });
+    }
+    expect((await jalankanCutoff(o)).grup).toEqual({ DITAHAN: 1 });
+    expect(r.terapkan).toHaveLength(0);
+    expect(r.percobaan).toEqual(Array(4).fill(`${G1}:HARGA_SEMENTARA:57014`));
+    const kode = peristiwa.filter((p) => p.kode.startsWith("CUTOFF_HARGA_SEMENTARA"));
+    expect(kode.map((p) => `${p.kode}:${p.keterangan ?? ""}:${p.grupId ?? ""}`)).toEqual([
+      ...Array<string>(4).fill(`CUTOFF_HARGA_SEMENTARA:57014:${G1}`),
+      `CUTOFF_HARGA_SEMENTARA_DITAHAN:57014:${G1}`,
+    ]);
+  });
+
+  it("T-055: harga SEMENTARA memakai batas terpisah (bawaan 30), bukan batas galat 5", async () => {
     const r = repoPalsu({ evaluasi: { [G1]: butuh }, grup: [G1] });
     const o = {
       ...dasar,
       repo: r.repo,
       harga: () => Promise.resolve({ harga: "SEMENTARA" as const, ppnFaktor: null }),
     };
-    for (let i = 0; i < 7; i++) {
+    for (let i = 0; i < 29; i++) {
       expect((await jalankanCutoff(o)).grup).toEqual({ BUTUH_EKSTERNAL: 1 });
     }
-    expect(r.terapkan).toHaveLength(0);
-    expect(r.percobaan).toEqual([]);
-    // Pulih → harga dikunci seperti biasa (bukan DITAHAN HARGA_TIDAK_TERSEDIA).
-    expect((await jalankanCutoff({ ...dasar, repo: r.repo })).grup).toEqual({ HARGA_TERKUNCI: 1 });
+    expect(r.percobaan.at(-1)).toBe(`${G1}:HARGA_SEMENTARA:TIDAK_DIKETAHUI`);
+    expect((await jalankanCutoff(o)).grup).toEqual({ DITAHAN: 1 });
+    // Pulih sebelum batas pada grup lain → harga dikunci seperti biasa.
+    const r2 = repoPalsu({ evaluasi: { [G1]: butuh }, grup: [G1] });
+    expect((await jalankanCutoff({ ...dasar, repo: r2.repo })).grup).toEqual({ HARGA_TERKUNCI: 1 });
   });
 
   it("T-055: harga null (memang tidak tersedia) tetap diteruskan ke terapkan (gagal tertutup di domain)", async () => {

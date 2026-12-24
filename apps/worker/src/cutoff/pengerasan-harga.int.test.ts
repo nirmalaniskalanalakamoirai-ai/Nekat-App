@@ -56,8 +56,15 @@ describe.skipIf(!URL_ADMIN)("T-055 pengerasan harga (PostgreSQL nyata)", () => {
     });
 
   describe("CHECK 0024 lantai harga final tanpa PPN", () => {
-    /** Baris BARANG kena PPN (φ 111/100) pada invoice DITERBITKAN milik grup baru. Kembalikan id baris. */
-    const barisBerPpn = async () => {
+    /**
+     * Baris BARANG (bawaan: kena PPN φ 111/100, qty 1, harga 1.200, modal snapshot 1.000, tanpa subsidi) pada
+     * invoice DITERBITKAN milik grup baru. Kembalikan id baris.
+     */
+    const barisBerPpn = async (o: { qty?: number; subsidi?: number; bebasPpn?: boolean } = {}) => {
+      const qty = o.qty ?? 1;
+      const subsidi = o.subsidi ?? 0;
+      const bebas = o.bebasPpn ?? false;
+      const phi = bebas ? [1, 1] : [111, 100];
       const barang = await f.buatBarang({ modal: 1_000 });
       const slot = await f.buatSlot();
       const { grupId, peserta } = await f.buatGrupLunas(slot, [{}], barang);
@@ -78,17 +85,23 @@ describe.skipIf(!URL_ADMIN)("T-055 pengerasan harga (PostgreSQL nyata)", () => {
       return f.satu(
         `INSERT INTO baris_invoice (invoice_id, peserta_id, jenis, satuan_jual_id, nama_snapshot, qty,
            level_harga, harga_dibayar_rp, modal_snapshot_rp, versi_harga, bebas_ppn, nilai_rp,
-           ppn_faktor_pembilang, ppn_faktor_penyebut)
-         VALUES ($1, $2, 'BARANG', $3, 'Barang uji', 1, 'SATUAN', 1200, 1000, 'v-uji', false, 1200, 111, 100)
+           subsidi_ongkir_baris_rp, ppn_faktor_pembilang, ppn_faktor_penyebut, promo_batas_bawah_bp)
+         VALUES ($1, $2, 'BARANG', $3, 'Barang uji', $4, 'SATUAN', 1200, 1000, 'v-uji', $5, 1200 * $4::int,
+           $6, $7, $8, $9)
          RETURNING id`,
-        [inv, p.pesertaId, barang.sj],
+        [inv, p.pesertaId, barang.sj, qty, bebas, subsidi, phi[0], phi[1], subsidi > 0 ? 0 : null],
       );
     };
-    const kunci = (id: string, final: number, bersih: number | null = null) =>
+    const kunci = (
+      id: string,
+      final: number | null,
+      bersih: number | null = null,
+      teralokasi = 1,
+    ) =>
       f.q(
-        `UPDATE baris_invoice SET modal_cutoff_rp = 1000, harga_final_rp = $2, qty_teralokasi = 1,
+        `UPDATE baris_invoice SET modal_cutoff_rp = 1000, harga_final_rp = $2, qty_teralokasi = $4,
            nilai_bersih_final_rp = $3 WHERE id = $1`,
-        [id, final, bersih],
+        [id, final, bersih, teralokasi],
       );
 
     it("probe: modal 1.000, φ 111/100, final 1.050 → DITOLAK (CHECK lama 1.050 > 1.000 tidak menangkapnya)", async () => {
@@ -110,6 +123,45 @@ describe.skipIf(!URL_ADMIN)("T-055 pengerasan harga (PostgreSQL nyata)", () => {
         [id],
       );
       expect(b).toEqual({ f: 1_120, n: 1_110 });
+    });
+
+    it("a = 2 dari qty 3 dengan subsidi S = 50: lantai terendah (L = S + ⌈Mc × a × φ⌉ = 2.270) diterima, 1 rupiah di bawah ditolak", async () => {
+      // (N − S) × 100 ≥ 1.000 × 2 × 111 ⇔ N ≥ 2.270. CHECK lama (N ≥ Mc × a + S = 2.050) meloloskan 2.269.
+      const ditolak = await barisBerPpn({ qty: 3, subsidi: 50 });
+      await expect(kunci(ditolak, 1_150, 2_269, 2)).rejects.toThrow(
+        /baris_bersih_final_tanpa_ppn_tidak_di_bawah_modal/,
+      );
+      const diterima = await barisBerPpn({ qty: 3, subsidi: 50 });
+      await kunci(diterima, 1_150, 2_270, 2);
+      const [b] = await f.q(
+        `SELECT nilai_bersih_final_rp::int AS n, qty_teralokasi AS a FROM baris_invoice WHERE id = $1`,
+        [diterima],
+      );
+      expect(b).toEqual({ n: 2_270, a: 2 });
+    });
+
+    it("a = 0 (refund stok penuh): harga final NULL, nilai bersih 0, subsidi tidak dihitung → diterima", async () => {
+      const id = await barisBerPpn({ qty: 3, subsidi: 50 });
+      await kunci(id, null, 0, 0);
+      const [b] = await f.q(
+        `SELECT harga_final_rp AS f, nilai_bersih_final_rp::int AS n FROM baris_invoice WHERE id = $1`,
+        [id],
+      );
+      expect(b).toEqual({ f: null, n: 0 });
+    });
+
+    it("baris bebas PPN (φ 1/1): lantai sama dengan CHECK lama — margin 1 rupiah diterima, margin 0 ditolak", async () => {
+      const nol = await barisBerPpn({ bebasPpn: true });
+      await expect(kunci(nol, 1_000, 1_000)).rejects.toThrow(
+        /baris_harga_final|baris_final_tanpa_ppn_di_atas_modal/,
+      );
+      const satu = await barisBerPpn({ bebasPpn: true });
+      await kunci(satu, 1_001, 1_000);
+      const [b] = await f.q(
+        `SELECT harga_final_rp::int AS f, nilai_bersih_final_rp::int AS n FROM baris_invoice WHERE id = $1`,
+        [satu],
+      );
+      expect(b).toEqual({ f: 1_001, n: 1_000 });
     });
 
     it("baris tanpa φ (lama / fixture) tidak terkena CHECK baru", async () => {
@@ -229,19 +281,64 @@ describe.skipIf(!URL_ADMIN)("T-055 pengerasan harga (PostgreSQL nyata)", () => {
           expect(r).toEqual(["BUTUH_EKSTERNAL"]);
         }
         expect((await f.grup(grupId)).status).toBe("TAGIHAN_TERBIT");
-        // Tidak dihitung ke batas percobaan (sama dengan galat transaksi sementara).
+        // Dihitung TERPISAH (jenis HARGA_SEMENTARA, batas 30), dengan kode galat (SQLSTATE) sebagai kelas.
         expect(
-          await f.angka(
-            `SELECT count(*)::int AS v FROM log_audit
-              WHERE jenis = 'CUTOFF_PERCOBAAN_GAGAL' AND ref_jenis = 'grup' AND ref_id = $1`,
+          await f.q(
+            `SELECT data->>'jenis' AS jenis, data->>'kelas' AS kelas, count(*)::int AS n FROM log_audit
+              WHERE jenis = 'CUTOFF_PERCOBAAN_GAGAL' AND ref_jenis = 'grup' AND ref_id = $1
+              GROUP BY 1, 2`,
             [grupId],
           ),
-        ).toBe(0);
+        ).toEqual([{ jenis: "HARGA_SEMENTARA", kelas: "57014", n: 6 }]);
       } finally {
         await tutupDb(lambat);
       }
       await jalankanCutoff(f.opsi(new Date(t.getTime() + 40 * 60_000), port()));
       expect((await f.grup(grupId)).status).toBe("HARGA_TERKUNCI");
+    }, 30_000);
+
+    it("harga SEMENTARA berulang sampai batas → DITAHAN HARGA_TIDAK_TERSEDIA + tinjauan HARGA_SEMENTARA_BERULANG", async () => {
+      const barang = await f.buatBarang({ modal: 500 });
+      const slot = await f.buatSlot();
+      const { grupId } = await f.buatGrupLunas(slot, [{}, {}, {}], barang);
+      const t = f.waktuUji();
+      const repo = buatRepoKatalog(f.db);
+      const portPutus = port({
+        ...repo,
+        muatData: () =>
+          Promise.reject(Object.assign(new Error("koneksi gagal"), { code: "08006" })),
+      });
+      const peristiwa: string[] = [];
+      for (let i = 0; i < 3; i++) {
+        await jalankanCutoff(
+          f.opsi(new Date(t.getTime() + i * 6 * 60_000), portPutus, {
+            batasHargaSementara: 3,
+            catat: (e) => {
+              if (e.grupId === grupId && e.kode !== "CUTOFF_GRUP") {
+                peristiwa.push(`${e.kode}:${e.keterangan ?? ""}`);
+              }
+            },
+          }),
+        );
+      }
+      expect(peristiwa).toEqual([
+        "CUTOFF_HARGA_SEMENTARA:08006",
+        "CUTOFF_HARGA_SEMENTARA:08006",
+        "CUTOFF_HARGA_SEMENTARA:08006",
+        "CUTOFF_HARGA_SEMENTARA_DITAHAN:08006",
+      ]);
+      expect(await f.grup(grupId)).toEqual({ status: "DITAHAN", alasan: "HARGA_TIDAK_TERSEDIA" });
+      expect(await f.ledgerGrup(grupId)).toBe(0);
+      const [tinjau] = await f.q(
+        `SELECT data FROM antrean_tinjauan WHERE jenis = 'GRUP_DITAHAN' AND entitas_id = $1`,
+        [grupId],
+      );
+      expect(tinjau?.["data"]).toMatchObject({
+        alasan: "HARGA_TIDAK_TERSEDIA",
+        penyebab: "HARGA_SEMENTARA_BERULANG",
+        kelas: "08006",
+        percobaan: 3,
+      });
     }, 30_000);
 
     it("galat permanen (42P01 relasi tidak ada) → gagal tertutup: DITAHAN HARGA_TIDAK_TERSEDIA", async () => {

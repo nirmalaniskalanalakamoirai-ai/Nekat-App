@@ -78,12 +78,14 @@ export interface RepoCutoff {
    */
   terapkan(m: MasukanTerapkanCutoff): Promise<HasilTerapkanCutoff>;
   /**
-   * Catat percobaan gagal grup (galat berulang / stok sementara tidak tersedia). Setelah `batas` percobaan
-   * BERTURUT-TURUT berjenis sama, grup TAGIHAN_TERBIT → DITAHAN (`alasan`) + tinjauan. Mengembalikan hasilnya.
+   * Catat percobaan gagal grup (galat berulang / stok sementara / harga sementara tidak tersedia). Setelah
+   * `batas` percobaan BERTURUT-TURUT berjenis sama, grup TAGIHAN_TERBIT → DITAHAN (`alasan`) + tinjauan.
+   * Alasan: STOK_SEMENTARA → STOK_TIDAK_TERKONFIRMASI; HARGA_SEMENTARA → HARGA_TIDAK_TERSEDIA (tinjauan
+   * `penyebab: HARGA_SEMENTARA_BERULANG`, T-055); GALAT → DATA_TIDAK_KONSISTEN. Mengembalikan hasilnya.
    */
   catatPercobaanGagal(m: {
     readonly grupId: string;
-    readonly jenis: "GALAT" | "STOK_SEMENTARA";
+    readonly jenis: "GALAT" | "STOK_SEMENTARA" | "HARGA_SEMENTARA";
     readonly kelas: string;
     readonly batas: number;
     readonly sekarang: Date;
@@ -129,5 +131,7 @@ export type PortHargaCutoff = (m: {
   readonly sekarang: Date;
 }) => Promise<{
   readonly harga: ReadonlyMap<string, HargaCutoffSatuan> | null | "SEMENTARA";
+  /** Kode galat sementara (SQLSTATE / kode jaringan, tanpa data) bila `harga` = "SEMENTARA"; untuk log/alert. */
+  readonly galat?: string;
   readonly ppnFaktor: Rasional | null;
 }>;

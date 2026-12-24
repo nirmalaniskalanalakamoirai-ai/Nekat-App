@@ -466,6 +466,7 @@ async function terapkanDitahan(
   g: BarisGrupMentah,
   k: Extract<KeputusanCutoff, { jenis: "DITAHAN" }>,
   sekarang: Date,
+  rincian?: Readonly<Record<string, string | number>>,
 ): Promise<HasilTerapkanCutoff> {
   await ubahStatusGrup(tx, g.id, ["TAGIHAN_TERBIT"], {
     status: "DITAHAN",
@@ -479,11 +480,11 @@ async function terapkanDitahan(
       jenis: "GRUP_DITAHAN",
       entitasJenis: "grup",
       entitasId: g.id,
-      data: { alasan: k.alasan, sumber: "CUTOFF" },
+      data: { alasan: k.alasan, sumber: "CUTOFF", ...rincian },
     })
     .onConflictDoNothing();
   await sisipkanWa(tx, g.id, k.pesan, "GRUP_DITAHAN", sekarang);
-  await audit(tx, "CUTOFF_GRUP_DITAHAN", g.id, { alasan: k.alasan });
+  await audit(tx, "CUTOFF_GRUP_DITAHAN", g.id, { alasan: k.alasan, ...rincian });
   return { jenis: "DITAHAN", alasan: k.alasan };
 }
 
@@ -705,12 +706,20 @@ function catatPercobaanGagal(
     const percobaan = sebelum + 1;
     if (percobaan < m.batas || g.status !== "TAGIHAN_TERBIT") return { percobaan, ditahan: null };
     const alasan: AlasanDitahanCutoff =
-      m.jenis === "STOK_SEMENTARA" ? "STOK_TIDAK_TERKONFIRMASI" : "DATA_TIDAK_KONSISTEN";
+      m.jenis === "STOK_SEMENTARA"
+        ? "STOK_TIDAK_TERKONFIRMASI"
+        : m.jenis === "HARGA_SEMENTARA"
+          ? "HARGA_TIDAK_TERSEDIA"
+          : "DATA_TIDAK_KONSISTEN";
     await terapkanDitahan(
       tx,
       g,
       { jenis: "DITAHAN", alasan, pesan: await pesanDitahan(tx, m.grupId) },
       m.sekarang,
+      // T-055: penyebab jelas di tinjauan & audit (harga tidak bisa dibaca karena galat DB berulang).
+      m.jenis === "HARGA_SEMENTARA"
+        ? { penyebab: "HARGA_SEMENTARA_BERULANG", kelas: m.kelas, percobaan }
+        : undefined,
     );
     return { percobaan, ditahan: alasan };
   });
