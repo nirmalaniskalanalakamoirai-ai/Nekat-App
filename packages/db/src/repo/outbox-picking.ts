@@ -6,7 +6,12 @@ import { permintaanPickingSchema } from "@nekat/shared";
 import { and, eq, sql } from "drizzle-orm";
 import type { Db } from "../koneksi.js";
 import { antreanTinjauan, logAudit, outbox } from "../skema/index.js";
-import { kunciGrupPicking, terapkanPickingDiterima } from "./pengiriman.js";
+import {
+  kunciGrupPicking,
+  kunciInvoicePicking,
+  terapkanPickingDiterima,
+  terapkanPickingIndividuDiterima,
+} from "./pengiriman.js";
 
 /** Kode galat disimpan tanpa pesan bebas (tanpa PII/rahasia). */
 const POLA_KODE = /^[A-Z_]{1,40}$/;
@@ -53,6 +58,13 @@ export function buatRepoOutboxPicking(db: Db): RepoOutboxPicking {
         WHERE ${outbox.id} IN (
           SELECT id FROM ${outbox}
            WHERE jenis = 'PICKING' AND status = 'MENUNGGU' AND kirim_setelah <= ${sekarang}
+             -- T-052c (CWE-367): picking pesanan individu hanya diklaim bila pesanannya masih siap diproses
+             -- (COD DITERBITKAN/LUNAS, Xendit LUNAS). Yang sudah batal dihentikan job individu-siap.
+             AND (invoice_id IS NULL OR EXISTS (
+                   SELECT 1 FROM invoice i
+                    WHERE i.id = outbox.invoice_id
+                      AND ((i.metode_bayar = 'COD' AND i.status IN ('DITERBITKAN', 'LUNAS'))
+                           OR (i.metode_bayar = 'XENDIT' AND i.status = 'LUNAS'))))
            ORDER BY kirim_setelah
            LIMIT ${batas}
            FOR UPDATE SKIP LOCKED
@@ -71,12 +83,16 @@ export function buatRepoOutboxPicking(db: Db): RepoOutboxPicking {
       return db.transaction(async (tx) => {
         // T-040 (G12): grup dikunci LEBIH DULU (urutan kunci grup → anak, sama dengan cut-off), lalu entri
         // outbox ditandai TERKIRIM dan grup HARGA_TERKUNCI → DIPROSES + paket di transaksi yang SAMA.
+        // T-052c: picking pesanan individu (outbox.invoice_id) → reservasi_stok invoice FOR UPDATE → invoice
+        // FOR SHARE (urutan pembayaran.md §3.5, sama dengan pembatalan COD) → outbox → paket individu.
         // Hanya pemegang klaim yang menang (milikKlaim) → transisi & paket tepat sekali walau dua worker.
-        const asal = await tx.execute<{ grup_id: string | null }>(
-          sql`SELECT grup_id FROM outbox WHERE id = ${klaim.id}`,
+        const asal = await tx.execute<{ grup_id: string | null; invoice_id: string | null }>(
+          sql`SELECT grup_id, invoice_id FROM outbox WHERE id = ${klaim.id}`,
         );
         const grupId = asal.rows[0]?.grup_id ?? null;
+        const invoiceId = asal.rows[0]?.invoice_id ?? null;
         const statusGrup = grupId ? await kunciGrupPicking(tx, grupId) : null;
+        const inv = invoiceId ? await kunciInvoicePicking(tx, invoiceId) : null;
         const r = await tx
           .update(outbox)
           .set({ status: "TERKIRIM", terkirimPada: sekarang, galatTerakhir: null })
@@ -86,11 +102,12 @@ export function buatRepoOutboxPicking(db: Db): RepoOutboxPicking {
         await tx.insert(logAudit).values({
           jenis: "PICKING_TERKIRIM",
           aktor: "SISTEM",
-          refJenis: "grup",
-          refId: hasil.grupId,
+          refJenis: invoiceId ? "invoice" : "grup",
+          refId: invoiceId ?? hasil.grupId,
           data: { status: hasil.status, referensiSumber: hasil.referensiSumber },
         });
         if (grupId) await terapkanPickingDiterima(tx, grupId, statusGrup, sekarang);
+        if (invoiceId) await terapkanPickingIndividuDiterima(tx, invoiceId, inv, sekarang);
         return true;
       });
     },
@@ -110,14 +127,18 @@ export function buatRepoOutboxPicking(db: Db): RepoOutboxPicking {
           .update(outbox)
           .set({ status: "GAGAL", galatTerakhir: kodeAman(kodeGalat) })
           .where(milikKlaim(klaim))
-          .returning({ grupId: outbox.grupId, kunci: outbox.kunciIdempotensi });
+          .returning({
+            grupId: outbox.grupId,
+            invoiceId: outbox.invoiceId,
+            kunci: outbox.kunciIdempotensi,
+          });
         if (!b) return false;
         await tx
           .insert(antreanTinjauan)
           .values({
             jenis: jenisTinjauan,
-            entitasJenis: b.grupId ? "grup" : "outbox",
-            entitasId: b.grupId ?? klaim.id,
+            entitasJenis: b.grupId ? "grup" : b.invoiceId ? "invoice" : "outbox",
+            entitasId: b.grupId ?? b.invoiceId ?? klaim.id,
             data: { outboxId: klaim.id, kunciIdempotensi: b.kunci, galat: kodeAman(kodeGalat) },
           })
           .onConflictDoNothing();

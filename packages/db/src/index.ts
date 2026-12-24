@@ -91,6 +91,14 @@ export {
   type SlotPengirimanAdmin,
   type StopAdmin,
 } from "./repo/pengiriman.js";
+// T-052c: pesanan individu (COD terbit / Xendit lunas) → outbox picking → paket & daftar antar.
+export {
+  buatRepoPesananIndividuSiap,
+  siapkanPickingIndividuDalamTx,
+  type HasilPutaranSiap,
+  type HasilSiapIndividu,
+  type RepoPesananIndividuSiap,
+} from "./repo/pesanan-individu-siap.js";
 // T-016: login OTP WhatsApp pembeli (OTP, penghitung harian, akun 1 per nomor, sesi).
 export {
   buatRepoMasukPembeli,

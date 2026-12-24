@@ -652,13 +652,23 @@ export interface StopWeb {
   dropPoint: string | null;
   beratGram: number;
   status: string;
+  /** T-052c: COD belum dikonfirmasi tunai → jumlah yang ditagih kurir; selain itu null. */
+  bayarTunaiRp: number | null;
 }
+
+/** GRUP = pesanan grup (T-040); INDIVIDU = pesanan "Beli sendiri" (T-052c). */
+export type JenisPesananPengiriman = "GRUP" | "INDIVIDU";
 
 export interface PaketWeb {
   id: string;
   kode: string;
-  grupId: string;
+  jenis: JenisPesananPengiriman;
+  /** null untuk pesanan individu. */
+  grupId: string | null;
+  invoiceId: string | null;
+  /** Kode grup; pesanan individu = nomor tagihan. */
   kodeGrup: string;
+  bayarTunaiRp: number | null;
   caraKirim: string;
   dropPoint: string | null;
   status: string;
@@ -673,8 +683,12 @@ export interface PaketWeb {
 export interface DetailPengirimanWeb {
   slot: SlotPengirimanWeb;
   picking: {
-    grupId: string;
+    jenis: JenisPesananPengiriman;
+    grupId: string | null;
+    invoiceId: string | null;
+    /** Kode grup; pesanan individu = nomor tagihan. */
     kodeGrup: string;
+    /** Status grup; pesanan individu = status tagihan. */
     statusGrup: string;
     kunci: string;
     status: string;
@@ -707,6 +721,8 @@ export interface BarisAntarCetak {
   status: string;
   beratGram: number;
   jumlahUnit: number;
+  /** T-052c: "Bayar tunai Rp X" untuk kurir (hanya jumlah); null bila tidak ada tagihan tunai. */
+  bayarTunaiRp: number | null;
   penerima: string | null;
   hp: string | null;
   alamat: string | null;
