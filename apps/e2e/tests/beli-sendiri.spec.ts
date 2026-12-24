@@ -45,7 +45,8 @@ test("E2E-33: beli sendiri, ambil di drop point, lunas dengan Saldo NEKAT", asyn
   await page.getByRole("link", { name: "Lihat pesanan" }).click();
   const daftar = page.getByRole("region", { name: "Beli sendiri" }).getByRole("listitem");
   await expect(daftar).toHaveCount(1);
-  await expect(daftar).toContainText(/Rp1\.200.*Lunas$/);
+  await expect(daftar).toContainText(/Rp1\.200.*Lunas/);
+  await expect(daftar.getByRole("link", { name: "Lihat detail" })).toBeVisible();
   expect(await angka(`SELECT saldo_rp FROM akun_saldo WHERE akun_id = $1`, [pembeli.id])).toBe(
     50_000 - 1_200,
   );
