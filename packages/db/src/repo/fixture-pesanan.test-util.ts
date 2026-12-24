@@ -237,8 +237,8 @@ export async function buatFixturPesanan(urlAdmin: string, label: string): Promis
         );
         await q(
           `INSERT INTO baris_invoice (invoice_id, peserta_id, jenis, satuan_jual_id, nama_snapshot, qty,
-             level_harga, harga_dibayar_rp, modal_snapshot_rp, versi_harga, bebas_ppn, nilai_rp)
-           VALUES ($1, $2, 'BARANG', $3, 'Gula Pasir 1 kg', 2, 'MITRA_GROSIR', $4, $5, 'v-uji', true, $6)`,
+             level_harga, harga_dibayar_rp, modal_snapshot_rp, versi_harga, bebas_ppn, ppn_faktor_pembilang, ppn_faktor_penyebut, nilai_rp)
+           VALUES ($1, $2, 'BARANG', $3, 'Gula Pasir 1 kg', 2, 'MITRA_GROSIR', $4, $5, 'v-uji', true, 1, 1, $6)`,
           [inv, pid, id.sj, 10_000, 9_000, 20_000],
         );
       }

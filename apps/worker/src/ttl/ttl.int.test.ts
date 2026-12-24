@@ -185,8 +185,8 @@ describe.skipIf(!URL_ADMIN)("T-033a J-01 TTL tagihan (PostgreSQL nyata)", () => 
     ]);
     await q(
       `INSERT INTO baris_invoice (invoice_id, peserta_id, jenis, satuan_jual_id, nama_snapshot, qty,
-         level_harga, harga_dibayar_rp, modal_snapshot_rp, versi_harga, bebas_ppn, nilai_rp)
-       VALUES ($1, $2, 'BARANG', $3, 'Barang uji', 1, 'MITRA_GROSIR', $4, $5, 'v-uji', true, $4)`,
+         level_harga, harga_dibayar_rp, modal_snapshot_rp, versi_harga, bebas_ppn, ppn_faktor_pembilang, ppn_faktor_penyebut, nilai_rp)
+       VALUES ($1, $2, 'BARANG', $3, 'Barang uji', 1, 'MITRA_GROSIR', $4, $5, 'v-uji', true, 1, 1, $4)`,
       [inv, p, v("sj"), jumlahRp, jumlahRp - 1],
     );
     await q(`UPDATE invoice SET status = 'LUNAS', lunas_pada = $2 WHERE id = $1`, [inv, TERBIT]);
@@ -279,8 +279,8 @@ describe.skipIf(!URL_ADMIN)("T-033a J-01 TTL tagihan (PostgreSQL nyata)", () => 
       ]);
       const barisId = await satu(
         `INSERT INTO baris_invoice (invoice_id, peserta_id, jenis, satuan_jual_id, nama_snapshot, qty,
-           level_harga, harga_dibayar_rp, modal_snapshot_rp, versi_harga, bebas_ppn, nilai_rp)
-         VALUES ($1, $2, 'BARANG', $3, 'Barang uji', 1, 'MITRA_GROSIR', $4, $5, 'v-uji', true, $4) RETURNING id`,
+           level_harga, harga_dibayar_rp, modal_snapshot_rp, versi_harga, bebas_ppn, ppn_faktor_pembilang, ppn_faktor_penyebut, nilai_rp)
+         VALUES ($1, $2, 'BARANG', $3, 'Barang uji', 1, 'MITRA_GROSIR', $4, $5, 'v-uji', true, 1, 1, $4) RETURNING id`,
         [invoiceId, pesertaId, v("sj"), harga, harga - 1],
       );
       for (const [jenis, nilai] of [

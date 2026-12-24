@@ -91,6 +91,10 @@ export const kejadianAntarCod = pgTable(
     check("kejadian_antar_cod_percobaan", sql`percobaan_ke >= 1`),
     check("kejadian_antar_cod_tolak_batal", sql`jenis <> 'DITOLAK' OR membatalkan`),
     uniqueIndex("kejadian_antar_cod_percobaan_uk").on(t.invoiceId, t.percobaanKe),
+    // T-056: paling banyak satu kejadian yang membatalkan pesanan per invoice.
+    uniqueIndex("kejadian_antar_cod_batal_uk")
+      .on(t.invoiceId)
+      .where(sql`membatalkan`),
     index("kejadian_antar_cod_waktu_idx").on(t.jenis, t.dibuatPada),
   ],
 );

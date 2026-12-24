@@ -199,8 +199,8 @@ describe.skipIf(!URL_ADMIN)("T-023 cut-off grup J-05 (PostgreSQL nyata)", () => 
       ]);
       const barisId = await satu(
         `INSERT INTO baris_invoice (invoice_id, peserta_id, jenis, satuan_jual_id, nama_snapshot, qty,
-           level_harga, harga_dibayar_rp, modal_snapshot_rp, versi_harga, bebas_ppn, nilai_rp)
-         VALUES ($1, $2, 'BARANG', $3, 'Barang uji', $4, 'MITRA_GROSIR', $5, $6, 'v-uji', true, $7) RETURNING id`,
+           level_harga, harga_dibayar_rp, modal_snapshot_rp, versi_harga, bebas_ppn, ppn_faktor_pembilang, ppn_faktor_penyebut, nilai_rp)
+         VALUES ($1, $2, 'BARANG', $3, 'Barang uji', $4, 'MITRA_GROSIR', $5, $6, 'v-uji', true, 1, 1, $7) RETURNING id`,
         [invoiceId, a.pesertaId, barang.sj, qty, hargaT, modalT, subtotalT],
       );
       for (const [jenis, nilai] of [
@@ -1196,8 +1196,8 @@ describe.skipIf(!URL_ADMIN)("T-023 cut-off grup J-05 (PostgreSQL nyata)", () => 
       const sisip = b
         .query(
           `INSERT INTO baris_invoice (invoice_id, peserta_id, jenis, satuan_jual_id, nama_snapshot, qty,
-             level_harga, harga_dibayar_rp, modal_snapshot_rp, versi_harga, bebas_ppn, nilai_rp)
-           VALUES ($1, $2, 'BARANG', $3, 'palsu', 1, 'MITRA_GROSIR', 5, 1, 'v', true, 5)`,
+             level_harga, harga_dibayar_rp, modal_snapshot_rp, versi_harga, bebas_ppn, ppn_faktor_pembilang, ppn_faktor_penyebut, nilai_rp)
+           VALUES ($1, $2, 'BARANG', $3, 'palsu', 1, 'MITRA_GROSIR', 5, 1, 'v', true, 1, 1, 5)`,
           [t.invoiceId, t.pesertaId, sj],
         )
         .finally(() => {

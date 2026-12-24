@@ -382,3 +382,12 @@ export {
   type HasilTambahAlamat,
   type RepoAlamat,
 } from "./repo/alamat.js";
+// T-056: role database terpisah (opsional; migrator DDL vs aplikasi DML).
+export {
+  siapkanPeran,
+  sqlSiapkanPeran,
+  PERAN_APP_BAWAAN,
+  PERAN_MIGRATOR_BAWAAN,
+  SKEMA_ANTREAN_BAWAAN,
+  type OpsiPeran,
+} from "./peran.js";

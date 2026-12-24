@@ -1,3 +1,4 @@
+import type { Db } from "@nekat/db";
 import { PgBoss } from "pg-boss";
 import type { KonfigurasiWorker } from "./config.js";
 
@@ -6,11 +7,32 @@ import type { KonfigurasiWorker } from "./config.js";
  * Pendaftaran job (cut-off, picking, laporan, outbox WA/Gudang) menyusul di task masing-masing
  * (ADR-0001 §3.3).
  */
-export function buatWorker(konfigurasi: Pick<KonfigurasiWorker, "databaseUrl">): PgBoss {
+export function buatWorker(
+  konfigurasi: Pick<KonfigurasiWorker, "databaseUrl">,
+  opsi: { readonly buatSkema?: boolean } = {},
+): PgBoss {
   return new PgBoss({
     connectionString: konfigurasi.databaseUrl,
     application_name: "nekat-worker",
+    // T-056: `CREATE SCHEMA IF NOT EXISTS` butuh hak CREATE di database walau skemanya sudah ada. Role
+    // aplikasi `nekat_app` tidak punya hak itu; skema `pgboss` miliknya dibuat `cli.js siapkan-peran`.
+    createSchema: opsi.buatSkema ?? true,
   });
+}
+
+/** Nama skema bawaan pg-boss. */
+export const SKEMA_PGBOSS = "pgboss";
+
+/**
+ * T-056: pg-boss perlu membuat skemanya sendiri? false bila skema sudah ada (mis. disiapkan
+ * `cli.js siapkan-peran` untuk role `nekat_app`), true bila belum (dev lokal: satu role pemilik).
+ */
+export async function perluBuatSkemaPgBoss(db: Db): Promise<boolean> {
+  const r = await db.$client.query<{ ada: boolean }>(
+    `SELECT to_regnamespace($1) IS NOT NULL AS ada`,
+    [SKEMA_PGBOSS],
+  );
+  return r.rows[0]?.ada !== true;
 }
 
 /** Nama antrean pg-boss job inventori (T-019). */

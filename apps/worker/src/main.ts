@@ -61,6 +61,7 @@ import { catatPengirimWa } from "./wa/log.js";
 import { jalankanPengingatBayar, jalankanPengingatGrup } from "./wa/pengingat.js";
 import {
   buatWorker,
+  perluBuatSkemaPgBoss,
   daftarkanJobCutoff,
   daftarkanJobInventori,
   daftarkanJobPengiriman,
@@ -117,7 +118,7 @@ try {
 const repoSinkron = buatRepoSinkronInventori(db);
 const repoOutbox = buatRepoOutboxPicking(db);
 
-const boss = buatWorker(konfigurasi);
+const boss = buatWorker(konfigurasi, { buatSkema: await perluBuatSkemaPgBoss(db) });
 console.info(`[worker] sumber inventori: ${konfigurasi.inventory.sumber}`);
 
 boss.on("error", (galat: Error) => {

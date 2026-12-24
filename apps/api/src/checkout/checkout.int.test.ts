@@ -161,8 +161,8 @@ describe.skipIf(!URL_ADMIN)("checkout T-033b (PostgreSQL nyata)", () => {
     ]);
     await q(
       `INSERT INTO baris_invoice (invoice_id, peserta_id, jenis, satuan_jual_id, nama_snapshot, qty,
-         level_harga, harga_dibayar_rp, modal_snapshot_rp, versi_harga, bebas_ppn, nilai_rp)
-       VALUES ($1, $2, 'BARANG', $3, 'Donor', 1, 'SATUAN', $4, 1, 'v-uji', true, $4)`,
+         level_harga, harga_dibayar_rp, modal_snapshot_rp, versi_harga, bebas_ppn, ppn_faktor_pembilang, ppn_faktor_penyebut, nilai_rp)
+       VALUES ($1, $2, 'BARANG', $3, 'Donor', 1, 'SATUAN', $4, 1, 'v-uji', true, 1, 1, $4)`,
       [inv, p, v("sj1"), jumlahRp + 1],
     );
     await q(`UPDATE invoice SET status = 'LUNAS', lunas_pada = now() WHERE id = $1`, [inv]);
@@ -898,23 +898,32 @@ describe.skipIf(!URL_ADMIN)("checkout T-033b (PostgreSQL nyata)", () => {
       /baris_promo_di_atas_batas_bawah/,
     );
     // Putaran 1 (logika tiga nilai): φ terisi sebagian → ditolak (dulu lolos karena CHECK bernilai NULL).
+    // T-056: trigger `baris_invoice_phi_wajib` (0025) menolaknya lebih dulu.
     await expect(sisip(1_200, 1_000, 0, null, [111, null])).rejects.toThrow(
-      /baris_phi_konsisten|baris_harga_tanpa_ppn_di_atas_modal|baris_bersih_tanpa_ppn_tidak_di_bawah_modal/,
+      /baris_invoice_phi_wajib|baris_phi_konsisten|baris_harga_tanpa_ppn_di_atas_modal|baris_bersih_tanpa_ppn_tidak_di_bawah_modal/,
     );
     await expect(sisip(1_200, 1_000, 0, null, [null, 100])).rejects.toThrow(
-      /baris_phi_konsisten|baris_harga_tanpa_ppn_di_atas_modal|baris_bersih_tanpa_ppn_tidak_di_bawah_modal/,
+      /baris_invoice_phi_wajib|baris_phi_konsisten|baris_harga_tanpa_ppn_di_atas_modal|baris_bersih_tanpa_ppn_tidak_di_bawah_modal/,
     );
     // Produk kena PPN (bebas_ppn = false) wajib φ > 1: φ 1/1 → ditolak.
     await expect(sisip(1_200, 1_000, 0, null, [1, 1], false)).rejects.toThrow(
       /baris_phi_konsisten/,
     );
-    // β tanpa φ → ditolak.
+    // T-056 (O-3 T-055): baris BARANG tanpa φ → ditolak trigger 0025 (dulu lolos semua CHECK tanpa PPN).
     await expect(
       q(
         `INSERT INTO baris_invoice (invoice_id, peserta_id, jenis, satuan_jual_id, nama_snapshot, qty, level_harga,
            harga_dibayar_rp, modal_snapshot_rp, versi_harga, bebas_ppn, nilai_rp, promo_batas_bawah_bp)
          VALUES ($1, $2, 'BARANG', $3, 'Uji', 1, 'SATUAN', 1200, 1000, 'hv1:uji', true, 1200, 0)`,
         [b?.["invoice_id"], b?.["peserta_id"], v("sj2")],
+      ),
+    ).rejects.toThrow(/baris_invoice_phi_wajib/);
+    // β hanya untuk baris BARANG ber-φ: baris non-barang dengan β → ditolak CHECK.
+    await expect(
+      q(
+        `INSERT INTO baris_invoice (invoice_id, peserta_id, jenis, nama_snapshot, nilai_rp, promo_batas_bawah_bp)
+         VALUES ($1, $2, 'ONGKIR', 'Ongkir', 1, 0)`,
+        [b?.["invoice_id"], b?.["peserta_id"]],
       ),
     ).rejects.toThrow(/baris_batas_bawah_valid/);
     // Baris sah lengkap tetap diterima.

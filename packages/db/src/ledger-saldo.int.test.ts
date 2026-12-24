@@ -131,9 +131,9 @@ describe.skipIf(!URL_ADMIN)("ledger saldo T-021 (PostgreSQL nyata)", () => {
   // Modal = nilai − 1 hanya agar lolos CHECK harga ≥ modal; bukan angka harga/margin.
   const baris = (inv: InvoiceUji, nilai: number) =>
     satu(`INSERT INTO baris_invoice (invoice_id, peserta_id, jenis, satuan_jual_id, nama_snapshot, qty, level_harga,
-        harga_dibayar_rp, modal_snapshot_rp, versi_harga, potongan_baris_rp, bebas_ppn, nilai_rp)
+        harga_dibayar_rp, modal_snapshot_rp, versi_harga, potongan_baris_rp, bebas_ppn, ppn_faktor_pembilang, ppn_faktor_penyebut, nilai_rp)
       VALUES ('${inv.invoiceId}', '${inv.pesertaId}', 'BARANG', '${id["sj"]}', 'Barang uji', 1, 'MITRA_GROSIR',
-        ${nilai}, ${nilai - 1}, 'v-uji', 0, false, ${nilai}) RETURNING id`);
+        ${nilai}, ${nilai - 1}, 'v-uji', 0, true, 1, 1, ${nilai}) RETURNING id`);
 
   const lunaskan = (invoiceId: string) =>
     q(`UPDATE invoice SET status = 'LUNAS', lunas_pada = now() WHERE id = '${invoiceId}'`);

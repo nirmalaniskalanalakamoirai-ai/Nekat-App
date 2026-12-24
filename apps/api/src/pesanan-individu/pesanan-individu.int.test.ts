@@ -221,8 +221,8 @@ describe.skipIf(!URL_ADMIN)("pesanan individu T-051 (PostgreSQL nyata)", () => {
     ]);
     await q(
       `INSERT INTO baris_invoice (invoice_id, peserta_id, jenis, satuan_jual_id, nama_snapshot, qty,
-         level_harga, harga_dibayar_rp, modal_snapshot_rp, versi_harga, bebas_ppn, nilai_rp)
-       VALUES ($1, $2, 'BARANG', $3, 'Donor', 1, 'SATUAN', $4, 1, 'v-uji', true, $4)`,
+         level_harga, harga_dibayar_rp, modal_snapshot_rp, versi_harga, bebas_ppn, ppn_faktor_pembilang, ppn_faktor_penyebut, nilai_rp)
+       VALUES ($1, $2, 'BARANG', $3, 'Donor', 1, 'SATUAN', $4, 1, 'v-uji', true, 1, 1, $4)`,
       [inv, p, v("sj1"), jumlahRp + 1],
     );
     await q(`UPDATE invoice SET status = 'LUNAS', lunas_pada = now() WHERE id = $1`, [inv]);

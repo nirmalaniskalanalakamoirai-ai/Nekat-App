@@ -118,9 +118,9 @@ describe.skipIf(!URL_ADMIN)("skema database T-013b (PostgreSQL nyata)", () => {
   ) => {
     const qty = o.qty ?? 1;
     return satu(`INSERT INTO baris_invoice (invoice_id, peserta_id, jenis, satuan_jual_id, nama_snapshot, qty, level_harga,
-                   harga_dibayar_rp, modal_snapshot_rp, versi_harga, potongan_baris_rp, bebas_ppn, nilai_rp)
+                   harga_dibayar_rp, modal_snapshot_rp, versi_harga, potongan_baris_rp, bebas_ppn, ppn_faktor_pembilang, ppn_faktor_penyebut, promo_batas_bawah_bp, nilai_rp)
                  VALUES ('${invoiceId}', '${pesertaId}', 'BARANG', '${id["sj"]}', 'Barang uji', ${qty}, 'MITRA_GROSIR',
-                   ${o.harga}, ${o.modal}, 'v-uji', ${o.potongan ?? 0}, false, ${o.nilai ?? o.harga * qty}) RETURNING id`);
+                   ${o.harga}, ${o.modal}, 'v-uji', ${o.potongan ?? 0}, true, 1, 1, ${o.potongan ? 0 : "NULL"}, ${o.nilai ?? o.harga * qty}) RETURNING id`);
   };
 
   beforeAll(async () => {
@@ -371,7 +371,7 @@ describe.skipIf(!URL_ADMIN)("skema database T-013b (PostgreSQL nyata)", () => {
       );
       expect(
         await gagal(barisBarang(i, peserta, { harga: 1200, modal: 1000, qty: 2, potongan: 401 })),
-      ).toMatch(/baris_bersih_tidak_di_bawah_modal/);
+      ).toMatch(/baris_bersih_(tanpa_ppn_)?tidak_di_bawah_modal/);
       expect(await gagal(barisBarang(i, peserta, { harga: 1200, modal: 1000, nilai: 1 }))).toMatch(
         /baris_nilai_konsisten/,
       );
@@ -390,7 +390,8 @@ describe.skipIf(!URL_ADMIN)("skema database T-013b (PostgreSQL nyata)", () => {
             `UPDATE baris_invoice SET modal_cutoff_rp = 1100, harga_final_rp = 1050 WHERE id = '${b}'`,
           ),
         ),
-      ).toMatch(/baris_harga_final/);
+        // T-056: fixture ber-φ 1/1 → CHECK pasangan tanpa PPN (0024) bisa menolak lebih dulu.
+      ).toMatch(/baris_harga_final|baris_final_tanpa_ppn_di_atas_modal/);
       await q(
         `UPDATE baris_invoice SET modal_cutoff_rp = 1000, harga_final_rp = 1100 WHERE id = '${b}'`,
       );
@@ -950,7 +951,8 @@ describe.skipIf(!URL_ADMIN)("skema database T-013b (PostgreSQL nyata)", () => {
             `UPDATE baris_invoice SET modal_cutoff_rp = 1100, harga_final_rp = 1100 WHERE id = '${b}'`,
           ),
         ),
-      ).toMatch(/baris_harga_final/);
+        // T-056: fixture kini ber-φ 1/1, jadi CHECK pasangan tanpa PPN (0024) bisa menolak lebih dulu.
+      ).toMatch(/baris_harga_final|baris_final_tanpa_ppn_di_atas_modal/);
     });
 
     it("kuotasi ongkir: peserta & invoice wajib dari grup yang sama", async () => {

@@ -1,5 +1,14 @@
-// CLI @nekat/db. DATABASE_URL dari environment (tidak pernah dicetak).
+// CLI @nekat/db. URL database dari environment (tidak pernah dicetak).
 //   node dist/cli.js migrasi
+//     memakai DATABASE_URL_MIGRASI (role pemilik/DDL, mis. nekat_migrator) bila diisi, selain itu DATABASE_URL.
+//   node dist/cli.js siapkan-peran [--cetak] [--alihkan-pemilik] [--tanpa-skema-antrean]   (T-056)
+//     Buat/selaraskan role nekat_migrator & nekat_app (idempoten). Koneksi: DATABASE_URL_ADMIN (superuser /
+//     pemilik database ber-CREATEROLE) bila diisi, selain itu DATABASE_URL. Password opsional dari
+//     NEKAT_MIGRATOR_SANDI / NEKAT_APP_SANDI (kosong → role baru NOLOGIN, role lama tidak diubah).
+//     --cetak               cetak SQL saja (tanpa password), tidak menyambung ke database
+//     --alihkan-pemilik     alihkan pemilik objek public → nekat_migrator, skema antrean → nekat_app
+//     --tanpa-skema-antrean jangan buat skema pg-boss `pgboss` milik nekat_app
+//   Panduan: docs/panduan/peran-database.md.
 //   node dist/cli.js seed
 //   node dist/cli.js sinkron-lokasi [--config <path>] [--kering] [--izinkan-uji] [--paksa]   (T-015b)
 //     --config       default: $LOKASI_CONFIG atau config/lokasi.json (relatif ke direktori kerja)
@@ -18,28 +27,83 @@ import { parseArgs } from "node:util";
 import { bacaKonfigLokasi } from "@nekat/shared";
 import { buatDb, jalankanMigrasi } from "./koneksi.js";
 import { bacaDokumenLegal } from "./legal/manifes.js";
+import { siapkanPeran, sqlSiapkanPeran, type OpsiPeran } from "./peran.js";
 import { muatDokumenLegal } from "./repo/persetujuan-legal.js";
 import { jalankanSeed } from "./seed.js";
 import { sidikIsiKonfig, sinkronLokasi, teksPerubahanLokasi } from "./sinkron-lokasi.js";
 
 const PEMAKAIAN =
-  "Pemakaian: cli.js migrasi | seed | sinkron-lokasi [--config <path>] [--kering] [--izinkan-uji] [--paksa]" +
+  "Pemakaian: cli.js migrasi | seed | siapkan-peran [--cetak] [--alihkan-pemilik] [--tanpa-skema-antrean]" +
+  " | sinkron-lokasi [--config <path>] [--kering] [--izinkan-uji] [--paksa]" +
   " | muat-legal [--folder <path>] [--kering] [--izinkan-draf]";
 
 const [perintah, ...sisa] = process.argv.slice(2);
-const url = process.env["DATABASE_URL"];
 
-if (!url) {
-  console.error("DATABASE_URL belum diatur.");
-  process.exit(1);
-}
 if (
   perintah !== "migrasi" &&
   perintah !== "seed" &&
+  perintah !== "siapkan-peran" &&
   perintah !== "sinkron-lokasi" &&
   perintah !== "muat-legal"
 ) {
   console.error(PEMAKAIAN);
+  process.exit(1);
+}
+
+const isiEnv = (n: string) => {
+  const v = process.env[n];
+  return v === undefined || v === "" ? undefined : v;
+};
+// T-056: migrasi boleh memakai role terpisah (pemilik/DDL); perintah lain memakai role aplikasi.
+const namaEnvUrl =
+  perintah === "migrasi" && isiEnv("DATABASE_URL_MIGRASI")
+    ? "DATABASE_URL_MIGRASI"
+    : perintah === "siapkan-peran" && isiEnv("DATABASE_URL_ADMIN")
+      ? "DATABASE_URL_ADMIN"
+      : "DATABASE_URL";
+const url = isiEnv(namaEnvUrl);
+
+let argPeran: { cetak: boolean; opsi: OpsiPeran } | null = null;
+if (perintah === "siapkan-peran") {
+  try {
+    const { values } = parseArgs({
+      args: sisa,
+      options: {
+        cetak: { type: "boolean", default: false },
+        "alihkan-pemilik": { type: "boolean", default: false },
+        "tanpa-skema-antrean": { type: "boolean", default: false },
+        database: { type: "string" },
+      },
+      strict: true,
+      allowPositionals: false,
+    });
+    const database =
+      values.database ?? (url ? decodeURIComponent(new URL(url).pathname.slice(1)) : "");
+    if (!database) throw new Error("nama database tidak diketahui (isi URL atau --database)");
+    argPeran = {
+      cetak: values.cetak,
+      opsi: {
+        database,
+        alihkanPemilik: values["alihkan-pemilik"],
+        ...(values["tanpa-skema-antrean"] ? { skemaAntrean: null } : {}),
+        // --cetak tidak pernah mencetak password.
+        ...(values.cetak
+          ? {}
+          : { sandiApp: isiEnv("NEKAT_APP_SANDI"), sandiMigrator: isiEnv("NEKAT_MIGRATOR_SANDI") }),
+      },
+    };
+  } catch (e) {
+    console.error(`${(e as Error).message}\n${PEMAKAIAN}`);
+    process.exit(1);
+  }
+  if (argPeran.cetak) {
+    for (const s of sqlSiapkanPeran(argPeran.opsi)) console.log(`${s};`);
+    process.exit(0);
+  }
+}
+
+if (!url) {
+  console.error(`${namaEnvUrl} belum diatur.`);
   process.exit(1);
 }
 
@@ -105,7 +169,12 @@ const db = buatDb(url);
 try {
   if (perintah === "migrasi") {
     await jalankanMigrasi(db);
-    console.log("Migrasi selesai.");
+    console.log(`Migrasi selesai (${namaEnvUrl}).`);
+  } else if (argPeran) {
+    await siapkanPeran(db.$client, argPeran.opsi);
+    console.log(
+      `Role siap di database ${argPeran.opsi.database}. Jalankan ulang perintah ini setelah migrasi pertama.`,
+    );
   } else if (perintah === "seed") {
     await jalankanSeed(db);
     console.log("Seed selesai.");

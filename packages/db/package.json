@@ -15,6 +15,7 @@
     "typecheck": "tsc -p tsconfig.json",
     "migrasi": "node dist/cli.js migrasi",
     "seed": "node dist/cli.js seed",
+    "siapkan-peran": "node dist/cli.js siapkan-peran",
     "migrasi:buat": "drizzle-kit generate"
   },
   "dependencies": {

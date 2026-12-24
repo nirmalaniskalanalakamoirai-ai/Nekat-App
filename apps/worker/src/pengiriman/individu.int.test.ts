@@ -189,8 +189,8 @@ describe.skipIf(!URL_ADMIN)(
         (
           await q(
             `INSERT INTO baris_invoice (invoice_id, peserta_id, jenis, satuan_jual_id, nama_snapshot, qty,
-             level_harga, harga_dibayar_rp, modal_snapshot_rp, versi_harga, bebas_ppn, nilai_rp)
-           VALUES ($1, NULL, 'BARANG', $2, 'Barang uji', $3, 'SATUAN', $4, $5, 'v-uji', true, $6) RETURNING id`,
+             level_harga, harga_dibayar_rp, modal_snapshot_rp, versi_harga, bebas_ppn, ppn_faktor_pembilang, ppn_faktor_penyebut, nilai_rp)
+           VALUES ($1, NULL, 'BARANG', $2, 'Barang uji', $3, 'SATUAN', $4, $5, 'v-uji', true, 1, 1, $6) RETURNING id`,
             [invoiceId, sj, qty, harga, harga - 1, subtotal],
           )
         )[0]?.["id"],
