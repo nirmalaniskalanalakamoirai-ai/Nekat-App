@@ -69,6 +69,7 @@ export {
 export {
   buatPemetaanSumberPg,
   buatPembacaSnapshotInventori,
+  buatPembacaVersiHarga,
   buatRepoSinkronInventori,
   uuidDariTeks,
 } from "./repo/snapshot-inventori.js";

@@ -124,6 +124,17 @@ export interface PembacaSnapshotInventori {
   modal(skuIds: readonly string[]): Promise<BarisModalLokal[]>;
 }
 
+/**
+ * Sidik versi masukan harga per SKU (T-054): berubah bila baris mana pun yang memengaruhi tabel harga
+ * satuan jual SKU itu berubah (sku, produk, kategori + induk, satuan jual, harga level, modal snapshot,
+ * timpaan modal). Dipakai cache port harga cut-off untuk memastikan snapshot yang dipakai ulang sama
+ * dengan isi DB saat panggilan. Stok tidak ikut (tidak memengaruhi tabel harga).
+ */
+export interface PembacaVersiHarga {
+  /** `satuanJualIds` null = semua SKU; selain itu SKU pemilik satuan tersebut. Kunci = `sku.id`. */
+  versiPerSku(satuanJualIds: readonly string[] | null): Promise<ReadonlyMap<string, string>>;
+}
+
 /** Tinjauan admin dari job sinkron (T-004 §3.15 `antrean_tinjauan`). Tanpa data pribadi. */
 export type TinjauanSinkron =
   | {

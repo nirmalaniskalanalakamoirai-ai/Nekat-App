@@ -10,6 +10,7 @@ import {
 import {
   buatDb,
   buatPembacaSnapshotInventori,
+  buatPembacaVersiHarga,
   buatRepoJobPembayaran,
   buatRepoKonfirmasi,
   buatPemetaanSumberPg,
@@ -158,6 +159,8 @@ const portStokCutoff = buatPortStokCutoff({
 const portHargaCutoff = buatPortHargaCutoff({
   repo: buatRepoKatalog(db),
   snapshot: buatPembacaSnapshotInventori(db),
+  // T-054: cache snapshot hanya dipakai ulang bila versi harga/modal SKU yang diminta tidak berubah.
+  versi: buatPembacaVersiHarga(db),
   sumber: konfigurasi.inventory.sumber,
   konfigurasiHarga: KONFIGURASI_HARGA_BAWAAN,
   maksUmurDataMenit: konfigurasi.inventory.maksUmurDataMenit,

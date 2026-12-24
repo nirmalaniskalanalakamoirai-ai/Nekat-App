@@ -139,3 +139,105 @@ describe("buatPortHargaCutoff", () => {
     );
   });
 });
+
+// T-054: cache snapshot hanya dipakai ulang bila versi harga/modal SKU yang diminta tidak berubah.
+describe("buatPortHargaCutoff — cache berversi (T-054)", () => {
+  const sj = uid(3001);
+  const sku = uid(2001);
+
+  function siapkan(o: { versi?: boolean; gagalVersi?: boolean } = {}) {
+    const { data } = dataDari([produkSederhana(1)]);
+    const hitung = { muat: 0, versi: 0 };
+    let v = "v1";
+    /** Versi berubah tepat di tengah penyusunan berikutnya (antara bacaan sebelum & sesudah). */
+    let ubahSaatMuat = false;
+    const p = buatPortHargaCutoff({
+      repo: {
+        muatData: () => {
+          hitung.muat++;
+          if (ubahSaatMuat) {
+            ubahSaatMuat = false;
+            v = `${v}'`;
+          }
+          return Promise.resolve(data);
+        },
+        idGudang: () => Promise.resolve(GUDANG),
+      },
+      snapshot: { stok: () => Promise.resolve([]), modal: () => Promise.resolve([]) },
+      ...(o.versi === false
+        ? {}
+        : {
+            versi: {
+              versiPerSku: () => {
+                hitung.versi++;
+                return o.gagalVersi
+                  ? Promise.reject(new Error("db"))
+                  : Promise.resolve(new Map([[sku, v]]));
+              },
+            },
+          }),
+      sumber: "local",
+      konfigurasiHarga: KONFIGURASI_HARGA_BAWAAN,
+      maksUmurDataMenit: 15,
+    });
+    const tanya = (dtk = 0) =>
+      p({
+        gudangId: GUDANG,
+        satuanJualIds: [sj],
+        sekarang: new Date(SEKARANG.getTime() + dtk * 1_000),
+      });
+    return {
+      tanya,
+      hitung,
+      ubah: () => {
+        v = `${v}+`;
+      },
+      ubahDiTengahPenyusunan: () => {
+        ubahSaatMuat = true;
+      },
+    };
+  }
+
+  it("versi sama di dalam jendela → snapshot dipakai ulang", async () => {
+    const s = siapkan();
+    await s.tanya(0);
+    await s.tanya(5);
+    expect(s.hitung.muat).toBe(1);
+  });
+
+  it("versi berubah → disusun ulang walau masih di dalam jendela waktu", async () => {
+    const s = siapkan();
+    await s.tanya(0);
+    s.ubah();
+    await s.tanya(5);
+    expect(s.hitung.muat).toBe(2);
+  });
+
+  it("lewat jendela waktu → disusun ulang walau versi sama", async () => {
+    const s = siapkan();
+    await s.tanya(0);
+    await s.tanya(31);
+    expect(s.hitung.muat).toBe(2);
+  });
+
+  it("versi berubah DI TENGAH penyusunan → snapshot itu tidak dianggap mencerminkan versi baru", async () => {
+    const s = siapkan();
+    s.ubahDiTengahPenyusunan();
+    await s.tanya(0);
+    await s.tanya(5);
+    expect(s.hitung.muat).toBe(2);
+  });
+
+  it("tanpa pembaca versi → tanpa cache (setiap panggilan menyusun ulang)", async () => {
+    const s = siapkan({ versi: false });
+    await s.tanya(0);
+    await s.tanya(1);
+    expect(s.hitung.muat).toBe(2);
+    expect(s.hitung.versi).toBe(0);
+  });
+
+  it("pembaca versi gagal → harga null (gagal tertutup, grup DITAHAN HARGA_TIDAK_TERSEDIA)", async () => {
+    const s = siapkan({ gagalVersi: true });
+    expect((await s.tanya(0)).harga).toBeNull();
+  });
+});

@@ -36,6 +36,7 @@ import {
   siapkanFixtureGrupAdmin,
   type FixtureGrupAdmin,
 } from "../../../../packages/db/src/repo/fixture-grup-admin.test-util.js";
+import { selaraskanModalUji } from "./fixture-skenario.test-util.js";
 import { buatPortStokCutoff, jalankanCutoff, type OpsiCutoff } from "./job.js";
 import { jalankanBatasTahan, jalankanLepasTahan, type OpsiLepasTahan } from "./tahanan.js";
 
@@ -89,8 +90,12 @@ describe.skipIf(!URL_ADMIN)("T-039 jalan keluar DITAHAN & batal slot (PostgreSQL
   });
 
   let hargaUji: HargaCutoffSatuan = { modalRp: 500, hargaPerLevel: { MITRA_GROSIR: 1_000 } };
-  const portHarga: PortHargaCutoff = ({ satuanJualIds }) =>
-    Promise.resolve({ harga: new Map(satuanJualIds.map((s) => [s, hargaUji])), ppnFaktor: null });
+  // T-054: modal yang dilaporkan port juga ada di DB (repo membacanya ulang di dalam kunci).
+  const portHarga: PortHargaCutoff = async ({ satuanJualIds }) => {
+    const h = hargaUji;
+    await selaraskanModalUji(db, satuanJualIds, h.modalRp);
+    return { harga: new Map(satuanJualIds.map((s) => [s, h])), ppnFaktor: null };
+  };
   const portStok = (sekarang: Date) =>
     buatPortStokCutoff({
       inventory: {
