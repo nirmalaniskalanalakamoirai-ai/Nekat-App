@@ -527,7 +527,7 @@ describe.skipIf(!URL_ADMIN)("T-040 picking & daftar antar (PostgreSQL nyata)", (
       repo: buatRepoOutboxPicking(db),
       sekarang: () => nanti(),
     });
-    const ubah = async (paketId: string, ke: string, versi?: string) => {
+    const ubah = async (paketId: string, ke: string, versi?: string, totpLolos?: boolean) => {
       const [p] = await q(
         `SELECT (extract(epoch from diubah_pada) * 1000000)::bigint::text AS v FROM paket WHERE id = $1`,
         [paketId],
@@ -538,6 +538,7 @@ describe.skipIf(!URL_ADMIN)("T-040 picking & daftar antar (PostgreSQL nyata)", (
         ke,
         versiSebelum: versi ?? String(p?.["v"]),
         log: log(),
+        ...(totpLolos ? { totpLolos } : {}),
       });
     };
     const tolak = async (f: () => Promise<unknown>, kode: string) => {
@@ -590,10 +591,12 @@ describe.skipIf(!URL_ADMIN)("T-040 picking & daftar antar (PostgreSQL nyata)", (
       id(antar),
     ]);
     expect(setelahGagal).toMatchObject({ antar_gagal: true, drop_point_id: fx.id["dp"] });
-    await ubah(id(antar), "DITERIMA");
-    await ubah(id(dp1), "DITERIMA");
+    // T-062 (PK-11): serah di drop point tanpa kode ambil butuh TOTP ulang (lapis repo).
+    await tolak(() => ubah(id(antar), "DITERIMA"), "DITOLAK");
+    await ubah(id(antar), "DITERIMA", undefined, true);
+    await ubah(id(dp1), "DITERIMA", undefined, true);
     expect(await statusGrup(g.grupId)).toBe("DIPROSES");
-    const akhir = await ubah(id(dp2), "DITERIMA");
+    const akhir = await ubah(id(dp2), "DITERIMA", undefined, true);
     expect(akhir).toEqual({ status: "DITERIMA", grupSelesai: true });
     expect(await statusGrup(g.grupId)).toBe("SELESAI");
     expect((await paketGrup(g.grupId)).every((p) => p["status_peserta"] === "DITERIMA")).toBe(true);

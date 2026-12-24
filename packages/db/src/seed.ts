@@ -134,6 +134,12 @@ export const SEED_IZIN: readonly (readonly [
     false,
   ],
   ["pengiriman.ubah_status", "Ubah status kirim paket (alasan wajib, tercatat)", false],
+  // T-062 (migrasi kode ambil): serah di drop point dengan kode ambil pembeli (salah berulang dikunci).
+  [
+    "pengiriman.serah_kode",
+    "Serah paket di drop point dengan mencocokkan kode ambil pembeli (salah berulang dikunci)",
+    false,
+  ],
   // T-041 (migrasi 0020): laporan harian (hitungan). Nominal uang tetap butuh `laporan.keuangan` + TOTP.
   ["laporan.lihat", "Lihat laporan harian (hitungan) & unduh CSV tanpa nominal uang", false],
   // T-034 (migrasi 0021): COD — izin terpisah per tindakan (cabut manual & ubah nilai KPI: TOTP ulang + alasan).

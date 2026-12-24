@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
-import type { DetailPengirimanWeb } from "./api";
+import { GalatAdmin, type DetailPengirimanWeb } from "./api";
 import {
+  bisaSerahKode,
   formatBerat,
+  keteranganKodeAmbil,
+  kodeAmbilSah,
+  normalisasiKodeAmbil,
+  pesanSerahKode,
+  statusButuhTotp,
   labelPemilikPicking,
   namaBerkas,
   peringatanSlot,
@@ -30,6 +36,7 @@ const DETAIL: DetailPengirimanWeb = {
   daftarAntar: null,
   bolehUbahStatus: false,
   bolehKontak: false,
+  bolehSerahKode: false,
 };
 
 describe("T-052c pesanan individu di panel picking & antar", () => {
@@ -127,3 +134,49 @@ function pk(): DetailPengirimanWeb["picking"][number] {
     jadwalBeda: false,
   };
 }
+
+describe("T-062 kode ambil drop point di panel", () => {
+  it("normalisasi & validasi sama dengan domain (tanpa karakter ambigu)", () => {
+    expect(normalisasiKodeAmbil(" ab3-k9z ")).toBe("AB3K9Z");
+    expect(kodeAmbilSah("ab3-k9z")).toBe(true);
+    expect(kodeAmbilSah("AB0K9Z")).toBe(false);
+    expect(kodeAmbilSah("ABIK9Z")).toBe(false);
+    expect(kodeAmbilSah("AB3K9")).toBe(false);
+  });
+
+  it("TOTP: tidak diambil & serah drop point tanpa kode; antar rumah DITERIMA tidak", () => {
+    expect(statusButuhTotp({ status: "SIAP_DIAMBIL" }, "DITERIMA")).toBe(true);
+    expect(statusButuhTotp({ status: "SIAP_DIAMBIL" }, "TIDAK_DIAMBIL")).toBe(true);
+    expect(statusButuhTotp({ status: "DIKIRIM" }, "DITERIMA")).toBe(false);
+    expect(statusButuhTotp({ status: "DIKEMAS" }, "SIAP_DIAMBIL")).toBe(false);
+  });
+
+  it("tombol serah hanya paket SIAP_DIAMBIL di drop point; keterangan tanpa kode", () => {
+    expect(bisaSerahKode({ status: "SIAP_DIAMBIL", dropPoint: "DP" })).toBe(true);
+    expect(bisaSerahKode({ status: "SIAP_DIAMBIL", dropPoint: null })).toBe(false);
+    expect(bisaSerahKode({ status: "DITERIMA", dropPoint: "DP" })).toBe(false);
+    expect(keteranganKodeAmbil({ kodeAmbil: null })).toContain("belum membuka");
+    expect(keteranganKodeAmbil({ kodeAmbil: { dipakai: false, terkunciSampai: null } })).toContain(
+      "siap",
+    );
+    expect(
+      keteranganKodeAmbil({
+        kodeAmbil: { dipakai: false, terkunciSampai: "2026-12-24T03:15:00Z" },
+      }),
+    ).toContain("10.15");
+  });
+
+  it("pesan salah / terkunci dari rincian respons", () => {
+    const salah = new GalatAdmin(422, "KODE_AMBIL_SALAH", "Kode ambil salah.", [], {
+      kode: "KODE_AMBIL_SALAH",
+      sisaPercobaan: 2,
+    });
+    expect(pesanSerahKode(salah)).toContain("Sisa 2 percobaan");
+    const kunci = new GalatAdmin(423, "KODE_AMBIL_TERKUNCI", "x", [], {
+      terkunciSampai: "2026-12-24T03:15:00Z",
+    });
+    expect(pesanSerahKode(kunci)).toContain("10.15 WIB");
+    expect(pesanSerahKode(new GalatAdmin(422, "DITOLAK", "Sudah dipakai."))).toBe("Sudah dipakai.");
+    expect(pesanSerahKode(new Error("x"))).toBe("Gagal menyerahkan paket.");
+  });
+});

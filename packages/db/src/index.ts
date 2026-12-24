@@ -82,7 +82,9 @@ export {
   type DaftarAntarAdmin,
   type DetailPengirimanSlot,
   type FilterSlotPengiriman,
+  type HasilSerahKode,
   type HasilUbahStatusPaket,
+  type OpsiRepoAdminPengiriman,
   type PaketAdmin,
   type PickingBelumTerkirim,
   type PickingGrupAdmin,
@@ -91,7 +93,16 @@ export {
   type SlotCalonDaftarAntar,
   type SlotPengirimanAdmin,
   type StopAdmin,
+  PESAN_SERAH_BUTUH_BUKTI,
 } from "./repo/pengiriman.js";
+export {
+  buatRepoKodeAmbil,
+  GalatKodeAmbilTidakTerbaca,
+  type KodeAmbilPembeli,
+  type PenyandiKodeAmbil,
+  type RefPaketPembeli,
+  type RepoKodeAmbil,
+} from "./repo/kode-ambil.js";
 // T-052c: pesanan individu (COD terbit / Xendit lunas) → outbox picking → paket & daftar antar.
 export {
   buatRepoPesananIndividuSiap,

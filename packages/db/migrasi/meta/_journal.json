@@ -183,6 +183,13 @@
       "when": 1797500000000,
       "tag": "0025_pengerasan_db_t056",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1797800000000,
+      "tag": "0026_kode_ambil_t062",
+      "breakpoints": true
     }
   ]
 }

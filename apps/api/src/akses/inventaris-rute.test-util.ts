@@ -80,6 +80,9 @@ export const INVENTARIS_RUTE: Readonly<Record<string, KelasRute>> = {
   "GET /api/tagihan/:id/pembayaran": { jenis: "PEMBELI_ID", sumber: "TAGIHAN" },
   "GET /api/pesanan/:id": { jenis: "PEMBELI_ID", sumber: "PESANAN" },
   "GET /api/pesanan-individu/:id": { jenis: "PEMBELI_ID", sumber: "PESANAN" },
+  // T-062 kode ambil drop point: hanya pemilik paket; akun lain → 404 identik.
+  "GET /api/pesanan/:id/kode-ambil": { jenis: "PEMBELI_ID", sumber: "PESANAN" },
+  "GET /api/pesanan-individu/:id/kode-ambil": { jenis: "PEMBELI_ID", sumber: "PESANAN" },
   "DELETE /api/alamat/:id": { jenis: "PEMBELI_ID", sumber: "ALAMAT" },
   "PUT /api/grup/:kode/keranjang/:satuanJualId": { jenis: "PEMBELI_ID", sumber: "GRUP" },
   "DELETE /api/grup/:kode/keranjang/:satuanJualId": { jenis: "PEMBELI_ID", sumber: "GRUP" },
@@ -151,6 +154,8 @@ export const INVENTARIS_RUTE: Readonly<Record<string, KelasRute>> = {
   "POST /api/admin/pengiriman/slot/:id/picking/unduh": izin("pengiriman.lihat"),
   "POST /api/admin/pengiriman/slot/:id/antar/unduh": izin("pengiriman.lihat"),
   "POST /api/admin/pengiriman/slot/:slotId/paket/:paketId/status": izin("pengiriman.ubah_status"),
+  "POST /api/admin/pengiriman/slot/:slotId/paket/:paketId/serah-kode":
+    izin("pengiriman.serah_kode"),
   // T-038 impor CSV produk (kolom harga/produk juga diperiksa per baris: harga.ubah / produk.ubah, IC-08).
   "GET /api/admin/impor-produk/template": izin("produk.impor"),
   "POST /api/admin/impor-produk/pratinjau": izin("produk.impor"),

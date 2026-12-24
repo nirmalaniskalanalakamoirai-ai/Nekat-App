@@ -7,17 +7,31 @@
 //                                                                kontak=true → + pii.lihat + TOTP ulang
 //   POST /api/admin/pengiriman/slot/:slotId/paket/:paketId/status  ubah status kirim       pengiriman.ubah_status
 //                                                                ke=TIDAK_DIAMBIL (F-28) → + TOTP ulang
+//                                                                SIAP_DIAMBIL→DITERIMA tanpa kode → + TOTP
+//   POST /api/admin/pengiriman/slot/:slotId/paket/:paketId/serah-kode  serah drop point     pengiriman.serah_kode
+//                                                                dengan kode ambil pembeli (T-062, PK-11)
 //
 // TOTP ulang (pola T-039: `kodeTotp`, satu langkah sekali pakai, jatah percobaan sama dengan login) untuk
 // dua hal berisiko: unduhan berisi nama/HP/alamat penerima, dan status akhir TIDAK_DIAMBIL (PK-07).
 // Unduh/cetak memakai POST (CSRF + setiap unduhan tercatat log_admin; daftar antar juga log_audit, O-12).
 // Status kirim: alasan WAJIB, kunci optimistik `versiSebelum`, paket wajib milik slot di URL (IDOR → 404).
+// T-062: serah di drop point (SIAP_DIAMBIL → DITERIMA) butuh bukti — kode ambil pembeli lewat `serah-kode`
+// (batas laju per admin + kunci salah berulang per paket di DB, pencocokan HMAC constant-time), atau TOTP ulang
+// lewat rute status (serah tanpa kode). Kode yang diketik tidak pernah dicatat ke log.
 import type { BarisPickingAdmin, BarisUnduhAntar, RepoAdminPengiriman } from "@nekat/db";
-import { barisCsv, IZIN, punyaIzin, STATUS_PAKET } from "@nekat/domain";
+import {
+  barisCsv,
+  IZIN,
+  kodeAmbilSah,
+  normalisasiKodeAmbil,
+  punyaIzin,
+  STATUS_PAKET,
+} from "@nekat/domain";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { FastifyPluginCallbackZod } from "fastify-type-provider-zod";
 import { z } from "zod";
 import type { KonteksLog } from "@nekat/db";
+import { BatasLaju } from "./http-util.js";
 
 type Router = Parameters<FastifyPluginCallbackZod>[0];
 
@@ -27,6 +41,11 @@ export interface DepRutePengirimanAdmin {
   readonly izinSesi: (req: FastifyRequest) => ReadonlySet<string>;
   /** TOTP ulang per tindakan; false = kode salah / sudah dipakai / akun terkunci. */
   readonly verifikasiTotp: (req: FastifyRequest, kode: string) => Promise<boolean>;
+  readonly adminId: (req: FastifyRequest) => string;
+  /** T-062: false = KODE_AMBIL_KUNCI kosong → serah dengan kode 503 (gagal tertutup). */
+  readonly kodeAmbilAktif: boolean;
+  /** Percobaan serah-kode per admin per menit (bawaan 20), di atas kunci per paket di DB. */
+  readonly batasSerahKodePerMenit?: number;
 }
 
 const GALAT = {
@@ -48,7 +67,29 @@ const GALAT = {
     kode: "TOTP_WAJIB",
     pesan: "Tindakan ini butuh kode authenticator (6 angka).",
   },
+  KODE_AMBIL_NONAKTIF: {
+    kode: "KODE_AMBIL_NONAKTIF",
+    pesan:
+      "Kode ambil belum aktif di server ini. Serahkan tanpa kode (kode authenticator + alasan).",
+  },
+  KODE_AMBIL_SALAH: { kode: "KODE_AMBIL_SALAH", pesan: "Kode ambil salah." },
+  KODE_AMBIL_TERKUNCI: {
+    kode: "KODE_AMBIL_TERKUNCI",
+    pesan:
+      "Kode ambil salah berulang: serah dengan kode dikunci sementara dan dicatat untuk ditinjau. Cocokkan identitas pembeli lalu serahkan tanpa kode (kode authenticator + alasan), atau coba lagi nanti.",
+  },
+  TERLALU_SERING: {
+    kode: "TERLALU_SERING",
+    pesan: "Terlalu banyak percobaan kode ambil. Tunggu sebentar lalu coba lagi.",
+  },
 } as const;
+
+/** Masukan kode ambil (huruf kecil/spasi/tanda hubung boleh); bentuk salah → 400 tanpa memakai jatah. */
+const kodeAmbil = z
+  .string()
+  .max(20)
+  .transform(normalisasiKodeAmbil)
+  .refine(kodeAmbilSah, "Kode ambil 6 huruf/angka");
 
 const kodeTotp = z.string().regex(/^\d{6}$/);
 
@@ -142,6 +183,7 @@ const tanggalBerkas = () => new Date().toISOString().slice(0, 10);
 
 export function daftarRutePengirimanAdmin(r: Router, dep: DepRutePengirimanAdmin): void {
   const L = IZIN.PENGIRIMAN_LIHAT;
+  const batasSerah = new BatasLaju({ maks: dep.batasSerahKodePerMenit ?? 20, jendelaMs: 60_000 });
 
   function repo(reply: FastifyReply): RepoAdminPengiriman | null {
     if (!dep.repo) {
@@ -207,6 +249,7 @@ export function daftarRutePengirimanAdmin(r: Router, dep: DepRutePengirimanAdmin
           ? { ...d.daftarAntar, dibuatPada: iso(d.daftarAntar.dibuatPada) }
           : null,
         bolehUbahStatus: punyaIzin(izin, IZIN.PENGIRIMAN_UBAH_STATUS),
+        bolehSerahKode: dep.kodeAmbilAktif && punyaIzin(izin, IZIN.PENGIRIMAN_SERAH_KODE),
         bolehKontak: punyaIzin(izin, IZIN.PII_LIHAT),
       };
     },
@@ -288,7 +331,11 @@ export function daftarRutePengirimanAdmin(r: Router, dep: DepRutePengirimanAdmin
     async (req, reply) => {
       const o = repo(reply);
       if (!o) return reply;
-      const butuhTotp = req.body.ke === "TIDAK_DIAMBIL";
+      // TIDAK_DIAMBIL selalu TOTP. DITERIMA: TOTP hanya bila dikirim (serah drop point tanpa kode); repo
+      // menolak SIAP_DIAMBIL → DITERIMA tanpa bukti, DIKIRIM → DITERIMA (antar rumah) tidak butuh TOTP.
+      const butuhTotp =
+        req.body.ke === "TIDAK_DIAMBIL" ||
+        (req.body.ke === "DITERIMA" && req.body.kodeTotp !== undefined);
       if (butuhTotp && !(await totpLolos(req, reply, req.body.kodeTotp))) return reply;
       const log = {
         ...dep.konteks(req, IZIN.PENGIRIMAN_UBAH_STATUS, req.body.alasan),
@@ -302,6 +349,47 @@ export function daftarRutePengirimanAdmin(r: Router, dep: DepRutePengirimanAdmin
         log,
         totpLolos: butuhTotp,
       });
+    },
+  );
+
+  r.post(
+    "/pengiriman/slot/:slotId/paket/:paketId/serah-kode",
+    {
+      config: { izinAdmin: IZIN.PENGIRIMAN_SERAH_KODE },
+      schema: {
+        params: z.object({ slotId: z.uuid(), paketId: z.uuid() }),
+        body: z.strictObject({
+          kode: kodeAmbil,
+          versiSebelum: z.string().regex(/^\d{1,20}$/),
+        }),
+      },
+    },
+    async (req, reply) => {
+      const o = repo(reply);
+      if (!o) return reply;
+      if (!dep.kodeAmbilAktif) return reply.code(503).send(GALAT.KODE_AMBIL_NONAKTIF);
+      const adminId = dep.adminId(req);
+      if (!batasSerah.ambil(adminId)) {
+        void reply.header("retry-after", String(batasSerah.sisaDetik(adminId)));
+        return reply.code(429).send(GALAT.TERLALU_SERING);
+      }
+      const alasan = "Serah di drop point dengan kode ambil";
+      const h = await o.serahDenganKode({
+        slotId: req.params.slotId,
+        paketId: req.params.paketId,
+        kode: req.body.kode,
+        versiSebelum: req.body.versiSebelum,
+        log: { ...dep.konteks(req, IZIN.PENGIRIMAN_SERAH_KODE, alasan), alasan },
+      });
+      if (h.hasil === "SALAH") {
+        return reply.code(422).send({ ...GALAT.KODE_AMBIL_SALAH, sisaPercobaan: h.sisaPercobaan });
+      }
+      if (h.hasil === "TERKUNCI") {
+        return reply
+          .code(423)
+          .send({ ...GALAT.KODE_AMBIL_TERKUNCI, terkunciSampai: h.terkunciSampai.toISOString() });
+      }
+      return { status: h.status, grupSelesai: h.grupSelesai };
     },
   );
 }
