@@ -1,11 +1,11 @@
 # CI dasar NEKAT (T-012, ADR-0001 §3.4; hardening T-045a).
-# Tiga job paralel: verifikasi (install lockfile beku → lint → format → typecheck → unit test → build),
-# audit dependensi produksi, dan pindai rahasia (gitleaks).
+# Empat job paralel: verifikasi (install lockfile beku → lint → format → typecheck → unit test → build),
+# audit dependensi produksi, pindai rahasia (gitleaks), dan image deploy (T-045b: build + uji asap compose).
 # Semua action dipin ke commit SHA penuh; Dependabot (.github/dependabot.yml) memperbaruinya.
 # Belum ada di sini (menyusul):
 #   - E2E Playwright                                → T-043/T-044
-#   - Sisa T-045: deploy staging, backup DB, naik ke Node Active LTS,
-#     pin image gitleaks per digest, branch protection
+#   - Sisa T-045: deploy staging otomatis (paket server sudah ada di deploy/, T-045b), naik ke Node
+#     Active LTS, pin image gitleaks/hadolint & base image deploy per digest, branch protection
 name: CI
 
 on:
@@ -120,3 +120,70 @@ jobs:
             -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo \
             ghcr.io/gitleaks/gitleaks:v8.28.0 \
             git /repo --redact --verbose --no-banner
+
+  # T-045b: image server (deploy/Dockerfile) wajib tetap bisa di-build & dijalankan. Tidak ada push ke
+  # registry; image hanya hidup di runner. Uji asap memakai docker compose yang sama dengan server
+  # (domain localhost → sertifikat lokal Caddy), lalu cadangan + uji pulih.
+  image-deploy:
+    name: Image deploy (build + uji asap compose)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Lint skrip shell deploy
+        run: shellcheck -x deploy/nekat.sh deploy/backup/*.sh deploy/bin/*.sh
+
+      # TODO T-045: pin image hadolint per digest (sama seperti gitleaks di atas).
+      - name: Lint Dockerfile (hadolint)
+        run: docker run --rm -i hadolint/hadolint:v2.12.0 < deploy/Dockerfile
+
+      - name: Build image api, worker, web
+        env:
+          DOCKER_BUILDKIT: "1"
+        run: |
+          for target in api worker web; do
+            docker build -f deploy/Dockerfile --target "$target" \
+              --build-arg VITE_BASE_URL_PUBLIK=https://localhost -t "nekat-$target:ci" .
+          done
+
+      - name: Cek sintaks Caddyfile
+        run: |
+          docker run --rm -e NEKAT_DOMAIN=ci.contoh.invalid -e ACME_EMAIL=ci@contoh.invalid \
+            nekat-web:ci caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+
+      - name: Siapkan env uji (kunci acak sekali pakai, staging)
+        working-directory: deploy
+        run: |
+          ./nekat.sh siapkan-env
+          sed -i -e 's/^NODE_ENV=$/NODE_ENV=staging/' -e 's/^NEKAT_DOMAIN=$/NEKAT_DOMAIN=localhost/' \
+            -e 's/^ACME_EMAIL=$/ACME_EMAIL=ci@contoh.invalid/' -e 's/^WA_MODE=$/WA_MODE=log/' \
+            -e 's/^NEKAT_IZINKAN_DATA_UJI=0$/NEKAT_IZINKAN_DATA_UJI=1/' \
+            -e 's/^NEKAT_IZINKAN_DRAF_LEGAL=0$/NEKAT_IZINKAN_DRAF_LEGAL=1/' .env.produksi
+          mkdir -p konfig
+          cp ../config/lokasi.example.json konfig/lokasi.json
+          echo ci > .versi
+          ./nekat.sh compose config --quiet
+
+      - name: Jalankan stack & uji asap
+        working-directory: deploy
+        env:
+          NEKAT_VERSI: ci
+        run: |
+          ./nekat.sh compose up -d --no-build --wait --wait-timeout 300
+          ./nekat.sh status
+          curl -fsSk -o /dev/null https://localhost/
+          grep -q zona-pilot <<<"$(curl -fsSk https://localhost/api/zona)"
+          grep -qi "^content-security-policy: default-src 'self'" <<<"$(curl -sSkI https://localhost/)"
+          test "$(curl -sk -o /dev/null -w '%{http_code}' -X POST https://localhost/api/webhook/xendit \
+            -H 'content-type: application/json' -d '{}')" = 503
+          ./nekat.sh cek || true
+          ./nekat.sh cadangkan
+          ./nekat.sh uji-pulih
+
+      - name: Log container bila gagal
+        if: failure()
+        working-directory: deploy
+        run: ./nekat.sh compose logs --no-color --tail 100 || true
