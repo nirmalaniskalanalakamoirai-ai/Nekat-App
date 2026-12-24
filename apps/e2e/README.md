@@ -25,6 +25,12 @@ pnpm e2e -- --repeat-each=10   # cek flaky sebelum merge
 - Tanpa `waitForTimeout` (lint). Waktu: fixture memajukan `cut_off_pada` / TTL tagihan milik tes lalu memicu job
   worker sekali (`fixtures/pekerja.ts`).
 - Semua harga/saldo/tarif di fixtures FIKTIF, hanya untuk DB uji sekali pakai.
+- Admin uji (T-058): dibuat lewat CLI `apps/api/dist/cli-admin.js buat` (`fixtures/admin.ts`), kunci admin acak per
+  run (`E2E_ADMIN_TOTP_KUNCI`, `E2E_ADMIN_HMAC_KUNCI`; ikut ditulis ke `env.sh` mode `--tumpukan-saja`). Kode TOTP
+  sekali pakai per langkah naik; kehabisan jatah jendela = menunggu langkah maju (`expect.poll`, maks. ±30 dtk).
+  Context admin (`contextAdmin`) membawa `X-Forwarded-For` TEST-NET sendiri karena API uji memakai
+  `TRUST_PROXY=127.0.0.1` dan batas masuk admin 10/menit per IP.
+- WA mode log: `fixtures/wa.ts` membaca `outbox`/`pesan_wa` dari DB uji dan memicu job `wa-kirim` sekali.
 - `retries: 0`. Tes flaky diberi tag `@karantina` (lajur non-blokir: `E2E_KARANTINA=1 pnpm e2e -- --grep @karantina`).
 - Suite Xendit sandbox `@sandbox`: `E2E_XENDIT_SANDBOX=1` + `XENDIT_SECRET_KEY`/`XENDIT_CALLBACK_TOKEN` mode test.
 - Pagar DB: fixture menolak `E2E_DATABASE_URL` yang namanya bukan `nekat_e2e_*` (kecuali `E2E_IZINKAN_DB_NON_UJI=1`).
