@@ -27,3 +27,13 @@ pnpm e2e -- --repeat-each=10   # cek flaky sebelum merge
 - Semua harga/saldo/tarif di fixtures FIKTIF, hanya untuk DB uji sekali pakai.
 - `retries: 0`. Tes flaky diberi tag `@karantina` (lajur non-blokir: `E2E_KARANTINA=1 pnpm e2e -- --grep @karantina`).
 - Suite Xendit sandbox `@sandbox`: `E2E_XENDIT_SANDBOX=1` + `XENDIT_SECRET_KEY`/`XENDIT_CALLBACK_TOKEN` mode test.
+- Pagar DB: fixture menolak `E2E_DATABASE_URL` yang namanya bukan `nekat_e2e_*` (kecuali `E2E_IZINKAN_DB_NON_UJI=1`).
+  Dengan `E2E_PG_ADMIN_URL` di luar CI, database uji dihapus setelah run (`E2E_SIMPAN_DB=1` untuk menyimpan).
+
+## Artefak & data sensitif
+
+Trace Playwright (`test-results/artefak/**/trace.zip`, juga yang diunggah CI saat gagal) merekam header &
+cookie permintaan, termasuk header `x-nekat-dev-token` (token OTP dev) dan cookie sesi pembeli uji. Semuanya
+acak per run dan hanya berlaku untuk tumpukan + DB uji sekali pakai yang sudah dimatikan; jangan pernah
+menjalankan suite ini dengan token/DB staging atau production. `test-results/tumpukan/env.sh` (izin 600) tidak
+ikut diunggah.

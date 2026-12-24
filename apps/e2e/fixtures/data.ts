@@ -8,7 +8,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import pg from "pg";
-import { q, satu, transaksi } from "./db.js";
+import { q, satu, transaksi, urlDbUji } from "./db.js";
 
 interface KonfigLokasiUji {
   readonly zona: readonly { kode: string; dropPoint: readonly { lat: number; lng: number }[] }[];
@@ -74,8 +74,7 @@ export interface ZonaUji {
  * berisi slot milik tes ini.
  */
 export async function sewaZona(): Promise<ZonaUji> {
-  const url = process.env["E2E_DATABASE_URL"];
-  if (!url) throw new Error("E2E_DATABASE_URL wajib diisi");
+  const url = urlDbUji();
   const c = new pg.Client({ connectionString: url, application_name: "nekat-e2e-sewa-zona" });
   await c.connect();
   try {

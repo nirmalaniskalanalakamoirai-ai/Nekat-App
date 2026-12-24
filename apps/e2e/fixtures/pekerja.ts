@@ -2,6 +2,7 @@
 // (apps/worker/src/worker.ts), alih-alih menunggu cron menit berikutnya. Worker yang sedang jalan yang
 // mengerjakannya — jalur kode production tidak diubah, tidak ada jam yang disuntik.
 import { PgBoss } from "pg-boss";
+import { urlDbUji } from "./db.js";
 
 /** Nama antrean (sama dengan ANTREAN_CUTOFF di apps/worker/src/worker.ts). */
 export const ANTREAN = {
@@ -11,8 +12,7 @@ export const ANTREAN = {
 } as const;
 
 export async function picuJob(nama: (typeof ANTREAN)[keyof typeof ANTREAN]): Promise<void> {
-  const url = process.env["E2E_DATABASE_URL"];
-  if (!url) throw new Error("E2E_DATABASE_URL wajib diisi");
+  const url = urlDbUji();
   // Klien kirim saja: tanpa supervisi/jadwal/migrasi (worker pemilik skema pg-boss).
   const boss = new PgBoss({
     connectionString: url,

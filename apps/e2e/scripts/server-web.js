@@ -23,8 +23,15 @@ const MIME = {
   ".txt": "text/plain; charset=utf-8",
 };
 
+/** null = tidak ada berkas (fallback SPA); undefined = path tidak sah (400). */
 function berkasStatis(pathname) {
-  const relatif = normalize(decodeURIComponent(pathname)).replace(/^([/\\])+/, "");
+  let terurai;
+  try {
+    terurai = decodeURIComponent(pathname);
+  } catch {
+    return undefined;
+  }
+  const relatif = normalize(terurai).replace(/^([/\\])+/, "");
   const penuh = join(DIST, relatif);
   if (!penuh.startsWith(DIST + sep) && penuh !== DIST) return null;
   try {
@@ -57,7 +64,13 @@ createServer((req, res) => {
     req.pipe(keluar);
     return;
   }
-  const berkas = berkasStatis(url.pathname) ?? join(DIST, "index.html");
+  const hasil = berkasStatis(url.pathname);
+  if (hasil === undefined) {
+    res.writeHead(400, { "content-type": "text/plain; charset=utf-8" });
+    res.end("path tidak sah");
+    return;
+  }
+  const berkas = hasil ?? join(DIST, "index.html");
   res.writeHead(200, {
     "content-type": MIME[extname(berkas)] ?? "application/octet-stream",
     "cache-control": "no-store",

@@ -19,6 +19,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -180,6 +181,29 @@ async function siapkanDb(urlAdmin) {
   return u.toString();
 }
 
+/**
+ * Database uji di PostgreSQL milik orang lain (E2E_PG_ADMIN_URL) dihapus setelah run lokal agar tidak
+ * menumpuk. Di CI (service container sekali pakai) dibiarkan. E2E_SIMPAN_DB=1 = simpan untuk debugging.
+ */
+let dbUntukDihapus = null;
+
+async function hapusDbUji() {
+  if (!dbUntukDihapus) return;
+  const { urlAdmin, nama } = dbUntukDihapus;
+  dbUntukDihapus = null;
+  const c = new pg.Client({ connectionString: urlAdmin });
+  try {
+    await c.connect();
+    // WITH (FORCE): koneksi API/worker yang masih menutup diputus (PostgreSQL ≥ 13).
+    await c.query(`DROP DATABASE IF EXISTS ${nama} WITH (FORCE)`);
+    log(`database uji ${nama} dihapus`);
+  } catch (e) {
+    log(`database uji ${nama} gagal dihapus: ${e instanceof Error ? e.message : String(e)}`);
+  } finally {
+    await c.end().catch(() => undefined);
+  }
+}
+
 function hentikanSemua() {
   sedangBerhenti = true;
   for (const { p } of anak.reverse()) {
@@ -207,8 +231,12 @@ async function nyalakanTumpukan() {
       );
     }
   }
-  const urlAdmin = process.env["E2E_PG_ADMIN_URL"] || (await nyalakanPgLokal());
+  const urlAdminLuar = process.env["E2E_PG_ADMIN_URL"];
+  const urlAdmin = urlAdminLuar || (await nyalakanPgLokal());
   const databaseUrl = await siapkanDb(urlAdmin);
+  if (urlAdminLuar && !process.env["CI"] && !process.env["E2E_SIMPAN_DB"]) {
+    dbUntukDihapus = { urlAdmin, nama: new URL(databaseUrl).pathname.slice(1) };
+  }
   const portApi = await portBebas();
   const portWeb = await portBebas();
   const baseUrl = `http://localhost:${String(portWeb)}`;
@@ -298,7 +326,7 @@ async function utama() {
   for (const s of ["SIGINT", "SIGTERM"]) {
     process.on(s, () => {
       hentikanSemua();
-      process.exit(130);
+      void hapusDbUji().finally(() => process.exit(130));
     });
   }
   if (perluBuild) {
@@ -330,6 +358,8 @@ async function utama() {
       ].join("\n"),
       { mode: 0o600 },
     );
+    // `mode` hanya berlaku saat berkas dibuat; berkas lama dari run sebelumnya dipaksa 600 juga.
+    chmodSync(berkasEnv, 0o600);
     log(`tumpukan jalan di ${target.baseUrl}; env: ${berkasEnv}. Ctrl+C untuk berhenti.`);
     await new Promise(() => undefined);
   }
@@ -346,11 +376,12 @@ async function utama() {
   });
   const kode = await new Promise((ok) => pw.on("exit", (k) => ok(k ?? 1)));
   hentikanSemua();
+  await hapusDbUji();
   process.exit(kode);
 }
 
 utama().catch((e) => {
   process.stderr.write(`[e2e] ✗ ${e instanceof Error ? e.message : String(e)}\n`);
   hentikanSemua();
-  process.exit(1);
+  void hapusDbUji().finally(() => process.exit(1));
 });

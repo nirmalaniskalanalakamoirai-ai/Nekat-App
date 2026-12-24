@@ -1,5 +1,5 @@
-// "Beli sendiri" / pesanan individu (T-051, PR #69) + alamat antar (T-052a, PR #71). Belum ada ID E2E di
-// rencana-tes.md §2 (matriks disusun sebelum F-27); ID sementara di judul: E2E-IND-01/02.
+// "Beli sendiri" / pesanan individu (T-051, PR #69) + alamat antar (T-052a, PR #71): E2E-33/34
+// (docs/test/rencana-tes.md §2.2b, ditambahkan T-043).
 // Keranjang diisi lewat UI (katalog → detail → keranjang), karena alur ini memang dimulai di sana.
 import type { Page } from "@playwright/test";
 import { buatProduk, isiSaldo } from "../fixtures/data.js";
@@ -17,7 +17,7 @@ async function isiKeranjangLaluBeliSendiri(page: Page, namaProduk: string): Prom
   await expect(page.getByRole("button", { name: "Buat pesanan" })).toBeVisible();
 }
 
-test("E2E-IND-01: beli sendiri, ambil di drop point, lunas dengan Saldo NEKAT", async ({
+test("E2E-33: beli sendiri, ambil di drop point, lunas dengan Saldo NEKAT", async ({
   pembeliBaru,
   zona,
 }) => {
@@ -51,7 +51,7 @@ test("E2E-IND-01: beli sendiri, ambil di drop point, lunas dengan Saldo NEKAT", 
   );
 });
 
-test("E2E-IND-02: beli sendiri, antar ke rumah: tambah alamat (titik GPS) → ongkir → tagihan QRIS", async ({
+test("E2E-34: beli sendiri, antar ke rumah: tambah alamat (titik GPS) → ongkir → tagihan QRIS", async ({
   pembeliBaru,
   zona,
 }) => {

@@ -1,8 +1,8 @@
 // Suite OPSIONAL Xendit sandbox (lajur B, RT-05) — tag @sandbox, tidak ikut lajur A. Hanya jalan bila
 // E2E_XENDIT_SANDBOX=1 dan tumpukan memakai gateway `xendit` mode test:
 //   - tumpukan sendiri: `E2E_XENDIT_SANDBOX=1 XENDIT_SECRET_KEY=xnd_development_… XENDIT_CALLBACK_TOKEN=… pnpm e2e`
-//     (scripts/jalankan.js meneruskan kunci ke API/worker; kunci tidak pernah ditulis ke berkas/log), atau
-//   - staging: E2E_BASE_URL + E2E_DATABASE_URL ke staging (webhook publik terdaftar di dashboard test).
+//     (scripts/jalankan.js meneruskan kunci ke API/worker; kunci tidak pernah ditulis ke berkas/log).
+//   Lajur B di staging menunggu endpoint seed bertoken (RT-03); fixture ini hanya untuk DB uji nekat_e2e_*.
 // Yang diverifikasi di sini: tagihan → instruksi QRIS dari Xendit test mode (bukan gateway palsu).
 // Bayar → webhook → LUNAS butuh URL webhook publik + verifikasi endpoint simulasi bayar (X-01): ditandai
 // fixme sampai X-01 & staging (K-19) tersedia.
