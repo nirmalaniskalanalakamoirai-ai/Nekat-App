@@ -10,9 +10,13 @@
 // sambil memegang kunci grup (deadlock).
 // T-051 (K-57): invoice INDIVIDU (grup_id NULL) melewati kunci grup & peserta (pembayaran.md §3.5 "Pesanan
 // individu: invoice → pembayaran → akun → akun_saldo"); selalu "menerima pembayaran" selama DITERBITKAN.
-// WA pembayaran individu belum dikirim (templat WA pesanan individu belum ada; payload WA memuat grupId).
+// T-053a: LUNAS individu → outbox WA `individu_pembayaran_diterima` (kunci per pembayaran, payload tanpa grupId).
+// Pembayaran individu TERLAMBAT belum ber-WA (WA-15 memuat nama grup; templat individu belum diputuskan).
 import {
+  BASI_WA_INDIVIDU_JAM,
   hasilDariAksi,
+  kunciWaIndividuPembayaran,
+  payloadWaIndividu,
   putuskanKonfirmasi,
   type AksiKonfirmasi,
   type HasilTerapkan,
@@ -393,6 +397,24 @@ export function buatRepoKonfirmasi(db: Db): RepoKonfirmasi {
                 refId: ref.invoiceId,
                 data: { pembayaranId: pid, sumber: m.event ? "WEBHOOK" : "CEK" },
               });
+              // T-053a (IND-06): WA ke pembayar, nominal = pembayaran ini (milik penerima). Tanpa grupId.
+              await tx
+                .insert(outbox)
+                .values({
+                  jenis: "WA",
+                  kunciIdempotensi: kunciWaIndividuPembayaran(pid, inv.pembayarAkunId),
+                  payload: payloadWaIndividu({
+                    template: "individu_pembayaran_diterima",
+                    peristiwa: "PESANAN_INDIVIDU_LUNAS",
+                    akunId: inv.pembayarAkunId,
+                    ref: { jenis: "pembayaran", id: pid },
+                    invoiceId: ref.invoiceId,
+                    nominalRp: p.jumlahRp,
+                  }),
+                  kirimSetelah: m.sekarang,
+                  kedaluwarsaPesan: new Date(m.sekarang.getTime() + BASI_WA_INDIVIDU_JAM * JAM_MS),
+                })
+                .onConflictDoNothing({ target: outbox.kunciIdempotensi });
               break;
             }
             await tx

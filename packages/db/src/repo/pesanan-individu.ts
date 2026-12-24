@@ -13,11 +13,14 @@
 // Tidak ada HTTP di dalam transaksi. Harga (snapshot katalog segar) & ongkir disiapkan pemanggil SEBELUM
 // transaksi; di dalam kunci tujuan/gudang/modal dibaca ulang (beda → `RencanaBasi`, pemanggil mengulang).
 // Klien tidak pernah mengirim harga, ongkir, atau nominal; `totalDilihatRp` hanya batas persetujuan (probe R4).
+// T-053a: COD → outbox WA `individu_cod_diterbitkan` (kunci per invoice) bersama event CodDiterbitkan.
 import {
   cekSlotIndividu,
   GalatCheckout,
   JENIS_AUDIT_TERBIT_INDIVIDU,
   kunciCodDiterbitkan,
+  kunciWaIndividuCod,
+  payloadWaIndividu,
   PESAN_TOLAK_COD,
   type CaraKirimIndividu,
   type HasilKelayakanCod,
@@ -105,6 +108,15 @@ export interface PesananIndividuRingkas {
   readonly kedaluwarsaPada: Date | null;
   readonly lunasPada: Date | null;
   readonly slot: SlotIndividu;
+  /** T-053a: paket individu (T-052c) bila sudah masuk pemenuhan; null = belum dikemas. Tanpa PII. */
+  readonly paket: {
+    readonly status: string;
+    readonly dikemasPada: Date;
+    readonly dikirimPada: Date | null;
+    readonly siapDiambilPada: Date | null;
+    readonly diterimaPada: Date | null;
+    readonly tidakDiambilPada: Date | null;
+  } | null;
   readonly baris: readonly {
     readonly nama: string;
     readonly qty: number;
@@ -262,15 +274,23 @@ async function bacaRingkas(
     mulai: string;
     selesai: string;
     cut_off_pada: Date | string;
+    paket_status: string | null;
+    paket_dibuat_pada: Date | string | null;
+    dikirim_pada: Date | string | null;
+    siap_diambil_pada: Date | string | null;
+    diterima_pada: Date | string | null;
+    tidak_diambil_pada: Date | string | null;
   }>(sql`
     SELECT i.id, i.nomor, i.status, i.metode_bayar, p.cara_kirim, i.total_rp::text AS total_rp,
            i.ongkir_rp::text AS ongkir_rp, i.saldo_dipakai_rp::text AS saldo_dipakai_rp,
            i.sisa_bayar_rp::text AS sisa_bayar_rp, i.diterbitkan_pada, i.kedaluwarsa_pada, i.lunas_pada,
            s.id AS slot_id, s.tanggal::text AS tanggal, s.mulai::text AS mulai, s.selesai::text AS selesai,
-           s.cut_off_pada
+           s.cut_off_pada, pk.status AS paket_status, pk.dibuat_pada AS paket_dibuat_pada, pk.dikirim_pada,
+           pk.siap_diambil_pada, pk.diterima_pada, pk.tidak_diambil_pada
       FROM pesanan_individu p
       JOIN invoice i ON i.id = p.invoice_id
       JOIN slot_kirim s ON s.id = p.slot_kirim_id
+      LEFT JOIN paket pk ON pk.invoice_id = p.invoice_id
      WHERE p.akun_id = ${filter.akunId}
        ${filter.invoiceId !== undefined ? sql`AND p.invoice_id = ${filter.invoiceId}` : sql``}
      ORDER BY i.diterbitkan_pada DESC, i.id DESC
@@ -322,6 +342,17 @@ async function bacaRingkas(
       selesai: x.selesai.slice(0, 5),
       cutOffPada: waktu(x.cut_off_pada),
     },
+    paket:
+      x.paket_status === null
+        ? null
+        : {
+            status: x.paket_status,
+            dikemasPada: waktu(x.paket_dibuat_pada),
+            dikirimPada: waktuAtauNull(x.dikirim_pada),
+            siapDiambilPada: waktuAtauNull(x.siap_diambil_pada),
+            diterimaPada: waktuAtauNull(x.diterima_pada),
+            tidakDiambilPada: waktuAtauNull(x.tidak_diambil_pada),
+          },
     baris: perInvoice.get(x.id) ?? [],
   }));
 }
@@ -393,9 +424,15 @@ async function terbitkanDalam(
   }
 
   // 1. slot_kirim FOR SHARE (status/cut-off tidak berubah sampai commit).
-  const sr = await tx.execute<{ zona_id: string; status: string; cut_off_pada: Date | string }>(
-    sql`SELECT zona_id, status, cut_off_pada FROM slot_kirim WHERE id = ${p.slotId} FOR SHARE`,
-  );
+  const sr = await tx.execute<{
+    zona_id: string;
+    status: string;
+    cut_off_pada: Date | string;
+    slot_selesai: Date | string;
+  }>(sql`
+    SELECT zona_id, status, cut_off_pada,
+           ((tanggal + selesai) AT TIME ZONE 'Asia/Jakarta') AS slot_selesai
+      FROM slot_kirim WHERE id = ${p.slotId} FOR SHARE`);
   const slot = sr.rows[0];
   if (!slot) throw new GalatCheckout("SLOT_TIDAK_TERSEDIA");
   cekSlotIndividu({
@@ -552,6 +589,25 @@ async function terbitkanDalam(
           caraKirim: t.caraKirim,
         },
         kirimSetelah: m.sekarang,
+      })
+      .onConflictDoNothing({ target: outbox.kunciIdempotensi });
+    // T-053a (IND-06): WA "siapkan uang tunai Rp{sisa}" ke pembeli sendiri (nominal miliknya, tanpa grupId).
+    // Basi = akhir slot kirim (setelah barang diantar pesan ini tidak berguna lagi).
+    await tx
+      .insert(outbox)
+      .values({
+        jenis: "WA",
+        kunciIdempotensi: kunciWaIndividuCod(invoiceId, m.akunId),
+        payload: payloadWaIndividu({
+          template: "individu_cod_diterbitkan",
+          peristiwa: "COD_DITERBITKAN",
+          akunId: m.akunId,
+          ref: { jenis: "invoice", id: invoiceId },
+          invoiceId,
+          nominalRp: rencana.totalRp - saldoDipakai,
+        }),
+        kirimSetelah: m.sekarang,
+        kedaluwarsaPesan: waktu(slot.slot_selesai),
       })
       .onConflictDoNothing({ target: outbox.kunciIdempotensi });
   }

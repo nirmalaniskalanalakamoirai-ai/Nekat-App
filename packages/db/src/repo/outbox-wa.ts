@@ -168,14 +168,29 @@ export function buatRepoOutboxWa(db: Db, opsi: OpsiRepoOutboxWa = {}): RepoPengi
       const barisId = uuidAtauNull(par["barisInvoiceId"]) ?? refId("baris");
       let grupId = uuidAtauNull(par["grupId"]) ?? refId("grup");
       let kedaluwarsaTagihan: Date | null = null;
+      let jadwalKirim: KonteksWa["jadwalKirim"] = null;
       if (invoiceId) {
-        const r = await db.execute<{ grup_id: string; kedaluwarsa_pada: Date | string }>(
-          sql`SELECT grup_id, kedaluwarsa_pada FROM invoice WHERE id = ${invoiceId}`,
-        );
+        // T-053a: invoice individu (grup_id NULL) → jadwal dari slot `pesanan_individu` (tanpa grup).
+        const r = await db.execute<{
+          grup_id: string | null;
+          kedaluwarsa_pada: Date | string | null;
+          slot_mulai: Date | string | null;
+          slot_selesai: Date | string | null;
+        }>(sql`
+          SELECT i.grup_id, i.kedaluwarsa_pada,
+                 ((s.tanggal + s.mulai) AT TIME ZONE 'Asia/Jakarta') AS slot_mulai,
+                 ((s.tanggal + s.selesai) AT TIME ZONE 'Asia/Jakarta') AS slot_selesai
+            FROM invoice i
+            LEFT JOIN pesanan_individu p ON i.grup_id IS NULL AND p.invoice_id = i.id
+            LEFT JOIN slot_kirim s ON s.id = p.slot_kirim_id
+           WHERE i.id = ${invoiceId}`);
         const b = r.rows[0];
         if (b) {
           kedaluwarsaTagihan = tanggal(b.kedaluwarsa_pada);
           grupId ??= b.grup_id;
+          const mulai = tanggal(b.slot_mulai);
+          const selesai = tanggal(b.slot_selesai);
+          if (mulai && selesai) jadwalKirim = { mulai, selesai };
         }
       }
       let namaProduk: string | null = null;
@@ -197,6 +212,7 @@ export function buatRepoOutboxWa(db: Db, opsi: OpsiRepoOutboxWa = {}): RepoPengi
         jadwalBaru: null,
         namaDropPoint: null,
         namaProduk,
+        jadwalKirim,
       };
       if (!grupId) return kosong;
       const r = await db.execute<{

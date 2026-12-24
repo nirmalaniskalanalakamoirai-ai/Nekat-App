@@ -6,7 +6,12 @@ import { Link } from "react-router";
 import { jamSlot, tanggalSlot } from "../pesanan/teks";
 import { rupiah } from "../tagihan/format";
 import { apiBeliSendiri } from "./api";
-import { T_BELI_SENDIRI as T, teksStatusIndividu, tujuanSetelahTerbit } from "./logika";
+import {
+  linkDetailIndividu,
+  T_BELI_SENDIRI as T,
+  teksStatusIndividu,
+  tujuanSetelahTerbit,
+} from "./logika";
 
 export function DaftarBeliSendiri() {
   const q = useQuery({
@@ -39,6 +44,9 @@ export function DaftarBeliSendiri() {
                   {T.bayarSekarang}
                 </Link>
               )}
+              <Link to={linkDetailIndividu(p.invoiceId)} className="btn btn--ghost">
+                {T.lihatDetail}
+              </Link>
             </li>
           );
         })}

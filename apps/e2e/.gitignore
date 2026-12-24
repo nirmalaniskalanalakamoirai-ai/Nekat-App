@@ -1,0 +1,4 @@
+# Hasil run Playwright (artefak, log tumpukan, env.sh berisi token dev sekali pakai) — tidak di-commit
+test-results/
+playwright-report/
+blob-report/

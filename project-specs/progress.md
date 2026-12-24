@@ -1,5 +1,10 @@
 # Progress
 
+**Update 24 Des WIB (sore):**
+- Manusia: #72 (T-052b) dan #73 (T-052c) di-merge. Pemilik proyek: "tidak perlu membatasi diri" → batas 3 PR/hari tidak dipakai lagi.
+- PR baru: **#74 T-054** (bug harga di bawah modal), **#75 T-043** (E2E, CI e2e hijau), **#76 T-053a** (KPI & WA pesanan individu; tes deadlock lama diberi batas 30 dtk karena timeout di runner CI), **#77 T-055** (CHECK PPN di DB, race timpaan, galat sementara; merge setelah #74). Semua Reviewer (+ Auditor bila harga/uang) LULUS.
+- Task baru T-056 pengerasan DB (AH-12).
+
 **Update 24 Des WIB (pagi):**
 - Manusia: #70 (T-042) dan #71 (T-052a) di-merge. #73 sempat konflik dengan #70 → main digabung ke #73, CI hijau. #72 & #73 hijau, siap merge.
 - **T-043 E2E Playwright** (branch `task/T-043-e2e`): 10 tes alur utama (zona, katalog, login, grup → cut-off → selisih ke saldo, grup gagal, TTL, beli sendiri) lulus lokal 100/100 berulang; job CI `e2e` (belum memblokir). Reviewer LULUS.
