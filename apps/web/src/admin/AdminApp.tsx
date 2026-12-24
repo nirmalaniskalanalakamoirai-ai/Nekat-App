@@ -1,12 +1,13 @@
 // H-14 Panel admin (T-036, T-007 §6): login + TOTP wajib (H9), produk/SKU/satuan, stok,
 // ongkir & armada (T-031), diskon & gratis ongkir (T-032), grup/tinjauan/slot/pesanan (T-039),
-// picking & antar (T-040), impor CSV produk (T-038), laporan harian (T-041), log.
+// picking & antar (T-040), impor CSV produk (T-038), laporan harian (T-041), COD (T-034, T-052b), log.
 // Dimuat lazy dari main.tsx agar tidak menambah bundle pembeli.
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { NavLink, Navigate, Route, Routes, useNavigate } from "react-router";
 import { apiAdmin, aturCsrf, aturSaatSesiHabis, type GalatAdmin, type Saya } from "./api";
 import { HalamanCod } from "./Cod";
+import { DetailCodPesanan, HalamanCodPesanan } from "./CodPesanan";
 import { DaftarGrup, DetailGrup } from "./Grup";
 import { HalamanLog } from "./Log";
 import { akhiriSesi, KUNCI_SAYA, mulaiSesi } from "./sesi";
@@ -38,6 +39,7 @@ const MENU = [
   { ke: "/admin/pengiriman", label: "Picking & antar", izin: "pengiriman.lihat" },
   { ke: "/admin/laporan", label: "Laporan harian", izin: "laporan.lihat" },
   { ke: "/admin/cod", label: "Bayar di tempat (COD)", izin: "cod.lihat" },
+  { ke: "/admin/cod/pesanan", label: "Penyelesaian COD", izin: "cod.lihat" },
   { ke: "/admin/log", label: "Log perubahan", izin: null },
 ] as const;
 
@@ -151,6 +153,8 @@ export function AdminApp() {
               <li key={m.ke}>
                 <NavLink
                   to={m.ke}
+                  // Menu induk (/admin/cod) tidak ikut aktif di menu anak (/admin/cod/pesanan).
+                  end={MENU.some((x) => x.ke.startsWith(`${m.ke}/`))}
                   className="adm-menu__item tap"
                   onClick={() => {
                     setMenuBuka(false);
@@ -331,6 +335,28 @@ export function AdminApp() {
               element={
                 <Jaga ok={boleh("cod.lihat")}>
                   <HalamanCod />
+                </Jaga>
+              }
+            />
+            <Route
+              path="cod/pesanan"
+              element={
+                <Jaga ok={boleh("cod.lihat")}>
+                  <HalamanCodPesanan />
+                </Jaga>
+              }
+            />
+            <Route
+              path="cod/pesanan/:id"
+              element={
+                <Jaga ok={boleh("cod.lihat")}>
+                  <DetailCodPesanan
+                    izin={{
+                      catatTunai: boleh("cod.tunai_catat"),
+                      setujuiTunai: boleh("cod.tunai_setujui"),
+                      catatAntar: boleh("cod.antar_catat"),
+                    }}
+                  />
                 </Jaga>
               }
             />
