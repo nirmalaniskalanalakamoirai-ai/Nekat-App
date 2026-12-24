@@ -84,6 +84,16 @@ describe("T-039 jalankanLepasTahan", () => {
     expect(panggil).toEqual(["tunda:STOK_SEMENTARA", "tunda:STOK_SEMENTARA"]);
   });
 
+  it("T-055: harga SEMENTARA → ditunda (HARGA_SEMENTARA), tanpa transaksi; percobaan ke-batas → GAGAL", async () => {
+    const { repo, panggil } = repoPalsu({});
+    const hargaSementara: PortHargaCutoff = () =>
+      Promise.resolve({ harga: "SEMENTARA", ppnFaktor: null });
+    const o = { repo, harga: hargaSementara, stok: stokOk, batasPercobaan: 2 };
+    expect(await jalankanLepasTahan(o)).toEqual({ DITUNDA: 1 });
+    expect(await jalankanLepasTahan(o)).toEqual({ GAGAL: 1 });
+    expect(panggil).toEqual(["tunda:HARGA_SEMENTARA", "tunda:HARGA_SEMENTARA"]);
+  });
+
   it("data luar tidak lagi mencakup kebutuhan → ditunda (BUTUH_EKSTERNAL)", async () => {
     const { repo, panggil } = repoPalsu({ terapkan: [{ jenis: "BUTUH_EKSTERNAL" }] });
     expect(await jalankanLepasTahan({ repo, harga, stok: stokOk })).toEqual({ DITUNDA: 1 });

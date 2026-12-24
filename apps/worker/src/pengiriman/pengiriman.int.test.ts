@@ -43,6 +43,7 @@ import {
   ALAMAT_UJI,
   grupTerkunciUji,
 } from "../../../../packages/db/src/repo/fixture-pengiriman.test-util.js";
+import { selaraskanModalUji } from "../cutoff/fixture-skenario.test-util.js";
 import { buatPortStokCutoff, jalankanCutoff } from "../cutoff/job.js";
 import { kirimOutboxPicking } from "../inventori/picking.js";
 import { jalankanAlertPicking, jalankanDaftarAntar } from "./jobs.js";
@@ -127,8 +128,12 @@ describe.skipIf(!URL_ADMIN)("T-040 picking & daftar antar (PostgreSQL nyata)", (
     ]);
 
   const hargaUji: HargaCutoffSatuan = { modalRp: 500, hargaPerLevel: { MITRA_GROSIR: 1_000 } };
-  const portHarga: PortHargaCutoff = ({ satuanJualIds }) =>
-    Promise.resolve({ harga: new Map(satuanJualIds.map((s) => [s, hargaUji])), ppnFaktor: null });
+  // T-054: modal yang dilaporkan port juga ada di DB (repo membacanya ulang di dalam kunci).
+  const portHarga: PortHargaCutoff = async ({ satuanJualIds }) => {
+    const h = hargaUji;
+    await selaraskanModalUji(db, satuanJualIds, h.modalRp);
+    return { harga: new Map(satuanJualIds.map((s) => [s, h])), ppnFaktor: null };
+  };
 
   beforeAll(async () => {
     await sqlAdmin(`CREATE DATABASE ${namaDb}`);

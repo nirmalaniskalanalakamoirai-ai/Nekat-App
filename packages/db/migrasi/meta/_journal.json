@@ -169,6 +169,13 @@
       "when": 1797300000000,
       "tag": "0023_individu_picking_t052c",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1797400000000,
+      "tag": "0024_pengerasan_harga_t055",
+      "breakpoints": true
     }
   ]
 }

@@ -10,12 +10,19 @@
 //     berurutan; log_status_cod tetap satu rantai sebelum → sesudah
 //   - versi KPI (CD-02 DEFAULT): versi yang disimpan di tengah minggu baru dipakai minggu berikutnya (TC-COD-10)
 //   - job end-to-end: minggu terlewat dievaluasi berurutan, `job_run(kpi-cod:YYYY-Www)` SELESAI, rerun no-op
+//   - T-053a sumber individu: COD LUNAS tunai = selesai, DITOLAK = penolakan, gagal antar final setelah paket
+//     DIKIRIM = batal setelah kirim (tanpa paket berangkat = gagal lain); XENDIT paket DITERIMA / TIDAK_DIAMBIL;
+//     jadwal ulang / batal karena NEKAT / XENDIT tanpa paket akhir / minggu lain tidak dihitung; batas minggu
+//     WIB [Senin 00.00, Senin berikutnya); grup + individu dijumlahkan
 // Jalan bila DATABASE_URL_TEST diisi. SEMUA DATA FIKTIF.
 import { randomBytes } from "node:crypto";
 import {
   buatRepoAdminCod,
   buatRepoKpiCod,
   buatRepoOutboxWa,
+  rentangMingguKpi,
+  SUMBER_KPI_COD_BAWAAN,
+  SUMBER_KPI_COD_INDIVIDU,
   type Db,
   type RepoKpiCod,
 } from "@nekat/db";
@@ -565,5 +572,293 @@ describe.skipIf(!URL_ADMIN)("T-042 job J-11 end-to-end (PostgreSQL nyata)", () =
               (SELECT count(*) FROM outbox WHERE kunci_idempotensi LIKE 'wa:cod_status:%')::int AS wa`,
     );
     expect(total[0]).toEqual({ kpi: 11, log: 11, wa: 3 });
+  });
+});
+
+type HasilCod =
+  "LUNAS" | "DITOLAK" | "GAGAL_FINAL" | "GAGAL_JADWAL_ULANG" | "BATAL_NEKAT" | "TERBUKA";
+
+describe.skipIf(!URL_ADMIN)("T-053a sumber KPI COD pesanan individu (PostgreSQL nyata)", () => {
+  let f: FixturPesanan;
+  let db: Db;
+  let repo: RepoKpiCod;
+  let adminId = "";
+  let nKunci = 0;
+
+  beforeAll(async () => {
+    f = await buatFixturPesanan(URL_ADMIN ?? "", "t053a");
+    db = f.db;
+    repo = buatRepoKpiCod(db);
+    adminId = await f.satu(
+      "INSERT INTO admin (nama, nomor_hp_e164) VALUES ('Admin KPI Individu', '+6281300005301') RETURNING id",
+    );
+    // Data uji: konfirmasi tunai di bawah ambang → tanpa admin kedua (K-60 dijaga trigger, nilai = data uji).
+    await f.setKonfig("cod.ambang_four_eyes_rp", 1_000_000);
+  }, 120_000);
+
+  afterAll(async () => {
+    await f.tutup();
+  });
+
+  /** Pesanan individu COD fiktif (antar rumah) yang mencapai `hasil` pada `waktu`, lewat baris sah (trigger 0022). */
+  async function codIndividu(
+    akun: AkunUji,
+    hasil: HasilCod,
+    waktu: Date,
+    o: { dikirimPada?: Date } = {},
+  ): Promise<string> {
+    const alamat = await f.satu(
+      `INSERT INTO alamat (akun_id, zona_id, label, alamat_teks, lat, lng)
+       VALUES ($1, $2, 'Rumah', 'Jalan Palsu 1', -6.2010, 106.8010) RETURNING id`,
+      [akun.id, f.id.zona],
+    );
+    const slot = await f.slot(CUTOFF);
+    const inv = await f.satu(
+      `INSERT INTO invoice (nomor, grup_id, jenis_pesanan, metode_bayar, pembayar_akun_id, diterbitkan_pada,
+         ttl_menit, kedaluwarsa_pada, subtotal_barang_rp, total_rp, saldo_dipakai_rp, sisa_bayar_rp)
+       VALUES ($1, NULL, 'INDIVIDU', 'COD', $2, $3, NULL, NULL, 20000, 20000, 0, 20000) RETURNING id`,
+      [`IND-${hex()}`, akun.id, new Date(waktu.getTime() - 2 * HARI)],
+    );
+    await f.q(
+      `INSERT INTO pesanan_individu (invoice_id, akun_id, kunci_idempotensi, zona_id, gudang_id, slot_kirim_id,
+         cara_kirim, alamat_id, alamat_snapshot)
+       VALUES ($1, $2, $3, $4, $5, $6, 'ANTAR_RUMAH', $7, '{"label":"Rumah"}'::jsonb)`,
+      [inv, akun.id, `uji-kpi-${String(++nKunci)}-${hex()}`, f.id.zona, f.id.gudang, slot, alamat],
+    );
+    if (o.dikirimPada) {
+      // Paket individu T-052c (trigger 0023: baru DIKEMAS saat COD DITERBITKAN), lalu berangkat (DIKIRIM).
+      await f.q(
+        `INSERT INTO paket (invoice_id, slot_kirim_id, nomor, cara_kirim, drop_point_id, status)
+         VALUES ($1, $2, 1, 'ANTAR_RUMAH', NULL, 'DIKEMAS')`,
+        [inv, slot],
+      );
+      await f.q(`UPDATE paket SET status = 'DIKIRIM', dikirim_pada = $2 WHERE invoice_id = $1`, [
+        inv,
+        o.dikirimPada,
+      ]);
+    }
+    const kejadian = (jenis: "DITOLAK" | "GAGAL_ANTAR", batal: boolean) =>
+      f.q(
+        `INSERT INTO kejadian_antar_cod (invoice_id, jenis, alasan, admin_id, percobaan_ke, membatalkan, dibuat_pada)
+         VALUES ($1, $2, 'Catatan uji', $3, 1, $4, $5)`,
+        [inv, jenis, adminId, batal, waktu],
+      );
+    if (hasil === "LUNAS") {
+      await f.q(
+        `INSERT INTO konfirmasi_tunai_cod (invoice_id, jumlah_rp, nomor_bukti, perlu_persetujuan, status,
+           dicatat_oleh, alasan_catat, diputus_pada)
+         VALUES ($1, 20000, 'NOTA-UJI-1', false, 'DISETUJUI', $2, 'Tunai uji', $3)`,
+        [inv, adminId, waktu],
+      );
+      await f.q(`UPDATE invoice SET status = 'LUNAS', lunas_pada = $2 WHERE id = $1`, [inv, waktu]);
+    } else if (hasil === "DITOLAK" || hasil === "GAGAL_FINAL") {
+      await kejadian(hasil === "DITOLAK" ? "DITOLAK" : "GAGAL_ANTAR", true);
+      await f.q(`UPDATE invoice SET status = 'DIBATALKAN' WHERE id = $1`, [inv]);
+    } else if (hasil === "GAGAL_JADWAL_ULANG") {
+      await kejadian("GAGAL_ANTAR", false);
+    } else if (hasil === "BATAL_NEKAT") {
+      // Stok habis / slot batal (K-52 b): batal tanpa kejadian antar → tidak dihitung.
+      await f.q(`UPDATE invoice SET status = 'DIBATALKAN' WHERE id = $1`, [inv]);
+    }
+    return inv;
+  }
+
+  /** Pesanan individu XENDIT (drop point) yang LUNAS; tanpa `paketAkhir` = belum ada status akhir kirim. */
+  async function xenditLunas(
+    akun: AkunUji,
+    waktu: Date,
+    paketAkhir?: "DITERIMA" | "TIDAK_DIAMBIL",
+  ): Promise<void> {
+    const slot = await f.slot(CUTOFF);
+    const terbit = new Date(waktu.getTime() - 30 * MENIT);
+    const inv = await f.satu(
+      `INSERT INTO invoice (nomor, grup_id, jenis_pesanan, metode_bayar, pembayar_akun_id, diterbitkan_pada,
+         ttl_menit, kedaluwarsa_pada, subtotal_barang_rp, total_rp, saldo_dipakai_rp, sisa_bayar_rp)
+       VALUES ($1, NULL, 'INDIVIDU', 'XENDIT', $2, $3, 60, $4, 20000, 20000, 0, 20000) RETURNING id`,
+      [`IND-${hex()}`, akun.id, terbit, new Date(terbit.getTime() + 60 * MENIT)],
+    );
+    await f.q(
+      `INSERT INTO pesanan_individu (invoice_id, akun_id, kunci_idempotensi, zona_id, gudang_id, slot_kirim_id,
+         cara_kirim, drop_point_id)
+       VALUES ($1, $2, $3, $4, $5, $6, 'DROP_POINT', $7)`,
+      [inv, akun.id, `uji-kpi-${String(++nKunci)}-${hex()}`, f.id.zona, f.id.gudang, slot, f.id.dp],
+    );
+    await f.q(`UPDATE invoice SET status = 'LUNAS', lunas_pada = $2 WHERE id = $1`, [inv, terbit]);
+    if (paketAkhir) {
+      await f.q(
+        `INSERT INTO paket (invoice_id, slot_kirim_id, nomor, cara_kirim, drop_point_id, status)
+         VALUES ($1, $2, 1, 'DROP_POINT', $3, 'DIKEMAS')`,
+        [inv, slot, f.id.dp],
+      );
+      await f.q(
+        `UPDATE paket SET status = 'SIAP_DIAMBIL', siap_diambil_pada = $2 WHERE invoice_id = $1`,
+        [inv, new Date(waktu.getTime() - JAM)],
+      );
+      await f.q(
+        paketAkhir === "DITERIMA"
+          ? `UPDATE paket SET status = 'DITERIMA', diterima_pada = $2 WHERE invoice_id = $1`
+          : `UPDATE paket SET status = 'TIDAK_DIAMBIL', tidak_diambil_pada = $2 WHERE invoice_id = $1`,
+        [inv, waktu],
+      );
+    }
+  }
+
+  const evaluasi = async (akun: string, n: number) => {
+    const a = await repo.ambangUntukMinggu(minggu(n));
+    if (!a) throw new Error("tanpa ambang");
+    return repo.evaluasiAkun(akun, minggu(n), a, evalPada(n));
+  };
+  const kpi = async (akun: string, n: number) =>
+    (
+      await f.q(
+        `SELECT pesanan_selesai, pesanan_total, penolakan, batal_setelah_kirim,
+                sukses_persen::text AS sukses_persen, lolos
+           FROM kpi_cod_mingguan WHERE akun_id = $1 AND minggu_mulai = $2::date`,
+        [akun, minggu(n)],
+      )
+    )[0];
+  const hitung = (akun: string, n: number) =>
+    db.transaction((tx) => SUMBER_KPI_COD_INDIVIDU.hitung(tx, akun, rentangMingguKpi(minggu(n))));
+
+  it("sumber bawaan = grup + individu", () => {
+    expect(SUMBER_KPI_COD_BAWAAN.map((s) => s.nama)).toEqual(["grup", "individu"]);
+  });
+
+  it("LUNAS tunai = selesai; jadwal ulang, batal karena NEKAT, Xendit, minggu lain tidak dihitung → lolos", async () => {
+    const a = await f.akun({ optin: true });
+    await codIndividu(a, "LUNAS", dalam(0, 1));
+    await codIndividu(a, "LUNAS", dalam(0, 5));
+    await codIndividu(a, "GAGAL_JADWAL_ULANG", dalam(0, 3));
+    await codIndividu(a, "BATAL_NEKAT", dalam(0, 3));
+    await codIndividu(a, "TERBUKA", dalam(0, 2));
+    await xenditLunas(a, dalam(0, 4));
+    await codIndividu(a, "LUNAS", dalam(1, 0));
+    await codIndividu(a, "DITOLAK", dalam(-1, 6));
+
+    expect(await repo.kandidat(minggu(0), null, 500)).toContain(a.id);
+    expect(await hitung(a.id, 0)).toEqual({
+      selesai: 2,
+      gagalLain: 0,
+      penolakan: 0,
+      batalSetelahKirim: 0,
+    });
+    expect(await evaluasi(a.id, 0)).toMatchObject({ jenis: "DIEVALUASI", lolos: true });
+    expect(await kpi(a.id, 0)).toEqual({
+      pesanan_selesai: 2,
+      pesanan_total: 2,
+      penolakan: 0,
+      batal_setelah_kirim: 0,
+      sukses_persen: "100.00",
+      lolos: true,
+    });
+  });
+
+  it("DITOLAK = penolakan (gagal PENOLAKAN_MELEBIHI); gagal antar final = gagal lain (tingkat sukses)", async () => {
+    const tolak = await f.akun();
+    await codIndividu(tolak, "LUNAS", dalam(0, 1));
+    await codIndividu(tolak, "LUNAS", dalam(0, 2));
+    await codIndividu(tolak, "DITOLAK", dalam(0, 3));
+    expect(await evaluasi(tolak.id, 0)).toMatchObject({
+      jenis: "DIEVALUASI",
+      lolos: false,
+      alasanGagal: expect.arrayContaining(["PENOLAKAN_MELEBIHI"]) as unknown,
+    });
+    expect(await kpi(tolak.id, 0)).toMatchObject({
+      pesanan_selesai: 2,
+      pesanan_total: 3,
+      penolakan: 1,
+      batal_setelah_kirim: 0,
+    });
+
+    const gagal = await f.akun();
+    await codIndividu(gagal, "LUNAS", dalam(0, 1));
+    await codIndividu(gagal, "LUNAS", dalam(0, 2));
+    await codIndividu(gagal, "GAGAL_FINAL", dalam(0, 4));
+    expect(await evaluasi(gagal.id, 0)).toMatchObject({
+      jenis: "DIEVALUASI",
+      lolos: false,
+      alasanGagal: ["TINGKAT_SUKSES_KURANG"],
+    });
+    expect(await kpi(gagal.id, 0)).toMatchObject({
+      pesanan_selesai: 2,
+      pesanan_total: 3,
+      penolakan: 0,
+      batal_setelah_kirim: 0,
+      sukses_persen: "66.66",
+    });
+  });
+
+  it("COD gagal antar final SETELAH paket DIKIRIM = batal setelah kirim; DITOLAK setelah kirim tetap penolakan", async () => {
+    const a = await f.akun();
+    await codIndividu(a, "LUNAS", dalam(6, 1));
+    await codIndividu(a, "LUNAS", dalam(6, 2));
+    await codIndividu(a, "GAGAL_FINAL", dalam(6, 4), { dikirimPada: dalam(6, 3) });
+    await codIndividu(a, "DITOLAK", dalam(6, 5), { dikirimPada: dalam(6, 4) });
+    // Paket COD yang berangkat lalu lunas tunai: dihitung SEKALI (tunai), bukan dua kali.
+    await codIndividu(a, "LUNAS", dalam(6, 3), { dikirimPada: dalam(6, 2) });
+    expect(await hitung(a.id, 6)).toEqual({
+      selesai: 3,
+      gagalLain: 0,
+      penolakan: 1,
+      batalSetelahKirim: 1,
+    });
+    expect(await evaluasi(a.id, 6)).toMatchObject({
+      jenis: "DIEVALUASI",
+      lolos: false,
+      alasanGagal: expect.arrayContaining([
+        "PENOLAKAN_MELEBIHI",
+        "BATAL_SETELAH_KIRIM_MELEBIHI",
+      ]) as unknown,
+    });
+    expect(await kpi(a.id, 6)).toMatchObject({
+      pesanan_selesai: 3,
+      pesanan_total: 5,
+      penolakan: 1,
+      batal_setelah_kirim: 1,
+    });
+  });
+
+  it("XENDIT individu: paket DITERIMA = selesai, TIDAK_DIAMBIL = gagal lain (menurut waktu paket)", async () => {
+    const a = await f.akun();
+    await xenditLunas(a, dalam(7, 1), "DITERIMA");
+    await xenditLunas(a, dalam(7, 2), "DITERIMA");
+    await xenditLunas(a, dalam(7, 3), "TIDAK_DIAMBIL");
+    await xenditLunas(a, dalam(8, 0), "DITERIMA");
+    expect(await repo.kandidat(minggu(7), null, 500)).toContain(a.id);
+    expect(await hitung(a.id, 7)).toEqual({
+      selesai: 2,
+      gagalLain: 1,
+      penolakan: 0,
+      batalSetelahKirim: 0,
+    });
+    expect(await hitung(a.id, 8)).toMatchObject({ selesai: 1 });
+  });
+
+  it("akun hanya dengan penolakan tetap jadi kandidat (tanpa status_cod)", async () => {
+    const a = await f.akun();
+    await codIndividu(a, "DITOLAK", dalam(2, 2));
+    expect(await repo.kandidat(minggu(2), null, 500)).toContain(a.id);
+    expect(await repo.kandidat(minggu(1), null, 500)).not.toContain(a.id);
+    // Cursor: akun ini tidak muncul bila `setelah` ≥ id-nya.
+    expect(
+      await SUMBER_KPI_COD_INDIVIDU.akunBerpesanan(db, rentangMingguKpi(minggu(2)), a.id, 500),
+    ).not.toContain(a.id);
+  });
+
+  it("batas minggu WIB: Senin 00.00 masuk minggu baru, 1 ms sebelumnya masuk minggu lama", async () => {
+    const a = await f.akun();
+    const batas = jendelaMingguWib(minggu(4)).mulai; // Senin 00.00 WIB minggu ke-4
+    await codIndividu(a, "LUNAS", new Date(batas.getTime() - 1));
+    await codIndividu(a, "DITOLAK", batas);
+    expect(await hitung(a.id, 3)).toMatchObject({ selesai: 1, penolakan: 0 });
+    expect(await hitung(a.id, 4)).toMatchObject({ selesai: 0, penolakan: 1 });
+  });
+
+  it("grup + individu dijumlahkan dalam satu evaluasi", async () => {
+    const a = await f.akun();
+    await pesanan(f, a, "DITERIMA", dalam(5, 1));
+    await codIndividu(a, "LUNAS", dalam(5, 2));
+    expect(await evaluasi(a.id, 5)).toMatchObject({ jenis: "DIEVALUASI", lolos: true });
+    expect(await kpi(a.id, 5)).toMatchObject({ pesanan_selesai: 2, pesanan_total: 2 });
   });
 });

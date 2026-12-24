@@ -14,6 +14,7 @@ import { buatPembacaSnapshotInventori, buatRepoKatalog } from "@nekat/db";
 import { batasUsiaModalP10, KONFIGURASI_HARGA_BAWAAN } from "@nekat/domain";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { siapkanFixtureSkenario, type FixtureSkenario } from "./fixture-skenario.test-util.js";
+import { petaHarga } from "./harga-peta.test-util.js";
 import { buatPortHargaCutoff } from "./harga.js";
 import { jalankanCutoff } from "./job.js";
 
@@ -60,7 +61,7 @@ describe.skipIf(!URL_ADMIN)("TEMUAN T-044 #1: modal basi di cut-off (PostgreSQL 
       sekarang,
     });
     // Modal 2 jam lalu > P-10 15 menit → null.
-    expect(h.harga?.get(barang.sj)?.modalRp ?? null).toBeNull();
+    expect(petaHarga(h)?.get(barang.sj)?.modalRp ?? null).toBeNull();
   });
 
   it("API-A09 (TC-GO-21): cut-off dengan modal Gudang basi → DITAHAN HARGA_TIDAK_TERSEDIA, tanpa ledger", async () => {

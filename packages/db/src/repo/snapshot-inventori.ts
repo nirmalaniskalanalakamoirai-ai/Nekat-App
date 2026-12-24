@@ -5,6 +5,7 @@ import type {
   BarisModalLokal,
   BarisStokLokal,
   PembacaSnapshotInventori,
+  PembacaVersiHarga,
   PemetaanSumberInventori,
   RepoSinkronInventori,
   TinjauanSinkron,
@@ -436,5 +437,56 @@ export function buatRepoSinkronInventori(db: Db): RepoSinkronInventori {
     },
 
     catatAudit: audit,
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Sidik versi masukan harga per SKU (T-054, cache port harga cut-off J-05). Hanya SELECT, tanpa kunci
+// baris (tidak mengubah urutan kunci pembayaran.md §3.5).
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * md5 atas teks baris UTUH (`tabel::text`) dari semua baris yang dibaca `susunKatalog` untuk tabel harga
+ * satuan jual SKU: sku, produk, kategori + induk, satuan_jual, modal_satuan_jual, harga_level, timpaan
+ * modal aktif. Baris utuh (termasuk `diubah_pada`) sengaja dipakai: kolom baru/berubah apa pun → versi
+ * baru (konservatif: paling buruk penyusunan ulang yang tidak perlu, tidak pernah data basi).
+ */
+function sqlVersiHarga(satuanJualIds: readonly string[] | null) {
+  const saring =
+    satuanJualIds === null
+      ? sql``
+      : sql`WHERE s.id IN (SELECT sj0.sku_id FROM satuan_jual sj0
+                            WHERE sj0.id = ANY(${`{${satuanJualIds.join(",")}}`}::uuid[]))`;
+  return sql`
+    SELECT s.id::text AS sku_id, md5(concat_ws(E'\\x1f',
+             s::text, p::text, k::text, ki::text,
+             (SELECT string_agg(concat_ws(E'\\x1e', sj::text, m::text,
+                       (SELECT string_agg(h::text, E'\\x1d' ORDER BY h.id)
+                          FROM harga_level h WHERE h.satuan_jual_id = sj.id),
+                       (SELECT string_agg(t::text, E'\\x1d' ORDER BY t.id)
+                          FROM modal_timpaan t
+                         WHERE t.satuan_jual_id = sj.id AND t.dicabut_pada IS NULL)),
+                     E'\\x1c' ORDER BY sj.id)
+                FROM satuan_jual sj
+                LEFT JOIN modal_satuan_jual m ON m.satuan_jual_id = sj.id
+               WHERE sj.sku_id = s.id))) AS versi
+      FROM sku s
+      JOIN produk p ON p.id = s.produk_id
+      LEFT JOIN kategori k ON k.id = p.kategori_id
+      LEFT JOIN kategori ki ON ki.id = k.induk_id
+      ${saring}`;
+}
+
+export function buatPembacaVersiHarga(db: Db): PembacaVersiHarga {
+  return {
+    async versiPerSku(satuanJualIds) {
+      const hasil = new Map<string, string>();
+      const bagian = satuanJualIds === null ? [null] : potong(uuidSaja(satuanJualIds));
+      for (const ids of bagian) {
+        const r = await db.execute<{ sku_id: string; versi: string }>(sqlVersiHarga(ids));
+        for (const b of r.rows) hasil.set(b.sku_id, b.versi);
+      }
+      return hasil;
+    },
   };
 }

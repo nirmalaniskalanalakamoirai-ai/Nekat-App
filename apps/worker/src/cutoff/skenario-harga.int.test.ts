@@ -10,22 +10,15 @@ import {
   type PortHargaCutoff,
 } from "@nekat/domain";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { siapkanFixtureSkenario, type FixtureSkenario } from "./fixture-skenario.test-util.js";
+import {
+  selaraskanModalUji,
+  siapkanFixtureSkenario,
+  type FixtureSkenario,
+} from "./fixture-skenario.test-util.js";
 import { buatPortHargaCutoff } from "./harga.js";
 import { jalankanCutoff } from "./job.js";
 
 const URL_ADMIN = process.env["DATABASE_URL_TEST"];
-
-/** Port harga palsu: modal & harga Belanja Bareng cut-off sama untuk semua satuan. */
-const hargaTetap =
-  (modalRp: number, mitra: number): PortHargaCutoff =>
-  ({ satuanJualIds }) =>
-    Promise.resolve({
-      harga: new Map<string, HargaCutoffSatuan>(
-        satuanJualIds.map((s) => [s, { modalRp, hargaPerLevel: { MITRA_GROSIR: mitra } }]),
-      ),
-      ppnFaktor: null,
-    });
 
 describe.skipIf(!URL_ADMIN)("T-044 skenario harga cut-off (PostgreSQL nyata)", () => {
   let f: FixtureSkenario;
@@ -37,6 +30,22 @@ describe.skipIf(!URL_ADMIN)("T-044 skenario harga cut-off (PostgreSQL nyata)", (
   afterAll(async () => {
     await f.tutup();
   });
+
+  /**
+   * Port harga palsu: modal & harga Belanja Bareng cut-off sama untuk semua satuan. Modal juga ditulis ke DB
+   * (T-054: repo membaca ulang modal efektif di dalam kunci).
+   */
+  const hargaTetap =
+    (modalRp: number, mitra: number): PortHargaCutoff =>
+    async ({ satuanJualIds }) => {
+      await selaraskanModalUji(f.db, satuanJualIds, modalRp);
+      return {
+        harga: new Map<string, HargaCutoffSatuan>(
+          satuanJualIds.map((s) => [s, { modalRp, hargaPerLevel: { MITRA_GROSIR: mitra } }]),
+        ),
+        ppnFaktor: null,
+      };
+    };
 
   /** Port harga NYATA (engine T-020 atas katalog PG), mode gudang seperti worker production. */
   const portNyata = () =>

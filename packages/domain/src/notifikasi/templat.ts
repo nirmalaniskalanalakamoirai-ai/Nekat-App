@@ -32,7 +32,9 @@ export type NamaParameterWa =
   | "jumlahButir"
   // T-042 WA-20/21 (status COD hasil evaluasi KPI mingguan J-11)
   | "tanggalCod"
-  | "alasanKpiCod";
+  | "alasanKpiCod"
+  // T-053a pesanan individu: jadwal slot kirim pesanan (dari `pesanan_individu` → `slot_kirim`)
+  | "jadwalKirim";
 
 /**
  * Tujuan tombol URL dinamis. `pesanan` → `/pesanan/{peserta_id}` (bukan `/p/{id}` T-010: `/p/:slug` sudah
@@ -304,6 +306,43 @@ export const KATALOG_TEMPLATE_WA = {
     parameter: ["alasanKpiCod"],
     tombol: null,
     teks: "Bayar di tempat (COD) di akunmu dinonaktifkan karena {{1}} minggu lalu. COD bisa aktif lagi setelah 3 minggu berturut-turut memenuhi syarat.",
+  }),
+  // §1.4 catatan T-010 "template `individu_*`" — pesanan individu "Beli sendiri" (T-053a, IND-06). Teks = teks
+  // grup tanpa nama grup; versi tanpa harga dikunci (harga individu tetap sejak terbit). Tanpa tombol (tombol
+  // `/pesanan/{peserta}` khusus grup; tombol URL menunggu domain #6). Payload tanpa grup id.
+  // MENUNGGU PERSETUJUAN META (tindakan Joseph, seperti WA-20/21); WA_MODE=log mencatat saja. Teks WA-04i
+  // ("siapkan uang tunai") belum ada di T-010 → perlu disalin ke T-010 §1.4 (sinkron dokumen).
+  individu_pembayaran_diterima: t({
+    kodeWa: "WA-02i",
+    nama: "individu_pembayaran_diterima_v1",
+    kritis: true,
+    parameter: ["nominalRp", "jadwalKirim"],
+    tombol: null,
+    teks: "Pembayaran Rp{{1}} untuk pesanan Beli sendiri sudah kami terima. Pesananmu dikirim pada {{2}} WIB sesuai jadwal yang kamu pilih.",
+  }),
+  individu_tagihan_kedaluwarsa: t({
+    kodeWa: "WA-03i",
+    nama: "individu_tagihan_kedaluwarsa_v1",
+    kritis: true,
+    parameter: [],
+    tombol: null,
+    teks: "Waktu bayar pesanan Beli sendiri sudah habis, jadi pesanan itu dibatalkan. Kamu bisa memesan lagi di aplikasi.",
+  }),
+  individu_tagihan_kedaluwarsa_poin: t({
+    kodeWa: "WA-03si",
+    nama: "individu_tagihan_kedaluwarsa_poin_v1",
+    kritis: true,
+    parameter: ["poin"],
+    tombol: null,
+    teks: "Waktu bayar pesanan Beli sendiri sudah habis, jadi pesanan itu dibatalkan. Sebanyak {{1}} poin yang dipakai sudah kembali ke Poin NEKAT kamu.",
+  }),
+  individu_cod_diterbitkan: t({
+    kodeWa: "WA-04i",
+    nama: "individu_cod_diterbitkan_v1",
+    kritis: true,
+    parameter: ["nominalRp", "jadwalKirim"],
+    tombol: null,
+    teks: "Pesanan bayar di tempat (COD) sudah kami terima. Siapkan uang tunai Rp{{1}} untuk dibayar saat pesanan diantar pada {{2}} WIB.",
   }),
 } as const satisfies Record<string, DefinisiTemplateWa>;
 

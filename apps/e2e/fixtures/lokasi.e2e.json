@@ -1,0 +1,584 @@
+{
+  "$komentar": "Config lokasi KHUSUS E2E (T-043): koordinat fiktif (uji: true), dimuat oleh `pnpm e2e` ke DB uji sekali pakai. zona-pilot dipakai tes pilih zona (E2E-01); kolam zona e2e-NN disewa satu per tes (fixtures/data.ts sewaZona) agar slot/grup tes paralel tidak tercampur. Tiap zona kolam punya gudang CABANG sendiri: cache harga cut-off worker per gudang (apps/worker/src/cutoff/harga.ts, ±30 dtk) tidak pernah berbagi snapshot antar tes. Jangan dipakai di staging/production.",
+  "versi": 1,
+  "uji": true,
+  "gudang": [
+    {
+      "kode": "gudang-pusat",
+      "nama": "Gudang & Toko Pusat",
+      "jenis": "PUSAT",
+      "lat": -6.2,
+      "lng": 106.6
+    },
+    {
+      "kode": "gudang-e2e-01",
+      "nama": "Gudang Uji 01",
+      "jenis": "CABANG",
+      "lat": -6.25,
+      "lng": 106.6
+    },
+    {
+      "kode": "gudang-e2e-02",
+      "nama": "Gudang Uji 02",
+      "jenis": "CABANG",
+      "lat": -6.25,
+      "lng": 106.65
+    },
+    {
+      "kode": "gudang-e2e-03",
+      "nama": "Gudang Uji 03",
+      "jenis": "CABANG",
+      "lat": -6.25,
+      "lng": 106.7
+    },
+    {
+      "kode": "gudang-e2e-04",
+      "nama": "Gudang Uji 04",
+      "jenis": "CABANG",
+      "lat": -6.25,
+      "lng": 106.75
+    },
+    {
+      "kode": "gudang-e2e-05",
+      "nama": "Gudang Uji 05",
+      "jenis": "CABANG",
+      "lat": -6.25,
+      "lng": 106.8
+    },
+    {
+      "kode": "gudang-e2e-06",
+      "nama": "Gudang Uji 06",
+      "jenis": "CABANG",
+      "lat": -6.25,
+      "lng": 106.85
+    },
+    {
+      "kode": "gudang-e2e-07",
+      "nama": "Gudang Uji 07",
+      "jenis": "CABANG",
+      "lat": -6.3,
+      "lng": 106.6
+    },
+    {
+      "kode": "gudang-e2e-08",
+      "nama": "Gudang Uji 08",
+      "jenis": "CABANG",
+      "lat": -6.3,
+      "lng": 106.65
+    },
+    {
+      "kode": "gudang-e2e-09",
+      "nama": "Gudang Uji 09",
+      "jenis": "CABANG",
+      "lat": -6.3,
+      "lng": 106.7
+    },
+    {
+      "kode": "gudang-e2e-10",
+      "nama": "Gudang Uji 10",
+      "jenis": "CABANG",
+      "lat": -6.3,
+      "lng": 106.75
+    },
+    {
+      "kode": "gudang-e2e-11",
+      "nama": "Gudang Uji 11",
+      "jenis": "CABANG",
+      "lat": -6.3,
+      "lng": 106.8
+    },
+    {
+      "kode": "gudang-e2e-12",
+      "nama": "Gudang Uji 12",
+      "jenis": "CABANG",
+      "lat": -6.3,
+      "lng": 106.85
+    },
+    {
+      "kode": "gudang-e2e-13",
+      "nama": "Gudang Uji 13",
+      "jenis": "CABANG",
+      "lat": -6.35,
+      "lng": 106.6
+    },
+    {
+      "kode": "gudang-e2e-14",
+      "nama": "Gudang Uji 14",
+      "jenis": "CABANG",
+      "lat": -6.35,
+      "lng": 106.65
+    },
+    {
+      "kode": "gudang-e2e-15",
+      "nama": "Gudang Uji 15",
+      "jenis": "CABANG",
+      "lat": -6.35,
+      "lng": 106.7
+    },
+    {
+      "kode": "gudang-e2e-16",
+      "nama": "Gudang Uji 16",
+      "jenis": "CABANG",
+      "lat": -6.35,
+      "lng": 106.75
+    },
+    {
+      "kode": "gudang-e2e-17",
+      "nama": "Gudang Uji 17",
+      "jenis": "CABANG",
+      "lat": -6.35,
+      "lng": 106.8
+    },
+    {
+      "kode": "gudang-e2e-18",
+      "nama": "Gudang Uji 18",
+      "jenis": "CABANG",
+      "lat": -6.35,
+      "lng": 106.85
+    },
+    {
+      "kode": "gudang-e2e-19",
+      "nama": "Gudang Uji 19",
+      "jenis": "CABANG",
+      "lat": -6.4,
+      "lng": 106.6
+    },
+    {
+      "kode": "gudang-e2e-20",
+      "nama": "Gudang Uji 20",
+      "jenis": "CABANG",
+      "lat": -6.4,
+      "lng": 106.65
+    },
+    {
+      "kode": "gudang-e2e-21",
+      "nama": "Gudang Uji 21",
+      "jenis": "CABANG",
+      "lat": -6.4,
+      "lng": 106.7
+    },
+    {
+      "kode": "gudang-e2e-22",
+      "nama": "Gudang Uji 22",
+      "jenis": "CABANG",
+      "lat": -6.4,
+      "lng": 106.75
+    },
+    {
+      "kode": "gudang-e2e-23",
+      "nama": "Gudang Uji 23",
+      "jenis": "CABANG",
+      "lat": -6.4,
+      "lng": 106.8
+    },
+    {
+      "kode": "gudang-e2e-24",
+      "nama": "Gudang Uji 24",
+      "jenis": "CABANG",
+      "lat": -6.4,
+      "lng": 106.85
+    }
+  ],
+  "zona": [
+    {
+      "kode": "zona-pilot",
+      "namaKelurahan": "Kelurahan Pilot",
+      "gudang": "gudang-pusat",
+      "dropPoint": [
+        {
+          "kode": "dp-pusat",
+          "nama": "Drop point Toko Pusat",
+          "alamatPublik": "Toko pusat NEKAT",
+          "jamAmbil": "08.00–20.00",
+          "lat": -6.2,
+          "lng": 106.6,
+          "radiusMeter": 2500
+        }
+      ]
+    },
+    {
+      "kode": "e2e-01",
+      "namaKelurahan": "Kelurahan Uji 01",
+      "gudang": "gudang-e2e-01",
+      "dropPoint": [
+        {
+          "kode": "dp-e2e-01",
+          "nama": "Drop Point Uji 01",
+          "alamatPublik": "Pos uji 01",
+          "jamAmbil": "08.00–17.00",
+          "lat": -6.25,
+          "lng": 106.6,
+          "radiusMeter": 2000
+        }
+      ]
+    },
+    {
+      "kode": "e2e-02",
+      "namaKelurahan": "Kelurahan Uji 02",
+      "gudang": "gudang-e2e-02",
+      "dropPoint": [
+        {
+          "kode": "dp-e2e-02",
+          "nama": "Drop Point Uji 02",
+          "alamatPublik": "Pos uji 02",
+          "jamAmbil": "08.00–17.00",
+          "lat": -6.25,
+          "lng": 106.65,
+          "radiusMeter": 2000
+        }
+      ]
+    },
+    {
+      "kode": "e2e-03",
+      "namaKelurahan": "Kelurahan Uji 03",
+      "gudang": "gudang-e2e-03",
+      "dropPoint": [
+        {
+          "kode": "dp-e2e-03",
+          "nama": "Drop Point Uji 03",
+          "alamatPublik": "Pos uji 03",
+          "jamAmbil": "08.00–17.00",
+          "lat": -6.25,
+          "lng": 106.7,
+          "radiusMeter": 2000
+        }
+      ]
+    },
+    {
+      "kode": "e2e-04",
+      "namaKelurahan": "Kelurahan Uji 04",
+      "gudang": "gudang-e2e-04",
+      "dropPoint": [
+        {
+          "kode": "dp-e2e-04",
+          "nama": "Drop Point Uji 04",
+          "alamatPublik": "Pos uji 04",
+          "jamAmbil": "08.00–17.00",
+          "lat": -6.25,
+          "lng": 106.75,
+          "radiusMeter": 2000
+        }
+      ]
+    },
+    {
+      "kode": "e2e-05",
+      "namaKelurahan": "Kelurahan Uji 05",
+      "gudang": "gudang-e2e-05",
+      "dropPoint": [
+        {
+          "kode": "dp-e2e-05",
+          "nama": "Drop Point Uji 05",
+          "alamatPublik": "Pos uji 05",
+          "jamAmbil": "08.00–17.00",
+          "lat": -6.25,
+          "lng": 106.8,
+          "radiusMeter": 2000
+        }
+      ]
+    },
+    {
+      "kode": "e2e-06",
+      "namaKelurahan": "Kelurahan Uji 06",
+      "gudang": "gudang-e2e-06",
+      "dropPoint": [
+        {
+          "kode": "dp-e2e-06",
+          "nama": "Drop Point Uji 06",
+          "alamatPublik": "Pos uji 06",
+          "jamAmbil": "08.00–17.00",
+          "lat": -6.25,
+          "lng": 106.85,
+          "radiusMeter": 2000
+        }
+      ]
+    },
+    {
+      "kode": "e2e-07",
+      "namaKelurahan": "Kelurahan Uji 07",
+      "gudang": "gudang-e2e-07",
+      "dropPoint": [
+        {
+          "kode": "dp-e2e-07",
+          "nama": "Drop Point Uji 07",
+          "alamatPublik": "Pos uji 07",
+          "jamAmbil": "08.00–17.00",
+          "lat": -6.3,
+          "lng": 106.6,
+          "radiusMeter": 2000
+        }
+      ]
+    },
+    {
+      "kode": "e2e-08",
+      "namaKelurahan": "Kelurahan Uji 08",
+      "gudang": "gudang-e2e-08",
+      "dropPoint": [
+        {
+          "kode": "dp-e2e-08",
+          "nama": "Drop Point Uji 08",
+          "alamatPublik": "Pos uji 08",
+          "jamAmbil": "08.00–17.00",
+          "lat": -6.3,
+          "lng": 106.65,
+          "radiusMeter": 2000
+        }
+      ]
+    },
+    {
+      "kode": "e2e-09",
+      "namaKelurahan": "Kelurahan Uji 09",
+      "gudang": "gudang-e2e-09",
+      "dropPoint": [
+        {
+          "kode": "dp-e2e-09",
+          "nama": "Drop Point Uji 09",
+          "alamatPublik": "Pos uji 09",
+          "jamAmbil": "08.00–17.00",
+          "lat": -6.3,
+          "lng": 106.7,
+          "radiusMeter": 2000
+        }
+      ]
+    },
+    {
+      "kode": "e2e-10",
+      "namaKelurahan": "Kelurahan Uji 10",
+      "gudang": "gudang-e2e-10",
+      "dropPoint": [
+        {
+          "kode": "dp-e2e-10",
+          "nama": "Drop Point Uji 10",
+          "alamatPublik": "Pos uji 10",
+          "jamAmbil": "08.00–17.00",
+          "lat": -6.3,
+          "lng": 106.75,
+          "radiusMeter": 2000
+        }
+      ]
+    },
+    {
+      "kode": "e2e-11",
+      "namaKelurahan": "Kelurahan Uji 11",
+      "gudang": "gudang-e2e-11",
+      "dropPoint": [
+        {
+          "kode": "dp-e2e-11",
+          "nama": "Drop Point Uji 11",
+          "alamatPublik": "Pos uji 11",
+          "jamAmbil": "08.00–17.00",
+          "lat": -6.3,
+          "lng": 106.8,
+          "radiusMeter": 2000
+        }
+      ]
+    },
+    {
+      "kode": "e2e-12",
+      "namaKelurahan": "Kelurahan Uji 12",
+      "gudang": "gudang-e2e-12",
+      "dropPoint": [
+        {
+          "kode": "dp-e2e-12",
+          "nama": "Drop Point Uji 12",
+          "alamatPublik": "Pos uji 12",
+          "jamAmbil": "08.00–17.00",
+          "lat": -6.3,
+          "lng": 106.85,
+          "radiusMeter": 2000
+        }
+      ]
+    },
+    {
+      "kode": "e2e-13",
+      "namaKelurahan": "Kelurahan Uji 13",
+      "gudang": "gudang-e2e-13",
+      "dropPoint": [
+        {
+          "kode": "dp-e2e-13",
+          "nama": "Drop Point Uji 13",
+          "alamatPublik": "Pos uji 13",
+          "jamAmbil": "08.00–17.00",
+          "lat": -6.35,
+          "lng": 106.6,
+          "radiusMeter": 2000
+        }
+      ]
+    },
+    {
+      "kode": "e2e-14",
+      "namaKelurahan": "Kelurahan Uji 14",
+      "gudang": "gudang-e2e-14",
+      "dropPoint": [
+        {
+          "kode": "dp-e2e-14",
+          "nama": "Drop Point Uji 14",
+          "alamatPublik": "Pos uji 14",
+          "jamAmbil": "08.00–17.00",
+          "lat": -6.35,
+          "lng": 106.65,
+          "radiusMeter": 2000
+        }
+      ]
+    },
+    {
+      "kode": "e2e-15",
+      "namaKelurahan": "Kelurahan Uji 15",
+      "gudang": "gudang-e2e-15",
+      "dropPoint": [
+        {
+          "kode": "dp-e2e-15",
+          "nama": "Drop Point Uji 15",
+          "alamatPublik": "Pos uji 15",
+          "jamAmbil": "08.00–17.00",
+          "lat": -6.35,
+          "lng": 106.7,
+          "radiusMeter": 2000
+        }
+      ]
+    },
+    {
+      "kode": "e2e-16",
+      "namaKelurahan": "Kelurahan Uji 16",
+      "gudang": "gudang-e2e-16",
+      "dropPoint": [
+        {
+          "kode": "dp-e2e-16",
+          "nama": "Drop Point Uji 16",
+          "alamatPublik": "Pos uji 16",
+          "jamAmbil": "08.00–17.00",
+          "lat": -6.35,
+          "lng": 106.75,
+          "radiusMeter": 2000
+        }
+      ]
+    },
+    {
+      "kode": "e2e-17",
+      "namaKelurahan": "Kelurahan Uji 17",
+      "gudang": "gudang-e2e-17",
+      "dropPoint": [
+        {
+          "kode": "dp-e2e-17",
+          "nama": "Drop Point Uji 17",
+          "alamatPublik": "Pos uji 17",
+          "jamAmbil": "08.00–17.00",
+          "lat": -6.35,
+          "lng": 106.8,
+          "radiusMeter": 2000
+        }
+      ]
+    },
+    {
+      "kode": "e2e-18",
+      "namaKelurahan": "Kelurahan Uji 18",
+      "gudang": "gudang-e2e-18",
+      "dropPoint": [
+        {
+          "kode": "dp-e2e-18",
+          "nama": "Drop Point Uji 18",
+          "alamatPublik": "Pos uji 18",
+          "jamAmbil": "08.00–17.00",
+          "lat": -6.35,
+          "lng": 106.85,
+          "radiusMeter": 2000
+        }
+      ]
+    },
+    {
+      "kode": "e2e-19",
+      "namaKelurahan": "Kelurahan Uji 19",
+      "gudang": "gudang-e2e-19",
+      "dropPoint": [
+        {
+          "kode": "dp-e2e-19",
+          "nama": "Drop Point Uji 19",
+          "alamatPublik": "Pos uji 19",
+          "jamAmbil": "08.00–17.00",
+          "lat": -6.4,
+          "lng": 106.6,
+          "radiusMeter": 2000
+        }
+      ]
+    },
+    {
+      "kode": "e2e-20",
+      "namaKelurahan": "Kelurahan Uji 20",
+      "gudang": "gudang-e2e-20",
+      "dropPoint": [
+        {
+          "kode": "dp-e2e-20",
+          "nama": "Drop Point Uji 20",
+          "alamatPublik": "Pos uji 20",
+          "jamAmbil": "08.00–17.00",
+          "lat": -6.4,
+          "lng": 106.65,
+          "radiusMeter": 2000
+        }
+      ]
+    },
+    {
+      "kode": "e2e-21",
+      "namaKelurahan": "Kelurahan Uji 21",
+      "gudang": "gudang-e2e-21",
+      "dropPoint": [
+        {
+          "kode": "dp-e2e-21",
+          "nama": "Drop Point Uji 21",
+          "alamatPublik": "Pos uji 21",
+          "jamAmbil": "08.00–17.00",
+          "lat": -6.4,
+          "lng": 106.7,
+          "radiusMeter": 2000
+        }
+      ]
+    },
+    {
+      "kode": "e2e-22",
+      "namaKelurahan": "Kelurahan Uji 22",
+      "gudang": "gudang-e2e-22",
+      "dropPoint": [
+        {
+          "kode": "dp-e2e-22",
+          "nama": "Drop Point Uji 22",
+          "alamatPublik": "Pos uji 22",
+          "jamAmbil": "08.00–17.00",
+          "lat": -6.4,
+          "lng": 106.75,
+          "radiusMeter": 2000
+        }
+      ]
+    },
+    {
+      "kode": "e2e-23",
+      "namaKelurahan": "Kelurahan Uji 23",
+      "gudang": "gudang-e2e-23",
+      "dropPoint": [
+        {
+          "kode": "dp-e2e-23",
+          "nama": "Drop Point Uji 23",
+          "alamatPublik": "Pos uji 23",
+          "jamAmbil": "08.00–17.00",
+          "lat": -6.4,
+          "lng": 106.8,
+          "radiusMeter": 2000
+        }
+      ]
+    },
+    {
+      "kode": "e2e-24",
+      "namaKelurahan": "Kelurahan Uji 24",
+      "gudang": "gudang-e2e-24",
+      "dropPoint": [
+        {
+          "kode": "dp-e2e-24",
+          "nama": "Drop Point Uji 24",
+          "alamatPublik": "Pos uji 24",
+          "jamAmbil": "08.00–17.00",
+          "lat": -6.4,
+          "lng": 106.85,
+          "radiusMeter": 2000
+        }
+      ]
+    }
+  ]
+}

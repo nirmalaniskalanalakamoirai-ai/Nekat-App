@@ -3,6 +3,7 @@
 //
 // URUTAN KUNCI satu transaksi penerbitan (pembayaran.md §3.5, posisi T-023/T-032 yang sudah dicatat):
 //   grup FOR UPDATE → slot_kirim FOR SHARE → stok SKU (`stok_lokasi` gudang grup FOR UPDATE, urut sku_id)
+//   → modal FOR SHARE (`satuan_jual` → modal_satuan_jual → modal_timpaan, urut satuan_jual_id; T-054/T-055)
 //   → peserta_grup FOR UPDATE (urut id) → INSERT invoice (baris baru = terkunci oleh transaksi ini)
 //   → invoice_peserta → baris_invoice → reservasi_stok → reservasi kuota promo (invoice FOR SHARE → aturan
 //   FOR UPDATE → pemakaian; urut DISKON → GRATIS_ONGKIR, lalu aturanId, T-032 §5a.3d) → [HOST: tagihan per
@@ -56,6 +57,7 @@ import {
 } from "../skema/index.js";
 import { cabutSiapSemua, KUNCI_KONFIG_GRUP, selesaikanTujuan } from "./grup.js";
 import { debitCheckout, kunciLedgerBatch, type Tx } from "./ledger-saldo.js";
+import { bacaModalEfektifTerkunci } from "./modal-efektif.js";
 import { bacaKonfigArmada } from "./ongkir.js";
 import {
   bacaAturanPromoAktif,
@@ -829,7 +831,8 @@ async function terbitkanDalam(tx: Tx, m: PerintahTerbit, o: OpsiRepoCheckout) {
 
   // 3b. K-15/P-10 (putaran 1): modal TERKINI dibaca ulang di dalam transaksi (posisi stok SKU). Rencana
   // disusun dari snapshot katalog di luar transaksi; modal yang berbeda → RencanaBasi (ulang dari awal),
-  // sehingga tagihan tidak pernah memakai modal basi.
+  // sehingga tagihan tidak pernah memakai modal basi. T-055: `satuan_jual` FOR SHARE lebih dulu (race ganti
+  // timpaan oleh admin/impor yang memegang `satuan_jual` FOR UPDATE).
   await cekModalTerkiniBaris(
     tx,
     rencana.peserta.flatMap((p) => p.baris),
@@ -1103,27 +1106,18 @@ const bolehDebitSaldoSiap = (p: PesertaCheckout | undefined, total: number) =>
 
 /**
  * Modal efektif (timpaan aktif P-25 ?? modal satuan) dikunci FOR SHARE, urut satuan; wajib = snapshot rencana.
+ * `satuan_jual` dikunci FOR SHARE lebih dulu (T-055, race ganti timpaan; `bacaModalEfektifTerkunci`).
  * Beda → `RencanaBasi` (pemanggil mengulang dari awal). Dipakai grup & pesanan individu (T-051).
  */
 export async function cekModalTerkiniBaris(
   tx: Tx,
   baris: readonly BarisBarangRencana[],
 ): Promise<void> {
-  const ids = [...new Set(baris.map((b) => b.satuanJualId))].sort();
-  if (ids.length === 0) return;
-  const daftar = sql.join(
-    ids.map((x) => sql`${x}::uuid`),
-    sql`, `,
+  if (baris.length === 0) return;
+  const efektif = await bacaModalEfektifTerkunci(
+    tx,
+    baris.map((b) => b.satuanJualId),
   );
-  const m = await tx.execute<{ id: string; modal: string | null }>(sql`
-    SELECT satuan_jual_id AS id, modal_rp::text AS modal FROM modal_satuan_jual
-     WHERE satuan_jual_id IN (${daftar}) ORDER BY satuan_jual_id FOR SHARE`);
-  const t = await tx.execute<{ id: string; modal: string }>(sql`
-    SELECT satuan_jual_id AS id, modal_rp::text AS modal FROM modal_timpaan
-     WHERE satuan_jual_id IN (${daftar}) AND dicabut_pada IS NULL ORDER BY satuan_jual_id FOR SHARE`);
-  const efektif = new Map<string, number>();
-  for (const r of m.rows) if (r.modal !== null) efektif.set(r.id, angka(r.modal));
-  for (const r of t.rows) efektif.set(r.id, angka(r.modal));
   for (const b of baris) {
     if (efektif.get(b.satuanJualId) !== b.modalRp) throw new RencanaBasi();
   }

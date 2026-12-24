@@ -21,6 +21,7 @@ import {
   type RepoCutoff,
 } from "@nekat/domain";
 import { InventoryError } from "@nekat/shared";
+import { galatSementara } from "./galat-sementara.js";
 
 /** Batas slot per putaran (sisanya putaran berikutnya, cron tiap menit). */
 export const BATAS_SLOT_PER_PUTARAN = 50;
@@ -31,17 +32,14 @@ const AMBANG_TERLAMBAT_MS = 2 * 60_000;
  * konfirmasi stok sementara gagal (T-009 §4: 5×) dan galat berulang (audit T-023 butir 7).
  */
 export const BATAS_PERCOBAAN_GAGAL = 5;
-
 /**
- * SQLSTATE sementara (balapan/beban, bukan cacat data): tidak dihitung ke batas percobaan.
- * 40001 serialisasi, 40P01 deadlock, 55P03 lock_timeout, 57014 statement_timeout, 57P01/08xxx koneksi.
+ * T-055: batas putaran berturut-turut (sejak kemajuan terakhir) dengan harga cut-off SEMENTARA (galat DB
+ * sementara di port harga) sebelum grup DITAHAN HARGA_TIDAK_TERSEDIA + tinjauan `HARGA_SEMENTARA_BERULANG`.
+ * Konstanta teknis (bukan angka bisnis): cron tiap menit → ±30 menit gangguan DB sebelum eskalasi. Lebih
+ * longgar dari BATAS_PERCOBAAN_GAGAL karena galat sementara bukan cacat data grup.
  */
-const SQLSTATE_SEMENTARA = /^(40001|40P01|55P03|57014|57P0[1-3]|08\w{3})$/;
-/** Galat jaringan tanpa SQLSTATE (driver pg / Node): juga sementara (putaran 2 N4). */
-const KODE_JARINGAN =
-  /^(ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|EHOSTUNREACH|ENETUNREACH|EAI_AGAIN)$/;
-const PESAN_JARINGAN =
-  /connection terminated|connection ended|timeout exceeded when trying to connect/i;
+export const BATAS_PERCOBAAN_HARGA_SEMENTARA = 30;
+
 /** Toleransi jam: `dataPada` di masa depan lebih dari ini dianggap tidak sah (SEMENTARA). */
 const TOLERANSI_JAM_MS = 60_000;
 
@@ -53,7 +51,11 @@ export interface PeristiwaCutoff {
     | "CUTOFF_GRUP"
     | "CUTOFF_GALAT"
     | "CUTOFF_LEASE_HILANG"
-    | "CUTOFF_SLOT_DITUTUP";
+    | "CUTOFF_SLOT_DITUTUP"
+    /** T-055: port harga SEMENTARA (tiap kejadian; `keterangan` = kode galat, mis. SQLSTATE). */
+    | "CUTOFF_HARGA_SEMENTARA"
+    /** T-055: batas `BATAS_PERCOBAAN_HARGA_SEMENTARA` tercapai → grup DITAHAN (alert operasional). */
+    | "CUTOFF_HARGA_SEMENTARA_DITAHAN";
   /** Hanya ID & kode (tanpa PII, tanpa nominal per orang). */
   readonly slotId: string;
   readonly grupId?: string;
@@ -72,6 +74,8 @@ export interface OpsiCutoff {
   readonly batasSlot?: number;
   readonly batasGrup?: number;
   readonly batasPercobaanGagal?: number;
+  /** Batas putaran harga SEMENTARA sebelum DITAHAN (bawaan `BATAS_PERCOBAAN_HARGA_SEMENTARA`). */
+  readonly batasHargaSementara?: number;
   readonly catat?: (p: PeristiwaCutoff) => void;
 }
 
@@ -86,30 +90,15 @@ export interface HasilPutaranCutoff {
 /** Nama kelas galat saja (pesan bisa memuat data). */
 const kelasGalat = (e: unknown) => (e instanceof Error ? e.name : "GalatLain");
 
-/**
- * Galat sementara (balapan/beban DB atau jaringan) di rantai `cause` (drizzle membungkus galat pg):
- * tidak dihitung ke batas percobaan karena bukan cacat data grup.
- */
-function galatSementara(e: unknown): boolean {
-  let x: unknown = e;
-  for (let i = 0; i < 5 && x instanceof Error; i++) {
-    const kode = (x as Error & { code?: unknown }).code;
-    if (typeof kode === "string" && (SQLSTATE_SEMENTARA.test(kode) || KODE_JARINGAN.test(kode))) {
-      return true;
-    }
-    if (PESAN_JARINGAN.test(x.message)) return true;
-    x = x.cause;
-  }
-  return false;
-}
-
 async function prosesGrup(
   o: OpsiCutoff,
   g: { readonly id: string; readonly gudangId: string },
-  cutOffPada: Date,
+  slot: { readonly id: string; readonly cutOffPada: Date },
   sekarang: () => Date,
   batasGagal: number,
+  catat: (p: PeristiwaCutoff) => void,
 ): Promise<HasilTerapkanCutoff> {
+  const cutOffPada = slot.cutOffPada;
   const awal = await o.repo.evaluasi(g.id, sekarang());
   if (awal.jenis !== "BUTUH_EKSTERNAL") {
     return o.repo.terapkan({ grupId: g.id, sekarang: sekarang() });
@@ -138,6 +127,30 @@ async function prosesGrup(
     satuanJualIds: awal.satuanJualIds,
     sekarang: sekarang(),
   });
+  // T-055: galat sementara port harga (DB sibuk/putus, `SQLSTATE_SEMENTARA`) → tanpa transaksi, diulang
+  // putaran berikutnya (bukan langsung DITAHAN HARGA_TIDAK_TERSEDIA). Setiap kejadian dicatat dengan kode
+  // galatnya; hitungan TERPISAH (jenis HARGA_SEMENTARA, batas `BATAS_PERCOBAAN_HARGA_SEMENTARA`) agar tidak
+  // berulang tanpa akhir: batas tercapai → DITAHAN HARGA_TIDAK_TERSEDIA + tinjauan HARGA_SEMENTARA_BERULANG.
+  // Harga yang memang tidak ada tetap gagal tertutup (`harga: null`).
+  if (harga.harga === "SEMENTARA") {
+    const kelas = harga.galat ?? "TIDAK_DIKETAHUI";
+    catat({ kode: "CUTOFF_HARGA_SEMENTARA", slotId: slot.id, grupId: g.id, keterangan: kelas });
+    const r = await o.repo.catatPercobaanGagal({
+      grupId: g.id,
+      jenis: "HARGA_SEMENTARA",
+      kelas,
+      batas: o.batasHargaSementara ?? BATAS_PERCOBAAN_HARGA_SEMENTARA,
+      sekarang: sekarang(),
+    });
+    if (!r.ditahan) return { jenis: "BUTUH_EKSTERNAL" };
+    catat({
+      kode: "CUTOFF_HARGA_SEMENTARA_DITAHAN",
+      slotId: slot.id,
+      grupId: g.id,
+      keterangan: kelas,
+    });
+    return { jenis: "DITAHAN", alasan: r.ditahan };
+  }
   const h = await o.repo.terapkan({
     grupId: g.id,
     eksternal: { stok, harga: harga.harga, ppnFaktor: harga.ppnFaktor },
@@ -192,7 +205,7 @@ export async function jalankanCutoff(o: OpsiCutoff): Promise<HasilPutaranCutoff>
     for (const g of grup) {
       let jenis: JenisHasilGrup;
       try {
-        jenis = (await prosesGrup(o, g, slot.cutOffPada, sekarang, batasGagal)).jenis;
+        jenis = (await prosesGrup(o, g, slot, sekarang, batasGagal, catat)).jenis;
       } catch (e) {
         // Satu grup gagal tidak menghentikan grup lain; transaksi grup itu sudah rollback.
         jenis = "GALAT";

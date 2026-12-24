@@ -8,7 +8,8 @@
 //     Data luar (InventorySource, engine harga) diambil worker DI LUAR transaksi, seperti J-05.
 //
 // URUTAN KUNCI (pembayaran.md §3.5, posisi T-023). Setiap transaksi mulai dari `grup` FOR UPDATE, lalu
-// `kunciTransaksiGrup`: slot_kirim FOR SHARE → reservasi_stok (urut id) → peserta_grup (urut id) → invoice →
+// `kunciTransaksiGrup`: slot_kirim FOR SHARE → reservasi_stok (urut id) → [G7: satuan_jual → modal FOR SHARE, T-054/T-055] →
+// peserta_grup (urut id) → invoice →
 // akun FOR SHARE → akun_saldo. Baris milik SATU grup di tabel anak tanpa urutan global (permintaan_lepas_tahan,
 // antrean_tinjauan, outbox, log) dikunci/ditulis kapan pun SETELAH `grup` FOR UPDATE: worker G7 mengunci
 // permintaan tepat sesudah grup, G8 menulis permintaan & tinjauan sesudah ledger. Tidak bisa deadlock karena
@@ -33,6 +34,7 @@ import {
   bacaData,
   barisGrup,
   kunciTransaksiGrup,
+  modalCutoffBasi,
   terapkanBatalBerdana,
   terapkanKunciHarga,
   type BarisGrupMentah,
@@ -412,7 +414,7 @@ async function terapkanLepasTahanTx(
     return { jenis: "TIDAK_LOLOS", hasil };
   };
   if (g.status !== "DITAHAN") return tidakLolos("GRUP_BUKAN_DITAHAN");
-  const slot = await kunciTransaksiGrup(tx, g);
+  const slot = await kunciTransaksiGrup(tx, g, { kunciModal: m.eksternal !== undefined });
   if (!slot) return tidakLolos("DATA_TIDAK_KONSISTEN");
   const batas = await batasTahan(tx, slot);
   // F-13: setelah batas tahan grup tidak boleh dikunci harganya (J-10 akan membatalkan + refund).
@@ -421,6 +423,8 @@ async function terapkanLepasTahanTx(
   }
   const d = await bacaData(tx, g);
   const k = evaluasiLepasTahan(d, m.eksternal);
+  // T-054: modal berubah antara port harga dan kunci ini → ambil ulang data luar (bukan TIDAK_LOLOS).
+  if (modalCutoffBasi(k, d, m.eksternal, slot.modalEfektif)) return { jenis: "BUTUH_EKSTERNAL" };
   switch (k.jenis) {
     case "BUTUH_EKSTERNAL":
       return { jenis: "BUTUH_EKSTERNAL" };

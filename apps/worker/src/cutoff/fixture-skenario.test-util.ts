@@ -317,3 +317,23 @@ export async function siapkanFixtureSkenario(urlAdmin: string, awalan: string) {
 }
 
 export type FixtureSkenario = Awaited<ReturnType<typeof siapkanFixtureSkenario>>;
+
+/**
+ * T-054: repo cut-off membaca ulang modal efektif di dalam kunci dan menolak (BUTUH_EKSTERNAL) modal port
+ * yang berbeda. Port harga PALSU di tes memanggil ini agar DB memuat modal yang sama dengan yang
+ * dilaporkannya (seperti port nyata yang membaca modal dari DB). Modal null → tidak diubah.
+ */
+export async function selaraskanModalUji(
+  db: Db,
+  satuanJualIds: readonly string[],
+  modalRp: number | null,
+): Promise<void> {
+  if (modalRp === null || satuanJualIds.length === 0) return;
+  await db.$client.query(
+    `INSERT INTO modal_satuan_jual (satuan_jual_id, modal_rp, sumber, data_pada, disinkron_pada)
+     SELECT id, $2, 'MANUAL', now(), now() FROM satuan_jual WHERE id = ANY($1::uuid[])
+     ON CONFLICT (satuan_jual_id) DO UPDATE SET modal_rp = EXCLUDED.modal_rp
+       WHERE modal_satuan_jual.modal_rp IS DISTINCT FROM EXCLUDED.modal_rp`,
+    [satuanJualIds, modalRp],
+  );
+}

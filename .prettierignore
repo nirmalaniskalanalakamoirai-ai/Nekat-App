@@ -9,3 +9,7 @@ docs/
 project-specs/
 laporan/
 .claude/
+
+# Artefak E2E Playwright (T-043)
+apps/e2e/test-results/
+apps/e2e/playwright-report/

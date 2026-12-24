@@ -127,6 +127,14 @@ export const RUTE_PEMBELI: readonly DefinisiRute[] = [
     tataLetak: "navigasi",
     perluLogin: true,
   },
+  // T-053a: detail pesanan "Beli sendiri" (id = invoice; `/pesanan/:id` grup memakai id peserta).
+  {
+    path: "/pesanan/sendiri/:id",
+    judul: "Detail pesanan",
+    kodeHalaman: "H-11",
+    tataLetak: "navigasi",
+    perluLogin: true,
+  },
   {
     path: "/pesanan/:id",
     judul: "Detail pesanan",

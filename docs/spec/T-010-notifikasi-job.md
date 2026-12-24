@@ -84,6 +84,17 @@ Daftar tetap `{{alasan}}` (WA-08/08b): "kurang dari 3 akun lunas", "tagihan tida
 
 Pesanan individu ("Beli sendiri", F-27) memakai template yang sama dengan kata "grup {{1}}" diganti: template terpisah `individu_*_v1` dibuat di T-035 bila spec pesanan individu sudah ada (pembayaran.md §15 T-5). Sampai itu, WA pesanan individu memakai WA-02/03/03a/12/13/14 versi `individu_` dengan teks sama tanpa nama grup.
 
+T-053a (IND-06; menunggu persetujuan Meta; semua kritis, tanpa tombol):
+
+| Kode | Nama | Variabel | Teks persis | Kunci | Basi |
+|---|---|---|---|---|---|
+| WA-02i | `individu_pembayaran_diterima_v1` | 1 nominal, 2 jadwal slot | "Pembayaran Rp{{1}} untuk pesanan Beli sendiri sudah kami terima. Pesananmu dikirim pada {{2}} WIB sesuai jadwal yang kamu pilih." | `wa:individu_pembayaran_diterima:pembayaran:{pembayaran_id}:{akun_id}` | + 24 jam |
+| WA-03i | `individu_tagihan_kedaluwarsa_v1` | — | "Waktu bayar pesanan Beli sendiri sudah habis, jadi pesanan itu dibatalkan. Kamu bisa memesan lagi di aplikasi." | `wa:individu_tagihan_kedaluwarsa:invoice:{invoice_id}:{akun_id}` (satu kunci untuk 03i/03si) | + 24 jam |
+| WA-03si | `individu_tagihan_kedaluwarsa_poin_v1` | 1 poin | "Waktu bayar pesanan Beli sendiri sudah habis, jadi pesanan itu dibatalkan. Sebanyak {{1}} poin yang dipakai sudah kembali ke Poin NEKAT kamu." | sama dengan WA-03i | + 24 jam |
+| WA-04i | `individu_cod_diterbitkan_v1` | 1 nominal tunai, 2 jadwal slot | "Pesanan bayar di tempat (COD) sudah kami terima. Siapkan uang tunai Rp{{1}} untuk dibayar saat pesanan diantar pada {{2}} WIB." | `wa:individu_cod_diterbitkan:invoice:{invoice_id}:{akun_id}` | akhir slot |
+
+WA-03a/12/13/14 versi individu belum dibuat (pengingat bayar & status kirim individu: task lanjutan).
+
 ### 1.6 Utility — akun, COD, internal
 
 | Kode | Nama | Variabel | Teks persis | Tombol | Krit. |
