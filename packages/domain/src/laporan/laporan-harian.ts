@@ -117,6 +117,18 @@ export interface MentahLaporanHarian {
     readonly beda: number;
     readonly galat: number;
   } | null;
+  /**
+   * T-052c pesanan individu ("Beli sendiri"). Opsional agar sumber lama tetap sah; laporan baru selalu mengisinya.
+   * `lunas` = invoice INDIVIDU LUNAS di D (Xendit/saldo, dan COD yang tunainya dikonfirmasi di D); `codTerbit` =
+   * invoice COD terbit di D; `selesai` = paket individu diterima / tidak diambil di D; `codLewatSlot` = snapshot
+   * invoice COD masih DITERBITKAN yang slot antarnya berakhir sebelum akhir D (pembayaran.md §10.3).
+   */
+  readonly individu?: {
+    readonly lunas: number;
+    readonly codTerbit: number;
+    readonly selesai: number;
+    readonly codLewatSlot: number;
+  };
   /** Jumlah admin penerima WA-30 yang ditemukan dari konfigurasi (NG-19: 0 → hanya panel). */
   readonly penerimaWa: number;
 }
@@ -150,9 +162,20 @@ export interface HitunganLaporanHarian {
   };
   readonly pesanan: {
     readonly tagihanLunas: number;
+    /** Pesanan GRUP (peserta tercakup tagihan lunas); pesanan individu ada di `individu`. */
     readonly pesananLunas: number;
     readonly pembeliUnik: number;
     readonly pesananSelesai: number;
+    /**
+     * T-052c, tambahan tanpa menaikkan versi (field baru opsional; laporan lama tidak punya dan tidak diubah).
+     * `tagihanLunas` sudah mencakup invoice individu sejak T-051; `pesananLunas`/`pembeliUnik`/`pesananSelesai`
+     * tetap definisi grup §3.2 agar sebanding antar tanggal.
+     */
+    readonly individu?: {
+      readonly lunas: number;
+      readonly codTerbit: number;
+      readonly selesai: number;
+    };
   };
   readonly repeat: {
     readonly jendelaHari: number;
@@ -178,6 +201,8 @@ export interface HitunganLaporanHarian {
       readonly galat: number;
     };
     readonly cekSaldo: { readonly status: StatusTidakTersedia; readonly alasan: string };
+    /** T-052c: snapshot invoice COD DITERBITKAN yang slot antarnya sudah lewat (opsional, laporan baru). */
+    readonly codLewatSlot?: number;
   };
   /** Isi WA-30 (hanya hitungan, N-11). */
   readonly wa: {
@@ -347,6 +372,15 @@ export function susunLaporanHarian(tanggal: string, m: MentahLaporanHarian): Lap
         pesananLunas,
         pembeliUnik,
         pesananSelesai: bulat("pesananSelesai", m.pesananSelesai),
+        ...(m.individu
+          ? {
+              individu: {
+                lunas: bulat("individu.lunas", m.individu.lunas),
+                codTerbit: bulat("individu.codTerbit", m.individu.codTerbit),
+                selesai: bulat("individu.selesai", m.individu.selesai),
+              },
+            }
+          : {}),
       },
       repeat: {
         jendelaHari: JENDELA_REPEAT_HARI,
@@ -366,6 +400,9 @@ export function susunLaporanHarian(tanggal: string, m: MentahLaporanHarian): Lap
         outboxGagalTotal: outboxTotal,
         rekonsiliasi,
         cekSaldo: { status: "BELUM_TERSEDIA", alasan: ALASAN_BELUM_TERSEDIA.CEK_SALDO },
+        ...(m.individu
+          ? { codLewatSlot: bulat("individu.codLewatSlot", m.individu.codLewatSlot) }
+          : {}),
       },
       wa: {
         grupTutup: ditutup,

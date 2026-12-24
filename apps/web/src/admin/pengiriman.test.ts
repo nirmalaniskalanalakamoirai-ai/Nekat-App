@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 import type { DetailPengirimanWeb } from "./api";
-import { formatBerat, namaBerkas, peringatanSlot, ringkasHitungan } from "./pengiriman";
+import {
+  formatBerat,
+  labelPemilikPicking,
+  namaBerkas,
+  peringatanSlot,
+  ringkasHitungan,
+  selBayarTunai,
+  teksBayarTunai,
+} from "./pengiriman";
 
 const DETAIL: DetailPengirimanWeb = {
   slot: {
@@ -23,6 +31,32 @@ const DETAIL: DetailPengirimanWeb = {
   bolehUbahStatus: false,
   bolehKontak: false,
 };
+
+describe("T-052c pesanan individu di panel picking & antar", () => {
+  it("teks bayar tunai sama dengan @nekat/domain teksBayarTunai", () => {
+    expect(teksBayarTunai(125_000)).toBe("Bayar tunai Rp125.000");
+    expect(teksBayarTunai(1_250_500)).toBe("Bayar tunai Rp1.250.500");
+    expect(teksBayarTunai(500)).toBe("Bayar tunai Rp500");
+    expect(selBayarTunai(25_000)).toBe("Bayar tunai Rp25.000");
+    expect(selBayarTunai(null)).toBe("");
+    expect(selBayarTunai(0)).toBe("");
+    expect(selBayarTunai(undefined)).toBe("");
+  });
+
+  it("baris picking individu berlabel pesanan individu, bukan grup", () => {
+    expect(
+      labelPemilikPicking({ jenis: "INDIVIDU", kodeGrup: "NKT-1", statusGrup: "DITERBITKAN" }),
+    ).toEqual({
+      jenis: "Pesanan individu",
+      kode: "NKT-1",
+      status: "Belum lunas (bayar di tempat)",
+    });
+    expect(
+      labelPemilikPicking({ jenis: "INDIVIDU", kodeGrup: "NKT-2", statusGrup: "LUNAS" }).status,
+    ).toBe("Lunas");
+    expect(labelPemilikPicking({ ...pk() }).jenis).toBe("Grup");
+  });
+});
 
 describe("logika panel picking & antar", () => {
   it("format berat gram/kg", () => {
@@ -59,6 +93,7 @@ describe("logika panel picking & antar", () => {
             dropPoint: null,
             beratGram: 1,
             status: "DIKEMAS",
+            bayarTunaiRp: null,
             alasan: "ARMADA_KOSONG",
           },
         ],
@@ -78,7 +113,9 @@ describe("logika panel picking & antar", () => {
 
 function pk(): DetailPengirimanWeb["picking"][number] {
   return {
+    jenis: "GRUP",
     grupId: "g",
+    invoiceId: null,
     kodeGrup: "AB23CD",
     statusGrup: "HARGA_TERKUNCI",
     kunci: "picking:g:v1",

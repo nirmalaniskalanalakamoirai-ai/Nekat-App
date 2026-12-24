@@ -22,6 +22,7 @@ import {
   buatRepoKatalog,
   buatRepoOutboxPicking,
   buatRepoPengirimanWorker,
+  buatRepoPesananIndividuSiap,
   buatRepoSinkronInventori,
   buatPencatatAlert,
   buatRepoTtl,
@@ -46,7 +47,11 @@ import { jalankanBatasTahan, jalankanLepasTahan, type PeristiwaTahanan } from ".
 import { kirimOutboxPicking } from "./inventori/picking.js";
 import { PengumpulPeristiwaSinkron, sinkronInventori } from "./inventori/sinkron.js";
 import { daftarkanJobPembayaran, pengirimCek, sapuCek } from "./pembayaran/jobs.js";
-import { jalankanAlertPicking, jalankanDaftarAntar } from "./pengiriman/jobs.js";
+import {
+  jalankanAlertPicking,
+  jalankanDaftarAntar,
+  jalankanPesananIndividuSiap,
+} from "./pengiriman/jobs.js";
 import { daftarkanJobLaporan, jalankanLaporanHarian } from "./laporan/jobs.js";
 import { daftarkanJobKpiCod, jalankanEvaluasiKpiCod } from "./cod/jobs.js";
 import { rekonsiliasiPembayaran } from "./pembayaran/rekonsiliasi.js";
@@ -218,6 +223,7 @@ await daftarkanJobAlertTertahan(boss, () =>
 // T-040: J-08 daftar antar per slot (tanpa PII) + alert PICKING_BELUM_TERKIRIM. Transisi G12 (grup →
 // DIPROSES + paket) terjadi di job picking T-019 di atas. Log hanya kode & ID.
 const repoPengiriman = buatRepoPengirimanWorker(db);
+const repoIndividuSiap = buatRepoPesananIndividuSiap(db);
 const alertPengiriman = async (a: Parameters<typeof pencatatAlert>[0]) => {
   const baru = await pencatatAlert(a);
   if (baru) alertOperasional(a.kode, a.ref, "pengiriman");
@@ -229,6 +235,14 @@ await daftarkanJobPengiriman(boss, {
     if (h.dibuat > 0 || h.galat > 0) console.info(JSON.stringify({ job: "daftar-antar", ...h }));
   },
   alertPicking: () => jalankanAlertPicking({ repo: repoPengiriman, alert: alertPengiriman }),
+  // T-052c: COD terbit / Xendit lunas → outbox picking individu (dikirim job picking T-019 yang sama).
+  individuSiap: async () => {
+    const h = await jalankanPesananIndividuSiap({ repo: repoIndividuSiap, alert: alertPengiriman });
+    const ada = h.cod.diantrekan + h.cod.gagal + h.xendit.diantrekan + h.xendit.gagal;
+    if (ada + h.pickingDihentikan + h.tinjauanBaru > 0) {
+      console.info(JSON.stringify({ job: "individu-siap", ...h }));
+    }
+  },
 });
 
 // T-041: J-16 laporan harian owner 06.07 WIB (N-09) → laporan_harian + outbox WA-30 (hitungan saja, N-11).

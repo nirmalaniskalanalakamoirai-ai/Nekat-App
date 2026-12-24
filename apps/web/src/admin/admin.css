@@ -376,3 +376,26 @@
     break-inside: avoid;
   }
 }
+
+/* T-052b: garis waktu pesanan COD (kejadian antar + konfirmasi tunai). Warna hanya penanda tambahan;
+   judul butir sudah menyebut keadaannya. */
+.adm-garis-waktu {
+  display: grid;
+  gap: var(--space-3);
+}
+.adm-garis-waktu__butir {
+  border-inline-start: 3px solid var(--color-border);
+  padding-inline-start: var(--space-3);
+}
+.adm-garis-waktu__butir p {
+  margin: 0;
+}
+.adm-garis-waktu__butir--menunggu {
+  border-inline-start-color: var(--color-warning);
+}
+.adm-garis-waktu__butir--sukses {
+  border-inline-start-color: var(--color-success);
+}
+.adm-garis-waktu__butir--bahaya {
+  border-inline-start-color: var(--color-danger);
+}

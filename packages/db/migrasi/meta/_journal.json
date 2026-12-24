@@ -162,6 +162,13 @@
       "when": 1797200000000,
       "tag": "0022_pesanan_individu_t051",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1797300000000,
+      "tag": "0023_individu_picking_t052c",
+      "breakpoints": true
     }
   ]
 }

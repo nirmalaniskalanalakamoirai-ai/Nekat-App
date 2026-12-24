@@ -20,6 +20,7 @@ import {
 import { admin } from "./akun.js";
 import { dalam, idUuid, kolomAudit, kolomDibuat, ts } from "./_umum.js";
 import { grup, pesertaGrup } from "./grup.js";
+import { invoice } from "./invoice.js";
 import { dropPoint, slotKirim } from "./lokasi.js";
 import { armada } from "./ongkir-promo-cod.js";
 
@@ -35,10 +36,10 @@ export const paket = pgTable(
   "paket",
   {
     id: idUuid(),
-    grupId: uuid("grup_id")
-      .notNull()
-      .references(() => grup.id, { onDelete: "restrict" }),
-    pesertaId: uuid("peserta_id").notNull(),
+    // T-052c (0023): paket grup (grup + peserta) ATAU paket pesanan individu (invoice), CHECK `paket_sumber`.
+    grupId: uuid("grup_id").references(() => grup.id, { onDelete: "restrict" }),
+    pesertaId: uuid("peserta_id"),
+    invoiceId: uuid("invoice_id").references(() => invoice.id, { onDelete: "restrict" }),
     slotKirimId: uuid("slot_kirim_id")
       .notNull()
       .references(() => slotKirim.id, { onDelete: "restrict" }),
@@ -67,6 +68,13 @@ export const paket = pgTable(
     check("paket_nomor", sql`nomor > 0`),
     uniqueIndex("paket_peserta_uk").on(t.pesertaId),
     uniqueIndex("paket_grup_nomor_uk").on(t.grupId, t.nomor),
+    check(
+      "paket_sumber",
+      sql`(grup_id IS NOT NULL AND peserta_id IS NOT NULL AND invoice_id IS NULL) OR (grup_id IS NULL AND peserta_id IS NULL AND invoice_id IS NOT NULL AND nomor = 1)`,
+    ),
+    uniqueIndex("paket_invoice_uk")
+      .on(t.invoiceId)
+      .where(sql`invoice_id IS NOT NULL`),
     index("paket_slot_status_idx").on(t.slotKirimId, t.status),
   ],
 );

@@ -1,5 +1,11 @@
 # Progress
 
+**Update 24 Des WIB (pagi):**
+- Manusia: #70 (T-042) dan #71 (T-052a) di-merge. #73 sempat konflik dengan #70 → main digabung ke #73, CI hijau. #72 & #73 hijau, siap merge.
+- **T-043 E2E Playwright** (branch `task/T-043-e2e`): 10 tes alur utama (zona, katalog, login, grup → cut-off → selisih ke saldo, grup gagal, TTL, beli sendiri) lulus lokal 100/100 berulang; job CI `e2e` (belum memblokir). Reviewer LULUS.
+- **T-054 bug harga ditemukan lewat E2E**: cache harga cut-off 30 dtk bisa mengunci harga **di bawah modal** (direproduksi di PG16). Diperbaiki: cache berversi + baca ulang modal di transaksi cut-off. Reviewer + Auditor LULUS.
+- PR T-043 & T-054 dibuka 25 Des (batas 3 PR/hari sudah terpakai #71–#73). Lanjutan pengerasan harga → T-055.
+
 **Update 24 Des WIB (siang):**
 - Kuota agen kembali; T-052 dipecah dan dikerjakan paralel:
   - **T-052a alamat antar rumah → PR #71** (COD bisa dipilih dari web). Reviewer LULUS putaran 2, Auditor LULUS, Evidence 14 skenario lulus.

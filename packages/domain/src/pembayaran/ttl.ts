@@ -244,6 +244,8 @@ export type KodeAlertTtl =
   // T-040 (T-010 §4.2 J-06 tambahan / J-08).
   | "PICKING_BELUM_TERKIRIM"
   | "DAFTAR_ANTAR_SIAP"
+  // T-052c: pesanan individu tidak bisa masuk picking (data rusak / slot sudah lewat / galat berulang).
+  | "PESANAN_INDIVIDU_PERLU_TINJAUAN"
   // T-042 (J-11 KPI COD mingguan): tidak ada versi ambang sah untuk minggu itu / akun gagal dievaluasi.
   | "KPI_COD_TANPA_AMBANG"
   | "KPI_COD_GAGAL"
