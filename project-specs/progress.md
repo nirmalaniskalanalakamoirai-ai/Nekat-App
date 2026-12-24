@@ -1,5 +1,10 @@
 # Progress
 
+**Update 24 Des WIB (malam, penutup):**
+- Manusia: #78, #79, #80, #81 di-merge. Tidak ada PR terbuka dari agen.
+- Backlog: 53 dari 59 task done. Sisa: T-045 staging (butuh server, K-19), T-046 gerbang rilis (butuh staging), T-053 sisa (menunggu keputusan IND-04/05/08, AC-02), dan task dokumen terpecah.
+- Paket deploy (#79) lulus uji CI dengan image Docker asli → staging bisa dinyalakan begitu ada VM.
+
 **Update 24 Des WIB (malam):**
 - Manusia: #74 (T-054), #75 (T-043 E2E), #76 (T-053a), #77 (T-055) di-merge.
 - **Audit keamanan pra-rilis (persiapan T-046): NEEDS WORK** — kode aplikasi baik (tanpa temuan kritis/tinggi), yang kurang: peran DB least-privilege, konfigurasi deploy (CSP/HSTS), penjagaan TRUST_PROXY. Ditindaklanjuti:
