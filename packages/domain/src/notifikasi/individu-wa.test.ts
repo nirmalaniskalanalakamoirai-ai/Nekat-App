@@ -5,6 +5,7 @@ import {
   kunciWaIndividuCod,
   kunciWaIndividuKedaluwarsa,
   kunciWaIndividuPembayaran,
+  kunciWaIndividuTerlambat,
   payloadWaIndividu,
   templateWaKedaluwarsaIndividu,
 } from "./individu-wa.js";
@@ -24,6 +25,9 @@ describe("WA pesanan individu (T-053a)", () => {
     );
     expect(kunciWaIndividuCod(INV, AKUN)).toBe(
       `wa:individu_cod_diterbitkan:invoice:${INV}:${AKUN}`,
+    );
+    expect(kunciWaIndividuTerlambat(BAYAR, AKUN)).toBe(
+      `wa:individu_pembayaran_terlambat:pembayaran:${BAYAR}:${AKUN}`,
     );
     expect(() => kunciWaIndividuCod("bukan-uuid", AKUN)).toThrow();
   });

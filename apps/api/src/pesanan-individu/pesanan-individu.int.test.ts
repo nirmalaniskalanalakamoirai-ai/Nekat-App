@@ -288,13 +288,16 @@ describe.skipIf(!URL_ADMIN)("pesanan individu T-051 (PostgreSQL nyata)", () => {
     };
 
   /** Bayar QRIS (T-029 → mock Xendit) lalu webhook PAID (T-030). */
-  const bayarLunas = async (akun: string, invoiceId: string) => {
+  /** POST bayar QRIS → id pembayaran MENUNGGU (mock Xendit). */
+  const mulaiBayarQris = async (akun: string, invoiceId: string) => {
     const b = await minta(akun, "POST", `/api/tagihan/${invoiceId}/bayar`, { metode: "QRIS" });
     expect(b.status).toBe(200);
-    const [p] = await q(`SELECT id, xendit_ref, jumlah_rp FROM pembayaran WHERE invoice_id = $1`, [
-      invoiceId,
-    ]);
-    const pid = String(p?.["id"]);
+    const [p] = await q(`SELECT id FROM pembayaran WHERE invoice_id = $1`, [invoiceId]);
+    return String(p?.["id"]);
+  };
+  /** Mock Xendit menandai PAID lalu webhook SUCCEEDED dikirim; mengembalikan respons webhook. */
+  const kirimPaid = async (pid: string) => {
+    const [p] = await q(`SELECT xendit_ref, jumlah_rp FROM pembayaran WHERE id = $1`, [pid]);
     mock.bayar(pid);
     const wh = await app.inject({
       method: "POST",
@@ -320,6 +323,10 @@ describe.skipIf(!URL_ADMIN)("pesanan individu T-051 (PostgreSQL nyata)", () => {
       }),
     });
     expect(wh.statusCode).toBe(200);
+    return wh.json<{ hasil: string }>();
+  };
+  const bayarLunas = async (akun: string, invoiceId: string) => {
+    await kirimPaid(await mulaiBayarQris(akun, invoiceId));
   };
 
   /** Invarian uang & snapshot satu invoice individu. */
@@ -799,6 +806,56 @@ describe.skipIf(!URL_ADMIN)("pesanan individu T-051 (PostgreSQL nyata)", () => {
         gagalDitutup: [],
       }),
     ).toEqual({ jenis: "DILEWATI", status: "COD" });
+  });
+
+  it("K-47 individu (T-061): PAID dalam TTL tiba setelah J-01 → LUNAS_TERLAMBAT, nominal penuh ke saldo sekali, WA-15i sekali", async () => {
+    const akun = await buatAkun();
+    await q(
+      `INSERT INTO akun_notifikasi (akun_id, wa_optin_pada, wa_optin_sumber) VALUES ($1, now(), 'LOGIN_OTP')`,
+      [akun],
+    );
+    await isiSaldo(akun, 1_000);
+    const p = pesanan(await terbit(akun, { pakaiSaldo: true }));
+    const pid = await mulaiBayarQris(akun, p.invoiceId);
+    // J-01 sudah memeriksa gateway (belum bayar) lalu mengedaluwarsakan; pembeli ternyata membayar tepat waktu.
+    const h = await buatRepoTtl(db).kedaluwarsakan({
+      invoiceId: p.invoiceId,
+      sekarang: new Date(Date.now() + 3 * 3_600_000),
+      tenggangDetik: 0,
+      diperiksa: [pid],
+      gagalDitutup: [],
+    });
+    expect(h).toMatchObject({ jenis: "KEDALUWARSA", saldoBalikRp: 1000 });
+    expect(await kirimPaid(pid)).toEqual({ hasil: "TERLAMBAT" });
+    expect(await kirimPaid(pid)).toEqual({ hasil: "DUPLIKAT" });
+    const [b] = await q(`SELECT status, jumlah_rp FROM pembayaran WHERE id = $1`, [pid]);
+    expect(b?.["status"]).toBe("LUNAS_TERLAMBAT");
+    const jumlah = Number(b?.["jumlah_rp"]);
+    expect(
+      await angka(
+        `SELECT count(*)::int AS v FROM ledger_saldo WHERE jenis = 'BAYAR_TERLAMBAT' AND akun_id = $1`,
+        [akun],
+      ),
+    ).toBe(1);
+    // Saldo = poin kembali (SALDO_BALIK) + seluruh nominal Xendit (BAYAR_TERLAMBAT); invoice tetap KEDALUWARSA.
+    expect(await angka(`SELECT saldo_rp AS v FROM akun_saldo WHERE akun_id = $1`, [akun])).toBe(
+      1000 + jumlah,
+    );
+    expect((await minta(akun, "GET", `/api/pesanan-individu/${p.invoiceId}`)).json).toMatchObject({
+      status: "KEDALUWARSA",
+    });
+    const wa = await q(
+      `SELECT kunci_idempotensi, grup_id, payload FROM outbox
+        WHERE jenis = 'WA' AND akun_id = $1 AND payload->>'template' = 'individu_pembayaran_terlambat'`,
+      [akun],
+    );
+    expect(wa).toHaveLength(1);
+    expect(wa[0]).toMatchObject({
+      kunci_idempotensi: `wa:individu_pembayaran_terlambat:pembayaran:${pid}:${akun}`,
+      grup_id: null,
+      payload: { parameter: { invoiceId: p.invoiceId, nominalRp: jumlah } },
+    });
+    expect(await cariSelisihSaldo(db)).toEqual([]);
   });
 
   it("T-053a WA individu: LUNAS, kedaluwarsa (+poin), COD terbit → outbox tanpa grup, kunci deterministik; pengirim nyata", async () => {

@@ -92,6 +92,7 @@ T-053a (IND-06; menunggu persetujuan Meta; semua kritis, tanpa tombol):
 | WA-03i | `individu_tagihan_kedaluwarsa_v1` | — | "Waktu bayar pesanan Beli sendiri sudah habis, jadi pesanan itu dibatalkan. Kamu bisa memesan lagi di aplikasi." | `wa:individu_tagihan_kedaluwarsa:invoice:{invoice_id}:{akun_id}` (satu kunci untuk 03i/03si) | + 24 jam |
 | WA-03si | `individu_tagihan_kedaluwarsa_poin_v1` | 1 poin | "Waktu bayar pesanan Beli sendiri sudah habis, jadi pesanan itu dibatalkan. Sebanyak {{1}} poin yang dipakai sudah kembali ke Poin NEKAT kamu." | sama dengan WA-03i | + 24 jam |
 | WA-04i | `individu_cod_diterbitkan_v1` | 1 nominal tunai, 2 jadwal slot | "Pesanan bayar di tempat (COD) sudah kami terima. Siapkan uang tunai Rp{{1}} untuk dibayar saat pesanan diantar pada {{2}} WIB." | `wa:individu_cod_diterbitkan:invoice:{invoice_id}:{akun_id}` | akhir slot |
+| WA-15i | `individu_pembayaran_terlambat_v1` | 1 nominal | "Pembayaran Rp{{1}} masuk setelah batas waktu tagihan pesanan Beli sendiri. Dananya sudah masuk Poin NEKAT kamu." | `wa:individu_pembayaran_terlambat:pembayaran:{pembayaran_id}:{akun_id}` (T-061, K-47) | + 72 jam |
 
 WA-03a/12/13/14 versi individu belum dibuat (pengingat bayar & status kirim individu: task lanjutan).
 

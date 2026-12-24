@@ -8,6 +8,7 @@ import {
   buatPencatatAlert,
   buatRepoCutoff,
   buatRepoKonfirmasi,
+  buatRepoPembayaran,
   buatRepoTtl,
   cariSelisihSaldo,
   debitCheckout,
@@ -20,6 +21,7 @@ import {
 } from "@nekat/db";
 import {
   alertCutoffTertahan,
+  GalatBayar,
   GalatGateway,
   LayananKonfirmasi,
   LayananTtl,
@@ -1003,7 +1005,7 @@ describe.skipIf(!URL_ADMIN)("T-033a J-01 TTL tagihan (PostgreSQL nyata)", () => 
         expect(await status("peserta_grup", x.pesertaId)).toBe("LUNAS");
         expect(await saldo(x.akunId)).toBe(0);
       } else {
-        // J-01 menang: KEDALUWARSA; PAID sesudahnya → LUNAS_TERLAMBAT + BAYAR_TERLAMBAT (K-47 DEFAULT).
+        // J-01 menang: KEDALUWARSA; PAID sesudahnya → LUNAS_TERLAMBAT + BAYAR_TERLAMBAT (K-47).
         expect(inv).toBe("KEDALUWARSA");
         expect(bayar).toBe("LUNAS_TERLAMBAT");
         expect(await status("peserta_grup", x.pesertaId)).toBe("DIKELUARKAN");
@@ -1036,6 +1038,240 @@ describe.skipIf(!URL_ADMIN)("T-033a J-01 TTL tagihan (PostgreSQL nyata)", () => 
     expect(await saldo(x.akunId)).toBe(x.totalRp);
     expect(await jumlahEntri(x.invoiceId, "BAYAR_TERLAMBAT")).toBe(1);
     expect(await jumlahEntri(x.invoiceId, "REFUND")).toBe(0);
+    expect((await cariSelisihSaldo(db)).length).toBe(0);
+  });
+
+  // ---- T-061: K-47 & WH-05 (DIPUTUSKAN 2026-12-24, sementara) ----
+
+  /** Saat pembeli masih dalam TTL (10 menit sebelum `kedaluwarsa_pada`). */
+  const DALAM_TTL = new Date(KEDALUWARSA.getTime() - 10 * MENIT);
+  const siapkanBayar = (akunId: string, invoiceId: string) =>
+    buatRepoPembayaran(db).siapkan({
+      invoiceId,
+      akunId,
+      metode: "QRIS",
+      kanal: null,
+      sekarang: DALAM_TTL,
+      kanalVaDiizinkan: [],
+    });
+  const terapkanGateway = (
+    pembayaranId: string,
+    status: "PAID" | "EXPIRED",
+    o: { cocok?: boolean; jumlahRp?: number; paidAt?: Date } = {},
+  ) =>
+    buatRepoKonfirmasi(db).terapkan({
+      pembayaranId,
+      konfirmasi: {
+        status,
+        cocok: o.cocok ?? true,
+        paidAt: status === "PAID" ? (o.paidAt ?? DALAM_TTL) : null,
+        jumlahGatewayRp: o.jumlahRp ?? 0,
+        mataUang: "IDR",
+      },
+      sekarang: DALAM_TTL,
+      event: null,
+      diterimaPada: null,
+    });
+  const jumlahPembayaran = (inv: string) =>
+    angka(`SELECT count(*)::int AS v FROM pembayaran WHERE invoice_id = $1`, [inv]);
+  const kodeGalat = (r: PromiseSettledResult<unknown>) =>
+    r.status === "rejected" && r.reason instanceof GalatBayar ? r.reason.kode : r.status;
+
+  it("K-47: dalam masa tenggang tidak ada GET, penutupan, atau kedaluwarsa; sesudahnya GET dulu lalu KEDALUWARSA", async () => {
+    const { anggota } = await buatGrup([{}, {}, {}, { status: "MENUNGGU", bayar: true }]);
+    const x = anggota[3];
+    if (!x?.pembayaranId) throw new Error("fixture");
+    const getAwal = gw.jumlahGet;
+    // Tenggang uji 30 dtk: 29 dtk setelah `kedaluwarsa_pada` masih dalam tenggang.
+    const dalam = new Date(KEDALUWARSA.getTime() + 29_000);
+    expect((await layanan(dalam).proses(x.invoiceId)).hasil).toBe("BELUM_WAKTUNYA");
+    expect(gw.jumlahGet).toBe(getAwal);
+    expect(gw.ditutup).not.toContain(x.pembayaranId);
+    expect((await repo.sapuJatuhTempo(dalam, 30, 10_000)).map((t) => t.invoiceId)).not.toContain(
+      x.invoiceId,
+    );
+    // Keputusan diulang di dalam kunci: transaksi langsung juga menolak.
+    expect(
+      await repo.kedaluwarsakan({
+        invoiceId: x.invoiceId,
+        sekarang: dalam,
+        tenggangDetik: 30,
+        diperiksa: [x.pembayaranId],
+        gagalDitutup: [],
+      }),
+    ).toEqual({ jenis: "BELUM_WAKTUNYA" });
+    expect(await status("invoice", x.invoiceId)).toBe("DITERBITKAN");
+    expect(await status("peserta_grup", x.pesertaId)).toBe("MENUNGGU_BAYAR");
+    const lewat = new Date(KEDALUWARSA.getTime() + 30_000);
+    expect((await layanan(lewat).proses(x.invoiceId)).hasil).toBe("KEDALUWARSA");
+    expect(gw.jumlahGet).toBeGreaterThan(getAwal);
+    expect(gw.ditutup).toContain(x.pembayaranId);
+  });
+
+  it("K-47: PAID dalam TTL tiba setelah dikeluarkan → tidak dihidupkan, nominal penuh ke saldo sekali + WA-15 + tanda dalamTtl; bayar lagi ditolak", async () => {
+    const { grupId, anggota } = await buatGrup([
+      {},
+      {},
+      {},
+      { status: "MENUNGGU", saldo: 200, bayar: true },
+    ]);
+    const x = anggota[3];
+    if (!x?.pembayaranId) throw new Error("fixture");
+    expect((await layanan(T0).proses(x.invoiceId)).hasil).toBe("KEDALUWARSA");
+    const jumlah = x.totalRp - 200;
+    const paidAt = new Date(KEDALUWARSA.getTime() - 1_000);
+    for (let i = 0; i < 3; i++) {
+      const r = await terapkanGateway(x.pembayaranId, "PAID", { paidAt });
+      expect(r.hasil).toBe(i === 0 ? "TERLAMBAT" : "DUPLIKAT");
+    }
+    expect(await status("pembayaran", x.pembayaranId)).toBe("LUNAS_TERLAMBAT");
+    expect(await status("peserta_grup", x.pesertaId)).toBe("DIKELUARKAN");
+    expect(await status("invoice", x.invoiceId)).toBe("KEDALUWARSA");
+    expect(await jumlahEntri(x.invoiceId, "BAYAR_TERLAMBAT")).toBe(1);
+    expect(await ledgerInvoice(x.invoiceId, "BAYAR_TERLAMBAT")).toBe(jumlah);
+    // Saldo terpakai kembali lewat SALDO_BALIK, nominal Xendit lewat BAYAR_TERLAMBAT: total = tagihan.
+    expect(await saldo(x.akunId)).toBe(x.totalRp);
+    const audit = await kolom(
+      `SELECT data FROM log_audit WHERE jenis = 'PEMBAYARAN_KONFIRMASI' AND ref_id = $1`,
+      [x.pembayaranId],
+    );
+    expect(audit["data"]).toMatchObject({ aksi: "TERLAMBAT", dalamTtl: true });
+    const wa = await q(
+      `SELECT kunci_idempotensi FROM outbox WHERE grup_id = $1 AND jenis = 'WA'
+        AND payload->>'template' = 'pembayaran_terlambat'`,
+      [grupId],
+    );
+    expect(wa.map((w) => w["kunci_idempotensi"])).toEqual([
+      `wa:pembayaran_terlambat:pembayaran:${x.pembayaranId}:${x.akunId}`,
+    ]);
+    // Tagihan sudah KEDALUWARSA: tidak ada QR/VA baru.
+    await expect(siapkanBayar(x.akunId, x.invoiceId)).rejects.toMatchObject({
+      kode: "TAGIHAN_TIDAK_AKTIF",
+    });
+    expect((await cariSelisihSaldo(db)).length).toBe(0);
+  });
+
+  it("WH-05: pembayaran lama LUNAS_TERLAMBAT selagi tagihan DITERBITKAN → 6 bayar baru paralel ditolak, uang tidak ganda", async () => {
+    const { anggota } = await buatGrup([{}, {}, {}, { status: "MENUNGGU", bayar: true }]);
+    const x = anggota[3];
+    if (!x?.pembayaranId) throw new Error("fixture");
+    // Upaya 1 kedaluwarsa di gateway (tagihan tetap DITERBITKAN), lalu ternyata tetap dibayar.
+    expect((await terapkanGateway(x.pembayaranId, "EXPIRED")).hasil).toBe("DIPROSES");
+    expect((await terapkanGateway(x.pembayaranId, "PAID")).hasil).toBe("TERLAMBAT");
+    expect(await status("invoice", x.invoiceId)).toBe("DITERBITKAN");
+    expect(await status("pembayaran", x.pembayaranId)).toBe("LUNAS_TERLAMBAT");
+    const hasil = await Promise.allSettled(
+      Array.from({ length: 6 }, () => siapkanBayar(x.akunId, x.invoiceId)),
+    );
+    expect(hasil.map(kodeGalat)).toEqual(Array(6).fill("PEMBAYARAN_TERLAMBAT_ADA"));
+    expect(await jumlahPembayaran(x.invoiceId)).toBe(1);
+    expect(await jumlahEntri(x.invoiceId, "BAYAR_TERLAMBAT")).toBe(1);
+    expect(await saldo(x.akunId)).toBe(x.totalRp);
+    expect((await cariSelisihSaldo(db)).length).toBe(0);
+  });
+
+  it("WH-05: tinjauan nominal terbuka (pembayaran NOMINAL_TIDAK_COCOK atau tinjauan atas pembayaran lama) → bayar baru ditolak; tinjauan ditutup → boleh", async () => {
+    const { anggota } = await buatGrup([
+      {},
+      {},
+      {},
+      { status: "MENUNGGU", bayar: true },
+      { status: "MENUNGGU", bayar: true },
+    ]);
+    const y = anggota[3];
+    const z = anggota[4];
+    if (!y?.pembayaranId || !z?.pembayaranId) throw new Error("fixture");
+    // y: MENUNGGU dibayar dengan nominal beda → NOMINAL_TIDAK_COCOK + tinjauan (K-58).
+    expect(
+      (await terapkanGateway(y.pembayaranId, "PAID", { cocok: false, jumlahRp: 1 })).hasil,
+    ).toBe("NOMINAL_TIDAK_COCOK");
+    expect(await status("pembayaran", y.pembayaranId)).toBe("NOMINAL_TIDAK_COCOK");
+    await expect(siapkanBayar(y.akunId, y.invoiceId)).rejects.toMatchObject({
+      kode: "PEMBAYARAN_DITINJAU",
+    });
+    // z: upaya lama KEDALUWARSA dibayar dengan nominal beda → status tetap, tinjauan TERBUKA.
+    expect((await terapkanGateway(z.pembayaranId, "EXPIRED")).hasil).toBe("DIPROSES");
+    expect(
+      (await terapkanGateway(z.pembayaranId, "PAID", { cocok: false, jumlahRp: 1 })).hasil,
+    ).toBe("NOMINAL_TIDAK_COCOK");
+    expect(await status("pembayaran", z.pembayaranId)).toBe("KEDALUWARSA");
+    await expect(siapkanBayar(z.akunId, z.invoiceId)).rejects.toMatchObject({
+      kode: "PEMBAYARAN_DITINJAU",
+    });
+    expect(await jumlahPembayaran(z.invoiceId)).toBe(1);
+    // Admin menutup tinjauan z (bukan pembayaran berstatus NOMINAL_TIDAK_COCOK) → bayar baru boleh.
+    const admin = await satu(
+      `INSERT INTO admin (nama, nomor_hp_e164) VALUES ('Admin Uji', $1) RETURNING id`,
+      [`+628990${String(Date.now()).slice(-7)}`],
+    );
+    await q(
+      `UPDATE antrean_tinjauan SET status = 'SELESAI', selesai_pada = now(), ditangani_oleh = $2,
+              catatan = 'uji' WHERE entitas_id = $1 AND jenis = 'NOMINAL_TIDAK_COCOK'`,
+      [z.pembayaranId, admin],
+    );
+    expect((await siapkanBayar(z.akunId, z.invoiceId)).jenis).toBe("BARU");
+    // y tetap ditolak selama pembayarannya NOMINAL_TIDAK_COCOK (J-01 juga tetap melewati tagihan ini).
+    await expect(siapkanBayar(y.akunId, y.invoiceId)).rejects.toMatchObject({
+      kode: "PEMBAYARAN_DITINJAU",
+    });
+  });
+
+  it("K-47: peserta tagihan sudah DIKELUARKAN walau tagihan masih DITERBITKAN → bayar baru ditolak; peserta lain tidak terdampak", async () => {
+    const { anggota } = await buatGrup([
+      {},
+      {},
+      {},
+      { status: "MENUNGGU" },
+      { status: "MENUNGGU" },
+    ]);
+    const x = anggota[3];
+    const w = anggota[4];
+    if (!x || !w) throw new Error("fixture");
+    await q(
+      `UPDATE peserta_grup SET status = 'DIKELUARKAN', dikeluarkan_pada = now() WHERE id = $1`,
+      [x.pesertaId],
+    );
+    await expect(siapkanBayar(x.akunId, x.invoiceId)).rejects.toMatchObject({
+      kode: "TAGIHAN_TIDAK_AKTIF",
+    });
+    expect(await jumlahPembayaran(x.invoiceId)).toBe(0);
+    expect((await siapkanBayar(w.akunId, w.invoiceId)).jenis).toBe("BARU");
+  });
+
+  it("WH-05 race: PAID terlambat (webhook) vs bayar baru serentak → paling banyak satu pembayaran hidup, BAYAR_TERLAMBAT tepat sekali", async () => {
+    const hasilAkhir = new Set<string>();
+    for (let i = 0; i < 8; i++) {
+      const { anggota } = await buatGrup([{}, {}, {}, { status: "MENUNGGU", bayar: true }]);
+      const x = anggota[3];
+      if (!x?.pembayaranId) throw new Error("fixture");
+      const pid = x.pembayaranId;
+      expect((await terapkanGateway(pid, "EXPIRED")).hasil).toBe("DIPROSES");
+      const webhook = () => terapkanGateway(pid, "PAID");
+      const bayar = () => siapkanBayar(x.akunId, x.invoiceId);
+      let r: PromiseSettledResult<unknown>[];
+      if (i === 0)
+        r = [await Promise.allSettled([bayar()]), await Promise.allSettled([webhook()])].flat();
+      else if (i === 1) {
+        r = [await Promise.allSettled([webhook()]), await Promise.allSettled([bayar()])].flat();
+      } else
+        r = await Promise.allSettled(i % 2 === 0 ? [bayar(), webhook()] : [webhook(), bayar()]);
+      // Satu-satunya penolakan yang sah: WH-05 (webhook lebih dulu).
+      for (const h of r) {
+        if (h.status === "rejected") expect(kodeGalat(h)).toBe("PEMBAYARAN_TERLAMBAT_ADA");
+      }
+      const hidup = await angka(
+        `SELECT count(*)::int AS v FROM pembayaran WHERE invoice_id = $1 AND status IN ('MENUNGGU', 'LUNAS')`,
+        [x.invoiceId],
+      );
+      expect(hidup).toBeLessThanOrEqual(1);
+      hasilAkhir.add(hidup === 1 ? "BAYAR_DULU" : "WEBHOOK_DULU");
+      expect(await status("pembayaran", pid)).toBe("LUNAS_TERLAMBAT");
+      expect(await jumlahEntri(x.invoiceId, "BAYAR_TERLAMBAT")).toBe(1);
+      expect(await saldo(x.akunId)).toBe(x.totalRp);
+      // Sesudah balapan, bayar selalu ditolak — juga instruksi upaya hidup yang sempat dibuat.
+      await expect(bayar()).rejects.toMatchObject({ kode: "PEMBAYARAN_TERLAMBAT_ADA" });
+    }
+    expect([...hasilAkhir].sort()).toEqual(["BAYAR_DULU", "WEBHOOK_DULU"]);
     expect((await cariSelisihSaldo(db)).length).toBe(0);
   });
 

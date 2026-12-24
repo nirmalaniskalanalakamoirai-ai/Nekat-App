@@ -71,7 +71,7 @@ export interface KondisiTerkunci {
   readonly invoiceKedaluwarsaPada: Date;
   /** grup masih di tahap menerima pembayaran (TAGIHAN_TERBIT). */
   readonly grupMenerimaBayar: boolean;
-  /** Ada ≥ 1 peserta aktif di invoice dan SEMUANYA MENUNGGU_BAYAR (A4; K-47 bila sudah dikeluarkan). */
+  /** Ada ≥ 1 peserta aktif di invoice dan SEMUANYA MENUNGGU_BAYAR (A4; K-47: dikeluarkan → TERLAMBAT). */
   readonly pesertaMenungguBayar: boolean;
 }
 
@@ -122,7 +122,7 @@ export function putuskanKonfirmasi(g: KonfirmasiGateway, k: KondisiTerkunci): Ak
         return { jenis: "LUNAS" };
       }
       // MENUNGGU tetapi invoice tidak lagi menerima pembayaran, paid_at > TTL, grup lewat masa bayar,
-      // peserta sudah dikeluarkan (K-47 DEFAULT), atau pembayaran lama KEDALUWARSA/GAGAL (termasuk invoice
+      // peserta sudah dikeluarkan (K-47, DIPUTUSKAN 2026-12-24), atau pembayaran lama KEDALUWARSA/GAGAL (termasuk invoice
       // yang sudah LUNAS lewat pembayaran lain).
       return { jenis: "TERLAMBAT", dalamTtl };
     }
