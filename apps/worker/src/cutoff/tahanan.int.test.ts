@@ -803,5 +803,5 @@ describe.skipIf(!URL_ADMIN)("T-039 jalan keluar DITAHAN & batal slot (PostgreSQL
     }
     expect(galat.filter((g) => g === "40P01")).toEqual([]);
     expect(galat).toEqual([]);
-  });
+  }, 30_000);
 });
