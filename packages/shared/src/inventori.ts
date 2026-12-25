@@ -11,9 +11,10 @@ export const LABEL_STOK_HABIS = "Stok habis, segera distok";
 
 /**
  * Teks label saat data stok basi / belum pernah disinkron (T-019, tindak lanjut T-025): BUKAN stok
- * habis. Teks diambil dari T-009 §6. DEFAULT SEMENTARA (IG-02): tombol beli juga nonaktif.
+ * habis. IG-02 (DIPUTUSKAN 2026-12-24 sementara): label "Stok sedang dicek"; barang BOLEH masuk
+ * keranjang/grup, penerbitan tagihan ditahan sampai stok terkonfirmasi.
  */
-export const LABEL_STOK_TIDAK_DIKETAHUI = "Stok sedang dicek, coba lagi sebentar";
+export const LABEL_STOK_TIDAK_DIKETAHUI = "Stok sedang dicek";
 
 /**
  * Status stok yang dibedakan katalog: `HABIS` = sumber menyatakan stok 0 (K-20);

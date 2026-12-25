@@ -5,6 +5,7 @@ import type { SlotGrup } from "./api";
 import {
   kodeTerpilih,
   produkAsal,
+  satuanAsal,
   opsiDropPoint,
   opsiDropPointUntukTujuan,
   slotTerpilih,
@@ -111,11 +112,24 @@ describe("slot Buat Grup (U-03 DEFAULT: maks 1 grup per akun per slot)", () => {
 });
 
 describe("produkAsal (state navigasi Buat Grup dari detail produk)", () => {
-  it("hanya /p/{uuid}; selain itu null", () => {
+  it("hanya /p/{uuid} atau /p/{slug} (DP-01); selain itu null", () => {
     const p = "/p/0b9c3a52-1111-4222-8333-444455556666";
     expect(produkAsal({ dariProduk: p })).toBe(p);
+    expect(produkAsal({ dariProduk: "/p/minyak-goreng-2l" })).toBe("/p/minyak-goreng-2l");
+    expect(produkAsal({ dariProduk: "/p/Minyak" })).toBeNull();
+    expect(produkAsal({ dariProduk: "//evil.example/p/x" })).toBeNull();
     for (const s of [null, "x", { dariProduk: "/akun" }, { dariProduk: `${p}/../akun` }, {}]) {
       expect(produkAsal(s)).toBeNull();
+    }
+  });
+});
+
+describe("satuanAsal (CU-07 / U-03: barang dari detail ikut ke grup baru)", () => {
+  it("hanya UUID satuan jual; selain itu null", () => {
+    const id = "0b9c3a52-1111-4222-8333-444455556666";
+    expect(satuanAsal({ satuanJualId: id })).toBe(id);
+    for (const s of [null, {}, { satuanJualId: null }, { satuanJualId: "sj-1" }, "x"]) {
+      expect(satuanAsal(s)).toBeNull();
     }
   });
 });

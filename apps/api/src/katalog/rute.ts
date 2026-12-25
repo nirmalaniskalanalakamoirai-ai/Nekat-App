@@ -3,6 +3,7 @@
 // KEAMANAN: DTO dibentuk eksplisit dari `ProdukTampil` (domain sudah membuang modal, margin, isian
 // sel, alasan admin) dan skema respons Zod membuang field lain. Error internal tidak diteruskan.
 import {
+  hargaBarisGrup,
   KODE_SATUAN,
   potongHalaman,
   saringProduk,
@@ -12,7 +13,7 @@ import {
   type SnapshotKatalog,
 } from "@nekat/domain";
 import { STATUS_STOK_TAMPIL } from "@nekat/shared";
-import type { FastifyBaseLogger } from "fastify";
+import type { FastifyBaseLogger, FastifyReply, FastifyRequest } from "fastify";
 import {
   hasZodFastifySchemaValidationErrors,
   type FastifyPluginCallbackZod,
@@ -31,6 +32,8 @@ export const PANJANG_CARI_MAKS = 100;
 
 const POLA_KODE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const POLA_UUID = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+/** T-064 (DP-01): slug produk (CHECK `produk_slug_format`, maks. 100 = batas parameter rute Fastify). Huruf besar dinormalkan. */
+const POLA_SLUG = /^[a-zA-Z0-9]+(-[a-zA-Z0-9]+)*$/;
 
 const kode = z.string().max(64).regex(POLA_KODE);
 /** Query string kosong (`?kategori=`) = tidak diisi. */
@@ -57,6 +60,17 @@ const skemaHarga = z.object({
   hargaSatuan: z.number().int().nonnegative(),
   /** K-38: "Harga Belanja Bareng"; null = tidak berlaku untuk satuan ini. */
   hargaBelanjaBareng: z.number().int().nonnegative().nullable(),
+  /**
+   * T-064 (KP-01): harga yang berlaku untuk SESI ini (1 satuan). Konteks KATALOG (tamu / tanpa grup /
+   * > 1 grup / syarat belum terpenuhi) = `hargaSatuan`. Konteks GRUP (tepat satu grup berjalan di gudang
+   * zona ini dan syaratnya terpenuhi) = `hargaBarisGrup(…, 1, true)`, fungsi YANG SAMA dengan keranjang grup.
+   * Kartu & detail memakai fungsi DTO yang sama → identik (PG-6).
+   */
+  hargaAktif: z.number().int().nonnegative(),
+  /** P-17: harga satuan riil bila > hargaAktif (konteks GRUP); null di konteks KATALOG. */
+  hargaCoret: z.number().int().nonnegative().nullable(),
+  /** T-008 §1.3/§7: null = konteks KATALOG. */
+  keteranganHarga: z.enum(["GRUP_BERLAKU", "GROSIR_TIDAK_TERSEDIA"]).nullable(),
 });
 
 const skemaSatuan = z.object({
@@ -80,6 +94,8 @@ const skemaPromo = z.object({
 
 const skemaKartu = z.object({
   id: z.string(),
+  /** T-064 (DP-01): slug URL `/p/:slug`; null = belum punya slug (pakai id). */
+  slug: z.string().nullable(),
   nama: z.string(),
   gambarUrl: z.string().nullable(),
   kategori: skemaRingkasKategori,
@@ -99,6 +115,7 @@ const skemaKartu = z.object({
 
 const skemaDetail = z.object({
   id: z.string(),
+  slug: z.string().nullable(),
   nama: z.string(),
   deskripsi: z.string().nullable(),
   gambarUrl: z.string().nullable(),
@@ -157,13 +174,61 @@ const GALAT = {
   INTERNAL: { kode: "GALAT_INTERNAL", pesan: "Terjadi kesalahan. Coba lagi." },
 } as const;
 
-function keSatuan(s: SatuanTampil) {
+/**
+ * Konteks harga per sesi (T-064, KP-01). `grupBerlaku` = tepat satu grup berjalan milik sesi, di gudang
+ * snapshot ini, syaratnya terpenuhi. Selain itu konteks KATALOG.
+ */
+export interface KonteksHargaKatalog {
+  readonly grupBerlaku: boolean;
+}
+
+export const KONTEKS_KATALOG: KonteksHargaKatalog = { grupBerlaku: false };
+
+/** Penentu konteks per permintaan (server.ts: sesi pembeli + grup saya). null = tamu (tanpa sesi). */
+export type PenentuKonteksHarga = (
+  req: FastifyRequest,
+  gudangId: string,
+) => Promise<KonteksHargaKatalog | null>;
+
+/**
+ * Harga DTO satu satuan. SATU-SATUNYA pembentuk harga kartu & detail (PG-6). Konteks GRUP memakai
+ * `hargaBarisGrup` (fungsi keranjang grup) untuk qty 1; gagal dihitung → konteks KATALOG (harga satuan,
+ * tidak pernah di bawah modal).
+ */
+export function keHarga(
+  s: SatuanTampil,
+  snapshot: Pick<SnapshotKatalog, "satuanPerId"> | null,
+  konteks: KonteksHargaKatalog,
+): z.infer<typeof skemaHarga> {
+  const dasar = {
+    hargaSatuan: s.harga.hargaSatuan,
+    hargaBelanjaBareng: s.harga.hargaBelanjaBareng,
+  };
+  if (konteks.grupBerlaku && snapshot) {
+    const h = hargaBarisGrup(snapshot.satuanPerId.get(s.id), 1, true);
+    if (h !== null) {
+      return {
+        ...dasar,
+        hargaAktif: h.hargaAktif,
+        hargaCoret: h.hargaCoret,
+        keteranganHarga: h.keteranganHarga,
+      };
+    }
+  }
+  return { ...dasar, hargaAktif: s.harga.hargaSatuan, hargaCoret: null, keteranganHarga: null };
+}
+
+function keSatuan(
+  s: SatuanTampil,
+  snapshot: Pick<SnapshotKatalog, "satuanPerId"> | null,
+  konteks: KonteksHargaKatalog,
+) {
   return {
     id: s.id,
     kode: s.kode,
     label: s.label,
     isi: s.isi,
-    harga: { hargaSatuan: s.harga.hargaSatuan, hargaBelanjaBareng: s.harga.hargaBelanjaBareng },
+    harga: keHarga(s, snapshot, konteks),
     tersedia: s.stok.tersedia,
     statusStok: s.stok.status,
     labelStok: s.stok.label,
@@ -179,14 +244,17 @@ function kePromo(x: PromoKartu | null): z.infer<typeof skemaPromo> | null {
 export function keKartu(
   p: ProdukTampil,
   promo: PromoKartu | null = null,
+  snapshot: Pick<SnapshotKatalog, "satuanPerId"> | null = null,
+  konteks: KonteksHargaKatalog = KONTEKS_KATALOG,
 ): z.infer<typeof skemaKartu> {
   return {
     id: p.id,
+    slug: p.slug,
     nama: p.nama,
     gambarUrl: p.gambarUrl,
     kategori: p.kategori,
     subkategori: p.subkategori,
-    satuan: keSatuan(p.utama),
+    satuan: keSatuan(p.utama, snapshot, konteks),
     jumlahPilihanSatuan: p.varian.reduce((n, v) => n + v.satuan.length, 0),
     tersedia: p.stok.tersedia,
     statusStok: p.stok.status,
@@ -199,9 +267,12 @@ export function keKartu(
 export function keDetail(
   p: ProdukTampil,
   promo: PromoKartu | null = null,
+  snapshot: Pick<SnapshotKatalog, "satuanPerId"> | null = null,
+  konteks: KonteksHargaKatalog = KONTEKS_KATALOG,
 ): z.infer<typeof skemaDetail> {
   return {
     id: p.id,
+    slug: p.slug,
     nama: p.nama,
     deskripsi: p.deskripsi,
     gambarUrl: p.gambarUrl,
@@ -215,7 +286,7 @@ export function keDetail(
       skuId: v.skuId,
       nama: v.nama,
       satuanDasar: v.satuanDasar,
-      satuan: v.satuan.map(keSatuan),
+      satuan: v.satuan.map((s) => keSatuan(s, snapshot, konteks)),
     })),
     promo: kePromo(promo),
   };
@@ -226,6 +297,8 @@ export interface OpsiRuteKatalog {
   readonly lokasi: KonfigLokasi | null;
   /** T-032: promo kartu/detail. null/undefined = semua `promo: null`. */
   readonly promo?: LayananPromoKatalog | null;
+  /** T-064 (KP-01): konteks harga per sesi. null/undefined = selalu konteks KATALOG (tanpa sesi). */
+  readonly konteksHarga?: PenentuKonteksHarga | null;
 }
 
 type Hasil<T> =
@@ -235,6 +308,31 @@ type Hasil<T> =
 export const ruteKatalog: FastifyPluginCallbackZod<OpsiRuteKatalog> = (r, opsi, selesai) => {
   const { layanan, lokasi } = opsi;
   const promo = opsi.promo ?? null;
+  const penentuKonteks = opsi.konteksHarga ?? null;
+
+  /**
+   * Konteks harga sesi (KP-01). Respons yang bergantung pada sesi TIDAK boleh di-cache bersama
+   * (`private, no-store`); semua respons katalog `Vary: Cookie`. Gagal → konteks KATALOG + log (harga
+   * satuan, tidak pernah lebih murah dari yang berhak).
+   */
+  async function konteksDari(
+    req: FastifyRequest,
+    reply: FastifyReply,
+    gudangId: string,
+  ): Promise<KonteksHargaKatalog> {
+    if (!penentuKonteks) return KONTEKS_KATALOG;
+    void reply.header("vary", "cookie");
+    try {
+      const k = await penentuKonteks(req, gudangId);
+      if (k === null) return KONTEKS_KATALOG;
+      void reply.header("cache-control", "private, no-store");
+      return k;
+    } catch (err) {
+      req.log.error({ err }, "katalog: gagal menentukan konteks harga sesi (konteks KATALOG)");
+      void reply.header("cache-control", "private, no-store");
+      return KONTEKS_KATALOG;
+    }
+  }
 
   /**
    * Fungsi promo per produk untuk permintaan ini. Gagal memuat promo → semua null + log (katalog
@@ -273,7 +371,7 @@ export const ruteKatalog: FastifyPluginCallbackZod<OpsiRuteKatalog> = (r, opsi, 
   async function ambilSnapshot(
     zona: string | undefined,
     log: FastifyBaseLogger,
-  ): Promise<Hasil<SnapshotKatalog>> {
+  ): Promise<Hasil<{ snapshot: SnapshotKatalog; gudangId: string }>> {
     if (!layanan || !lokasi || !pusat) return { ok: false, status: 503, galat: GALAT.BELUM_SIAP };
     let kodeGudang = pusat;
     if (zona !== undefined) {
@@ -287,7 +385,7 @@ export const ruteKatalog: FastifyPluginCallbackZod<OpsiRuteKatalog> = (r, opsi, 
         log.error({ kodeGudang }, "katalog: gudang dari config/lokasi.json tidak ada di DB");
         return { ok: false, status: 503, galat: GALAT.BELUM_SIAP };
       }
-      return { ok: true, nilai: await layanan.snapshot(id) };
+      return { ok: true, nilai: { snapshot: await layanan.snapshot(id), gudangId: id } };
     } catch (err) {
       // H14: sumber stok/DB tak terjangkau. Detail hanya di log (tanpa data pribadi).
       log.error({ err }, "katalog: gagal memuat snapshot");
@@ -306,7 +404,9 @@ export const ruteKatalog: FastifyPluginCallbackZod<OpsiRuteKatalog> = (r, opsi, 
     async (req, reply) => {
       const s = await ambilSnapshot(req.query.zona, req.log);
       if (!s.ok) return reply.code(s.status).send(s.galat);
-      return { kategori: s.nilai.kategori.map((k) => ({ ...k, subkategori: [...k.subkategori] })) };
+      return {
+        kategori: s.nilai.snapshot.kategori.map((k) => ({ ...k, subkategori: [...k.subkategori] })),
+      };
     },
   );
 
@@ -322,8 +422,9 @@ export const ruteKatalog: FastifyPluginCallbackZod<OpsiRuteKatalog> = (r, opsi, 
       const q = req.query;
       const s = await ambilSnapshot(q.zona, req.log);
       if (!s.ok) return reply.code(s.status).send(s.galat);
+      const snap = s.nilai.snapshot;
       const hasil = potongHalaman(
-        saringProduk(s.nilai.produk, {
+        saringProduk(snap.produk, {
           kategori: q.kategori,
           subkategori: q.subkategori,
           cari: q.q,
@@ -331,9 +432,10 @@ export const ruteKatalog: FastifyPluginCallbackZod<OpsiRuteKatalog> = (r, opsi, 
         q.halaman,
         q.perHalaman,
       );
-      const promoDari = await penentuPromo(q.zona, s.nilai, req.log);
+      const promoDari = await penentuPromo(q.zona, snap, req.log);
+      const konteks = await konteksDari(req, reply, s.nilai.gudangId);
       return {
-        produk: hasil.isi.map((p) => keKartu(p, promoDari(p))),
+        produk: hasil.isi.map((p) => keKartu(p, promoDari(p), snap, konteks)),
         halaman: hasil.halaman,
         perHalaman: hasil.perHalaman,
         total: hasil.total,
@@ -346,7 +448,13 @@ export const ruteKatalog: FastifyPluginCallbackZod<OpsiRuteKatalog> = (r, opsi, 
     "/api/katalog/produk/:id",
     {
       schema: {
-        params: z.object({ id: z.string().regex(POLA_UUID) }),
+        // T-064 (DP-01): id (UUID, link lama) ATAU slug.
+        params: z.object({
+          id: z
+            .string()
+            .max(100)
+            .refine((x) => POLA_UUID.test(x) || POLA_SLUG.test(x)),
+        }),
         querystring: z.object(skemaZonaQuery),
         response: { 200: skemaDetail, 400: skemaGalat, 404: skemaGalat, 503: skemaGalat },
       },
@@ -355,10 +463,15 @@ export const ruteKatalog: FastifyPluginCallbackZod<OpsiRuteKatalog> = (r, opsi, 
       const s = await ambilSnapshot(req.query.zona, req.log);
       if (!s.ok) return reply.code(s.status).send(s.galat);
       // Produk tidak tayang (tanpa harga, harga ditahan, nonaktif, terlarang) = tidak ada.
-      const p = s.nilai.produkPerId.get(req.params.id.toLowerCase());
+      const snap = s.nilai.snapshot;
+      const kunci = req.params.id.toLowerCase();
+      const p = POLA_UUID.test(kunci)
+        ? snap.produkPerId.get(kunci)
+        : (snap.produkPerSlug?.get(kunci) ?? snap.produk.find((x) => x.slug === kunci));
       if (!p) return reply.code(404).send(GALAT.PRODUK_TIDAK_ADA);
-      const promoDari = await penentuPromo(req.query.zona, s.nilai, req.log);
-      return keDetail(p, promoDari(p));
+      const promoDari = await penentuPromo(req.query.zona, snap, req.log);
+      const konteks = await konteksDari(req, reply, s.nilai.gudangId);
+      return keDetail(p, promoDari(p), snap, konteks);
     },
   );
   selesai();

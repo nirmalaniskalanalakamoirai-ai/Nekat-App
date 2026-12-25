@@ -68,6 +68,7 @@ import type { OpsiRuteCheckout } from "./checkout/rute.js";
 import { LayananPesananIndividu } from "./pesanan-individu/layanan.js";
 import type { OpsiRutePesananIndividu } from "./pesanan-individu/rute.js";
 import { LayananGrup } from "./grup/layanan.js";
+import { buatKonteksHargaSesi } from "./katalog/konteks-sesi.js";
 import { BATAS_GRUP_BAWAAN, type OpsiRuteGrup } from "./grup/rute.js";
 import { LayananKatalog } from "./katalog/layanan.js";
 import { LayananPromoKatalog, sumberDampakKatalog } from "./katalog/promo.js";
@@ -468,8 +469,17 @@ if (db) {
 
 // T-022a: rute grup memakai sesi login OTP T-016 (cookie + CSRF untuk mutasi). Login nonaktif → 401.
 // T-016c: instance autentikasi yang SAMA dengan saldo & tagihan (403 CSRF / akun dibekukan / dihapus).
+const layananGrup = db && katalog ? new LayananGrup({ repo: buatRepoGrup(db), katalog }) : null;
+// T-064 (KP-01): harga grup per sesi di kartu & detail (tepat satu grup berjalan, syarat terpenuhi).
+const konteksHargaKatalog =
+  layananGrup && autentikasiPembeli.autentikasi
+    ? buatKonteksHargaSesi({
+        autentikasi: autentikasiPembeli.autentikasi,
+        grupSaya: (akunId) => layananGrup.grupSaya(akunId),
+      })
+    : null;
 const grup: OpsiRuteGrup = {
-  layanan: db && katalog ? new LayananGrup({ repo: buatRepoGrup(db), katalog }) : null,
+  layanan: layananGrup,
   ...autentikasiPembeli,
   batas: {
     enumerasiPerAkunPerMenit: env.data.GRUP_BATAS_ENUMERASI_AKUN_PER_MENIT,
@@ -563,6 +573,7 @@ const app = buatApp({
   lokasi,
   katalog,
   promoKatalog,
+  konteksHargaKatalog,
   admin,
   masuk,
   trustProxy: env.data.TRUST_PROXY,

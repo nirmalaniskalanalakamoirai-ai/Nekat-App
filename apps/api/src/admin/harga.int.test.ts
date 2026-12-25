@@ -430,7 +430,9 @@ describe.skipIf(!URL_ADMIN)("panel harga & margin (PostgreSQL nyata)", () => {
       .json<{ varian: { satuan: { id: string; harga: unknown }[] }[] }>()
       .varian[0]?.satuan.find((s) => s.id === v("pcs"))?.harga;
     expect(kartu?.satuan.id).toBe(v("pcs"));
-    expect(kartu?.satuan.harga).toEqual(tampilanPratinjau);
+    // Tamu = konteks KATALOG (KP-01): pratinjau + harga aktif = harga satuan, tanpa coret/keterangan.
+    expect(kartu?.satuan.harga).toMatchObject(tampilanPratinjau ?? {});
+    expect(kartu?.satuan.harga).toMatchObject({ hargaCoret: null, keteranganHarga: null });
     expect(hargaDetail).toEqual(kartu?.satuan.harga);
 
     const [sj] = await q(`SELECT tayang, alasan_tidak_tayang FROM satuan_jual WHERE id = $1`, [

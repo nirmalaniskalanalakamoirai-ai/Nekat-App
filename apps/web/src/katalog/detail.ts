@@ -10,19 +10,38 @@ import { TEKS } from "../teks/id";
 import type { DetailProdukApi, SatuanKartu } from "./api";
 
 /**
- * Slug rute = id produk (UUID). API katalog T-025 belum punya slug; kartu juga menautkan `/p/{id}`
- * (T-026, DP-01). Bentuk lain → null: halaman "tidak ditemukan" TANPA memanggil API.
+ * T-064 (DP-01): rute `/p/:slug` menerima slug produk (kanonis, `produk.slug`) ATAU id produk (UUID, link
+ * lama). Keduanya dikirim apa adanya ke API (menerima dua bentuk). Bentuk lain → null: halaman "tidak
+ * ditemukan" TANPA memanggil API.
  */
 const POLA_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const POLA_SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
-export function idProdukDariSlug(slug: string | undefined): string | null {
+export function kunciProdukDariSlug(slug: string | undefined): string | null {
   if (slug === undefined) return null;
   const t = slug.trim().toLowerCase();
-  return POLA_UUID.test(t) ? t : null;
+  if (POLA_UUID.test(t)) return t;
+  return t.length <= 100 && POLA_SLUG.test(t) ? t : null;
 }
 
-export function pathDetail(id: string): string {
-  return `/p/${encodeURIComponent(id)}`;
+/** Path detail: slug bila ada (URL terbaca manusia), selain itu id. */
+export function pathDetail(
+  p: { readonly id: string; readonly slug: string | null } | string,
+): string {
+  const kunci = typeof p === "string" ? p : (p.slug ?? p.id);
+  return `/p/${encodeURIComponent(kunci)}`;
+}
+
+/**
+ * URL kanonis (T-064 DP-01): dibuka lewat id / slug beda huruf → ganti (replace) ke `/p/{slug}`. null =
+ * sudah kanonis atau produk belum punya slug.
+ */
+export function pathKanonis(
+  slugUrl: string | undefined,
+  d: { readonly slug: string | null },
+): string | null {
+  if (d.slug === null || slugUrl === d.slug) return null;
+  return pathDetail(d.slug);
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -181,7 +200,21 @@ export type AlasanNonaktif = "OFFLINE" | "ZONA" | "HABIS" | "DICEK" | null;
  */
 export function alasanStok(satuan: SatuanKartu | null): "HABIS" | "DICEK" | null {
   if (satuan === null || satuan.statusStok === "HABIS") return "HABIS";
+  // IG-02: "sedang dicek" tetap bisa dibeli (`tersedia` true); "DICEK" hanya bila server menolak.
   return satuan.tersedia ? null : "DICEK";
+}
+
+/**
+ * Teks alasan stok di bawah pemilih satuan (U-07): label K-20 "Stok habis, segera distok" HANYA bila semua
+ * satuan habis; satu satuan habis saja → "Stok habis". null = tidak ada paragraf.
+ */
+export function teksAlasanStok(
+  alasan: "HABIS" | "DICEK" | null,
+  semuaHabis: boolean,
+): string | null {
+  if (alasan === null) return null;
+  if (alasan === "DICEK") return TEKS.stokDicek;
+  return semuaHabis ? TEKS.stokHabis : TEKS.satuanHabis;
 }
 
 /** Alasan tombol beli nonaktif, urut prioritas: offline → zona → stok (sama dengan kartu). */

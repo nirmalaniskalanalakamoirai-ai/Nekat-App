@@ -66,8 +66,24 @@ export function kodeTerpilih(o: OpsiDropPoint, pilihan: string | null): string |
 export function produkAsal(state: unknown): string | null {
   if (typeof state !== "object" || state === null) return null;
   const x = (state as { dariProduk?: unknown }).dariProduk;
+  // T-064 (DP-01): `/p/{uuid}` (link lama) atau `/p/{slug}`. Hanya path internal produk (tanpa open redirect).
   return typeof x === "string" &&
-    /^\/p\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(x)
+    x.length <= 110 &&
+    (/^\/p\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(x) ||
+      /^\/p\/[a-z0-9]+(-[a-z0-9]+)*$/.test(x))
+    ? x
+    : null;
+}
+
+/**
+ * T-064 (CU-07 / U-03): satuan jual dari detail produk yang ikut masuk ke grup yang baru dibuat. Hanya
+ * UUID; selain itu null (tidak ada barang ikut).
+ */
+export function satuanAsal(state: unknown): string | null {
+  if (typeof state !== "object" || state === null) return null;
+  const x = (state as { satuanJualId?: unknown }).satuanJualId;
+  return typeof x === "string" &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(x)
     ? x
     : null;
 }

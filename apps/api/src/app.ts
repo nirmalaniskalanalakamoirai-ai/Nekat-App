@@ -14,7 +14,7 @@ import { rutePesananIndividu, type OpsiRutePesananIndividu } from "./pesanan-ind
 import { ruteGrup, type OpsiRuteGrup } from "./grup/rute.js";
 import type { LayananKatalog } from "./katalog/layanan.js";
 import type { LayananPromoKatalog } from "./katalog/promo.js";
-import { ruteKatalog } from "./katalog/rute.js";
+import { ruteKatalog, type PenentuKonteksHarga } from "./katalog/rute.js";
 import { ruteSaldo, type OpsiRuteSaldo } from "./saldo/rute.js";
 import { ruteLegal, type OpsiRuteLegal } from "./legal/rute.js";
 import { keZonaLayanan, type KonfigLokasi } from "./lokasi.js";
@@ -111,6 +111,8 @@ export interface OpsiApp {
   readonly katalog?: LayananKatalog | null;
   /** T-032: chip promo kartu/detail (U-09); null/undefined = `promo: null`. */
   readonly promoKatalog?: LayananPromoKatalog | null;
+  /** T-064 (KP-01): konteks harga katalog per sesi. null/undefined = selalu konteks KATALOG. */
+  readonly konteksHargaKatalog?: PenentuKonteksHarga | null;
   /** Panel admin (T-036); null/undefined = belum dikonfigurasi (rute /api/admin menjawab 503). */
   readonly admin?: OpsiRuteAdmin | null;
   /**
@@ -337,6 +339,7 @@ export function buatApp(opsi: OpsiApp = {}) {
     layanan: opsi.katalog ?? null,
     lokasi,
     promo: opsi.promoKatalog ?? null,
+    konteksHarga: opsi.konteksHargaKatalog ?? null,
   });
 
   // T-036 panel admin: login + TOTP, RBAC, CSRF, CRUD katalog, stok, log.

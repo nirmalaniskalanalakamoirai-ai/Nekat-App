@@ -16,6 +16,7 @@ import { describe, expect, it } from "vitest";
 import { buatApp } from "./app.js";
 import { LayananKatalog } from "./katalog/layanan.js";
 import { LayananPromoKatalog } from "./katalog/promo.js";
+import type { PenentuKonteksHarga } from "./katalog/rute.js";
 import { bacaKonfigLokasi } from "./lokasi.js";
 
 const lokasi = bacaKonfigLokasi(
@@ -60,6 +61,8 @@ function buatData(
       // SKU 205 & 206 di subkategori susu; lainnya beras.
       kategoriId: skuId === uid(205) || skuId === uid(206) ? uid(4) : uid(2),
       nama: nama[skuId] ?? "Tanpa Nama",
+      // T-064 (DP-01): satu produk punya slug; lainnya belum (URL memakai id).
+      slug: skuId === uid(201) ? "beras-uji-wangi" : null,
       deskripsi: "Deskripsi uji",
       gambarUrl: null,
       bebasPpn: true,
@@ -196,6 +199,7 @@ function siapkan(
     ditahan?: SatuanDitahan[][];
     sumber?: "local" | "gudang";
     sekarang?: Date;
+    konteksHarga?: PenentuKonteksHarga;
   } = {},
 ) {
   const { repoKatalog, repoInventori } = buatData(SATUAN, NAMA, STOK);
@@ -209,7 +213,15 @@ function siapkan(
     cacheMs: opsi.cacheMs ?? 0,
     laporDitahan: (d) => opsi.ditahan?.push([...d]),
   });
-  return { app: buatApp({ logger: false, lokasi, katalog: layanan }), repoKatalog };
+  return {
+    app: buatApp({
+      logger: false,
+      lokasi,
+      katalog: layanan,
+      ...(opsi.konteksHarga ? { konteksHargaKatalog: opsi.konteksHarga } : {}),
+    }),
+    repoKatalog,
+  };
 }
 
 interface Kartu {
@@ -327,8 +339,9 @@ describe("API katalog (T-025)", () => {
     const d = (await app.inject({ method: "GET", url: "/api/katalog/produk" })).json<Daftar>();
     expect(d.produk.length).toBeGreaterThan(0);
     for (const p of d.produk) {
+      // IG-02: tetap bisa dibeli (tagihan ditahan sampai stok terkonfirmasi).
       expect(p).toMatchObject({
-        tersedia: false,
+        tersedia: true,
         statusStok: "TIDAK_DIKETAHUI",
         labelStok: LABEL_STOK_TIDAK_DIKETAHUI,
       });
@@ -356,7 +369,14 @@ describe("API katalog (T-025)", () => {
       expect(kartu.promo).toBeNull();
     }
     const beras = d.produk.find((p) => p.nama === "Beras Uji Wangi");
-    expect(beras?.satuan.harga).toEqual({ hargaSatuan: 1_000_000, hargaBelanjaBareng: 990_000 });
+    // Tanpa sesi = konteks KATALOG (KP-01): harga aktif = harga satuan, tanpa coret/keterangan.
+    expect(beras?.satuan.harga).toEqual({
+      hargaSatuan: 1_000_000,
+      hargaBelanjaBareng: 990_000,
+      hargaAktif: 1_000_000,
+      hargaCoret: null,
+      keteranganHarga: null,
+    });
     await app.close();
   });
 
@@ -366,6 +386,7 @@ describe("API katalog (T-025)", () => {
     expect(r.statusCode).toBe(200);
     expect(r.json()).toEqual({
       id: uid(5201),
+      slug: "beras-uji-wangi",
       nama: "Beras Uji Wangi",
       deskripsi: "Deskripsi uji",
       gambarUrl: null,
@@ -386,7 +407,13 @@ describe("API katalog (T-025)", () => {
               kode: "PCS_1",
               label: "1 pcs",
               isi: 1,
-              harga: { hargaSatuan: 1_000_000, hargaBelanjaBareng: 990_000 },
+              harga: {
+                hargaSatuan: 1_000_000,
+                hargaBelanjaBareng: 990_000,
+                hargaAktif: 1_000_000,
+                hargaCoret: null,
+                keteranganHarga: null,
+              },
               tersedia: true,
               statusStok: "TERSEDIA",
               labelStok: null,
@@ -396,7 +423,13 @@ describe("API katalog (T-025)", () => {
               kode: "DUS",
               label: "dus",
               isi: 10,
-              harga: { hargaSatuan: 9_900_000, hargaBelanjaBareng: 9_800_000 },
+              harga: {
+                hargaSatuan: 9_900_000,
+                hargaBelanjaBareng: 9_800_000,
+                hargaAktif: 9_900_000,
+                hargaCoret: null,
+                keteranganHarga: null,
+              },
               tersedia: true,
               statusStok: "TERSEDIA",
               labelStok: null,
@@ -412,7 +445,74 @@ describe("API katalog (T-025)", () => {
       url: `/api/katalog/produk/${uid(5201).toUpperCase()}`,
     });
     expect(besar.statusCode).toBe(200);
+    // T-064 (DP-01): slug (huruf besar dinormalkan) → produk yang sama; slug tak dikenal → 404.
+    const lewatSlug = await app.inject({
+      method: "GET",
+      url: "/api/katalog/produk/beras-uji-wangi",
+    });
+    expect(lewatSlug.statusCode).toBe(200);
+    expect(lewatSlug.json()).toEqual(r.json());
+    const slugBesar = await app.inject({
+      method: "GET",
+      url: "/api/katalog/produk/Beras-Uji-Wangi",
+    });
+    expect(slugBesar.json<Detail>().id).toBe(uid(5201));
+    const tidakAda = await app.inject({ method: "GET", url: "/api/katalog/produk/tidak-ada" });
+    expect(tidakAda.statusCode).toBe(404);
     await app.close();
+  });
+
+  it("KP-01: konteks harga sesi GRUP → harga grup + coret di kartu & detail (identik), respons privat", async () => {
+    const { app } = siapkan({ konteksHarga: () => Promise.resolve({ grupBerlaku: true }) });
+    const r = await app.inject({ method: "GET", url: "/api/katalog/produk" });
+    expect(r.headers["cache-control"]).toBe("private, no-store");
+    expect(String(r.headers.vary)).toMatch(/cookie/i);
+    const d = r.json<Daftar>();
+    const beras = d.produk.find((p) => p.nama === "Beras Uji Wangi");
+    expect(beras?.satuan.harga).toEqual({
+      hargaSatuan: 1_000_000,
+      hargaBelanjaBareng: 990_000,
+      hargaAktif: 990_000,
+      hargaCoret: 1_000_000,
+      keteranganHarga: "GRUP_BERLAKU",
+    });
+    // K-27: satuan tanpa harga Mitra Grosir tetap harga satuan + keterangan, tanpa coret.
+    const susu = d.produk.find((p) => p.nama === "Susu Uji");
+    expect(susu?.satuan.harga).toEqual({
+      hargaSatuan: 7_000,
+      hargaBelanjaBareng: null,
+      hargaAktif: 7_000,
+      hargaCoret: null,
+      keteranganHarga: "GROSIR_TIDAK_TERSEDIA",
+    });
+    for (const kartu of d.produk) {
+      const det = (
+        await app.inject({ method: "GET", url: `/api/katalog/produk/${kartu.id}` })
+      ).json<Detail>();
+      const sama = det.varian.flatMap((v) => v.satuan).find((x) => x.id === kartu.satuan.id);
+      expect(sama?.harga).toEqual(kartu.satuan.harga);
+    }
+    await app.close();
+  });
+
+  it("KP-01: tamu (null) → konteks KATALOG, boleh di-cache; penentu gagal → KATALOG + privat", async () => {
+    const tamu = siapkan({ konteksHarga: () => Promise.resolve(null) }).app;
+    const r = await tamu.inject({ method: "GET", url: "/api/katalog/produk" });
+    expect(r.headers["cache-control"]).toBeUndefined();
+    const beras = r.json<Daftar>().produk.find((p) => p.nama === "Beras Uji Wangi");
+    expect(beras?.satuan.harga).toMatchObject({ hargaAktif: 1_000_000, keteranganHarga: null });
+    await tamu.close();
+
+    const rusak = siapkan({ konteksHarga: () => Promise.reject(new Error("db putus")) }).app;
+    const g = await rusak.inject({ method: "GET", url: `/api/katalog/produk/${uid(5201)}` });
+    expect(g.statusCode).toBe(200);
+    expect(g.headers["cache-control"]).toBe("private, no-store");
+    expect(g.json<Detail>().varian[0]?.satuan[0]?.harga).toMatchObject({
+      hargaAktif: 1_000_000,
+      hargaCoret: null,
+      keteranganHarga: null,
+    });
+    await rusak.close();
   });
 
   it("modal tidak pernah bocor ke respons publik", async () => {
@@ -478,7 +578,8 @@ describe("API katalog (T-025)", () => {
       "/api/katalog/produk?halaman=abc",
       "/api/katalog/produk?kategori=Sembako%20X",
       "/api/katalog/produk?subkategori=';drop",
-      "/api/katalog/produk/bukan-uuid",
+      "/api/katalog/produk/bukan--slug",
+      "/api/katalog/produk/Slug_Salah",
       "/api/katalog/kategori?zona=ZONA!",
     ]) {
       const r = await app.inject({ method: "GET", url });

@@ -301,8 +301,8 @@ describe("DetailProduk: aksesibilitas & gerbang S&K (putaran 1)", () => {
 });
 
 describe("DetailProduk: keadaan", () => {
-  it("slug bukan id → 'Produk ini sudah tidak tersedia' + ke katalog", () => {
-    const html = render({ slug: "minyak-goreng" });
+  it("slug tidak sah (bukan id / slug) → 'Produk ini sudah tidak tersedia' + ke katalog", () => {
+    const html = render({ slug: "minyak--goreng" });
     expect(html).toContain("Produk ini sudah tidak tersedia");
     expect(html).toContain('href="/"');
   });

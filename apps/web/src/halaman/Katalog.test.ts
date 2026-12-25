@@ -12,6 +12,7 @@ import { Katalog } from "./Katalog";
 
 const produk = (id: string, grupRp: number | null): KartuProdukApi => ({
   id,
+  slug: null,
   nama: `Produk Fiktif ${id}`,
   gambarUrl: null,
   kategori: { kode: "k", nama: "K" },

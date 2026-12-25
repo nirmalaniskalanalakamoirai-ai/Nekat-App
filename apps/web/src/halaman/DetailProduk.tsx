@@ -1,13 +1,16 @@
-// H-03 Detail produk — `/p/:slug` (T-007 H-03, T-008 §2, T-028). Slug = id produk (DP-01).
+// H-03 Detail produk — `/p/:slug` (T-007 H-03, T-008 §2, T-028). T-064 (DP-01): slug produk; link lama
+// `/p/{id}` tetap berlaku dan diganti (replace) ke URL slug kanonis.
 //
-// Harga HANYA dari server (GET /api/katalog/produk/:id) lewat `tampilanSatuan`, fungsi yang SAMA dengan
-// kartu (PG-6, CLAUDE.md). Pilihan bawaan = satuan kartu (`satuanUtamaId`, DP-03), sehingga harga yang
-// pertama terlihat di detail = harga di kartu. Promo = chip terpisah di luar `Harga`.
+// Harga HANYA dari server (GET /api/katalog/produk/:slugAtauId) lewat `tampilanSatuan`, fungsi yang SAMA
+// dengan kartu (PG-6, CLAUDE.md); konteks harga per sesi (KP-01) dari server. Pilihan bawaan = satuan
+// kartu (`satuanUtamaId`, DP-03), sehingga harga yang pertama terlihat di detail = harga di kartu. Promo
+// = chip terpisah di luar `Harga`.
 //
-// Grup = keranjang campur (G-01): tidak ada pilihan "grup 6+/12+" per produk. "Belanja Bareng" (backlog:
-// "Ikut grup") memeriksa masuk → persetujuan S&K (T-017) → membuka lembar grupmu / tempel link grup.
-// Menambah barang langsung ke keranjang grup menunggu U-03/KP-01 & LG-01 (DP-04).
-import { useQuery } from "@tanstack/react-query";
+// Grup = keranjang campur (G-01). "Belanja Bareng" memeriksa masuk → persetujuan S&K (T-017) → (DP-04 /
+// U-03) tanpa grup: lembar tempel link / buat grup (barang ikut ke grup baru); 1 grup: langsung masuk +
+// snackbar "Masuk ke Grupmu"; > 1 grup: lembar "Masukkan ke mana?". "Tambah ke keranjang" = keranjang
+// biasa (beli sendiri).
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   useEffect,
   useId,
@@ -17,12 +20,12 @@ import {
   type RefObject,
   type SyntheticEvent,
 } from "react";
-import { Link, useNavigate, useParams } from "react-router";
+import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { apiGrup } from "../grup/api";
 import { AjakTetangga } from "../grup/AjakTetangga";
 import { PATH_BUAT_GRUP, pathGrup } from "../grup/kode";
 import { linkGrup } from "../grup/link";
-import { chipKartu, grupBerjalan, teksJadwal, teksPita, type GrupSaya } from "../grup/progres";
+import { chipKartu, grupBerjalan, type GrupSaya } from "../grup/progres";
 import { KUNCI_GRUP_SAYA } from "../grup/sesi";
 import { satuanPendek } from "../harga/format";
 import { ID_PITA_OFFLINE, useOnline } from "../jaringan/online";
@@ -31,14 +34,16 @@ import {
   alasanBeliNonaktif,
   alasanStok,
   bolehUlang,
-  idProdukDariSlug,
   kodeDariTempelan,
+  kunciProdukDariSlug,
   labelStokProduk,
   langkahBelanjaBareng,
   opsiSatuan,
   pathDetail,
+  pathKanonis,
   putuskanKeadaan,
   satuanTerpilih,
+  teksAlasanStok,
   type KeadaanHalaman,
   type StatusMasuk,
 } from "../katalog/detail";
@@ -56,6 +61,7 @@ import { useKeranjang } from "../keranjang/simpanan";
 import { Harga } from "../komponen/Harga/Harga";
 import { teksPromo } from "../komponen/KartuProduk/tampilan";
 import { PemilihSatuan } from "../komponen/PemilihSatuan/PemilihSatuan";
+import { useTambahBarang } from "../komponen/LembarTujuan/useTambahBarang";
 import { ChipProgres, PitaGrup } from "../komponen/ProgresGrup/ProgresGrup";
 import { Snackbar, useSnackbar } from "../komponen/Snackbar/Snackbar";
 import { Stepper } from "../komponen/Stepper/Stepper";
@@ -68,9 +74,12 @@ import "./detail-produk.css";
 
 export function DetailProduk() {
   const { slug } = useParams();
-  const id = idProdukDariSlug(slug);
+  const id = kunciProdukDariSlug(slug);
   const zona = useZonaTerpilih();
   const zonaKode = zona?.zonaKode;
+  const navigate = useNavigate();
+  const { search, hash } = useLocation();
+  const qc = useQueryClient();
 
   const q = useQuery({
     queryKey: kunciDetail(id ?? "", zonaKode),
@@ -95,6 +104,16 @@ export function DetailProduk() {
     fetchStatus: q.fetchStatus,
     error,
   });
+
+  // DP-01: URL kanonis = slug. Data diisi ke kunci slug dulu agar penggantian URL tidak memuat ulang.
+  const kanonis = q.data ? pathKanonis(slug, q.data) : null;
+  const data = q.data;
+  useEffect(() => {
+    const slugData = data?.slug ?? null;
+    if (kanonis === null || slugData === null) return;
+    qc.setQueryData(kunciDetail(slugData, zonaKode), data);
+    void navigate(`${kanonis}${search}${hash}`, { replace: true });
+  }, [kanonis, data, qc, zonaKode, navigate, search, hash]);
 
   if (keadaan.jenis === "DATA" && q.data) {
     return <IsiDetail key={q.data.id} d={q.data} />;
@@ -257,7 +276,7 @@ function IsiDetail({ d }: { d: DetailProdukApi }) {
   const idAlasan = useId();
   const idBbAlasan = useId();
   const idJudulGrup = useId();
-  const asal = pathDetail(d.id);
+  const asal = pathDetail(d);
 
   // ---- Satuan terpilih ----
   const opsi = useMemo(() => opsiSatuan(d), [d]);
@@ -309,6 +328,8 @@ function IsiDetail({ d }: { d: DetailProdukApi }) {
   // `idAlasan` selalu ada bila dirujuk (tombol beli & Belanja Bareng nonaktif karena stok).
   const stok = alasanStok(s);
   const semuaHabis = opsi.length > 0 && opsi.every((o) => o.nonaktif);
+  // U-07: label K-20 hanya bila semua satuan habis; satuan terpilih habis saja → "Stok habis".
+  const teksStok = teksAlasanStok(stok, semuaHabis);
   const alasan = alasanBeliNonaktif({ satuan: s, online, adaZona: zonaKode !== undefined });
   const idAlasanBeli =
     alasan === "OFFLINE"
@@ -379,17 +400,22 @@ function IsiDetail({ d }: { d: DetailProdukApi }) {
     asal,
   });
   const lembar = useRef<HTMLDialogElement>(null);
+  const tb = useTambahBarang(grupSaya, sekarangMs, snack);
   const onBelanjaBareng = () => {
     if (langkah.jenis === "MASUK" || langkah.jenis === "SETUJU_SK") {
       void navigate(langkah.ke);
       return;
     }
-    if (langkah.jenis === "LEMBAR") {
-      const dl = lembar.current;
-      dl?.showModal();
-      // Fokus ke judul lembar, bukan ke kolom tempel link (keyboard HP tidak langsung muncul).
-      dl?.querySelector<HTMLElement>("h2")?.focus();
+    if (langkah.jenis !== "LEMBAR" || !s) return;
+    if (grupSaya.length > 0) {
+      // DP-04 / U-03: 1 grup → langsung masuk; > 1 → lembar "Masukkan ke mana?".
+      tb.tambah({ satuanJualId: s.id, nama: d.nama }, onTambah);
+      return;
     }
+    const dl = lembar.current;
+    dl?.showModal();
+    // Fokus ke judul lembar, bukan ke kolom tempel link (keyboard HP tidak langsung muncul).
+    dl?.querySelector<HTMLElement>("h2")?.focus();
   };
   const ketBb =
     langkah.jenis === "MASUK"
@@ -409,7 +435,8 @@ function IsiDetail({ d }: { d: DetailProdukApi }) {
       : chipKartu({
           grup: grupSaya,
           adaHargaGrup: s.harga.hargaBelanjaBareng !== null,
-          bisaDibeli: s.tersedia,
+          // KP-02: tanpa chip untuk stok habis / sedang dicek.
+          bisaDibeli: s.statusStok === "TERSEDIA",
           online,
         });
 
@@ -479,10 +506,14 @@ function IsiDetail({ d }: { d: DetailProdukApi }) {
           </Link>
         </div>
       )}
-      {stok !== null && (
+      {stok !== null && teksStok !== null && (
         <p id={idAlasan} className="detail__alasan">
-          {stok === "HABIS" ? TEKS.stokHabis : TEKS.stokDicek}
+          {teksStok}
         </p>
+      )}
+      {/* IG-02: stok sedang dicek tetap bisa dibeli; tagihan diterbitkan setelah stok terkonfirmasi. */}
+      {stok === null && s?.statusStok === "TIDAK_DIKETAHUI" && (
+        <p className="detail__catatan">{TEKS.stokDicekInfo}</p>
       )}
 
       <section className="card l-stack l-stack--sm detail__grup" aria-labelledby={idJudulGrup}>
@@ -549,7 +580,8 @@ function IsiDetail({ d }: { d: DetailProdukApi }) {
           <button
             type="button"
             className="btn btn--primary detail__tombol"
-            disabled={langkah.jenis === "NONAKTIF"}
+            disabled={langkah.jenis === "NONAKTIF" || tb.sibuk !== null}
+            aria-busy={tb.sibuk !== null ? true : undefined}
             aria-describedby={
               langkah.jenis === "NONAKTIF"
                 ? langkah.alasan === "OFFLINE"
@@ -575,27 +607,30 @@ function IsiDetail({ d }: { d: DetailProdukApi }) {
 
       <LembarBelanjaBareng
         refDialog={lembar}
-        grup={grupSaya}
-        sekarangMs={sekarangMs}
         pathProduk={asal}
+        satuanJualId={s?.tersedia === true ? s.id : null}
       />
+      {tb.lembar}
       <Snackbar isi={snack.isi} umum={snack.umum} tutup={snack.tutup} setJeda={snack.setJeda} />
     </section>
   );
 }
 
-/** Lembar "Belanja Bareng": grupmu (bila ada) atau tempel link grup dari tetangga. */
+/**
+ * Lembar "Belanja Bareng" untuk pengguna TANPA grup berjalan: tempel link grup dari tetangga atau buat grup
+ * baru (CU-07 / U-03: satuan terpilih ikut masuk ke grup yang baru dibuat). Pengguna dengan grup tidak
+ * melihat lembar ini (langsung masuk / lembar "Masukkan ke mana?").
+ */
 function LembarBelanjaBareng({
   refDialog,
-  grup,
-  sekarangMs,
   pathProduk,
+  satuanJualId,
 }: {
   refDialog: RefObject<HTMLDialogElement | null>;
-  grup: readonly GrupSaya[];
-  sekarangMs: number;
   /** Dibawa ke layar Buat Grup → H-05 menampilkan petunjuk kembali ke produk. */
   pathProduk: string;
+  /** Satuan terpilih yang ikut masuk ke grup baru; null = tidak ada (habis). */
+  satuanJualId: string | null;
 }) {
   const navigate = useNavigate();
   const idJudul = useId();
@@ -603,7 +638,6 @@ function LembarBelanjaBareng({
   const idGalat = useId();
   const [teks, setTeks] = useState("");
   const [galat, setGalat] = useState(false);
-  const banyak = grup.length > 1;
 
   const onTempel = (e: SyntheticEvent) => {
     e.preventDefault();
@@ -638,71 +672,50 @@ function LembarBelanjaBareng({
         <h2 id={idJudul} tabIndex={-1}>
           {TEKS.belanjaBarengJudul}
         </h2>
-        {grup.length > 0 ? (
-          <>
-            <ul className="detail__daftar-grup">
-              {grup.map((g) => (
-                <li key={g.kode} className="card l-stack l-stack--sm">
-                  <p className="detail__grup-nama">
-                    {banyak ? `${TEKS.grupmu} · ${teksJadwal(g.slot, sekarangMs)}` : TEKS.grupmu}
-                  </p>
-                  <p className="grup__catatan">{teksPita(g, banyak, sekarangMs)}</p>
-                  <Link to={pathGrup(g.kode)} className="btn btn--primary btn--block">
-                    {TEKS.lihatGrup}
-                  </Link>
-                </li>
-              ))}
-            </ul>
-            <p className="grup__catatan">{TEKS.tambahKeGrupSegera}</p>
-          </>
-        ) : (
-          <>
-            <p>{TEKS.belanjaBarengInfo}</p>
-            <form className="l-stack l-stack--sm" onSubmit={onTempel} noValidate>
-              <label htmlFor={idTempel} className="grup__label">
-                {TEKS.tempelLinkLabel}
-              </label>
-              <input
-                id={idTempel}
-                className="input"
-                type="text"
-                inputMode="url"
-                autoComplete="off"
-                maxLength={300}
-                placeholder={TEKS.tempelLinkPlaceholder}
-                value={teks}
-                aria-invalid={galat ? true : undefined}
-                aria-describedby={galat ? idGalat : undefined}
-                onChange={(e) => {
-                  setTeks(e.target.value);
-                  setGalat(false);
-                }}
-              />
-              {galat && (
-                <p id={idGalat} className="detail__galat" role="alert">
-                  {TEKS.linkGrupTidakDikenal}
-                </p>
-              )}
-              <button type="submit" className="btn btn--primary btn--block">
-                {TEKS.bukaGrup}
-              </button>
-            </form>
-            {/* T-033c: layar Buat Grup aktif (slot + drop point pusat zona, LG-01/CK-01). Barang belum
-                ikut otomatis (DP-04/U-03): ditambahkan dari halaman grup setelah dibuat. */}
-            <Link
-              to={PATH_BUAT_GRUP}
-              state={{ dariProduk: pathProduk }}
-              className="btn btn--secondary btn--block"
-              aria-describedby={`${idJudul}-buat`}
-              onClick={() => refDialog.current?.close()}
-            >
-              {TEKS.buatGrupBaru}
-            </Link>
-            <p id={`${idJudul}-buat`} className="grup__catatan">
-              {TEKS.buatGrupCatatan}
+        <p>{TEKS.belanjaBarengInfo}</p>
+        <form className="l-stack l-stack--sm" onSubmit={onTempel} noValidate>
+          <label htmlFor={idTempel} className="grup__label">
+            {TEKS.tempelLinkLabel}
+          </label>
+          <input
+            id={idTempel}
+            className="input"
+            type="text"
+            inputMode="url"
+            autoComplete="off"
+            maxLength={300}
+            placeholder={TEKS.tempelLinkPlaceholder}
+            value={teks}
+            aria-invalid={galat ? true : undefined}
+            aria-describedby={galat ? idGalat : undefined}
+            onChange={(e) => {
+              setTeks(e.target.value);
+              setGalat(false);
+            }}
+          />
+          {galat && (
+            <p id={idGalat} className="detail__galat" role="alert">
+              {TEKS.linkGrupTidakDikenal}
             </p>
-          </>
-        )}
+          )}
+          <button type="submit" className="btn btn--primary btn--block">
+            {TEKS.bukaGrup}
+          </button>
+        </form>
+        {/* T-033c: layar Buat Grup (slot + drop point pusat zona, LG-01/CK-01). T-064 (CU-07/U-03):
+            satuan terpilih ikut masuk ke grup baru setelah dibuat. */}
+        <Link
+          to={PATH_BUAT_GRUP}
+          state={{ dariProduk: pathProduk, satuanJualId }}
+          className="btn btn--secondary btn--block"
+          aria-describedby={`${idJudul}-buat`}
+          onClick={() => refDialog.current?.close()}
+        >
+          {TEKS.buatGrupBaru}
+        </Link>
+        <p id={`${idJudul}-buat`} className="grup__catatan">
+          {TEKS.buatGrupCatatan}
+        </p>
         <button
           type="button"
           className="btn btn--ghost btn--block"

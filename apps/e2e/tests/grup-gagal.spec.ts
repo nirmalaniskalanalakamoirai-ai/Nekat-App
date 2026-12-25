@@ -37,7 +37,8 @@ test("E2E-20a: grup 2 akun tanpa tagihan sampai cut-off → Grup batal", async (
     });
   }
   await anggota.page.goto(`/g/${kode}`);
-  await expect(anggota.page.getByText("Kurang 1 orang lagi")).toBeVisible();
+  // U-08: status grup < minimum akun = "Kurang {x} orang".
+  await expect(anggota.page.getByText("Kurang 1 orang", { exact: true })).toBeVisible();
 
   await majukanCutoff(slot);
   await picuJob(ANTREAN.cutoff);
