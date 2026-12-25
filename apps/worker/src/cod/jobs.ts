@@ -7,7 +7,7 @@
 //     minggu sesudahnya (hitungan berturut bergantung pada minggu sebelumnya).
 //   - `job_run(kpi-cod:{YYYY-Www})`: lease + heartbeat per akun + cursor (akun terakhir) → run lanjutan meneruskan.
 //     Efek ganda dicegah PK `kpi_cod_mingguan (akun, minggu)` di repo, bukan oleh lease.
-//   - Versi KPI per minggu = `waktuPemilihanAmbangKpiCod` (CD-02 DEFAULT: versi berlaku di awal minggu itu).
+//   - Versi KPI per minggu = `waktuPemilihanAmbangKpiCod` (CD-02 DIPUTUSKAN 24 Des 2026 sementara: versi berlaku di awal minggu itu = versi baru mulai minggu berikutnya).
 //     Tidak ada versi sah → minggu itu tidak menilai siapa pun (gagal tertutup: tidak ada yang naik/dicabut)
 //     + alert P1 `KPI_COD_TANPA_AMBANG`, lalu SELESAI agar minggu berikutnya tidak terhambat selamanya.
 //   - Akun yang galat → akun lain tetap diproses; minggu ditandai GAGAL (cursor di-reset) + alert

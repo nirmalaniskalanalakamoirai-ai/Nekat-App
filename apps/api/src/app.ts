@@ -92,13 +92,33 @@ export const HEADER_KEAMANAN_API: Readonly<Record<string, string>> = {
 };
 
 /**
- * Respons publik yang SAMA untuk semua orang (boleh di-cache browser/proxy): liveness, zona, katalog,
- * teks legal. Selain ini (data akun, mutasi, admin, galat) → `Cache-Control: no-store` bila belum diisi.
+ * Pola rute (bukan URL mentah) yang responsnya SAMA untuk semua orang (boleh di-cache browser/proxy): liveness,
+ * zona, katalog, teks legal. T-059: dicocokkan dengan `req.routeOptions.url` (pola rute yang benar-benar
+ * dipilih router), jadi segmen titik (`/api/katalog/../saldo`), garis miring ganda, atau sufiks apa pun tidak
+ * bisa "meminjam" status publik dari awalan URL. Rute katalog baru TIDAK otomatis publik: tambahkan di sini.
  */
-export function responsPublikBolehCache(method: string, url: string): boolean {
+export const RUTE_PUBLIK_BOLEH_CACHE: ReadonlySet<string> = new Set([
+  "/health",
+  "/api/zona",
+  "/api/katalog/kategori",
+  "/api/katalog/produk",
+  "/api/katalog/produk/:id",
+  "/api/legal/:jenis",
+]);
+
+/**
+ * Respons publik boleh di-cache: GET/HEAD, pola rute terdaftar di `RUTE_PUBLIK_BOLEH_CACHE`, dan bukan galat
+ * (status < 400). Selain ini (data akun, mutasi, admin, 404/galat) → `Cache-Control: no-store` bila belum diisi.
+ * `pola` = `req.routeOptions.url` (undefined untuk 404 / rute tidak dikenal).
+ */
+export function responsPublikBolehCache(
+  method: string,
+  pola: string | undefined,
+  status = 200,
+): boolean {
   if (method !== "GET" && method !== "HEAD") return false;
-  const path = url.split("?")[0] ?? "";
-  return /^\/(health$|api\/zona$|api\/katalog\/|api\/legal\/[^/]+$)/.test(path);
+  if (status >= 400) return false;
+  return pola !== undefined && RUTE_PUBLIK_BOLEH_CACHE.has(pola);
 }
 
 export interface OpsiApp {
@@ -282,7 +302,10 @@ export function buatApp(opsi: OpsiApp = {}) {
     for (const [nama, nilai] of Object.entries(HEADER_KEAMANAN_API)) {
       if (!reply.hasHeader(nama)) void reply.header(nama, nilai);
     }
-    if (!reply.hasHeader("cache-control") && !responsPublikBolehCache(req.method, req.url)) {
+    if (
+      !reply.hasHeader("cache-control") &&
+      !responsPublikBolehCache(req.method, req.routeOptions.url, reply.statusCode)
+    ) {
       void reply.header("cache-control", "no-store");
     }
   });

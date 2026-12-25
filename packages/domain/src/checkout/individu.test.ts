@@ -17,11 +17,14 @@ import {
   normalkanBarisIndividu,
   sidikPermintaanIndividu,
   susunTagihanIndividu,
+  TANPA_PROMO_INDIVIDU,
+  type PromoIndividu,
   type MasukanCekSlotIndividu,
   type MasukanSusunIndividu,
   type PermintaanPesananIndividu,
 } from "./individu.js";
 import { GalatCheckout } from "./tipe.js";
+import type { AturanDiskon, AturanGratisOngkir } from "../promo/tipe.js";
 
 // Produk 1: Satuan 1.200 / Mitra 1.100, modal 1.000. Produk 2: sel SATUAN kosong (tidak bisa dibeli
 // sendiri). Produk 3: MOQ Mitra 10. Produk 4: kena PPN (φ fiktif 111/100). Produk 5: harga SATUAN ≤ modal.
@@ -47,7 +50,53 @@ const m = (ubah: Partial<MasukanSusunIndividu> = {}): MasukanSusunIndividu => ({
   konfig: { harga: KH, batasUsiaModalMenit: null },
   caraKirim: "DROP_POINT",
   ongkirRp: 0,
+  promo: TANPA_PROMO_INDIVIDU,
   sekarang: SEKARANG,
+  ...ubah,
+});
+
+const diskon = (ubah: Partial<AturanDiskon> = {}): AturanDiskon => ({
+  id: "d-1",
+  nama: "Uji",
+  labelTampil: null,
+  jenis: "PERSEN",
+  nilaiBp: 500,
+  nilaiRp: null,
+  cakupanJenis: "SEMUA",
+  cakupanIds: [],
+  level: null,
+  minimalBelanjaRp: null,
+  berlakuMulai: new Date(SEKARANG.getTime() - 86_400_000),
+  berlakuSampai: new Date(SEKARANG.getTime() + 86_400_000),
+  kuota: null,
+  terpakai: 0,
+  maksPerAkun: null,
+  aktif: true,
+  ...ubah,
+});
+
+const gratisOngkir = (ubah: Partial<AturanGratisOngkir> = {}): AturanGratisOngkir => ({
+  id: "g-1",
+  nama: "Uji ongkir",
+  minimalBelanjaRp: null,
+  zonaId: null,
+  level: null,
+  berlakuMulai: new Date(SEKARANG.getTime() - 86_400_000),
+  berlakuSampai: new Date(SEKARANG.getTime() + 86_400_000),
+  subsidiJenis: "PENUH",
+  subsidiMaksRp: null,
+  kuota: null,
+  terpakai: 0,
+  maksPerAkun: null,
+  aktif: true,
+  ...ubah,
+});
+
+const promo = (ubah: Partial<PromoIndividu> = {}): PromoIndividu => ({
+  ...TANPA_PROMO_INDIVIDU,
+  konfig: { batasBawahBp: 500 },
+  levelAkun: "SATUAN",
+  zonaId: "zona-1",
   ...ubah,
 });
 
@@ -170,6 +219,71 @@ describe("susunTagihanIndividu (F-27)", () => {
     expect(normalkanBarisIndividu([{ satuanJualId: sj(3), qty: 1 }])).toEqual([
       { satuanJualId: sj(3), qty: 1 },
     ]);
+  });
+});
+
+describe("susunTagihanIndividu — promo (CD-07)", () => {
+  it("diskon aturan promo diterapkan, ditampilkan terpisah (potongan), tanpa biaya admin", () => {
+    const h = susunTagihanIndividu(m({ promo: promo({ diskon: [diskon({ nilaiBp: 500 })] }) }));
+    expect(h.ok).toBe(true);
+    if (!h.ok) return;
+    const r = h.rencana;
+    // Harga barang tetap harga engine (kartu = detail, CD-08); potongan komponen sendiri.
+    expect(r.baris[0]).toMatchObject({ hargaRp: 1_200, nilaiRp: 2_400 });
+    expect(r.potonganRp).toBeGreaterThan(0);
+    expect(r.biayaAdminRp).toBe(0);
+    expect(r.diskonAturanId).toBe("d-1");
+    expect(r.batasBawahBp).toBe(500);
+    expect(r.totalRp).toBe(r.subtotalBarangRp - r.potonganRp + r.ongkirRp - r.subsidiOngkirRp);
+  });
+
+  it("pagar β: potongan tidak pernah membuat harga bersih < modal × (1+β); harga ≤ modal tetap ditolak", () => {
+    const h = susunTagihanIndividu(m({ promo: promo({ diskon: [diskon({ nilaiBp: 9_000 })] }) }));
+    expect(h.ok).toBe(true);
+    if (!h.ok) return;
+    for (const b of h.rencana.baris) {
+      const bersih = b.nilaiRp - b.potonganRp - b.subsidiOngkirRp;
+      expect(bersih * 10_000).toBeGreaterThanOrEqual(b.modalRp * b.qty * 10_500);
+    }
+    expect(h.rencana.peringatanAdmin.some((x) => x.kode === "PROMO_DIBATASI")).toBe(true);
+    expect(
+      kode(
+        m({
+          baris: [{ satuanJualId: sj(5), qty: 1 }],
+          promo: promo({ diskon: [diskon()] }),
+        }),
+      ),
+    ).not.toBe("OK");
+  });
+
+  it("gratis ongkir antar rumah: subsidi terpisah dari ongkir; drop point tanpa subsidi", () => {
+    const antar = susunTagihanIndividu(
+      m({
+        baris: [{ satuanJualId: sj(1), qty: 20 }],
+        caraKirim: "ANTAR_RUMAH",
+        ongkirRp: 500,
+        promo: promo({ gratisOngkir: [gratisOngkir()] }),
+      }),
+    );
+    expect(antar.ok).toBe(true);
+    if (!antar.ok) return;
+    expect(antar.rencana.ongkirRp).toBe(500);
+    expect(antar.rencana.subsidiOngkirRp).toBe(500);
+    expect(antar.rencana.gratisOngkir).toMatchObject({ status: "BERLAKU", aturanId: "g-1" });
+    expect(antar.rencana.totalRp).toBe(24_000);
+    const dp = susunTagihanIndividu(m({ promo: promo({ gratisOngkir: [gratisOngkir()] }) }));
+    expect(dp.ok && dp.rencana.subsidiOngkirRp).toBe(0);
+  });
+
+  it("gagal tertutup: β kosong / level tak dikenal / aturan dikecualikan → tanpa promo", () => {
+    const tanpa = (p: PromoIndividu) => {
+      const h = susunTagihanIndividu(m({ promo: p }));
+      return h.ok ? [h.rencana.potonganRp, h.rencana.diskonAturanId, h.rencana.batasBawahBp] : null;
+    };
+    const d = [diskon()];
+    expect(tanpa(promo({ diskon: d, konfig: { batasBawahBp: null } }))).toEqual([0, null, null]);
+    expect(tanpa(promo({ diskon: d, levelAkun: null }))).toEqual([0, null, null]);
+    expect(tanpa(promo({ diskon: d, dikecualikan: new Set(["d-1"]) }))).toEqual([0, null, null]);
   });
 });
 

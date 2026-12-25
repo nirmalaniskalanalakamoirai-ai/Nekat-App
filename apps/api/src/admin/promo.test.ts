@@ -280,6 +280,39 @@ const GRATIS = {
   kodeTotp: "000000",
 };
 
+/** Isian PUT yang sama persis dengan aturan tersimpan (waktu ditulis dengan zona berbeda, tetap instan sama). */
+const DISKON_SAMA = {
+  nama: TERSIMPAN.nama,
+  labelTampil: TERSIMPAN.labelTampil,
+  jenis: TERSIMPAN.jenis,
+  nilaiBp: TERSIMPAN.nilaiBp,
+  nilaiRp: TERSIMPAN.nilaiRp,
+  cakupanJenis: TERSIMPAN.cakupanJenis,
+  cakupanIds: [...TERSIMPAN.cakupanIds],
+  level: TERSIMPAN.level,
+  minimalBelanjaRp: TERSIMPAN.minimalBelanjaRp,
+  berlakuMulai: "2026-12-01T07:00:00+07:00",
+  berlakuSampai: "2026-12-31T00:00:00Z",
+  kuota: TERSIMPAN.kuota,
+  maksPerAkun: TERSIMPAN.maksPerAkun,
+  aktif: TERSIMPAN.aktif,
+  alasan: "Tidak berubah",
+};
+const GRATIS_SAMA = {
+  nama: TERSIMPAN_GRATIS.nama,
+  minimalBelanjaRp: TERSIMPAN_GRATIS.minimalBelanjaRp,
+  zonaId: TERSIMPAN_GRATIS.zonaId,
+  level: TERSIMPAN_GRATIS.level,
+  berlakuMulai: "2026-12-01T00:00:00Z",
+  berlakuSampai: "2026-12-31T07:00:00+07:00",
+  subsidiJenis: TERSIMPAN_GRATIS.subsidiJenis,
+  subsidiMaksRp: TERSIMPAN_GRATIS.subsidiMaksRp,
+  kuota: TERSIMPAN_GRATIS.kuota,
+  maksPerAkun: TERSIMPAN_GRATIS.maksPerAkun,
+  aktif: TERSIMPAN_GRATIS.aktif,
+  alasan: "Tidak berubah",
+};
+
 describe("panel admin promo: sesi, TOTP, CSRF, izin", () => {
   it("tanpa sesi → 401; sesi pra (belum TOTP) → 401; repo tidak disentuh", async () => {
     const l = await siapkan();
@@ -741,7 +774,7 @@ describe("panel admin promo: TOTP ulang (T-057)", () => {
     expect([b.statusCode, b.json<{ kode: string }>().kode]).toEqual([403, "TOTP_TIDAK_VALID"]);
   });
 
-  it("prasyarat dicek SEBELUM TOTP dipakai: versi basi 409, β tanpa perubahan 422, aturan tak ada 404", async () => {
+  it("prasyarat dicek SEBELUM TOTP dipakai: versi basi 409, β/aturan tanpa perubahan 422, aturan tak ada 404", async () => {
     const l = await siapkan();
     const kode = l.totp();
     for (const [method, url, payload, status] of [
@@ -773,6 +806,31 @@ describe("panel admin promo: TOTP ulang (T-057)", () => {
       ],
       ["PUT", `/api/admin/promo/gratis-ongkir/${ID}`, { ...GRATIS, versiSebelum: "1" }, 404],
       ["POST", "/api/admin/promo/diskon", { ...DISKON, aktif: true }, 422],
+      // T-059: isian sama persis dengan yang tersimpan → 422 "Tidak ada perubahan" sebelum TOTP.
+      [
+        "PUT",
+        `/api/admin/promo/diskon/${ID}`,
+        { ...DISKON_SAMA, versiSebelum: TERSIMPAN.versi },
+        422,
+      ],
+      [
+        "PUT",
+        `/api/admin/promo/gratis-ongkir/${ID_GRATIS}`,
+        { ...GRATIS_SAMA, versiSebelum: TERSIMPAN_GRATIS.versi },
+        422,
+      ],
+      [
+        "PATCH",
+        `/api/admin/promo/diskon/${ID}/status`,
+        { aktif: TERSIMPAN.aktif, versiSebelum: TERSIMPAN.versi, alasan: "Sama" },
+        422,
+      ],
+      [
+        "PATCH",
+        `/api/admin/promo/gratis-ongkir/${ID_GRATIS}/status`,
+        { aktif: TERSIMPAN_GRATIS.aktif, versiSebelum: TERSIMPAN_GRATIS.versi, alasan: "Sama" },
+        422,
+      ],
     ] as const) {
       const r = await l.app.inject({
         method,

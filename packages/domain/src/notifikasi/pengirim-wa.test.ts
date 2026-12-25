@@ -89,6 +89,8 @@ describe("katalog template (TC-NJ-27)", () => {
     "WA-03i",
     "WA-03si",
     "WA-04i",
+    // T-061 (K-47): bayar terlambat pesanan individu
+    "WA-15i",
   ];
   const semua: DefinisiTemplateWa[] = Object.values(KATALOG_TEMPLATE_WA);
 
@@ -311,6 +313,10 @@ describe("susun parameter", () => {
     expect(
       susunParameterWa(def("individu_tagihan_kedaluwarsa_poin"), { nominalRp: 5000 }, k),
     ).toEqual({ ok: true, parameterBody: ["5.000"] });
+    // T-061 (K-47): WA-15i hanya nominal milik penerima.
+    expect(
+      susunParameterWa(def("individu_pembayaran_terlambat"), { nominalRp: 27000 }, KONTEKS),
+    ).toEqual({ ok: true, parameterBody: ["27.000"] });
     // Tanpa jadwal (invoice grup / data hilang) atau nominal 0 → tidak dikirim (tanpa tebakan).
     expect(
       susunParameterWa(def("individu_cod_diterbitkan"), { nominalRp: 125000 }, KONTEKS),
@@ -320,6 +326,7 @@ describe("susun parameter", () => {
     ).toMatchObject({ ok: false, parameter: "poin" });
     for (const kode of [
       "individu_pembayaran_diterima",
+      "individu_pembayaran_terlambat",
       "individu_tagihan_kedaluwarsa",
       "individu_tagihan_kedaluwarsa_poin",
       "individu_cod_diterbitkan",

@@ -1,11 +1,17 @@
 // Repositori pembayaran (T-029, port RepoPembayaran — docs/flow/pembayaran.md §4.2, §5.1).
 // Urutan kunci §3.5: invoice (FOR UPDATE) → pembayaran. Tidak ada panggilan gateway di sini.
+// WH-05 + K-47 (T-061): di dalam kunci invoice, pembayaran ditolak bila tagihan punya tinjauan nominal terbuka,
+// pembayaran LUNAS_TERLAMBAT, atau peserta yang tidak lagi MENUNGGU_BAYAR (`cekBolehBayarUlang`). Peserta &
+// tinjauan dibaca TANPA kunci (peserta berada SEBELUM invoice di urutan §3.5; mengunci di sini = siklus).
+// Aman: transaksi yang mengubah peserta/tinjauan (J-01, webhook T-030) juga mengunci invoice ini, sehingga
+// yang dibaca di sini adalah keadaan sesudah commit mereka atau sebelum mereka mulai menulis invoice.
 // Kepemilikan: invoice hanya terlihat bila `pembayar_akun_id` = akun sesi (lainnya → 404, CWE-639).
 // T-051 (K-57): invoice INDIVIDU ber-metode XENDIT dibayar lewat port yang sama. Invoice COD TIDAK pernah
 // lewat gateway: `siapkan` menolak (METODE_TIDAK_DIIZINKAN) dan `baca` tidak mengembalikannya (rute pesanan
 // individu yang menampilkan status COD).
 import {
   cekBolehBayar,
+  cekBolehBayarUlang,
   GalatBayar,
   kunciBayar,
   type AlasanGagal,
@@ -130,6 +136,31 @@ async function bacaHidup(tx: Pembaca, invoiceId: string): Promise<BarisPembayara
   return b;
 }
 
+/** WH-05 / K-47: kondisi yang menolak pembayaran baru (dibaca di dalam kunci invoice, lihat kepala berkas). */
+async function kondisiBayarUlang(
+  tx: Tx,
+  invoiceId: string,
+): Promise<Parameters<typeof cekBolehBayarUlang>[0]> {
+  const hasil = await tx.execute<{ tinjauan: boolean; terlambat: boolean; keluar: boolean }>(sql`
+    SELECT
+      (EXISTS (SELECT 1 FROM pembayaran p
+                WHERE p.invoice_id = ${invoiceId} AND p.status = 'NOMINAL_TIDAK_COCOK')
+       OR EXISTS (SELECT 1 FROM antrean_tinjauan t JOIN pembayaran p ON p.id = t.entitas_id
+                   WHERE p.invoice_id = ${invoiceId} AND t.entitas_jenis = 'pembayaran'
+                     AND t.jenis = 'NOMINAL_TIDAK_COCOK' AND t.status = 'TERBUKA')) AS tinjauan,
+      EXISTS (SELECT 1 FROM pembayaran p
+               WHERE p.invoice_id = ${invoiceId} AND p.status = 'LUNAS_TERLAMBAT') AS terlambat,
+      EXISTS (SELECT 1 FROM invoice_peserta ip JOIN peserta_grup pg ON pg.id = ip.peserta_id
+               WHERE ip.invoice_id = ${invoiceId} AND ip.aktif
+                 AND pg.status <> 'MENUNGGU_BAYAR') AS keluar`);
+  const r = hasil.rows[0];
+  return {
+    tinjauanNominal: r?.tinjauan === true,
+    bayarTerlambat: r?.terlambat === true,
+    pesertaTidakMenunggu: r?.keluar === true,
+  };
+}
+
 export function buatRepoPembayaran(db: Db): RepoPembayaran {
   const siapkanSekali = (i: Parameters<RepoPembayaran["siapkan"]>[0]) =>
     db.transaction(async (tx): Promise<HasilSiapkan> => {
@@ -146,6 +177,7 @@ export function buatRepoPembayaran(db: Db): RepoPembayaran {
         throw new GalatBayar("SUDAH_LUNAS", "Tagihan ini sudah lunas.");
       // Aturan dicek di dalam kunci (status & kedaluwarsa tidak bisa berubah sampai commit).
       cekBolehBayar(tagihan, i.metode, i.kanal, i.sekarang, i.kanalVaDiizinkan);
+      cekBolehBayarUlang(await kondisiBayarUlang(tx, tagihan.id));
       if (hidup) {
         const p = kePembayaran(hidup, tagihan.kedaluwarsaPada);
         if (p.metode === i.metode && p.kanal === i.kanal)

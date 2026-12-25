@@ -162,7 +162,7 @@ function FormUbahKpi({
     <FormTindakanUang
       id="ubah-kpi-cod"
       judul="Ubah nilai KPI COD"
-      penjelasan={`Nilai baru disimpan sebagai versi baru (versi lama tetap tercatat) dan dipakai evaluasi mingguan berikutnya. Usulan keputusan: ${teksNilai(usulan).join("; ")}.`}
+      penjelasan={`Nilai baru disimpan sebagai versi baru (versi lama tetap tercatat) dan berlaku mulai minggu evaluasi berikutnya (Senin 00.00 WIB); minggu yang sedang berjalan tetap dinilai dengan nilai lama. Hanya owner yang bisa mengubah nilai KPI. Usulan keputusan: ${teksNilai(usulan).join("; ")}.`}
       labelTombol="Simpan nilai KPI"
       sibuk={m.isPending}
       galat={galatIsian ?? (m.error ? pesanGalat(m.error, "Gagal menyimpan nilai KPI.") : null)}

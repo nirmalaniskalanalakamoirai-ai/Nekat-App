@@ -241,8 +241,20 @@ export function HalamanBeliSendiri() {
           <dl>
             <dt>{T.subtotal}</dt>
             <dd>{rupiah(p.rincian.subtotalBarangRp)}</dd>
+            {p.rincian.potonganRp > 0 && (
+              <>
+                <dt>{T.diskon}</dt>
+                <dd>−{rupiah(p.rincian.potonganRp)}</dd>
+              </>
+            )}
             <dt>{T.ongkir}</dt>
             <dd>{rupiah(p.rincian.ongkirRp)}</dd>
+            {p.rincian.subsidiOngkirRp > 0 && (
+              <>
+                <dt>{T.gratisOngkir}</dt>
+                <dd>−{rupiah(p.rincian.subsidiOngkirRp)}</dd>
+              </>
+            )}
             <dt>{T.total}</dt>
             <dd>
               <strong>{rupiah(p.rincian.totalRp)}</strong>

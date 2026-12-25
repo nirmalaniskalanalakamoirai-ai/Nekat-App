@@ -20,6 +20,7 @@ import {
   snapshotLogHarga,
   tandaKonfirmasi,
   terapkanUbahHarga,
+  timpaanDiBawahModalGudang,
   type DataHargaProduk,
   type IsianSelAdmin,
   type SatuanHargaMentah,
@@ -551,5 +552,37 @@ describe("properti: tidak ada harga di bawah modal & pagar urut (T-037)", () => 
     expect(galatSimpanHarga(h)).toEqual([
       expect.objectContaining({ kode: "PAGAR_LEVEL_DILANGGAR", level: "FRANCHISE" }),
     ]);
+  });
+});
+
+describe("timpaanDiBawahModalGudang (T-059, audit T-046 #7)", () => {
+  const gudang = (modalRp: number | null) => ({
+    modalRp,
+    sumber: "GUDANG" as const,
+    dataPada: KINI,
+  });
+  const timpaan = (modalRp: number) => ({
+    modalRp,
+    catatan: "nego pemasok",
+    kedaluwarsaPada: null,
+  });
+
+  it("timpaan aktif < modal Gudang → ditandai", () => {
+    expect(
+      timpaanDiBawahModalGudang(
+        satuan("s1", "PCS_1", 1, null, { modal: gudang(10_000), timpaan: timpaan(9_000) }),
+      ),
+    ).toBe(true);
+  });
+
+  it("sama dengan / di atas modal Gudang, tanpa timpaan, modal Gudang kosong, atau modal MANUAL → tidak", () => {
+    const kasus: SatuanHargaMentah[] = [
+      satuan("s1", "PCS_1", 1, null, { modal: gudang(10_000), timpaan: timpaan(10_000) }),
+      satuan("s2", "PCS_1", 1, null, { modal: gudang(10_000), timpaan: timpaan(11_000) }),
+      satuan("s3", "PCS_1", 1, null, { modal: gudang(10_000) }),
+      satuan("s4", "PCS_1", 1, null, { modal: gudang(null), timpaan: timpaan(9_000) }),
+      satuan("s5", "PCS_1", 1, 10_000, { timpaan: timpaan(9_000) }),
+    ];
+    expect(kasus.map(timpaanDiBawahModalGudang)).toEqual([false, false, false, false, false]);
   });
 });

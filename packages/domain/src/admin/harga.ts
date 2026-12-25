@@ -364,6 +364,21 @@ function kategoriTayang(k: KategoriHargaMentah, konfig: KonfigurasiHarga): boole
   return k.induk.aktif && !k.induk.berinduk && !terlarang(k.induk.kode);
 }
 
+/**
+ * T-059 (audit T-046 #7): timpaan modal aktif LEBIH RENDAH dari modal Gudang terkini. Timpaan menang atas modal
+ * Gudang (P-25), jadi harga persen dihitung dari modal yang lebih rendah dari harga beli — hanya ditandai untuk
+ * ditinjau admin (tidak ada perubahan otomatis; keputusan tetap di admin). Sama dengan kueri job harian worker
+ * (`modal_satuan_jual.sumber = 'GUDANG'`, `modal_timpaan.modal_rp < modal_rp Gudang`).
+ */
+export function timpaanDiBawahModalGudang(s: SatuanHargaMentah): boolean {
+  return (
+    s.timpaan !== null &&
+    s.modal.sumber === "GUDANG" &&
+    s.modal.modalRp !== null &&
+    s.timpaan.modalRp < s.modal.modalRp
+  );
+}
+
 function modalEfektif(s: SatuanHargaMentah): { nilai: number | null; sumber: SumberModalEfektif } {
   if (s.timpaan) return { nilai: s.timpaan.modalRp, sumber: "TIMPAAN" };
   if (s.modal.modalRp === null) return { nilai: null, sumber: null };

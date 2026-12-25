@@ -320,6 +320,15 @@ export const KATALOG_TEMPLATE_WA = {
     tombol: null,
     teks: "Pembayaran Rp{{1}} untuk pesanan Beli sendiri sudah kami terima. Pesananmu dikirim pada {{2}} WIB sesuai jadwal yang kamu pilih.",
   }),
+  // T-061 (K-47 DIPUTUSKAN 2026-12-24 sementara): WA-15 versi individu, teks sama tanpa nama grup (T-010 §1.5).
+  individu_pembayaran_terlambat: t({
+    kodeWa: "WA-15i",
+    nama: "individu_pembayaran_terlambat_v1",
+    kritis: true,
+    parameter: ["nominalRp"],
+    tombol: null,
+    teks: "Pembayaran Rp{{1}} masuk setelah batas waktu tagihan pesanan Beli sendiri. Dananya sudah masuk Poin NEKAT kamu.",
+  }),
   individu_tagihan_kedaluwarsa: t({
     kodeWa: "WA-03i",
     nama: "individu_tagihan_kedaluwarsa_v1",

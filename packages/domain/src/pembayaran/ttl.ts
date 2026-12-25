@@ -1,7 +1,8 @@
 // Job TTL tagihan J-01 (T-033a). Sumber wajib: docs/flow/pembayaran.md §4.1 I4, §6.2, §7, §8.2;
 // docs/spec/T-010-notifikasi-job.md §4.2 J-01, §4.3 (kontrak alert); docs/spec/T-023-cutoff-grup.md §1, §8;
-// keputusan K-12 (dikeluarkan + grup batal bila lunas < syarat), K-47 (DEFAULT: bayar setelah dikeluarkan →
-// LUNAS_TERLAMBAT → saldo), F-13, K-29.
+// keputusan K-12 (dikeluarkan + grup batal bila lunas < syarat), K-47 (DIPUTUSKAN 2026-12-24 sementara: GET
+// Xendit + masa tenggang sebelum mengeluarkan; bayar setelah dikeluarkan → LUNAS_TERLAMBAT, nominal penuh ke
+// saldo, tidak dihidupkan kembali), F-13, K-29.
 //
 // Urutan per tagihan (pembayaran.md §7):
 //   1. Lewati tagihan yang bukan DITERBITKAN, belum lewat `kedaluwarsa_pada + tenggang`, atau punya
@@ -57,7 +58,7 @@ export const KUNCI_KONFIG_TTL = {
 export interface KonfigurasiTtl {
   /** F-26/K-07 (`invoice.ttl_menit`). Hanya prasyarat: tagihan memakai snapshot `kedaluwarsa_pada`. */
   readonly ttlMenit: number;
-  /** Masa tenggang teknis setelah `kedaluwarsa_pada` (K-47 DEFAULT, nilai diisi Joseph). 0 sah. */
+  /** Masa tenggang teknis setelah `kedaluwarsa_pada` (K-47/TT-01; nilai diisi pemilik, kosong = tutup). 0 sah. */
   readonly tenggangDetik: number;
 }
 
@@ -249,11 +250,13 @@ export type KodeAlertTtl =
   // T-042 (J-11 KPI COD mingguan): tidak ada versi ambang sah untuk minggu itu / akun gagal dievaluasi.
   | "KPI_COD_TANPA_AMBANG"
   | "KPI_COD_GAGAL"
-  | "KPI_COD_GAGAL_BERULANG";
+  | "KPI_COD_GAGAL_BERULANG"
+  // T-059 (audit T-046 #7): timpaan modal aktif di bawah modal Gudang terkini — laporan harian, tanpa perubahan.
+  | "TIMPAAN_DI_BAWAH_MODAL_GUDANG";
 
 export interface PermintaanAlert {
   readonly kode: KodeAlertTtl;
-  readonly refJenis: "invoice" | "grup" | "konfigurasi" | "slot" | "kpi_cod";
+  readonly refJenis: "invoice" | "grup" | "konfigurasi" | "slot" | "kpi_cod" | "timpaan";
   readonly ref: string;
   /** Identitas jendela dedup (mis. jam WIB atau `w{n}`); satu alert per (kode, ref, jendela). */
   readonly jendela: string;
@@ -661,6 +664,11 @@ export interface GrupTertahan {
   readonly status: string;
   /** MENUNGGU_TAGIHAN (tagihan DITERBITKAN / peserta MENUNGGU_BAYAR), DITAHAN, atau BELUM_FINAL. */
   readonly alasan: "MENUNGGU_TAGIHAN" | "DITAHAN" | "BELUM_FINAL";
+  /**
+   * Alasan tahan grup (`grup.alasan_status`, mis. `HARGA_TIDAK_TERSEDIA`, `DI_BAWAH_MODAL`) bila DITAHAN;
+   * null untuk status lain (T-059, tindak lanjut T-023b: admin langsung tahu sebab tanpa membuka grup).
+   */
+  readonly alasanTahan: string | null;
   readonly cutOffPada: Date;
 }
 
@@ -715,7 +723,7 @@ export async function alertCutoffTertahan(d: {
       ref: g.grupId,
       jendela,
       jendelaAgregat: jamWibAlert(sekarang),
-      data: { status: g.status, alasan: g.alasan },
+      data: { status: g.status, alasan: g.alasan, alasanTahan: g.alasanTahan },
     });
     if (baru) {
       dikirim++;

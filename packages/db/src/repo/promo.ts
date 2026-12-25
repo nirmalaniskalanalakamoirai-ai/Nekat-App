@@ -262,6 +262,23 @@ function snapGratis(d: DataAturanGratisOngkirAdmin | AturanGratisOngkirTersimpan
   };
 }
 
+/**
+ * T-059: definisi "tidak ada perubahan" yang SAMA dengan `ubahDiskon`/`ubahGratisOngkir` di bawah, dipakai rute
+ * admin sebagai pra-cek SEBELUM kode TOTP dipakai (kode tidak terbuang untuk simpan yang pasti ditolak).
+ */
+export function aturanDiskonSama(
+  a: DataAturanDiskonAdmin | AturanDiskonTersimpan,
+  b: DataAturanDiskonAdmin | AturanDiskonTersimpan,
+): boolean {
+  return JSON.stringify(snapDiskon(a)) === JSON.stringify(snapDiskon(b));
+}
+export function aturanGratisOngkirSama(
+  a: DataAturanGratisOngkirAdmin | AturanGratisOngkirTersimpan,
+  b: DataAturanGratisOngkirAdmin | AturanGratisOngkirTersimpan,
+): boolean {
+  return JSON.stringify(snapGratis(a)) === JSON.stringify(snapGratis(b));
+}
+
 type EntitasPromo = "aturan_diskon" | "aturan_gratis_ongkir" | "konfigurasi";
 const JENIS_AUDIT: Record<EntitasPromo, [baru: string, ubah: string]> = {
   aturan_diskon: ["PROMO_DISKON_DIBUAT", "PROMO_DISKON_DIUBAH"],

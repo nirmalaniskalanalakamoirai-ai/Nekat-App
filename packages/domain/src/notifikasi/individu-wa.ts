@@ -2,6 +2,7 @@
 // `individu_*`"). Fungsi murni: kunci outbox deterministik + payload. Penulis outbox (repo) memanggil ini di
 // transaksi yang sama dengan perubahan status:
 //   - pembayaran Xendit LUNAS (webhook T-030)        → `individu_pembayaran_diterima`
+//   - pembayaran Xendit LUNAS_TERLAMBAT (T-030, K-47) → `individu_pembayaran_terlambat` (T-061; nominal ke saldo)
 //   - tagihan Xendit KEDALUWARSA (job TTL J-01)       → `individu_tagihan_kedaluwarsa` / `_poin` (satu kunci)
 //   - pesanan COD diterbitkan (penerbitan T-051)      → `individu_cod_diterbitkan` ("siapkan uang tunai Rp X")
 // Payload tanpa grup id, tanpa PII: hanya id invoice/pembayaran + nominal MILIK penerima (T-010 §1.1). Jadwal
@@ -18,6 +19,7 @@ function uuid(nilai: string): string {
 
 export type TemplateWaIndividu =
   | "individu_pembayaran_diterima"
+  | "individu_pembayaran_terlambat"
   | "individu_tagihan_kedaluwarsa"
   | "individu_tagihan_kedaluwarsa_poin"
   | "individu_cod_diterbitkan";
@@ -28,6 +30,13 @@ export const BASI_WA_INDIVIDU_JAM = 24;
 /** 1 per pembayaran (seperti WA-02). */
 export const kunciWaIndividuPembayaran = (pembayaranId: string, akunId: string): string =>
   `wa:individu_pembayaran_diterima:pembayaran:${uuid(pembayaranId)}:${uuid(akunId)}`;
+
+/** 1 per pembayaran (seperti WA-15). */
+export const kunciWaIndividuTerlambat = (pembayaranId: string, akunId: string): string =>
+  `wa:individu_pembayaran_terlambat:pembayaran:${uuid(pembayaranId)}:${uuid(akunId)}`;
+
+/** Basi WA bayar terlambat individu = WA-15: + 72 jam (T-010 §2.1). */
+export const BASI_WA_INDIVIDU_TERLAMBAT_JAM = 72;
 
 /** 1 per tagihan per akun; satu kunci untuk varian biasa & `_poin` (seperti WA-03/03s). */
 export const kunciWaIndividuKedaluwarsa = (invoiceId: string, akunId: string): string =>
@@ -45,7 +54,10 @@ export function templateWaKedaluwarsaIndividu(
 }
 
 export type PeristiwaWaIndividu =
-  "PESANAN_INDIVIDU_LUNAS" | "PESANAN_INDIVIDU_KEDALUWARSA" | "COD_DITERBITKAN";
+  | "PESANAN_INDIVIDU_LUNAS"
+  | "PESANAN_INDIVIDU_TERLAMBAT"
+  | "PESANAN_INDIVIDU_KEDALUWARSA"
+  | "COD_DITERBITKAN";
 
 /** Payload outbox WA (bentuk sama dengan penulis grup; `kritis` = katalog, tanpa grupId). */
 export function payloadWaIndividu(o: {

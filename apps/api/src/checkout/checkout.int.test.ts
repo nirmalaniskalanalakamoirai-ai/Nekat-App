@@ -1527,4 +1527,63 @@ describe.skipIf(!URL_ADMIN)("checkout T-033b (PostgreSQL nyata)", () => {
       ),
     ).toBe(2);
   });
+  // ---- T-060 (keputusan.md §17, DIPUTUSKAN 24 Des 2026 sementara) ----
+
+  it("CD-06: kapasitas slot ditegakkan saat tagihan grup terbit (drop point ikut dihitung) → 409 SLOT_PENUH tanpa efek", async () => {
+    id["slotKap"] = await satu(
+      `INSERT INTO slot_kirim (zona_id, tanggal, mulai, selesai, cut_off_pada, kapasitas_gram)
+       VALUES ($1, '2099-01-05', '09:00', '23:00', '2099-01-04T00:00:00Z', 2500) RETURNING id`,
+      [v("zona1")],
+    );
+    // 3 akun × 2 pcs × 500 g = 3.000 g > 2.500 g.
+    const { kode, grupId, host } = await grupSiap({ slot: "slotKap" });
+    const r = await terbit(host, kode);
+    expect(r.status).toBe(409);
+    expect(r.json).toMatchObject({ kode: "SLOT_PENUH" });
+    expect(await angka(`SELECT count(*)::int AS v FROM invoice WHERE grup_id = $1`, [grupId])).toBe(
+      0,
+    );
+    expect((await q(`SELECT status FROM grup WHERE id = $1`, [grupId]))[0]?.["status"]).not.toBe(
+      "TAGIHAN_TERBIT",
+    );
+    // Tepat sama dengan kapasitas → boleh.
+    await q(`UPDATE slot_kirim SET kapasitas_gram = 3000 WHERE id = $1`, [v("slotKap")]);
+    expect((await terbit(host, kode)).status).toBe(201);
+    await periksaInvarian(grupId);
+    // Slot kini penuh: grup kedua di slot itu tidak bisa terbit.
+    const kedua = await grupSiap({ slot: "slotKap", n: 3, qty: 1 });
+    const r2 = await terbit(kedua.host, kedua.kode);
+    expect(r2.status).toBe(409);
+    expect(r2.json["kode"]).toBe("SLOT_PENUH");
+  });
+
+  it("K-44/O-04: ongkir grup dibagi hanya ke anggota antar rumah; host di drop point → sisa ke anggota antar paling awal", async () => {
+    // Host (indeks 0) ambil di drop point; anggota 1 & 2 antar rumah (anggota 1 bergabung lebih dulu).
+    const { kode, grupId, akun, host } = await grupSiap({ antar: [1, 2] });
+    expect((await terbit(host, kode)).status).toBe(201);
+    const ongkir = await q(
+      `SELECT pg.akun_id, b.nilai_rp::int AS nilai FROM baris_invoice b
+         JOIN peserta_grup pg ON pg.id = b.peserta_id
+         JOIN invoice i ON i.id = b.invoice_id
+        WHERE i.grup_id = $1 AND b.jenis = 'ONGKIR' ORDER BY pg.bergabung_pada`,
+      [grupId],
+    );
+    const per = new Map(ongkir.map((x) => [String(x["akun_id"]), Number(x["nilai"])]));
+    expect(per.has(host)).toBe(false);
+    const a1 = per.get(akun[1] ?? "") ?? -1;
+    const a2 = per.get(akun[2] ?? "") ?? -1;
+    expect(a1).toBeGreaterThan(0);
+    // Pembagian rata tanpa pembulatan: sisa (< 2) ke anggota antar rumah paling awal.
+    expect(a1 - a2).toBeGreaterThanOrEqual(0);
+    expect(a1 - a2).toBeLessThan(2);
+    const [audit] = await q(
+      `SELECT data FROM log_audit WHERE jenis = 'CHECKOUT_TAGIHAN_TERBIT' AND ref_id = $1`,
+      [grupId],
+    );
+    const total = Number(
+      (audit?.["data"] as { ongkir?: { grupRp?: number } } | undefined)?.ongkir?.grupRp,
+    );
+    expect(a1 + a2).toBe(total);
+    await periksaInvarian(grupId);
+  });
 });
