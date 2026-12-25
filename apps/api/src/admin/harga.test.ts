@@ -487,12 +487,17 @@ describe("validasi & simpan", () => {
     const t = await siapkan();
     const r = await t.app.inject({ method: "GET", url: URL_PRODUK, headers: t.h });
     expect(r.statusCode).toBe(200);
-    const b = r.json<{ versi: string; hasil: { sku: { satuan: { isian: unknown }[] }[] } }>();
+    const b = r.json<{
+      versi: string;
+      hasil: { sku: { satuan: { isian: unknown; timpaanDiBawahModalGudang: unknown }[] }[] };
+    }>();
     expect(b.versi).toBe(VERSI);
     expect(b.hasil.sku[0]?.satuan[0]?.isian).toEqual({
       SATUAN: null,
       MITRA_GROSIR: null,
       FRANCHISE: null,
     });
+    // T-059: penanda timpaan < modal Gudang selalu ada (tanpa timpaan → false).
+    expect(b.hasil.sku[0]?.satuan[0]?.timpaanDiBawahModalGudang).toBe(false);
   });
 });

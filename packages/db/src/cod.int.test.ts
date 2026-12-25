@@ -129,7 +129,7 @@ describe.skipIf(!URL_ADMIN)("COD T-034 (PostgreSQL nyata)", () => {
           WHERE izin_kode IN ('cod.lihat', 'cod.cabut', 'cod.ambang_ubah') ORDER BY 1, 2`,
       );
       expect(izin.map((r) => `${String(r["peran_kode"])}:${String(r["izin_kode"])}`)).toEqual([
-        "admin:cod.ambang_ubah",
+        // CD-01 (migrasi 0026): nilai KPI COD hanya owner.
         "admin:cod.cabut",
         "admin:cod.lihat",
         "owner:cod.ambang_ubah",

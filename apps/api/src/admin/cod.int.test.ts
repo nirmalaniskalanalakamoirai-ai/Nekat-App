@@ -417,9 +417,18 @@ describe.skipIf(!URL_ADMIN)("panel COD T-034 (PostgreSQL nyata)", () => {
       minSuksesBp: 9000,
       dibuatOlehNama: "Uji owner",
     });
-    const konflik = await minta(adm, "POST", "/api/admin/cod/ambang", {
+    // CD-01 (DIPUTUSKAN 24 Des 2026 sementara): admin tidak boleh mengubah nilai KPI (owner saja).
+    const admUbah = await minta(adm, "POST", "/api/admin/cod/ambang", {
       ...isi,
       kodeTotp: totp(rahasiaAdmin),
+    });
+    expect(admUbah.statusCode).toBe(403);
+    expect(
+      (await minta(adm, "GET", "/api/admin/cod/ambang")).json<{ bolehUbah: boolean }>().bolehUbah,
+    ).toBe(false);
+    const konflik = await minta(owner, "POST", "/api/admin/cod/ambang", {
+      ...isi,
+      kodeTotp: totp(rahasiaOwner),
     });
     expect(konflik.statusCode).toBe(409);
     const p2 = await minta(owner, "GET", "/api/admin/cod/ambang");

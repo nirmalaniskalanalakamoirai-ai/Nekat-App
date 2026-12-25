@@ -2,7 +2,7 @@
 // `kodeTotp` (TOTP ulang). Fetch palsu: isi body yang dikirim klien diperiksa.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { apiAdmin } from "./api";
-import { GalatKodeTotp, kodeTotpDariForm } from "./totp";
+import { GalatKodeTotp, kodeTotpDariForm, kosongkanKodeTotp } from "./totp";
 
 describe("kodeTotpDariForm", () => {
   const form = (v?: string) => {
@@ -17,6 +17,28 @@ describe("kodeTotpDariForm", () => {
   it("kosong / bukan 6 digit → GalatKodeTotp", () => {
     for (const v of [undefined, "", "12345", "1234567", "12a456"])
       expect(() => kodeTotpDariForm(form(v))).toThrow(GalatKodeTotp);
+  });
+});
+
+describe("kosongkanKodeTotp (T-059)", () => {
+  it("mengosongkan isian kodeTotp; form tanpa isian / null aman", () => {
+    const isian = { value: "123 456" };
+    const form = { elements: { namedItem: (n: string) => (n === "kodeTotp" ? isian : null) } };
+    kosongkanKodeTotp(form);
+    expect(isian.value).toBe("");
+    expect(() => {
+      kosongkanKodeTotp({ elements: { namedItem: () => null } });
+      kosongkanKodeTotp(null);
+    }).not.toThrow();
+  });
+  it("tempelan '123 456' (≤ 7 karakter, pola isian) diterima kodeTotpDariForm", () => {
+    const f = new FormData();
+    f.set("kodeTotp", "123 456");
+    expect(kodeTotpDariForm(f)).toBe("123456");
+    // Pola isian HTML sama dengan yang dipasang di InputKodeTotp.
+    const pola = /^(?:\d{3} ?\d{3})$/;
+    expect(["123456", "123 456"].every((v) => pola.test(v))).toBe(true);
+    expect(["12 3456", "1234567", "123  456"].some((v) => pola.test(v))).toBe(false);
   });
 });
 

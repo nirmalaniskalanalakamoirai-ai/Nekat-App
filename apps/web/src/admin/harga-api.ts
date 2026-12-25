@@ -74,6 +74,8 @@ export interface SatuanHasil {
     dataPada: string | null;
   };
   timpaan: TimpaanModal | null;
+  /** T-059: timpaan aktif < modal Gudang terkini (hanya penanda tinjau; tidak mengubah apa pun). */
+  timpaanDiBawahModalGudang?: boolean;
   sel: Record<LevelHarga, SelHasil>;
   tayang: boolean;
   statusTayang: "TAYANG" | "TIDAK_TAYANG" | "PERLU_DITINJAU";

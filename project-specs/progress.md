@@ -1,5 +1,17 @@
 # Progress
 
+**Update 25 Des WIB:**
+- Pemilik proyek: butir terbuka Randy & Joseph dijalankan dengan rekomendasi agen (sementara, bisa diubah) → 134 butir DIPUTUSKAN sementara (4e29aad), ringkasan §17 → PR #84.
+- PR baru (semua Reviewer LULUS; Auditor LULUS bila uang/harga/PII):
+  - #85 T-058 E2E lanjutan (21 tes), #86 T-059 tindak lanjut review.
+  - #87 T-060 aturan checkout (kapasitas slot, promo pesanan individu, 1 COD terbuka, KPI owner-only) — migrasi 0026.
+  - #88 T-061 penjaga bayar ulang + WA terlambat individu.
+  - #89 T-062 kode ambil drop point (PK-11) — migrasi → 0027 saat merge.
+  - #90 T-064 UX katalog & grup (harga grup per sesi, slug) — migrasi → 0028 saat merge.
+  - #91 T-065 operasi pembayaran admin (tutup tagihan & lepas dana empat mata, bayar pakai saldo) — migrasi → 0029 saat merge; setelah #88.
+- Urutan merge disarankan: #84, #85, #86, #87, #88, #89, #90, #91 (penomoran ulang migrasi dikerjakan agen saat merge main ke branch).
+- Keputusan baru BS-01..05 (sementara).
+
 **Update 24 Des WIB (malam, penutup):**
 - Manusia: #78, #79, #80, #81 di-merge. Tidak ada PR terbuka dari agen.
 - Backlog: 53 dari 59 task done. Sisa: T-045 staging (butuh server, K-19), T-046 gerbang rilis (butuh staging), T-053 sisa (menunggu keputusan IND-04/05/08, AC-02), dan task dokumen terpecah.

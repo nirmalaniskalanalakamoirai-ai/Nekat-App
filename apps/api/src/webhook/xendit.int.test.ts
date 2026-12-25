@@ -294,7 +294,7 @@ describe.skipIf(!URL_ADMIN)("webhook Xendit (PostgreSQL nyata + mock Xendit)", (
     expect(await ledger(pid)).toHaveLength(1);
   });
 
-  it("peserta sudah dikeluarkan walau paid_at ≤ TTL → TERLAMBAT (DEFAULT K-47); grup BATAL → TERLAMBAT", async () => {
+  it("peserta sudah dikeluarkan walau paid_at ≤ TTL → TERLAMBAT (K-47); grup BATAL → TERLAMBAT", async () => {
     const t1 = await fx.buatTagihan({ statusPeserta: "DIKELUARKAN" });
     const b1 = await bayarMenunggu(t1);
     mock.bayar(b1.pid);

@@ -72,13 +72,15 @@ const GALAT = {
   INTERNAL: { kode: "INTERNAL", pesan: "Terjadi kesalahan. Coba lagi nanti." },
 } as const;
 
-const STATUS_COD: Record<GalatCodTerbit["kode"], 403 | 422> = {
+const STATUS_COD: Record<GalatCodTerbit["kode"], 403 | 409 | 422> = {
   COD_TIDAK_UNTUK_GRUP: 422,
   AKUN_DIBEKUKAN: 403,
   COD_TIDAK_LAYAK: 403,
   COD_HANYA_ANTAR_RUMAH: 422,
   COD_BELUM_DIKONFIGURASI: 422,
   COD_MELEBIHI_BATAS: 422,
+  // CD-10: masih ada pesanan COD terbuka (konflik status, bukan isian salah).
+  COD_MASIH_ADA_TERBUKA: 409,
   NOMINAL_TIDAK_VALID: 422,
 };
 
@@ -151,9 +153,16 @@ const skemaPratinjau = z.object({
       subtotalBarangRp: rp,
       ongkirRp: rp,
       biayaAdminRp: rp,
+      /** CD-07: diskon (total) & subsidi gratis ongkir tampil terpisah dari harga barang (DS-11b). */
       potonganRp: rp,
+      subsidiOngkirRp: rp,
       totalRp: rp,
       ppn: z.object({ status: z.enum(["BEBAS_PPN", "MENUNGGU_KONSULTAN"]) }),
+      gratisOngkir: z.object({
+        status: z.enum(["BERLAKU", "TIDAK_BERLAKU", "TIDAK_MEMENUHI_SYARAT"]),
+        alasan: z.array(z.object({ kode: z.string(), pesan: z.string() })),
+        jalanKeluar: z.array(z.enum(["AMBIL_DI_DROP_POINT", "BAYAR_ONGKIR_NORMAL"])),
+      }),
     })
     .nullable(),
   masalah: skemaGalat.nullable(),
@@ -177,6 +186,8 @@ const skemaPesanan = z.object({
   caraKirim: z.enum(["ANTAR_RUMAH", "DROP_POINT"]),
   totalRp: rp,
   ongkirRp: rp,
+  potonganRp: rp,
+  subsidiOngkirRp: rp,
   saldoDipakaiRp: rp,
   sisaBayarRp: rp,
   diterbitkanPada: z.string(),
@@ -219,6 +230,7 @@ const PESAN_INDIVIDU: Partial<Record<GalatCheckout["kode"], string>> = {
   STOK_KURANG: "Stok beberapa barang tidak cukup. Kurangi jumlahnya di keranjang lalu coba lagi.",
   ONGKIR_TIDAK_TERSEDIA: "Ongkir antar ke rumah belum bisa dihitung. Pilih ambil di drop point.",
   CHECKOUT_BERUBAH: "Harga atau ongkir baru saja berubah. Periksa rincian terbaru lalu coba lagi.",
+  SLOT_PENUH: "Jadwal kirim ini sudah penuh. Pilih jadwal lain atau kurangi jumlah barang.",
 };
 const pesanIndividu = (g: GalatCheckout) => PESAN_INDIVIDU[g.kode] ?? g.message;
 
@@ -364,8 +376,17 @@ export const rutePesananIndividu: FastifyPluginCallbackZod<OpsiRutePesananIndivi
               ongkirRp: s.rencana.ongkirRp,
               biayaAdminRp: s.rencana.biayaAdminRp,
               potonganRp: s.rencana.potonganRp,
+              subsidiOngkirRp: s.rencana.subsidiOngkirRp,
               totalRp: s.rencana.totalRp,
               ppn: { status: s.rencana.statusPpn },
+              gratisOngkir: {
+                status: s.rencana.gratisOngkir.status,
+                alasan: s.rencana.gratisOngkir.alasan.map((a) => ({
+                  kode: a.kode,
+                  pesan: a.pesan,
+                })),
+                jalanKeluar: [...s.rencana.gratisOngkir.jalanKeluar],
+              },
             }
           : null,
         masalah: s.ok

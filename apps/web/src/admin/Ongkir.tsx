@@ -9,7 +9,7 @@ import { useState } from "react";
 import { apiAdmin, GalatAdmin, nilaiForm, type ArmadaOngkir } from "./api";
 import { InputKodeTotp } from "./KodeTotp";
 import { bacaAngkaAtauKosong, menonaktifkanTerakhir, pratinjauKg, tampilAngka } from "./ongkir";
-import { GalatKodeTotp, kodeTotpDariForm } from "./totp";
+import { GalatKodeTotp, kodeTotpDariForm, kosongkanKodeTotp } from "./totp";
 
 const KUNCI = ["admin", "ongkir"] as const;
 
@@ -124,7 +124,8 @@ function FormArmada({
       aria-describedby={galat ? idGalat : undefined}
       onSubmit={(e) => {
         e.preventDefault();
-        const f = new FormData(e.currentTarget);
+        const form = e.currentTarget;
+        const f = new FormData(form);
         const kap = bacaAngkaAtauKosong(kapasitas, batas.kapasitasGramMaks, 1);
         if (!kap.ok) {
           setGalat(`Kapasitas: ${kap.pesan}`);
@@ -147,14 +148,21 @@ function FormArmada({
           return;
         }
         setGalat(null);
-        ubah.mutate({
-          kapasitasGram: kap.nilai,
-          aktif,
-          // Kunci optimistik versi baris (409 bila sudah diubah admin lain, termasuk A→B→A).
-          versiSebelum: a.versi,
-          alasan: nilaiForm(f, "alasan"),
-          kodeTotp,
-        });
+        ubah.mutate(
+          {
+            kapasitasGram: kap.nilai,
+            aktif,
+            // Kunci optimistik versi baris (409 bila sudah diubah admin lain, termasuk A→B→A).
+            versiSebelum: a.versi,
+            alasan: nilaiForm(f, "alasan"),
+            kodeTotp,
+          },
+          {
+            onSuccess: () => {
+              kosongkanKodeTotp(form);
+            },
+          },
+        );
       }}
     >
       <label className="adm-field">
@@ -219,7 +227,8 @@ function FormTarif({ a, batas }: { a: ArmadaOngkir; batas: Batas }) {
       aria-describedby={galat ? idGalat : undefined}
       onSubmit={(e) => {
         e.preventDefault();
-        const f = new FormData(e.currentTarget);
+        const form = e.currentTarget;
+        const f = new FormData(form);
         const label = { dasar: "Tarif dasar", perKg: "Tarif per kg", perKm: "Tarif per km" };
         const nilai: (number | null)[] = [];
         for (const n of ["dasar", "perKg", "perKm"] as const) {
@@ -238,14 +247,21 @@ function FormTarif({ a, batas }: { a: ArmadaOngkir; batas: Batas }) {
           return;
         }
         setGalat(null);
-        tarif.mutate({
-          tarifDasarRp: nilai[0] ?? null,
-          tarifPerKgRp: nilai[1] ?? null,
-          tarifPerKmRp: nilai[2] ?? null,
-          tarifIdSebelum: t?.id ?? null,
-          alasan: nilaiForm(f, "alasan"),
-          kodeTotp,
-        });
+        tarif.mutate(
+          {
+            tarifDasarRp: nilai[0] ?? null,
+            tarifPerKgRp: nilai[1] ?? null,
+            tarifPerKmRp: nilai[2] ?? null,
+            tarifIdSebelum: t?.id ?? null,
+            alasan: nilaiForm(f, "alasan"),
+            kodeTotp,
+          },
+          {
+            onSuccess: () => {
+              kosongkanKodeTotp(form);
+            },
+          },
+        );
       }}
     >
       {(

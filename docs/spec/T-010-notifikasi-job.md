@@ -92,6 +92,7 @@ T-053a (IND-06; menunggu persetujuan Meta; semua kritis, tanpa tombol):
 | WA-03i | `individu_tagihan_kedaluwarsa_v1` | — | "Waktu bayar pesanan Beli sendiri sudah habis, jadi pesanan itu dibatalkan. Kamu bisa memesan lagi di aplikasi." | `wa:individu_tagihan_kedaluwarsa:invoice:{invoice_id}:{akun_id}` (satu kunci untuk 03i/03si) | + 24 jam |
 | WA-03si | `individu_tagihan_kedaluwarsa_poin_v1` | 1 poin | "Waktu bayar pesanan Beli sendiri sudah habis, jadi pesanan itu dibatalkan. Sebanyak {{1}} poin yang dipakai sudah kembali ke Poin NEKAT kamu." | sama dengan WA-03i | + 24 jam |
 | WA-04i | `individu_cod_diterbitkan_v1` | 1 nominal tunai, 2 jadwal slot | "Pesanan bayar di tempat (COD) sudah kami terima. Siapkan uang tunai Rp{{1}} untuk dibayar saat pesanan diantar pada {{2}} WIB." | `wa:individu_cod_diterbitkan:invoice:{invoice_id}:{akun_id}` | akhir slot |
+| WA-15i | `individu_pembayaran_terlambat_v1` | 1 nominal | "Pembayaran Rp{{1}} masuk setelah batas waktu tagihan pesanan Beli sendiri. Dananya sudah masuk Poin NEKAT kamu." | `wa:individu_pembayaran_terlambat:pembayaran:{pembayaran_id}:{akun_id}` (T-061, K-47) | + 72 jam |
 
 WA-03a/12/13/14 versi individu belum dibuat (pengingat bayar & status kirim individu: task lanjutan).
 
@@ -339,6 +340,7 @@ Job `wa-template-sinkron` (J-15) menarik status template dari Meta (Graph API, r
 | J-18 | `pemeliharaan-harian` | `17 4 * * *` | `job_run(rawat:{tanggal})` | 600 dtk · 2× | T-045 |
 | J-19 | `wa-kirim` | event + `* * * * *` | `stately` (§3.3) | lease 2 mnt | T-016 |
 | J-20 | `wa-status` | event webhook | `stately`; UK `(wamid, status)` | 30 dtk · 5× | T-016 |
+| J-21 | `timpaan-di-bawah-modal` (audit T-046 #7) | `43 5 * * *` | `singleton`; alert `TIMPAAN_DI_BAWAH_MODAL_GUDANG` sekali per hari WIB (log_audit `ALERT_*`, ref = tanggal); hanya baca, tanpa perubahan otomatis | 300 dtk · 3× | T-059 |
 
 Jam J-09/J-11/J-12/J-14/J-16/J-17/J-18 = **DEFAULT** (N-09); semuanya `tz: Asia/Jakarta`, `missed: once`. Urutan harian: rekonsiliasi 03.17 → cek saldo 03.47 → pemeliharaan 04.17 → laporan 06.07 (laporan memuat hasil keduanya).
 

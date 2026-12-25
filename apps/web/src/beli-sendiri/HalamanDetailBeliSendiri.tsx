@@ -139,10 +139,22 @@ function Detail({ p }: { p: PesananIndividuDetail }) {
             </li>
           ))}
         </ul>
+        {p.potonganRp > 0 && (
+          <p className="pesanan__baris">
+            <span>{T.diskon}</span>
+            <span className="num">−{rupiah(p.potonganRp)}</span>
+          </p>
+        )}
         {p.ongkirRp > 0 && (
           <p className="pesanan__baris">
             <span>{T.ongkir}</span>
             <span className="num">{rupiah(p.ongkirRp)}</span>
+          </p>
+        )}
+        {p.subsidiOngkirRp > 0 && (
+          <p className="pesanan__baris">
+            <span>{T.gratisOngkir}</span>
+            <span className="num">−{rupiah(p.subsidiOngkirRp)}</span>
           </p>
         )}
         <p className="pesanan__baris">
