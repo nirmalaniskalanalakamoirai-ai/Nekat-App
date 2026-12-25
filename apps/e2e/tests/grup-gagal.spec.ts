@@ -3,6 +3,7 @@
 //   E2E-20b grup dengan akun LUNAS < 3 (anggota ke-3 tidak bayar) → TTL lewat (E2E-21) → grup batal,
 //           dana yang sudah dibayar kembali penuh sebagai Poin NEKAT.
 //   E2E-10 (sebagian, lajur A): instruksi QRIS tampil dari gateway palsu sebelum TTL lewat.
+//   E2E-13 (cabang batal/dikeluarkan, T-058): WA mode log per transisi, dicek lewat fixtures/wa.ts.
 import type { Page } from "@playwright/test";
 import {
   buatProduk,
@@ -14,6 +15,7 @@ import {
 import { angka, satu } from "../fixtures/db.js";
 import { expect, test, type Pembeli } from "../fixtures/index.js";
 import { ANTREAN, picuJob } from "../fixtures/pekerja.js";
+import { templateWa, tungguWaTerkirim } from "../fixtures/wa.js";
 
 test("E2E-20a: grup 2 akun tanpa tagihan sampai cut-off → Grup batal", async ({
   pembeliBaru,
@@ -73,8 +75,9 @@ test("E2E-20b + E2E-21: anggota tidak bayar sampai TTL → dikeluarkan; lunas < 
 }) => {
   const produk = await buatProduk();
   const host = await pembeliBaru({ nama: "Eko" });
-  const ani = await pembeliBaru({ nama: "Fani" });
-  const tidakBayar = await pembeliBaru({ nama: "Gita" });
+  // Opt-in WA: E2E-13 (cabang batal/dikeluarkan) memeriksa outbox WA kedua akun ini.
+  const ani = await pembeliBaru({ nama: "Fani", waOptin: true });
+  const tidakBayar = await pembeliBaru({ nama: "Gita", waOptin: true });
   const tujuan = { tujuan: { jenis: "DROP_POINT", dropPointKode: zona.dropPointKode } };
   const pembayar: Pembeli[] = [host, ani];
   for (const p of pembayar) await isiSaldo(p.id, 10_000); // FIKTIF
@@ -142,4 +145,17 @@ test("E2E-20b + E2E-21: anggota tidak bayar sampai TTL → dikeluarkan; lunas < 
   for (const p of pembayar) {
     expect(await angka(`SELECT saldo_rp FROM akun_saldo WHERE akun_id = $1`, [p.id])).toBe(10_000);
   }
+
+  // E2E-13 (cabang batal): WA mode log sesuai transisi. Fani (lunas pakai saldo) hanya "grup batal, dana
+  // kembali"; Gita: tagihan terbit → kedaluwarsa (dikeluarkan) → grup batal tanpa dana. Semua kritis → LOG.
+  await tungguWaTerkirim(ani.id, "grup_batal_dana", { kritis: true });
+  for (const t of ["tagihan_terbit", "tagihan_kedaluwarsa", "grup_batal"]) {
+    await tungguWaTerkirim(tidakBayar.id, t, { kritis: true });
+  }
+  expect(await templateWa(ani.id)).toEqual(["grup_batal_dana"]);
+  expect(await templateWa(tidakBayar.id)).toEqual([
+    "tagihan_terbit",
+    "tagihan_kedaluwarsa",
+    "grup_batal",
+  ]);
 });

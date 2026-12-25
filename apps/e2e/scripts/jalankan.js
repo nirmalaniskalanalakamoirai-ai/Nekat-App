@@ -298,6 +298,10 @@ async function nyalakanTumpukan() {
     GRUP_BATAS_PERMINTAAN_IP_PER_MENIT: "1000000",
     GRUP_BATAS_PERMINTAAN_AKUN_PER_MENIT: "100000",
     GRUP_BATAS_BUAT_AKUN_PER_JAM: "10000",
+    // Server web E2E = reverse proxy lokal (meneruskan header apa adanya). Batas laju masuk admin per IP tidak
+    // bisa dilonggarkan lewat env (tetap 10/menit), jadi tiap laptop admin uji membawa X-Forwarded-For alamat
+    // TEST-NET sendiri (fixtures/admin.ts `contextAdmin`); permintaan pembeli tanpa header tetap 127.0.0.1.
+    TRUST_PROXY: "127.0.0.1",
   };
 
   log("migrasi, seed, sinkron lokasi (uji), muat legal (draf)");
@@ -320,7 +324,13 @@ async function nyalakanTumpukan() {
   await tungguHttp("api", `http://127.0.0.1:${String(portApi)}/health`);
   await tungguHttp("web", `${baseUrl}/`);
   await tungguHttp("proxy /api", `${baseUrl}/api/zona`);
-  return { baseUrl, databaseUrl, tokenDev };
+  return {
+    baseUrl,
+    databaseUrl,
+    tokenDev,
+    adminTotpKunci: envApp.ADMIN_TOTP_KUNCI,
+    adminHmacKunci: envApp.ADMIN_HMAC_KUNCI,
+  };
 }
 
 async function utama() {
@@ -341,6 +351,8 @@ async function utama() {
       baseUrl: process.env["E2E_BASE_URL"],
       databaseUrl: process.env["E2E_DATABASE_URL"],
       tokenDev: process.env["E2E_DEV_OTP_TOKEN"] ?? "",
+      adminTotpKunci: process.env["E2E_ADMIN_TOTP_KUNCI"] ?? "",
+      adminHmacKunci: process.env["E2E_ADMIN_HMAC_KUNCI"] ?? "",
     };
   } else {
     target = await nyalakanTumpukan();
@@ -355,6 +367,8 @@ async function utama() {
         `export E2E_BASE_URL='${target.baseUrl}'`,
         `export E2E_DATABASE_URL='${target.databaseUrl}'`,
         `export E2E_DEV_OTP_TOKEN='${target.tokenDev}'`,
+        `export E2E_ADMIN_TOTP_KUNCI='${target.adminTotpKunci}'`,
+        `export E2E_ADMIN_HMAC_KUNCI='${target.adminHmacKunci}'`,
         "",
       ].join("\n"),
       { mode: 0o600 },
@@ -373,6 +387,10 @@ async function utama() {
       E2E_BASE_URL: target.baseUrl,
       E2E_DATABASE_URL: target.databaseUrl,
       E2E_DEV_OTP_TOKEN: target.tokenDev,
+      // Admin uji dibuat lewat CLI `apps/api/dist/cli-admin.js` (fixtures/admin.ts): kunci yang SAMA dengan
+      // API agar rahasia TOTP terenkripsi bisa dibaca saat masuk. Acak per run, hanya untuk DB uji.
+      E2E_ADMIN_TOTP_KUNCI: target.adminTotpKunci,
+      E2E_ADMIN_HMAC_KUNCI: target.adminHmacKunci,
     },
   });
   const kode = await new Promise((ok) => pw.on("exit", (k) => ok(k ?? 1)));
