@@ -194,6 +194,39 @@ Semua adapter melempar `InventoryError` dengan kode tetap:
 | `konfirmasiStok` | kembalikan stok tabel NEKAT saat itu | panggil Gudang |
 | `kirimPermintaanPicking` | buat daftar picking internal (tampilan admin / PDF) | kirim ke Gudang, simpan `referensiSumber` |
 | Gangguan | tidak ada | §5 dan §6 |
+| Arti `stok_lokasi.tersedia` | stok fisik di rak yang **belum dipicking** (T-066) | snapshot `tersedia` dari Gudang (semantik milik Gudang) |
+| Picking diterima | `tersedia` dikurangi unit yang dipicking di transaksi yang sama (§9.1) | `tersedia` tidak disentuh; turun saat sinkron berikutnya |
+| Stok bebas di checkout | `tersedia` − Σ reservasi AKTIF − unit teralokasi grup `HARGA_TERKUNCI` (belum dipicking) | `tersedia` − Σ reservasi AKTIF |
+
+### 9.1 Stok keluar saat picking (mode lokal, T-066)
+
+Sebelum T-066, picking hanya memindah reservasi AKTIF → TERPAKAI sementara `tersedia` tetap angka absolut dari
+admin, sehingga unit yang sudah dipicking terhitung tersedia lagi sampai admin menghitung ulang (oversell).
+Aturan sekarang (hanya `INVENTORY_SOURCE=local`):
+
+1. **Titik keluar = picking diterima** (`tandaiTerkirim` outbox picking, DITERIMA/DUPLIKAT):
+   - grup: transisi `HARGA_TERKUNCI → DIPROSES` mengurangi `tersedia` sebesar Σ `qty_teralokasi × isi_satuan_dasar`
+     baris yang reservasinya TERPAKAI (rumus yang sama dengan klaim CO-06 sebelum picking);
+   - pesanan individu: reservasi yang benar-benar berpindah `AKTIF → TERPAKAI` (`RETURNING`) mengurangi
+     `tersedia` sebesar `qty_satuan_dasar`-nya.
+2. **Idempoten**: pengurangan hanya terjadi bila transisi status itu terjadi di transaksi yang sama, di bawah
+   kunci grup / reservasi. Kiriman ulang, replay outbox, atau dua worker paralel → 0 transisi → 0 pengurangan.
+3. **Urutan kunci** (pembayaran.md §3.5): `stok_lokasi` FOR UPDATE urut `(gudang_id, sku_id)` — grup: sesudah
+   `grup`, sebelum `peserta_grup`; individu: sebelum `reservasi_stok` invoice. Sama dengan checkout, sehingga
+   checkout dan picking pada SKU yang sama berurutan dan stok bebas tidak pernah melonjak di antaranya.
+4. **Tidak pernah negatif**: bila `tersedia` < unit keluar, `tersedia` dijepit ke 0 dan `log_audit`
+   `STOK_NEGATIF` (data: SKU, gudang, `tersediaSebelum`, `keluar`, `kurang`, `tindakan = HITUNG_ULANG_STOK`)
+   ditulis — tanda admin perlu hitung ulang. Setiap pengurangan dicatat `STOK_LOKAL_KELUAR_PICKING`. (Antrean
+   tinjauan khusus `STOK_NEGATIF` butuh migrasi CHECK `tinjauan_jenis`; ditunda.)
+5. **Sebelum picking** unit teralokasi grup `HARGA_TERKUNCI` (reservasi sudah TERPAKAI sejak cut-off) tetap
+   dikurangkan dari stok bebas checkout/pesanan individu; setelah picking unit itu pindah menjadi pengurangan
+   `tersedia`. Contoh: stok 100, pesanan 6 → bebas 94 → picking → `tersedia` 94, bebas 94.
+6. **Atur stok admin (T-036) / impor CSV (T-038) tetap absolut** = hasil hitung ulang fisik barang di rak yang
+   **belum dipicking** (barang yang sudah dipicking/dikemas/di jalan tidak dihitung; reservasi AKTIF dan unit
+   grup terkunci yang belum dipicking tetap dihitung karena masih di rak). Atur stok memakai pemeriksaan
+   `tersediaSebelum` sehingga picking yang mengurangi stok sejak halaman dimuat → `KONFLIK`, muat ulang.
+7. **Barang kembali** (COD ditolak, paket gagal antar, picking diterima untuk grup/pesanan yang sudah batal)
+   tidak menambah `tersedia` otomatis: admin menghitung ulang.
 
 ## 10. Tes kontrak (dibuat di T-018/T-019)
 
@@ -258,6 +291,7 @@ Kode: `packages/adapters/src/inventori/{gudang-api-inventory,http-gudang}.ts`, s
 
 | Versi | Tanggal | Perubahan |
 |---|---|---|
+| v0.6 | 26 Des 2026 | T-066: §9 arti `tersedia` mode lokal + §9.1 stok keluar saat picking (idempoten, urutan kunci, jepit 0 + `STOK_NEGATIF`, atur stok admin = hitung ulang) |
 | v0.5 | 26 Nov 2026 | T-019: §12 implementasi `GudangApiInventory` (format kawat sementara, snapshot & status `TIDAK_DIKETAHUI`, outbox picking), keputusan terbuka IG-01–IG-07; `PenyimpanIdempotensi.ambil` |
 | v0.4 | 19 Nov 2026 | T-018: `satuanDasar` = `pcs`/`gram`/`ml` (selaras T-004; kg/liter dikonversi adapter tanpa pembulatan); `beratGram` nullable; field baru `konversiSatuan[].beratGram`; aturan `listSku(sejak)` untuk SKU yang pindah ke kategori terlarang; ID tanpa normalisasi; kunci idempotensi terikat `grupId`; baris picking ganda ditolak (§2, §7) |
 | v0.3 | 15 Nov 2026 | T-047: snapshot saat invoice (K-15/P-08), modal per satuan jual (K-01), K-02, K-03 |

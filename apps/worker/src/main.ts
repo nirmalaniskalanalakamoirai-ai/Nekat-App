@@ -127,7 +127,7 @@ try {
   process.exit(1);
 }
 const repoSinkron = buatRepoSinkronInventori(db);
-const repoOutbox = buatRepoOutboxPicking(db);
+const repoOutbox = buatRepoOutboxPicking(db, { sumberStok: konfigurasi.inventory.sumber });
 
 const boss = buatWorker(konfigurasi, { buatSkema: await perluBuatSkemaPgBoss(db) });
 console.info(`[worker] sumber inventori: ${konfigurasi.inventory.sumber}`);

@@ -73,7 +73,7 @@ export {
   buatRepoSinkronInventori,
   uuidDariTeks,
 } from "./repo/snapshot-inventori.js";
-export { buatRepoOutboxPicking } from "./repo/outbox-picking.js";
+export { buatRepoOutboxPicking, type OpsiRepoOutboxPicking } from "./repo/outbox-picking.js";
 export {
   buatRepoAdminPengiriman,
   buatRepoPengirimanWorker,

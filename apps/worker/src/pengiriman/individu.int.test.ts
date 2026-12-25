@@ -86,7 +86,7 @@ describe.skipIf(!URL_ADMIN)(
     const kirimPicking = (sekarang = SETELAH) =>
       kirimOutboxPicking({
         inventory: lokal,
-        repo: buatRepoOutboxPicking(db),
+        repo: buatRepoOutboxPicking(db, { sumberStok: "local" }),
         sekarang: () => sekarang,
         acak: () => 0,
       });

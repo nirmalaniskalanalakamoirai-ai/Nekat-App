@@ -31,6 +31,7 @@ import type { Db } from "../koneksi.js";
 import { logAdmin, logAudit, outbox } from "../skema/index.js";
 import { GalatRepoAdmin, type Halaman, type KonteksLog } from "./admin-katalog.js";
 import type { Tx } from "./ledger-saldo.js";
+import { kunciStokLokal, kurangiStokPicking, type StokKeluar } from "./stok-lokal-picking.js";
 
 const VERSI = (kolom: SQL) => sql`(extract(epoch from ${kolom}) * 1000000)::bigint::text`;
 const tgl = (v: unknown): Date | null =>
@@ -53,6 +54,11 @@ export interface HasilPickingDiterima {
   readonly paketBaru: number;
 }
 
+/** T-066: `stokLokal` = INVENTORY_SOURCE=local → unit yang dipicking mengurangi `stok_lokasi.tersedia`. */
+export interface OpsiStokPicking {
+  readonly stokLokal: boolean;
+}
+
 /**
  * Kunci grup lebih dulu (dipanggil SEBELUM baris outbox diubah, menjaga urutan kunci grup → anak).
  * Mengembalikan status grup saat dikunci (null = grup tidak ada).
@@ -69,16 +75,34 @@ export async function kunciGrupPicking(tx: Tx, grupId: string): Promise<string |
  * DUPLIKAT) → peserta TERKUNCI → DIPROSES, satu paket DIKEMAS per peserta itu, grup → DIPROSES. Grup sudah
  * dikunci pemanggil. Grup di status lain (mis. sudah DIPROSES karena kiriman ulang, atau picking versi baru)
  * → tidak ada perubahan selain catatan audit. Idempoten: update bersyarat + `paket_peserta_uk`.
+ * T-066 (mode lokal): unit teralokasi grup (reservasi TERPAKAI × `qty_teralokasi`, rumus yang sama dengan
+ * klaim CO-06 sebelum picking) keluar dari `stok_lokasi.tersedia` tepat saat grup → DIPROSES.
  */
 export async function terapkanPickingDiterima(
   tx: Tx,
   grupId: string,
   statusGrup: string | null,
   sekarang: Date,
+  opsi: OpsiStokPicking,
 ): Promise<HasilPickingDiterima> {
   if (statusGrup !== "HARGA_TERKUNCI") {
     await audit(tx, "PICKING_DITERIMA_TANPA_PERUBAHAN", "grup", grupId, { statusGrup });
     return { grupDiproses: false, paketBaru: 0 };
+  }
+  // T-066: stok SKU dikunci sesudah grup dan sebelum peserta (urutan §3.5).
+  let keluar: StokKeluar[] = [];
+  if (opsi.stokLokal) {
+    const k = await tx.execute<{ gudang_id: string; sku_id: string; qty: string }>(sql`
+      SELECT r.gudang_id, r.sku_id,
+             SUM(COALESCE(b.qty_teralokasi, 0)::bigint * sj.isi_satuan_dasar)::text AS qty
+        FROM reservasi_stok r
+        JOIN baris_invoice b ON b.id = r.baris_invoice_id
+        JOIN invoice i ON i.id = b.invoice_id
+        JOIN satuan_jual sj ON sj.id = b.satuan_jual_id
+       WHERE i.grup_id = ${grupId} AND r.status = 'TERPAKAI'
+       GROUP BY r.gudang_id, r.sku_id`);
+    keluar = k.rows.map((x) => ({ gudangId: x.gudang_id, skuId: x.sku_id, qty: BigInt(x.qty) }));
+    await kunciStokLokal(tx, keluar);
   }
   // Berat & unit dari baris BARANG teralokasi (snapshot cut-off). Satuan berat 0 = belum diisi (CG-08).
   const peserta = await tx.execute<{
@@ -123,6 +147,10 @@ export async function terapkanPickingDiterima(
     UPDATE grup SET status = 'DIPROSES', diubah_pada = ${sekarang}
      WHERE id = ${grupId} AND status = 'HARGA_TERKUNCI'`);
   const grupDiproses = (g.rowCount ?? 0) === 1;
+  // Hanya bila transisi terjadi di transaksi ini (grup terkunci) → kiriman ulang tidak mengurangi dua kali.
+  if (grupDiproses && opsi.stokLokal) {
+    await kurangiStokPicking(tx, keluar, { jenis: "grup", id: grupId }, sekarang);
+  }
   await audit(tx, "GRUP_DIPROSES", "grup", grupId, {
     paket: paketBaru,
     sumber: "PICKING_DITERIMA",
@@ -143,11 +171,25 @@ export interface InvoicePicking {
  * Kunci untuk picking individu, dipanggil SEBELUM baris outbox diubah: `reservasi_stok` invoice FOR UPDATE (posisi
  * "stok SKU", urut id) → invoice FOR SHARE. Urutan sama dengan pembatalan COD (cod-penyelesaian) sehingga
  * pembatalan dan penandaan picking tidak saling mengunci mati; status invoice tetap sampai commit.
+ * T-066 (mode lokal): `stok_lokasi` SKU invoice dikunci lebih dulu (urut gudang, sku), sebelum reservasi —
+ * urutan yang sama dengan checkout.
  */
 export async function kunciInvoicePicking(
   tx: Tx,
   invoiceId: string,
+  opsi: OpsiStokPicking,
 ): Promise<InvoicePicking | null> {
+  if (opsi.stokLokal) {
+    // Pasangan (gudang, sku) reservasi tidak berubah setelah tagihan terbit → aman dibaca tanpa kunci.
+    const p = await tx.execute<{ gudang_id: string; sku_id: string }>(sql`
+      SELECT DISTINCT r.gudang_id, r.sku_id FROM reservasi_stok r
+        JOIN baris_invoice b ON b.id = r.baris_invoice_id
+       WHERE b.invoice_id = ${invoiceId}`);
+    await kunciStokLokal(
+      tx,
+      p.rows.map((x) => ({ gudangId: x.gudang_id, skuId: x.sku_id })),
+    );
+  }
   await tx.execute(sql`
     SELECT r.id FROM reservasi_stok r JOIN baris_invoice b ON b.id = r.baris_invoice_id
      WHERE b.invoice_id = ${invoiceId} ORDER BY r.id FOR UPDATE OF r`);
@@ -164,12 +206,15 @@ export async function kunciInvoicePicking(
  * tujuan dari `pesanan_individu`), reservasi stok AKTIF → TERPAKAI (sama dengan reservasi grup saat teralokasi).
  * Pesanan yang sudah batal → hanya audit (barang yang terlanjur dipicking ditangani admin). Idempoten:
  * `paket_invoice_uk` + update bersyarat.
+ * T-066 (mode lokal): qty reservasi yang BENAR-BENAR berpindah AKTIF → TERPAKAI di transaksi ini keluar dari
+ * `stok_lokasi.tersedia` (replay = 0 baris berpindah = tanpa pengurangan).
  */
 export async function terapkanPickingIndividuDiterima(
   tx: Tx,
   invoiceId: string,
   inv: InvoicePicking | null,
   sekarang: Date,
+  opsi: OpsiStokPicking,
 ): Promise<HasilPickingDiterima> {
   if (
     !inv ||
@@ -195,10 +240,19 @@ export async function terapkanPickingIndividuDiterima(
       FROM pesanan_individu pi WHERE pi.invoice_id = ${invoiceId}
     ON CONFLICT (invoice_id) WHERE invoice_id IS NOT NULL DO NOTHING`);
   const paketBaru = r.rowCount ?? 0;
-  await tx.execute(sql`
+  const pindah = await tx.execute<{ gudang_id: string; sku_id: string; qty: string }>(sql`
     UPDATE reservasi_stok SET status = 'TERPAKAI', selesai_pada = ${sekarang}
      WHERE status = 'AKTIF'
-       AND baris_invoice_id IN (SELECT id FROM baris_invoice WHERE invoice_id = ${invoiceId})`);
+       AND baris_invoice_id IN (SELECT id FROM baris_invoice WHERE invoice_id = ${invoiceId})
+    RETURNING gudang_id, sku_id, qty_satuan_dasar::text AS qty`);
+  if (opsi.stokLokal) {
+    await kurangiStokPicking(
+      tx,
+      pindah.rows.map((x) => ({ gudangId: x.gudang_id, skuId: x.sku_id, qty: BigInt(x.qty) })),
+      { jenis: "invoice", id: invoiceId },
+      sekarang,
+    );
+  }
   await audit(tx, "PESANAN_INDIVIDU_DIPROSES", "invoice", invoiceId, {
     paket: paketBaru,
     sumber: "PICKING_DITERIMA",
