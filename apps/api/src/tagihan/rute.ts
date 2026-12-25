@@ -145,10 +145,13 @@ export const ruteTagihan: FastifyPluginCallbackZod<OpsiRuteTagihan> = (r, opsi, 
     tagihan: TagihanUntukBayar,
     p: PembayaranTersimpan | null,
     hasil: JenisHasilBayar | null,
+    hanyaBaca = false,
   ): TagihanBayar => {
     const gw = opsi.layanan?.gateway ?? null;
     const sekarang = jam();
+    // Audit O-3 (C16-01): akun DIBEKUKAN hanya membaca status — tanpa instruksi QR/VA yang bisa dibayar.
     const masihBisaDibayar =
+      !hanyaBaca &&
       tagihan.status === "DITERBITKAN" &&
       sekarang.getTime() < tagihan.kedaluwarsaPada.getTime() &&
       (p === null || sekarang.getTime() < p.kedaluwarsaPada.getTime());
@@ -302,7 +305,7 @@ export const ruteTagihan: FastifyPluginCallbackZod<OpsiRuteTagihan> = (r, opsi, 
       if (!opsi.repoBaca) return reply.code(503).send(GALAT.BELUM_SIAP);
       const d = await opsi.repoBaca.baca(req.params.id, sesi.akunId);
       if (!d) return reply.code(404).send(GALAT.TIDAK_DITEMUKAN);
-      return keDto(d.tagihan, d.pembayaran, null);
+      return keDto(d.tagihan, d.pembayaran, null, sesi.hanyaBaca === true);
     },
   );
 

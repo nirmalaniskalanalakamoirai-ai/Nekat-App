@@ -9,6 +9,7 @@ import {
   type TagihanUji,
 } from "./fixture-pembayaran.test-util.js";
 import { buatRepoKonfirmasi } from "./konfirmasi-pembayaran.js";
+import { ajukanKoreksiSaldo, debitCheckout, putuskanKoreksiSaldo } from "./ledger-saldo.js";
 import { buatRepoOperasiPembayaran, type RepoOperasiPembayaran } from "./operasi-pembayaran.js";
 import { buatRepoBayarSaldo, buatRepoPembayaran } from "./pembayaran.js";
 
@@ -751,5 +752,169 @@ describe.skipIf(!URL_ADMIN)("T-065 operasi pembayaran (PostgreSQL nyata)", () =>
         `SELECT status, dana_ditahan, kredit_tertahan_rp::int AS k FROM peserta_grup WHERE id = '${t.pesertaId}'`,
       ),
     ).toEqual({ status: "DIREFUND", dana_ditahan: false, k: 0 });
+  });
+
+  it("audit O-1: baris DANA_DITAHAN palsu untuk pembayaran yang sudah ditutup lewat KEMBALIKAN_KE_SALDO → ditolak (tanpa kredit ganda)", async () => {
+    const t = await fx.buatTagihan({ totalRp: 25_000 });
+    const { pembayaranId, tinjauanId } = await nominalBeda(t, 25_000);
+    const aju = await repo.ajukan({
+      tinjauanId,
+      versiSebelum: await versi(tinjauanId),
+      tindakan: "KEMBALIKAN_KE_SALDO",
+      jumlahDiterimaRp: 25_000,
+      log: log(admin.A, "tagihan.tutup_ajukan"),
+    });
+    await repo.putuskan({
+      tinjauanId,
+      kelompok: "TUTUP_TAGIHAN",
+      pengajuanId: aju.pengajuanId,
+      versiSebelum: aju.versi,
+      setuju: true,
+      log: log(admin.B, "tagihan.tutup_setujui"),
+    });
+    expect(await saldo(t.akunId)).toBe(25_000);
+    const palsu =
+      await fx.satu(`INSERT INTO antrean_tinjauan (jenis, entitas_jenis, entitas_id, data)
+      VALUES ('DANA_DITAHAN', 'pembayaran', '${pembayaranId}', '{"jenis": "BAYAR_TERLAMBAT"}') RETURNING id`);
+    expect((await repo.detail(palsu))?.rencana.LEPAS_DANA?.boleh).toBe(false);
+    await expect(
+      repo.ajukan({
+        tinjauanId: palsu,
+        versiSebelum: await versi(palsu),
+        tindakan: "LEPAS_DANA",
+        log: log(admin.A, "dana.lepas_ajukan"),
+      }),
+    ).rejects.toMatchObject({ kode: "KONFLIK" });
+    expect(await saldo(t.akunId)).toBe(25_000);
+  });
+
+  it("AG-03 SALDO_BALIK ditahan: akun DIHAPUS tidak bisa; akun AKTIF → SALDO_BALIK kunci saldo-balik:{invoice}", async () => {
+    const t = await fx.buatTagihan({ totalRp: 12_000 });
+    // Saldo sah lewat koreksi four-eyes, lalu dipakai saat terbit (debit:{invoice}).
+    await fx.db.transaction(async (tx) => {
+      const k = await ajukanKoreksiSaldo(tx, {
+        akunId: t.akunId,
+        jumlahRp: 5_000,
+        alasan: "saldo uji",
+        adminId: admin.A,
+      });
+      await putuskanKoreksiSaldo(tx, {
+        pengajuanId: k.pengajuanId,
+        hasil: "DISETUJUI",
+        adminId: admin.B,
+      });
+      await debitCheckout(tx, { akunId: t.akunId, invoiceId: t.invoiceId });
+    });
+    expect(await saldo(t.akunId)).toBe(0);
+    await fx.q(`UPDATE invoice SET status = 'KEDALUWARSA' WHERE id = '${t.invoiceId}'`);
+    const tid = await fx.satu(`INSERT INTO antrean_tinjauan (jenis, entitas_jenis, entitas_id, data)
+      VALUES ('DANA_DITAHAN', 'invoice', '${t.invoiceId}', '{"jenis": "SALDO_BALIK", "kode": "AKUN_TIDAK_AKTIF", "sumber": "TTL"}')
+      RETURNING id`);
+    expect((await repo.detail(tid))?.dana).toEqual({ sumber: "SALDO_BALIK", jumlahRp: 5_000 });
+    await fx.q(`UPDATE akun SET status = 'DIHAPUS' WHERE id = '${t.akunId}'`);
+    await expect(
+      repo.ajukan({
+        tinjauanId: tid,
+        versiSebelum: await versi(tid),
+        tindakan: "LEPAS_DANA",
+        log: log(admin.A, "dana.lepas_ajukan"),
+      }),
+    ).rejects.toMatchObject({ kode: "DITOLAK" });
+    // Data uji: kembalikan ke AKTIF (akun nyata yang dihapus tidak pernah aktif lagi).
+    await fx.q(`UPDATE akun SET status = 'AKTIF' WHERE id = '${t.akunId}'`);
+    const aju = await repo.ajukan({
+      tinjauanId: tid,
+      versiSebelum: await versi(tid),
+      tindakan: "LEPAS_DANA",
+      log: log(admin.A, "dana.lepas_ajukan"),
+    });
+    await repo.putuskan({
+      tinjauanId: tid,
+      kelompok: "LEPAS_DANA",
+      pengajuanId: aju.pengajuanId,
+      versiSebelum: aju.versi,
+      setuju: true,
+      log: log(admin.B, "dana.lepas_setujui"),
+    });
+    expect(await saldo(t.akunId)).toBe(5_000);
+    expect(
+      await fx.q(
+        `SELECT jenis, kunci_idempotensi AS k FROM ledger_saldo WHERE akun_id = '${t.akunId}' AND jenis = 'SALDO_BALIK'`,
+      ),
+    ).toEqual([{ jenis: "SALDO_BALIK", k: `saldo-balik:${t.invoiceId}` }]);
+  });
+
+  it("reviewer #5: pemutus lepas dana yang NONAKTIF ditolak", async () => {
+    const t = await fx.buatTagihan({ totalRp: 7_000 });
+    const p = await fx.buatPembayaran(t);
+    await fx.q(`UPDATE pembayaran SET status = 'KEDALUWARSA' WHERE id = '${p}'`);
+    await fx.q(
+      `UPDATE akun SET status = 'DIBEKUKAN', dibekukan_alasan = 'uji' WHERE id = '${t.akunId}'`,
+    );
+    await buatRepoKonfirmasi(fx.db).terapkan({
+      pembayaranId: p,
+      konfirmasi: {
+        status: "PAID",
+        cocok: true,
+        paidAt: new Date(),
+        jumlahGatewayRp: 7_000,
+        mataUang: "IDR",
+      },
+      sekarang: new Date(),
+      event: null,
+      diterimaPada: null,
+    });
+    await fx.q(
+      `UPDATE akun SET status = 'AKTIF', dibekukan_alasan = NULL WHERE id = '${t.akunId}'`,
+    );
+    const tid = String(
+      (
+        await satuBaris(
+          `SELECT id FROM antrean_tinjauan WHERE jenis = 'DANA_DITAHAN' AND entitas_id = '${p}'`,
+        )
+      )["id"],
+    );
+    const aju = await repo.ajukan({
+      tinjauanId: tid,
+      versiSebelum: await versi(tid),
+      tindakan: "LEPAS_DANA",
+      log: log(admin.A, "dana.lepas_ajukan"),
+    });
+    const nonaktif = await fx.satu(
+      `INSERT INTO admin (nama, nomor_hp_e164, status) VALUES ('Admin N', '+6281300065999', 'NONAKTIF') RETURNING id`,
+    );
+    await expect(
+      repo.putuskan({
+        tinjauanId: tid,
+        kelompok: "LEPAS_DANA",
+        pengajuanId: aju.pengajuanId,
+        versiSebelum: aju.versi,
+        setuju: true,
+        log: log(nonaktif, "dana.lepas_setujui"),
+      }),
+    ).rejects.toMatchObject({ kode: "KONFLIK" });
+    expect(await saldo(t.akunId)).toBe(0);
+  });
+
+  it("C16-02 lewat anonimkan_akun() (pemilik DB): semua sesi akun dicabut; sesi akun lain tetap", async () => {
+    const a = await fx.buatAkun();
+    const b = await fx.buatAkun();
+    for (const [akun, n] of [
+      [a, 1],
+      [a, 2],
+      [b, 3],
+    ] as const) {
+      await fx.q(`INSERT INTO sesi (id_hash, akun_id, kedaluwarsa_pada)
+        VALUES ('\\x${String(n).repeat(64)}', '${akun}', now() + interval '1 day')`);
+    }
+    await fx.q(`SELECT anonimkan_akun('${a}')`);
+    const r = await fx.q(
+      `SELECT akun_id, count(*) FILTER (WHERE dicabut_pada IS NULL)::int AS hidup FROM sesi
+        WHERE akun_id IN ('${a}', '${b}') GROUP BY akun_id ORDER BY akun_id = '${b}'`,
+    );
+    expect(r).toEqual([
+      { akun_id: a, hidup: 0 },
+      { akun_id: b, hidup: 1 },
+    ]);
   });
 });

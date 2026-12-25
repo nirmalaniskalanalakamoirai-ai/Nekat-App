@@ -51,6 +51,7 @@ import {
 } from "./ledger-saldo.js";
 
 const JAM_MS = 3_600_000;
+const POLA_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export type KelompokOperasi = "TUTUP_TAGIHAN" | "LEPAS_DANA";
 
@@ -378,10 +379,14 @@ async function sumberDana(q: Db | Tx, t: BarisTinjauan): Promise<SumberDana> {
     );
   if (t.entitasJenis === "peserta_grup") {
     if (t.data?.["alasan"] !== "GRUP_BATAL") throw tidakDikenal();
+    // Reviewer #4: invoice dari data tinjauan (ditulis cut-off) diutamakan; tanpa itu → tautan aktif.
+    const invData = t.data["invoiceId"];
+    const invoiceData = typeof invData === "string" && POLA_UUID.test(invData) ? invData : null;
     const r = await q.execute(sql`
       SELECT p.id, p.grup_id, p.status, p.kredit_tertahan_rp::text AS kredit, ip.invoice_id, i.pembayar_akun_id
         FROM peserta_grup p
-        JOIN invoice_peserta ip ON ip.peserta_id = p.id AND ip.aktif
+        JOIN invoice_peserta ip ON ip.peserta_id = p.id
+         AND ${invoiceData === null ? sql`ip.aktif` : sql`ip.invoice_id = ${invoiceData}`}
         JOIN invoice i ON i.id = ip.invoice_id
        WHERE p.id = ${t.entitasId}`);
     const b = r.rows[0];
@@ -404,6 +409,22 @@ async function sumberDana(q: Db | Tx, t: BarisTinjauan): Promise<SumberDana> {
     if (t.data?.["jenis"] !== "BAYAR_TERLAMBAT") throw tidakDikenal();
     const p = await bacaPembayaran(q, t.entitasId);
     if (p?.status !== "LUNAS_TERLAMBAT") throw tidakDikenal();
+    // Audit O-1: pembayaran yang dananya sudah diselesaikan lewat tutup tagihan (pengajuan DISETUJUI pada
+    // tinjauan lain / kredit KOREKSI_ADMIN darinya) tidak boleh dikredit lagi lewat baris DANA_DITAHAN.
+    const sudah = await q.execute<{ ada: boolean }>(sql`
+      SELECT EXISTS (
+        SELECT 1 FROM pengajuan_tinjauan pt JOIN antrean_tinjauan a ON a.id = pt.tinjauan_id
+         WHERE a.entitas_jenis = 'pembayaran' AND a.entitas_id = ${p.id} AND a.id <> ${t.id}
+           AND (pt.status = 'DISETUJUI'
+                OR EXISTS (SELECT 1 FROM ledger_saldo l
+                            WHERE l.jenis = 'KOREKSI_ADMIN' AND l.referensi_id = pt.pengajuan_koreksi_id))
+      ) AS ada`);
+    if (sudah.rows[0]?.ada === true) {
+      throw new GalatOperasiPembayaran(
+        "KONFLIK",
+        "Dana pembayaran ini sudah diselesaikan lewat tutup tagihan; tidak bisa dilepas lagi.",
+      );
+    }
     const inv = await bacaInvoice(q, p.invoiceId, false);
     if (!inv) throw tidakDikenal();
     return {
@@ -822,11 +843,19 @@ async function setujuiLepasDana(
       "Nominal berubah sejak diajukan. Tolak lalu ajukan ulang.",
     );
   }
-  // Pengaju masih AKTIF (seperti koreksi saldo); admin FOR SHARE sebelum akun.
-  const ad = await tx.execute<{ status: string }>(sql`
-    SELECT status FROM admin WHERE id = ${pj.diajukanOlehId} FOR SHARE`);
-  if (ad.rows[0]?.status !== "AKTIF") {
-    throw new GalatOperasiPembayaran("KONFLIK", "Admin pengaju sudah tidak aktif. Ajukan ulang.");
+  // Pengaju & pemutus masih AKTIF (seperti koreksi saldo, reviewer #5); admin FOR SHARE urut id, sebelum akun.
+  const ad = await tx.execute<{ id: string; status: string }>(sql`
+    SELECT id, status FROM admin WHERE id IN (${pj.diajukanOlehId}, ${m.log.adminId})
+     ORDER BY id FOR SHARE`);
+  for (const a of [pj.diajukanOlehId, m.log.adminId]) {
+    if (ad.rows.find((x) => x.id === a)?.status !== "AKTIF") {
+      throw new GalatOperasiPembayaran(
+        "KONFLIK",
+        a === m.log.adminId
+          ? "Admin pemutus tidak aktif."
+          : "Admin pengaju sudah tidak aktif. Ajukan ulang.",
+      );
+    }
   }
   // AG-03: hanya setelah akun AKTIF kembali (akun FOR SHARE: pembekuan menunggu transaksi ini).
   if ((await statusAkun(tx, s.akunId, true)) !== "AKTIF") throw akunBelumAktif();

@@ -31,7 +31,8 @@ export const tolakSemuaSampaiT016: AutentikasiPembeli = () => Promise.resolve(nu
 
 declare module "fastify" {
   interface FastifyRequest {
-    akunSesi?: { akunId: string };
+    /** `hanyaBaca` = akun DIBEKUKAN yang lolos lewat `bekuBolehBaca` (C16-01): rute tidak menawarkan bayar. */
+    akunSesi?: { akunId: string; hanyaBaca?: boolean };
   }
 }
 
@@ -79,6 +80,7 @@ export function hookAutentikasi(
 ) {
   return async (req: FastifyRequest, reply: FastifyReply): Promise<void> => {
     let sesi = await autentikasi(req);
+    let hanyaBaca = false;
     if (
       opsi.bekuBolehBaca === true &&
       sesi !== null &&
@@ -88,6 +90,7 @@ export function hookAutentikasi(
       (req.method === "GET" || req.method === "HEAD")
     ) {
       sesi = { akunId: sesi.akunId };
+      hanyaBaca = true;
     }
     // T-016c: penolakan eksplisit (CSRF / akun dibekukan / dihapus) → 403, bukan 401.
     if (sesi !== null && "tolak" in sesi) {
@@ -105,6 +108,6 @@ export function hookAutentikasi(
       await reply.code(401).header("cache-control", "no-store").send(galat);
       return;
     }
-    req.akunSesi = { akunId };
+    req.akunSesi = hanyaBaca ? { akunId, hanyaBaca: true } : { akunId };
   };
 }

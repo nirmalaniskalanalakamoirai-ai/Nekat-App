@@ -385,6 +385,10 @@ async function danaKembaliInvoice(
  * saldo, dan belum punya pembayaran. Alur penerbitan: insert invoice (saldo_dipakai 0, sisa = total) →
  * debitCheckout → bila `sisaBayarRp = 0` jalankan I2 (LUNAS), selain itu buat pembayaran untuk sisa.
  * Kunci `debit:{invoice_id}`; duplikat = entri lama.
+ *
+ * Invarian ledger setelah T-065: `invoice.saldo_dipakai_rp` = −(`debit:{invoice_id}` + `debit-lunas:{invoice_id}`).
+ * Pelunasan saldo (`debitPelunasanSaldo`) hanya untuk invoice DITERBITKAN dan langsung menjadikannya LUNAS, jadi
+ * replay debit ini untuk invoice yang sudah dilunasi saldo gagal KUNCI_BENTROK (bukan entri ganda).
  */
 export async function debitCheckout(tx: Tx, m: MasukanDebitCheckout): Promise<HasilDebitCheckout> {
   wajibTransaksi(tx);
@@ -827,7 +831,9 @@ export async function kredit(tx: Tx, m: MasukanKredit): Promise<HasilKredit> {
  * DIBATALKAN / DIGANTI di transaksi yang sama — invoice LUNAS ditolak karena saldonya menjadi bagian
  * REFUND (§8.1.3); invoice yang sudah menerima REFUND/SELISIH juga ditolak.
  * Nominal & akun TIDAK dari pemanggil: diambil dari entri `debit:{invoice_id}` (harus cocok dengan
- * `invoice.saldo_dipakai_rp` & pembayar).
+ * `invoice.saldo_dipakai_rp` & pembayar). T-065: invoice yang punya `debit-lunas:{invoice_id}` (bayar-saldo) selalu
+ * LUNAS sehingga tidak pernah sampai ke sini; invarian `debit` = `saldo_dipakai_rp` tetap berlaku untuk invoice
+ * KEDALUWARSA/DIBATALKAN/DIGANTI.
  *
  * Akun DIBEKUKAN: TETAP dikredit — DEFAULT SEMENTARA menunggu L-01 (uang pembeli sendiri; pemakaiannya
  * tetap terblokir karena debit menolak akun beku). Akun DIHAPUS → AKUN_TIDAK_AKTIF (tinjauan, K-35).

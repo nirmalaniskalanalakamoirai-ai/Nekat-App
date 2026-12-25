@@ -192,10 +192,13 @@ describe.skipIf(!URL_UJI)("rute pembeli dengan sesi login T-016 (PostgreSQL nyat
       s.akunId,
     ]);
     // C16-01 (DIPUTUSKAN 2026-12-24 sementara): baca saja.
-    expect((await t.saldo(s.cookie)).statusCode).toBe(200);
+    const sb = await t.saldo(s.cookie);
+    expect(sb.statusCode).toBe(200);
+    expect(sb.json()).toMatchObject({ saldoRp: expect.any(Number) as number });
+    // Lolos autentikasi & sampai ke repo: tagihan akun lain → 404 (bukan 401/403).
     const st = await t.status(s.cookie);
-    expect(st.statusCode).not.toBe(403);
-    expect(st.statusCode).not.toBe(401);
+    expect(st.statusCode).toBe(404);
+    expect(st.json()).toMatchObject({ kode: "TAGIHAN_TIDAK_DITEMUKAN" });
     const bayar = await t.bayar(s.cookie, s.csrf);
     expect(bayar.statusCode).toBe(403);
     expect(bayar.json()).toMatchObject({ kode: "AKUN_DIBEKUKAN" });

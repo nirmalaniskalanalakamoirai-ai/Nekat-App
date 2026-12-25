@@ -1,5 +1,6 @@
 // Rute tagihan tanpa DB (T-016c): 401 tanpa login, 403 CSRF / akun dibekukan / dihapus, dan X-06 batas
 // laju POST bayar per akun (429 + Retry-After). Layanan null → 503 setelah lolos autentikasi & batas.
+import type { LayananBayar } from "@nekat/domain";
 import type { FastifyRequest } from "fastify";
 import { describe, expect, it } from "vitest";
 import { buatApp } from "../app.js";
@@ -209,5 +210,62 @@ describe("rute tagihan: C16-01 & bayar-saldo (T-065)", () => {
       expect(r.statusCode).toBe(k === "TAGIHAN_TIDAK_DITEMUKAN" ? 404 : 409);
       expect(r.json()).toEqual({ kode: k, pesan: "uji" });
     }
+  });
+});
+
+describe("rute tagihan: audit O-3 akun dibekukan membaca tanpa instruksi bayar", () => {
+  it("GET status oleh akun DIBEKUKAN: pembayaran MENUNGGU tanpa instruksi, metodeTersedia kosong; akun aktif tetap melihatnya", async () => {
+    const { keRupiah } = await import("@nekat/shared");
+    const repoBaca = {
+      baca: () =>
+        Promise.resolve({
+          tagihan: {
+            id: TAGIHAN,
+            nomor: "INV-UJI",
+            status: "DITERBITKAN" as const,
+            totalRp: keRupiah(10_000),
+            saldoDipakaiRp: keRupiah(0),
+            sisaBayarRp: keRupiah(10_000),
+            kedaluwarsaPada: new Date(Date.now() + 3_600_000),
+            gabungan: false,
+            jenis: "GRUP" as const,
+          },
+          pembayaran: {
+            id: "0190f1a2-0000-7000-8000-0000000000dd",
+            invoiceId: TAGIHAN,
+            metode: "QRIS" as const,
+            kanal: null,
+            jumlahRp: keRupiah(10_000),
+            status: "MENUNGGU" as const,
+            xenditRef: "qr-uji",
+            instruksi: { jenis: "QRIS" as const, qrString: "000201uji" },
+            kedaluwarsaPada: new Date(Date.now() + 3_600_000),
+            kunciIdempotensi: `bayar:${TAGIHAN}:1`,
+            alasanGagal: null,
+          },
+        }),
+    };
+    const layanan = { gateway: { kanalVa: ["BNI"] } } as unknown as LayananBayar;
+    const rakit = (beku: boolean) =>
+      buatApp({
+        logger: false,
+        tagihan: {
+          layanan,
+          repoBaca,
+          autentikasi: () =>
+            Promise.resolve(
+              beku ? { tolak: "AKUN_DIBEKUKAN", akunId: AKUN_A } : { akunId: AKUN_A },
+            ),
+        },
+      });
+    const beku = await rakit(true).inject({ method: "GET", url: URL_STATUS });
+    expect(beku.statusCode).toBe(200);
+    expect(beku.json()).toMatchObject({ metodeTersedia: [], pembayaran: { instruksi: null } });
+    const aktif = await rakit(false).inject({ method: "GET", url: URL_STATUS });
+    expect(
+      aktif.json<{ metodeTersedia: unknown[]; pembayaran: { instruksi: unknown } }>().pembayaran
+        .instruksi,
+    ).not.toBeNull();
+    expect(aktif.json<{ metodeTersedia: unknown[] }>().metodeTersedia).toHaveLength(2);
   });
 });
