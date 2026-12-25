@@ -2,6 +2,7 @@
 // Pesanan individu "Beli sendiri" (F-27, T-051): `individu.ts`.
 export * from "./tipe.js";
 export * from "./individu.js";
+export * from "./kapasitas-slot.js";
 export {
   bolehDebitSaldoAnggota,
   cekBolehTerbit,

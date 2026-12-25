@@ -4,7 +4,8 @@
 // Alur terbit: baca tujuan (tanpa kunci) → snapshot katalog SEGAR gudang zona tujuan (engine T-020, sama
 // dengan kartu) → ongkir satu kiriman (T-031, antar rumah) → `susunTagihanIndividu` (domain murni) →
 // `repo.terbitkan` (SATU transaksi berkunci; tujuan/gudang/modal dicek ulang; COD dicek
-// `cekKelayakanCodDalamTx`). Diulang dari awal bila data berubah (`RencanaBasi`) atau deadlock. Klien tidak
+// `cekKelayakanCodDalamTx`). Diulang dari awal bila data berubah (`RencanaBasi`), reservasi promo gagal
+// (`UlangiTanpaPromo`: disusun ulang tanpa aturan itu, CD-07/T-032 §5a.2), atau deadlock. Klien tidak
 // pernah mengirim harga, berat, ongkir, atau nominal; `totalDilihatRp` hanya batas persetujuan (probe R4).
 import { createHmac } from "node:crypto";
 import {
@@ -17,11 +18,13 @@ import {
   type KodeTolakCod,
   type KonfigurasiHarga,
   type PermintaanPesananIndividu,
+  type PromoIndividu,
   type SatuanPerId,
   type SumberJarak,
 } from "@nekat/domain";
 import {
   RencanaBasi,
+  UlangiTanpaPromo,
   type HasilTerbitIndividu,
   type PesananIndividuRingkas,
   type RepoPesananIndividu,
@@ -126,15 +129,36 @@ export class LayananPesananIndividu {
     );
   }
 
+  /** CD-07: aturan promo akun pembeli (level & pemakaian dari DB, bukan klien). */
+  async #promo(
+    akunId: string,
+    zonaId: string | null,
+    dikecualikan: ReadonlySet<string>,
+  ): Promise<PromoIndividu> {
+    const d = await this.#o.repo.promo(akunId);
+    return {
+      konfig: { batasBawahBp: d.konfig.batasBawahBp },
+      levelAkun: d.levelAkun,
+      zonaId,
+      diskon: d.diskon,
+      gratisOngkir: d.gratisOngkir,
+      pemakaianAkun: d.pemakaianAkun,
+      dikecualikan,
+    };
+  }
+
   async #susun(
+    akunId: string,
     t: TujuanTerbaca,
     baris: PermintaanPesananIndividu["baris"],
     segar: boolean,
+    dikecualikan: ReadonlySet<string> = new Set(),
   ): Promise<{ susun: HasilSusunIndividu; audit: Record<string, unknown> }> {
     if (t.gudangId === null) throw new GalatCheckout("SLOT_TIDAK_TERSEDIA");
     const normal = normalkanBarisIndividu(baris);
     const satuan = await this.#satuan(t.gudangId, segar);
     const ongkir = await this.#ongkir(t, normal);
+    const promo = await this.#promo(akunId, t.zonaId, dikecualikan);
     return {
       susun: susunTagihanIndividu({
         baris: normal,
@@ -145,6 +169,7 @@ export class LayananPesananIndividu {
         },
         caraKirim: t.caraKirim,
         ongkirRp: ongkir.ongkirRp,
+        promo,
         sekarang: this.#sekarang(),
       }),
       audit: ongkir.audit,
@@ -159,7 +184,7 @@ export class LayananPesananIndividu {
     const t = await this.#tujuan(akunId, p);
     let susun: HasilSusunIndividu;
     try {
-      susun = (await this.#susun(t, p.baris, false)).susun;
+      susun = (await this.#susun(akunId, t, p.baris, false)).susun;
     } catch (e) {
       if (!(e instanceof GalatCheckout)) throw e;
       susun = { ok: false, galat: e };
@@ -214,10 +239,12 @@ export class LayananPesananIndividu {
     const ada = await this.#o.repo.ulang(akunId, kunci, sidik);
     if (ada) return ada;
     let terakhir: unknown = null;
+    // Id aturan promo yang reservasinya gagal (kuota habis / batas per akun) → disusun ulang tanpanya.
+    const dikecualikan = new Set<string>();
     for (let i = 0; i < PERCOBAAN_MAKS; i++) {
       if (i > 0 && (this.#o.jedaUlangMs ?? 25) > 0) await tidur((this.#o.jedaUlangMs ?? 25) * i);
       const t = await this.#tujuan(akunId, p);
-      const { susun, audit } = await this.#susun(t, p.baris, true);
+      const { susun, audit } = await this.#susun(akunId, t, p.baris, true, dikecualikan);
       if (!susun.ok) throw susun.galat;
       try {
         return await this.#o.repo.terbitkan({
@@ -236,12 +263,19 @@ export class LayananPesananIndividu {
       } catch (e) {
         terakhir = e;
         if (e instanceof RencanaBasi) continue;
+        if (e instanceof UlangiTanpaPromo) {
+          // Pasangan `${akun}:${aturan}`; pesanan individu hanya satu akun.
+          for (const x of e.pasangan) dikecualikan.add(x.slice(x.indexOf(":") + 1));
+          continue;
+        }
         const pg = kodePg(e);
         if (pg === "40P01" || pg === "40001") continue;
         throw e;
       }
     }
-    if (terakhir instanceof RencanaBasi) throw new GalatCheckout("CHECKOUT_BERUBAH");
+    if (terakhir instanceof RencanaBasi || terakhir instanceof UlangiTanpaPromo) {
+      throw new GalatCheckout("CHECKOUT_BERUBAH");
+    }
     throw terakhir;
   }
 

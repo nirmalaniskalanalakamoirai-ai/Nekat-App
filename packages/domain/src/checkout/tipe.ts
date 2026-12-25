@@ -176,7 +176,7 @@ export interface RencanaTagihan {
   readonly tanpaBarang: readonly string[];
   readonly ongkir: {
     readonly grupRp: Rupiah;
-    /** Penerima sisa pembagian (K-44 DEFAULT / O-04); null bila tidak ada peserta antar rumah. */
+    /** Penerima sisa pembagian (K-44 / O-04, DIPUTUSKAN 24 Des 2026 sementara); null bila tidak ada peserta antar rumah. */
     readonly penerimaSisaPesertaId: string | null;
   };
   /** Σ semua peserta = isi tagihan gabungan (K-17/K-37). */
@@ -205,7 +205,9 @@ export type KodeGalatCheckout =
   | "PESANAN_TIDAK_VALID"
   | "SLOT_TIDAK_TERSEDIA"
   | "KUNCI_DIPAKAI"
-  | "COD_LUNAS_DENGAN_SALDO";
+  | "COD_LUNAS_DENGAN_SALDO"
+  // T-060 (CD-06): kapasitas slot kirim penuh.
+  | "SLOT_PENUH";
 
 export const PESAN_GALAT_CHECKOUT: Readonly<Record<KodeGalatCheckout, string>> = {
   BUKAN_HOST: "Hanya host yang bisa menerbitkan tagihan grup.",
@@ -232,6 +234,8 @@ export const PESAN_GALAT_CHECKOUT: Readonly<Record<KodeGalatCheckout, string>> =
   KUNCI_DIPAKAI: "Permintaan ini sudah dipakai untuk pesanan lain. Muat ulang lalu coba lagi.",
   COD_LUNAS_DENGAN_SALDO:
     "Saldo NEKAT-mu cukup untuk membayar penuh. Pilih bayar online atau pakai saldo, bukan bayar di tempat.",
+  SLOT_PENUH:
+    "Jadwal kirim grup ini sudah penuh. Minta admin NEKAT memindahkan grup ke jadwal lain, atau kurangi barang.",
 };
 
 /** Galat use case checkout. `rincian` aman ditampilkan (id satuan jual / jumlah, tanpa data akun lain). */

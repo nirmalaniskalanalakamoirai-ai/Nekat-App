@@ -213,8 +213,9 @@ export function bagiOngkir(
 }
 
 /**
- * Penerima sisa pembagian (K-44 DEFAULT SEMENTARA: host; O-04: host ambil di drop point → peserta antar
- * rumah yang paling awal bergabung; seri → id terkecil). Tanpa peserta antar → null.
+ * Penerima sisa pembagian (DIPUTUSKAN 24 Des 2026 sementara, keputusan.md §17 — K-44: host; O-04: host ambil
+ * di drop point → peserta antar rumah yang paling awal bergabung; seri → id terkecil). Ongkir hanya dibagi ke
+ * peserta antar rumah (K-44); peserta drop point 0. Tanpa peserta antar → null.
  */
 export function tentukanPenerimaSisa(
   hostId: string,

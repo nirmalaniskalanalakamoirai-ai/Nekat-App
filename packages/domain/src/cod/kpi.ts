@@ -8,8 +8,10 @@
 //   K-52  (a) pesanan grup + individu; (b) pembatalan karena NEKAT tidak dihitung; penolakan, tidak diambil,
 //         batal setelah kirim dihitung gagal; (c) minggu Senin 00.00 – Minggu 23.59 WIB menurut waktu pesanan
 //         mencapai status akhir.
-//   CD-02 versi KPI yang dipakai = versi yang berlaku pada AWAL minggu yang dievaluasi (versi yang disimpan di
-//         tengah minggu baru dipakai minggu berikutnya, TC-COD-10). Satu fungsi: `waktuPemilihanAmbangKpiCod`.
+// DIPUTUSKAN 24 Des 2026 (sementara, keputusan.md §17):
+//   CD-02 versi KPI baru berlaku mulai minggu evaluasi BERIKUTNYA: versi yang dipakai = versi yang berlaku
+//         pada AWAL minggu yang dievaluasi (versi yang disimpan di tengah minggu baru dipakai minggu
+//         berikutnya, TC-COD-10). Satu fungsi: `waktuPemilihanAmbangKpiCod`.
 import {
   geserTanggalWib,
   jendelaHariWib,
@@ -101,9 +103,9 @@ export function kunciJobKpiCod(mingguMulai: string): string {
 }
 
 /**
- * CD-02 (DEFAULT SEMENTARA): waktu acuan pemilihan versi `ambang_kpi_cod` untuk minggu yang dievaluasi =
- * AWAL minggu itu (Senin 00.00 WIB). Versi yang disimpan di tengah minggu baru berlaku minggu berikutnya.
- * Bila Randy memutuskan lain, cukup ubah fungsi ini.
+ * CD-02 (DIPUTUSKAN 24 Des 2026 sementara): waktu acuan pemilihan versi `ambang_kpi_cod` untuk minggu yang
+ * dievaluasi = AWAL minggu itu (Senin 00.00 WIB). Versi yang disimpan di tengah minggu baru berlaku mulai
+ * minggu evaluasi berikutnya. Bila keputusan berubah, cukup ubah fungsi ini.
  */
 export function waktuPemilihanAmbangKpiCod(mingguMulai: string): Date {
   return jendelaMingguWib(mingguMulai).mulai;
