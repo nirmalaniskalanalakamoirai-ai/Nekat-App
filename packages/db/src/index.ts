@@ -93,6 +93,7 @@ export {
   type SlotCalonDaftarAntar,
   type SlotPengirimanAdmin,
   type StopAdmin,
+  PESAN_KODE_KUNCI_LAMA,
   PESAN_SERAH_BUTUH_BUKTI,
 } from "./repo/pengiriman.js";
 export {

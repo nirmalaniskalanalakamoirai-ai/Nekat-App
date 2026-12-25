@@ -45,7 +45,8 @@ const GALAT = {
   },
   TIDAK_TERBACA: {
     kode: "KODE_AMBIL_GANGGUAN",
-    pesan: "Kode ambil sedang gangguan. Coba lagi nanti atau hubungi CS.",
+    pesan:
+      "Kode ambil belum bisa ditampilkan. Sebutkan nomor pesananmu ke petugas drop point; petugas akan mencocokkan identitasmu.",
   },
   TERLALU_SERING: { kode: "TERLALU_SERING", pesan: "Terlalu sering. Coba lagi sebentar lagi." },
   INTERNAL: { kode: "INTERNAL", pesan: "Terjadi kesalahan. Coba lagi nanti." },

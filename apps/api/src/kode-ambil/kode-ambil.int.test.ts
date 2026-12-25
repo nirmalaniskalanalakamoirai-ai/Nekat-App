@@ -54,7 +54,8 @@ describe.skipIf(!URL_ADMIN)("kode ambil drop point T-062 (PostgreSQL nyata)", ()
   const namaDb = `nekat_uji_kode_ambil_${randomBytes(4).toString("hex")}`;
   let jam = new Date();
   const rahasia = buatRahasiaTotp();
-  const penyandi = buatPenyandiKodeAmbil(randomBytes(32));
+  const KUNCI_A = randomBytes(32);
+  const penyandi = buatPenyandiKodeAmbil(KUNCI_A);
   type Header = Record<string, string>;
   let slot = "";
   let g: GrupTerkunciUji;
@@ -265,7 +266,7 @@ describe.skipIf(!URL_ADMIN)("kode ambil drop point T-062 (PostgreSQL nyata)", ()
     const pk = d
       .json<{ paket: { id: string; kodeAmbil: unknown }[]; bolehSerahKode: boolean }>()
       .paket.find((x) => x.id === p1["id"]);
-    expect(pk?.kodeAmbil).toEqual({ dipakai: false, terkunciSampai: null });
+    expect(pk?.kodeAmbil).toEqual({ dipakai: false, terkunciSampai: null, diblokir: false });
     expect(d.json<{ bolehSerahKode: boolean }>().bolehSerahKode).toBe(true);
   });
 
@@ -429,6 +430,70 @@ describe.skipIf(!URL_ADMIN)("kode ambil drop point T-062 (PostgreSQL nyata)", ()
     ).toBe(0);
   });
 
+  it("layar basi (versi lama) → 409 SEBELUM kode dicocokkan (tidak dihitung); 15 salah total → diblokir + alert, hanya TOTP", async () => {
+    const a5 = anggota(5);
+    const kode = (await lihat(app, a5.akunId, a5.pesertaId)).json<{ kode: string }>().kode;
+    const p5 = await paketPeserta(a5.pesertaId);
+    const url = `/api/admin/pengiriman/slot/${slot}/paket/${String(p5["id"])}/serah-kode`;
+    const basi = await app.inject({
+      method: "POST",
+      url,
+      headers: adm,
+      payload: { kode: salahDari(kode), versiSebelum: "1" },
+    });
+    expect(basi.statusCode).toBe(409);
+    const hitung = async () =>
+      (await fx.q(`SELECT gagal_total FROM kode_ambil_paket WHERE paket_id = $1`, [p5["id"]]))[0]?.[
+        "gagal_total"
+      ];
+    expect(await hitung()).toBe(0);
+    const statusAkhir: number[] = [];
+    for (let i = 0; i < 15; i++) {
+      await fx.q(`UPDATE kode_ambil_paket SET terkunci_sampai = NULL WHERE paket_id = $1`, [
+        p5["id"],
+      ]);
+      statusAkhir.push((await serah(a5.pesertaId, salahDari(kode))).statusCode);
+    }
+    expect(statusAkhir.filter((x) => x === 423)).toHaveLength(3); // ke-5, ke-10 (kunci), ke-15 (blokir)
+    expect(await hitung()).toBe(15);
+    await fx.q(`UPDATE kode_ambil_paket SET terkunci_sampai = NULL WHERE paket_id = $1`, [
+      p5["id"],
+    ]);
+    const benar = await serah(a5.pesertaId, kode);
+    expect(benar.statusCode).toBe(423);
+    expect(benar.json<{ kode: string }>().kode).toBe("KODE_AMBIL_DIBLOKIR");
+    expect(await hitung()).toBe(15);
+    expect(
+      await fx.angka(
+        `SELECT count(*)::int AS v FROM log_audit WHERE jenis = 'KODE_AMBIL_DIBLOKIR' AND ref_id = $1`,
+        [p5["id"]],
+      ),
+    ).toBe(1);
+    const [t] = await fx.q(
+      `SELECT count(*)::int AS n, bool_and((data->>'diblokir')::boolean) AS blokir FROM antrean_tinjauan
+        WHERE jenis = 'KODE_AMBIL_TERKUNCI' AND entitas_id = $1 AND status = 'TERBUKA'`,
+      [p5["id"]],
+    );
+    expect(t).toEqual({ n: 1, blokir: true });
+    const d = await app.inject({
+      method: "GET",
+      url: `/api/admin/pengiriman/slot/${slot}`,
+      headers: adm,
+    });
+    const pk = d
+      .json<{ paket: { id: string; kodeAmbil: { diblokir: boolean } | null }[] }>()
+      .paket.find((x) => x.id === p5["id"]);
+    expect(pk?.kodeAmbil?.diblokir).toBe(true);
+    // Serah tanpa kode (TOTP) tetap bisa; tinjauan tertutup.
+    expect((await ubah(a5.pesertaId, "DITERIMA", { kodeTotp: totp() })).statusCode).toBe(200);
+    expect(
+      await fx.angka(
+        `SELECT count(*)::int AS v FROM antrean_tinjauan WHERE entitas_id = $1 AND status = 'TERBUKA'`,
+        [p5["id"]],
+      ),
+    ).toBe(0);
+  });
+
   it("kunci env kosong → gagal tertutup: pembeli 503, serah-kode 503, bolehSerahKode false; kunci beda → 503 & tidak cocok", async () => {
     const nonaktif = rakit({ penyandi: null });
     const h = await masuk(nonaktif);
@@ -454,11 +519,31 @@ describe.skipIf(!URL_ADMIN)("kode ambil drop point T-062 (PostgreSQL nyata)", ()
     expect(rb.statusCode).toBe(503);
     expect(rb.json<{ kode: string }>().kode).toBe("KODE_AMBIL_GANGGUAN");
     expect(rb.body).not.toContain(kode);
+    // Rotasi kunci (kunci beda, versi sama): bukan salah pembeli → ditolak jelas, TIDAK dihitung, tanpa tinjauan.
     const sb = await serah(a4.pesertaId, kode, beda, hb);
     expect(sb.statusCode).toBe(422);
-    expect(sb.json<{ kode: string }>().kode).toBe("KODE_AMBIL_SALAH");
+    expect(sb.json<{ pesan: string }>().pesan).toContain("kunci server lama");
     expect((await paketPeserta(a4.pesertaId))["status"]).toBe("SIAP_DIAMBIL");
     await beda.close();
+    // Kunci sama, versi naik (KODE_AMBIL_KUNCI_VERSI=2): kode versi 1 juga "kode lama".
+    const v2 = rakit({ penyandi: buatPenyandiKodeAmbil(KUNCI_A, 2) });
+    const h2 = await masuk(v2);
+    const s2 = await serah(a4.pesertaId, kode, v2, h2);
+    expect(s2.statusCode).toBe(422);
+    expect(s2.json<{ pesan: string }>().pesan).toContain("kunci server lama");
+    expect((await lihat(v2, a4.akunId, a4.pesertaId)).statusCode).toBe(503);
+    await v2.close();
+    const p4 = await paketPeserta(a4.pesertaId);
+    const [kk] = await fx.q(
+      `SELECT percobaan_gagal, gagal_total FROM kode_ambil_paket WHERE paket_id = $1`,
+      [p4["id"]],
+    );
+    expect(kk).toEqual({ percobaan_gagal: 0, gagal_total: 0 });
+    expect(
+      await fx.angka(`SELECT count(*)::int AS v FROM antrean_tinjauan WHERE entitas_id = $1`, [
+        p4["id"],
+      ]),
+    ).toBe(0);
   });
 
   it("trigger DB: INSERT untuk paket bukan SIAP_DIAMBIL ditolak; isi tetap; tanpa DELETE/TRUNCATE", async () => {

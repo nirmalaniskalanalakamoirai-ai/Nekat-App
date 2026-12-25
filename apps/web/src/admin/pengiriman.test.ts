@@ -156,14 +156,17 @@ describe("T-062 kode ambil drop point di panel", () => {
     expect(bisaSerahKode({ status: "SIAP_DIAMBIL", dropPoint: null })).toBe(false);
     expect(bisaSerahKode({ status: "DITERIMA", dropPoint: "DP" })).toBe(false);
     expect(keteranganKodeAmbil({ kodeAmbil: null })).toContain("belum membuka");
-    expect(keteranganKodeAmbil({ kodeAmbil: { dipakai: false, terkunciSampai: null } })).toContain(
-      "siap",
-    );
+    expect(
+      keteranganKodeAmbil({ kodeAmbil: { dipakai: false, terkunciSampai: null, diblokir: false } }),
+    ).toContain("siap");
     expect(
       keteranganKodeAmbil({
-        kodeAmbil: { dipakai: false, terkunciSampai: "2026-12-24T03:15:00Z" },
+        kodeAmbil: { dipakai: false, terkunciSampai: "2026-12-24T03:15:00Z", diblokir: false },
       }),
     ).toContain("10.15");
+    expect(
+      keteranganKodeAmbil({ kodeAmbil: { dipakai: false, terkunciSampai: null, diblokir: true } }),
+    ).toContain("diblokir");
   });
 
   it("pesan salah / terkunci dari rincian respons", () => {

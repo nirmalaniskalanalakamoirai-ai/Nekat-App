@@ -515,6 +515,18 @@ describe("serah drop point dengan kode ambil (T-062, PK-11)", () => {
       kode: "KODE_AMBIL_TERKUNCI",
       terkunciSampai: sampai.toISOString(),
     });
+    const blokir = await siapkan({
+      peran: "kirim_serah",
+      repo: repoPalsu(undefined, { hasil: "DIBLOKIR" }),
+    });
+    const rb = await blokir.app.inject({
+      method: "POST",
+      url: urlSerah,
+      headers: blokir.h,
+      payload: { kode: "AB3K9Z", versiSebelum: "1" },
+    });
+    expect(rb.statusCode).toBe(423);
+    expect(rb.json<{ kode: string }>().kode).toBe("KODE_AMBIL_DIBLOKIR");
     const tolak = await siapkan({
       peran: "kirim_serah",
       repo: repoPalsu(new GalatRepoAdmin("DITOLAK", "sudah dipakai")),

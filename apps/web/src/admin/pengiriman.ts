@@ -159,6 +159,9 @@ export function keteranganKodeAmbil(paket: Pick<PaketWeb, "kodeAmbil">): string 
   const k = paket.kodeAmbil;
   if (!k) return "Pembeli belum membuka kode ambil di aplikasi.";
   if (k.dipakai) return "Kode ambil sudah dipakai.";
+  if (k.diblokir) {
+    return "Kode salah terlalu sering: serah dengan kode diblokir. Cocokkan identitas lalu serah dengan TOTP.";
+  }
   if (k.terkunciSampai) {
     return `Kode salah berulang: serah dengan kode dikunci sampai ${jamWib(k.terkunciSampai)} WIB.`;
   }

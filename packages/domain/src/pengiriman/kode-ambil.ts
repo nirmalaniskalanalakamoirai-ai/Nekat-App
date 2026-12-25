@@ -18,6 +18,11 @@ export const KEBIJAKAN_KODE_AMBIL = {
   batasGagal: 5,
   /** Lama kunci (menit). Setelah lewat, jatah percobaan kembali penuh. */
   lamaKunciMenit: 15,
+  /**
+   * Total salah (seumur kode) yang memblokir serah dengan kode sepenuhnya: hanya serah tanpa kode (TOTP ulang
+   * admin) + alert. Kunci sementara berulang (5, 10) tidak cukup menahan tebakan berkepanjangan.
+   */
+  batasGagalTotal: 15,
 } as const;
 
 const POLA = new RegExp(`^[${ALFABET_KODE_AMBIL}]{${String(PANJANG_KODE_AMBIL)}}$`);
@@ -115,4 +120,12 @@ export function catatPercobaanSalah(
     baruTerkunci: false,
     sisaPercobaan: kebijakan.batasGagal - gagal,
   };
+}
+
+/** Serah dengan kode diblokir permanen untuk paket ini (hanya TOTP) setelah `batasGagalTotal` salah. */
+export function kodeAmbilDiblokir(
+  gagalTotal: number,
+  kebijakan: { readonly batasGagalTotal: number } = KEBIJAKAN_KODE_AMBIL,
+): boolean {
+  return gagalTotal >= kebijakan.batasGagalTotal;
 }

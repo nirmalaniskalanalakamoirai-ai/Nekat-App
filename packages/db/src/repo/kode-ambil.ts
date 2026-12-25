@@ -97,8 +97,12 @@ export function buatRepoKodeAmbil(db: Db, penyandi: PenyandiKodeAmbil): RepoKode
       }
       const paketId = b.paket_id;
       const baca = () =>
-        db.execute<{ kode_sandi: Buffer; terkunci_sampai: Date | string | null }>(sql`
-          SELECT kode_sandi, terkunci_sampai FROM kode_ambil_paket
+        db.execute<{
+          kode_sandi: Buffer;
+          versi_kunci: number;
+          terkunci_sampai: Date | string | null;
+        }>(sql`
+          SELECT kode_sandi, versi_kunci, terkunci_sampai FROM kode_ambil_paket
            WHERE paket_id = ${paketId} AND dipakai_pada IS NULL`);
       let k = (await baca()).rows[0];
       if (!k) {
@@ -117,6 +121,8 @@ export function buatRepoKodeAmbil(db: Db, penyandi: PenyandiKodeAmbil): RepoKode
         k = (await baca()).rows[0];
         if (!k) return kosong; // sudah dipakai di antara dua bacaan
       }
+      // Rotasi kunci: kode versi lama tidak bisa dibuka → gangguan (serah tanpa kode + TOTP di drop point).
+      if (k.versi_kunci !== penyandi.versiKunci) throw new GalatKodeAmbilTidakTerbaca(paketId);
       let kode: string;
       try {
         kode = penyandi.buka(paketId, k.kode_sandi);

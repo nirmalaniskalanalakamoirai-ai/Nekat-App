@@ -507,9 +507,6 @@ function BagianPaket({ d }: { d: DetailPengirimanWeb }) {
                 </td>
                 <td data-label="Status">
                   <span className="chip">{LABEL_STATUS_PAKET[p.status] ?? p.status}</span>
-                  {bisaSerahKode(p) && (
-                    <span className="adm-catatan"> {keteranganKodeAmbil(p)}</span>
-                  )}
                 </td>
                 <td data-label="Tagihan tunai">
                   {selBayarTunai(p.bayarTunaiRp) ? (
@@ -520,8 +517,15 @@ function BagianPaket({ d }: { d: DetailPengirimanWeb }) {
                 </td>
                 {adaTindakan && (
                   <td data-label="Tindakan">
+                    {bisaSerahKode(p) && (
+                      <p className="adm-catatan">
+                        {d.bolehSerahKode
+                          ? keteranganKodeAmbil(p)
+                          : "Kode ambil nonaktif — serah dengan TOTP."}
+                      </p>
+                    )}
                     <div className="l-cluster">
-                      {d.bolehSerahKode && bisaSerahKode(p) && (
+                      {d.bolehSerahKode && bisaSerahKode(p) && !p.kodeAmbil?.diblokir && (
                         <button
                           type="button"
                           className="btn btn--primary"
@@ -715,6 +719,10 @@ function FormSerahKode({
     onSuccess: async () => {
       await qc.invalidateQueries({ queryKey: ["admin", "pengiriman"] });
       onTutup();
+    },
+    // 422 salah / 423 terkunci / 409 basi: keadaan kode & versi paket berubah → muat ulang daftar.
+    onError: async () => {
+      await qc.invalidateQueries({ queryKey: ["admin", "pengiriman"] });
     },
     onSettled: () => {
       setKode("");

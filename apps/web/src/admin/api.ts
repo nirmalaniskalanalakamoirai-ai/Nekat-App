@@ -697,7 +697,7 @@ export interface PaketWeb {
   versi: string;
   statusBerikut: string[];
   /** T-062: keadaan kode ambil (tanpa kode). null = pembeli belum membuka kode / bukan drop point. */
-  kodeAmbil: { dipakai: boolean; terkunciSampai: string | null } | null;
+  kodeAmbil: { dipakai: boolean; terkunciSampai: string | null; diblokir: boolean } | null;
 }
 
 export interface DetailPengirimanWeb {

@@ -5,6 +5,7 @@ import {
   formatKodeAmbil,
   KEBIJAKAN_KODE_AMBIL,
   kodeAmbilDariAcak,
+  kodeAmbilDiblokir,
   kodeAmbilSah,
   kodeAmbilTerkunci,
   normalisasiKodeAmbil,
@@ -75,5 +76,11 @@ describe("kode ambil (T-062, PK-11)", () => {
     expect(kodeAmbilTerkunci(kunci, t0)).toBe(true);
     expect(kodeAmbilTerkunci(kunci, new Date(kunci.terkunciSampai?.getTime() ?? 0))).toBe(false);
     expect(kodeAmbilTerkunci({ percobaanGagal: 3, terkunciSampai: null }, t0)).toBe(false);
+  });
+
+  it("blokir permanen setelah 15 salah total", () => {
+    expect(kodeAmbilDiblokir(14)).toBe(false);
+    expect(kodeAmbilDiblokir(KEBIJAKAN_KODE_AMBIL.batasGagalTotal)).toBe(true);
+    expect(kodeAmbilDiblokir(20)).toBe(true);
   });
 });

@@ -12,6 +12,7 @@
 import {
   bayarTunaiDaftarAntar,
   catatPercobaanSalah,
+  kodeAmbilDiblokir,
   kodeAmbilTerkunci,
   paketDiambilDiDropPoint,
   grupSelesaiKirim,
@@ -544,6 +545,8 @@ export interface PaketAdmin {
   readonly kodeAmbil: {
     readonly dipakai: boolean;
     readonly terkunciSampai: string | null;
+    /** Salah total ≥ batas: serah dengan kode diblokir (hanya TOTP). */
+    readonly diblokir: boolean;
   } | null;
 }
 
@@ -657,7 +660,9 @@ export interface RepoAdminPengiriman {
 export type HasilSerahKode =
   | { readonly hasil: "DITERIMA"; readonly status: StatusPaket; readonly grupSelesai: boolean }
   | { readonly hasil: "SALAH"; readonly sisaPercobaan: number }
-  | { readonly hasil: "TERKUNCI"; readonly terkunciSampai: Date };
+  | { readonly hasil: "TERKUNCI"; readonly terkunciSampai: Date }
+  /** Salah total ≥ batas (KEBIJAKAN_KODE_AMBIL.batasGagalTotal): serah dengan kode mati, hanya TOTP. */
+  | { readonly hasil: "DIBLOKIR" };
 
 export interface OpsiRepoAdminPengiriman {
   /** null/kosong = fitur kode ambil nonaktif (gagal tertutup: serah dengan kode ditolak). */
@@ -899,6 +904,9 @@ type PerintahUbahStatusPaket = Parameters<RepoAdminPengiriman["ubahStatusPaket"]
 interface BuktiSerah {
   readonly kodeAmbil: boolean;
 }
+
+export const PESAN_KODE_KUNCI_LAMA =
+  "Kode ambil ini dibuat dengan kunci server lama (kunci diganti). Tidak dihitung sebagai salah: serahkan tanpa kode (kode authenticator + alasan).";
 
 export const PESAN_SERAH_BUTUH_BUKTI =
   "Serah di drop point butuh kode ambil dari aplikasi pembeli. Tanpa kode: isi kode authenticator dan alasan.";
@@ -1299,6 +1307,7 @@ export function buatRepoAdminPengiriman(
         ka_ada: boolean;
         ka_dipakai: boolean | null;
         ka_terkunci: Date | string | null;
+        ka_gagal_total: number | null;
       }>(sql`
         SELECT p.id, ${KODE_PAKET} AS kode, COALESCE(g.kode_link, i.nomor) AS kode_grup, p.grup_id,
                p.invoice_id, i.metode_bayar, i.status AS status_invoice, i.sisa_bayar_rp::text AS sisa_bayar_rp,
@@ -1306,7 +1315,8 @@ export function buatRepoAdminPengiriman(
                p.antar_gagal, p.berat_gram::text, p.berat_tidak_lengkap, p.jumlah_unit,
                ${VERSI(sql`p.diubah_pada`)} AS versi,
                ka.paket_id IS NOT NULL AS ka_ada, ka.dipakai_pada IS NOT NULL AS ka_dipakai,
-               CASE WHEN ka.terkunci_sampai > now() THEN ka.terkunci_sampai END AS ka_terkunci
+               CASE WHEN ka.terkunci_sampai > now() THEN ka.terkunci_sampai END AS ka_terkunci,
+               ka.gagal_total AS ka_gagal_total
           FROM paket p
           LEFT JOIN grup g ON g.id = p.grup_id
           LEFT JOIN invoice i ON i.id = p.invoice_id
@@ -1352,6 +1362,7 @@ export function buatRepoAdminPengiriman(
             ? {
                 dipakai: b.ka_dipakai === true,
                 terkunciSampai: tgl(b.ka_terkunci)?.toISOString() ?? null,
+                diblokir: kodeAmbilDiblokir(b.ka_gagal_total ?? 0),
               }
             : null,
         })),
@@ -1480,13 +1491,16 @@ export function buatRepoAdminPengiriman(
         // Baris kode dikunci lebih dulu: percobaan bersamaan pada paket yang sama antre (hitungan tepat, kode
         // cocok hanya dipakai sekali). Urutan sesudahnya sama dengan ubahStatusPaket (grup → paket).
         const k = await tx.execute<{
+          kode_sandi: Buffer;
           kode_hmac: Buffer;
+          versi_kunci: number;
           percobaan_gagal: number;
           gagal_total: number;
           terkunci_sampai: Date | string | null;
           dipakai_pada: Date | string | null;
         }>(sql`
-          SELECT kode_hmac, percobaan_gagal, gagal_total, terkunci_sampai, dipakai_pada
+          SELECT kode_sandi, kode_hmac, versi_kunci, percobaan_gagal, gagal_total, terkunci_sampai,
+                 dipakai_pada
             FROM kode_ambil_paket WHERE paket_id = ${m.paketId} FOR UPDATE`);
         const kd = k.rows[0];
         if (kd?.dipakai_pada !== null && kd?.dipakai_pada !== undefined) {
@@ -1495,8 +1509,49 @@ export function buatRepoAdminPengiriman(
             "Kode ambil paket ini sudah dipakai (paket sudah diserahkan).",
           );
         }
-        if (!paketDiambilDiDropPoint({ status: pk.status, dropPointId: pk.drop_point_id })) {
+        // Keadaan paket dibaca ULANG setelah kunci kode, dan semua syarat non-kode (status, versi, grup/pesanan)
+        // diperiksa SEBELUM kode dicocokkan: layar basi tidak memakan jatah percobaan (diperiksa lagi di bawah
+        // kunci grup/paket oleh ubahStatusPaketTx).
+        const b = await tx.execute<{
+          status: string;
+          drop_point_id: string | null;
+          versi: string;
+          status_grup: string | null;
+          invoice_id: string | null;
+          metode_bayar: string | null;
+          status_invoice: string | null;
+        }>(sql`
+          SELECT p.status, p.drop_point_id, ${VERSI(sql`p.diubah_pada`)} AS versi, g.status AS status_grup,
+                 p.invoice_id, i.metode_bayar, i.status AS status_invoice
+            FROM paket p
+            LEFT JOIN grup g ON g.id = p.grup_id
+            LEFT JOIN invoice i ON i.id = p.invoice_id
+           WHERE p.id = ${m.paketId}`);
+        const pb = b.rows[0];
+        if (!pb) throw new GalatRepoAdmin("TIDAK_ADA", "Paket tidak ditemukan.");
+        if (!paketDiambilDiDropPoint({ status: pb.status, dropPointId: pb.drop_point_id })) {
           throw new GalatRepoAdmin("DITOLAK", "Paket tidak sedang menunggu diambil di drop point.");
+        }
+        if (pb.versi !== m.versiSebelum) {
+          throw new GalatRepoAdmin(
+            "KONFLIK",
+            "Status paket sudah berubah. Muat ulang lalu coba lagi.",
+          );
+        }
+        if (
+          pb.invoice_id === null
+            ? pb.status_grup !== "DIPROSES"
+            : !paketIndividuBolehDiubah({
+                metodeBayar: pb.metode_bayar ?? "",
+                statusInvoice: pb.status_invoice ?? "",
+              })
+        ) {
+          throw new GalatRepoAdmin(
+            "DITOLAK",
+            pb.invoice_id === null
+              ? "Grup paket ini tidak sedang diproses kirim."
+              : "Pesanan paket ini sudah dibatalkan.",
+          );
         }
         if (!kd) {
           throw new GalatRepoAdmin(
@@ -1504,43 +1559,62 @@ export function buatRepoAdminPengiriman(
             "Pembeli belum membuka kode ambil. Minta pembeli membuka halaman pesanan di aplikasi, atau serahkan tanpa kode (kode authenticator + alasan).",
           );
         }
+        const logPercobaan = (hasil: string, tambahan: Record<string, unknown> = {}) =>
+          catatAdmin(tx, m.log, "paket", m.paketId, null, { serahKode: hasil, ...tambahan });
+        if (kodeAmbilDiblokir(kd.gagal_total)) {
+          await logPercobaan("DIBLOKIR");
+          return { hasil: "DIBLOKIR" };
+        }
+        // Rotasi kunci: kode dibuat dengan kunci lain → bukan salah pembeli. Tidak dihitung, tanpa tinjauan.
+        let kunciCocok = kd.versi_kunci === penyandi.versiKunci;
+        if (kunciCocok) {
+          try {
+            penyandi.buka(m.paketId, kd.kode_sandi);
+          } catch {
+            kunciCocok = false;
+          }
+        }
+        if (!kunciCocok) {
+          throw new GalatRepoAdmin("DITOLAK", PESAN_KODE_KUNCI_LAMA);
+        }
         const keadaan = {
           percobaanGagal: kd.percobaan_gagal,
           terkunciSampai: tgl(kd.terkunci_sampai),
         };
-        const logPercobaan = (hasil: string, tambahan: Record<string, unknown> = {}) =>
-          catatAdmin(tx, m.log, "paket", m.paketId, null, { serahKode: hasil, ...tambahan });
         if (kodeAmbilTerkunci(keadaan, sekarang) && keadaan.terkunciSampai) {
           await logPercobaan("TERKUNCI");
           return { hasil: "TERKUNCI", terkunciSampai: keadaan.terkunciSampai };
         }
         if (!penyandi.cocok(m.paketId, m.kode, kd.kode_hmac)) {
           const h = catatPercobaanSalah(keadaan, sekarang);
+          const gagalTotal = kd.gagal_total + 1;
+          const diblokir = kodeAmbilDiblokir(gagalTotal);
           await tx.execute(sql`
             UPDATE kode_ambil_paket
-               SET percobaan_gagal = ${h.percobaanGagal}, gagal_total = gagal_total + 1,
+               SET percobaan_gagal = ${h.percobaanGagal}, gagal_total = ${gagalTotal},
                    terkunci_sampai = ${h.terkunciSampai ?? keadaan.terkunciSampai}
              WHERE paket_id = ${m.paketId}`);
-          await logPercobaan("SALAH", { sisaPercobaan: h.sisaPercobaan });
-          if (h.baruTerkunci && h.terkunciSampai) {
+          await logPercobaan("SALAH", { sisaPercobaan: h.sisaPercobaan, diblokir });
+          if (diblokir || (h.baruTerkunci && h.terkunciSampai)) {
+            const data = { slotId: m.slotId, gagalTotal, diblokir };
             await tx.execute(sql`
               INSERT INTO antrean_tinjauan (jenis, entitas_jenis, entitas_id, data)
-              VALUES ('KODE_AMBIL_TERKUNCI', 'paket', ${m.paketId},
-                      ${JSON.stringify({ slotId: m.slotId, gagalTotal: kd.gagal_total + 1 })}::jsonb)
-              ON CONFLICT (jenis, entitas_jenis, entitas_id) WHERE status = 'TERBUKA' DO NOTHING`);
+              VALUES ('KODE_AMBIL_TERKUNCI', 'paket', ${m.paketId}, ${JSON.stringify(data)}::jsonb)
+              ON CONFLICT (jenis, entitas_jenis, entitas_id) WHERE status = 'TERBUKA'
+              DO UPDATE SET data = EXCLUDED.data, diubah_pada = now()`);
             await tx.insert(logAudit).values({
-              jenis: "KODE_AMBIL_TERKUNCI",
+              jenis: diblokir ? "KODE_AMBIL_DIBLOKIR" : "KODE_AMBIL_TERKUNCI",
               aktor: "ADMIN",
               refJenis: "paket",
               refId: m.paketId,
               data: {
-                slotId: m.slotId,
+                ...data,
                 adminId: m.log.adminId,
-                gagalTotal: kd.gagal_total + 1,
-                terkunciSampai: h.terkunciSampai.toISOString(),
+                terkunciSampai: h.terkunciSampai?.toISOString() ?? null,
               },
             });
-            return { hasil: "TERKUNCI", terkunciSampai: h.terkunciSampai };
+            if (diblokir) return { hasil: "DIBLOKIR" };
+            if (h.terkunciSampai) return { hasil: "TERKUNCI", terkunciSampai: h.terkunciSampai };
           }
           return { hasil: "SALAH", sisaPercobaan: h.sisaPercobaan };
         }

@@ -78,6 +78,11 @@ const GALAT = {
     pesan:
       "Kode ambil salah berulang: serah dengan kode dikunci sementara dan dicatat untuk ditinjau. Cocokkan identitas pembeli lalu serahkan tanpa kode (kode authenticator + alasan), atau coba lagi nanti.",
   },
+  KODE_AMBIL_DIBLOKIR: {
+    kode: "KODE_AMBIL_DIBLOKIR",
+    pesan:
+      "Kode ambil paket ini terlalu sering salah: serah dengan kode diblokir dan dicatat untuk ditinjau. Cocokkan identitas penerima lalu serahkan tanpa kode (kode authenticator + alasan).",
+  },
   TERLALU_SERING: {
     kode: "TERLALU_SERING",
     pesan: "Terlalu banyak percobaan kode ambil. Tunggu sebentar lalu coba lagi.",
@@ -383,6 +388,14 @@ export function daftarRutePengirimanAdmin(r: Router, dep: DepRutePengirimanAdmin
       });
       if (h.hasil === "SALAH") {
         return reply.code(422).send({ ...GALAT.KODE_AMBIL_SALAH, sisaPercobaan: h.sisaPercobaan });
+      }
+      if (h.hasil === "DIBLOKIR") {
+        // Alert (tebakan berkepanjangan): hanya id paket & admin, tanpa kode.
+        req.log.error(
+          { paketId: req.params.paketId, adminId, alert: "KODE_AMBIL_DIBLOKIR" },
+          "kode-ambil: serah dengan kode diblokir",
+        );
+        return reply.code(423).send(GALAT.KODE_AMBIL_DIBLOKIR);
       }
       if (h.hasil === "TERKUNCI") {
         return reply
