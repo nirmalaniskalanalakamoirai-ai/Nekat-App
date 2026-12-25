@@ -57,9 +57,16 @@ export interface PratinjauIndividu {
     readonly subtotalBarangRp: number;
     readonly ongkirRp: number;
     readonly biayaAdminRp: number;
+    /** CD-07: diskon promo & subsidi gratis ongkir (tampil terpisah dari harga barang). */
     readonly potonganRp: number;
+    readonly subsidiOngkirRp: number;
     readonly totalRp: number;
     readonly ppn: { readonly status: "BEBAS_PPN" | "MENUNGGU_KONSULTAN" };
+    readonly gratisOngkir: {
+      readonly status: "BERLAKU" | "TIDAK_BERLAKU" | "TIDAK_MEMENUHI_SYARAT";
+      readonly alasan: readonly { readonly kode: string; readonly pesan: string }[];
+      readonly jalanKeluar: readonly ("AMBIL_DI_DROP_POINT" | "BAYAR_ONGKIR_NORMAL")[];
+    };
   } | null;
   readonly masalah: {
     readonly kode: string;
@@ -86,6 +93,9 @@ export interface PesananIndividu {
 
 export interface PesananIndividuRingkas extends PesananIndividu {
   readonly ongkirRp: number;
+  /** CD-07: 0 bila tanpa promo. */
+  readonly potonganRp: number;
+  readonly subsidiOngkirRp: number;
 }
 
 /** T-053a: detail satu pesanan (`GET /api/pesanan-individu/:id`; bukan milik → 404). */

@@ -4,6 +4,7 @@
 // URUTAN KUNCI satu transaksi penerbitan (pembayaran.md §3.5, posisi T-023/T-032 yang sudah dicatat):
 //   grup FOR UPDATE → slot_kirim FOR SHARE → stok SKU (`stok_lokasi` gudang grup FOR UPDATE, urut sku_id)
 //   → modal FOR SHARE (`satuan_jual` → modal_satuan_jual → modal_timpaan, urut satuan_jual_id; T-054/T-055)
+//   → [CD-06/T-060: slot berkapasitas → kunci advisory `slot-kapasitas:{slot}` + cek Σ muatan slot]
 //   → peserta_grup FOR UPDATE (urut id) → INSERT invoice (baris baru = terkunci oleh transaksi ini)
 //   → invoice_peserta → baris_invoice → reservasi_stok → reservasi kuota promo (invoice FOR SHARE → aturan
 //   FOR UPDATE → pemakaian; urut DISKON → GRATIS_ONGKIR, lalu aturanId, T-032 §5a.3d) → [HOST: tagihan per
@@ -27,6 +28,8 @@ import {
   sidikCheckout,
   sidikIsiCheckout,
   bolehDebitSaldoAnggota,
+  beratMuatan,
+  cekKapasitasSlot,
   type AturanDiskon,
   type AturanGratisOngkir,
   type BarisBarangRencana,
@@ -838,6 +841,13 @@ async function terbitkanDalam(tx: Tx, m: PerintahTerbit, o: OpsiRepoCheckout) {
     rencana.peserta.flatMap((p) => p.baris),
   );
 
+  // 3c. CD-06: kapasitas slot (antar rumah + drop point), setelah stok & modal, sebelum peserta/invoice.
+  await kunciDanCekKapasitasSlot(
+    tx,
+    g.slot.id,
+    rencana.peserta.flatMap((p) => p.baris),
+  );
+
   // 4. peserta FOR UPDATE (urut id).
   await tx
     .select({ id: pesertaGrup.id })
@@ -1121,6 +1131,66 @@ export async function cekModalTerkiniBaris(
   for (const b of baris) {
     if (efektif.get(b.satuanJualId) !== b.modalRp) throw new RencanaBasi();
   }
+}
+
+/**
+ * CD-06 (DIPUTUSKAN 24 Des 2026 sementara; ongkir-slot.md §5.3): kapasitas `slot_kirim.kapasitas_gram` ditegakkan
+ * di transaksi penerbitan (checkout grup & pesanan individu). Pemanggil WAJIB sudah memegang `slot_kirim` FOR
+ * SHARE (kapasitas & status tidak berubah sampai commit) dan `satuan_jual` FOR SHARE untuk baris barunya
+ * (`cekModalTerkiniBaris`, berat tidak berubah). Kapasitas NULL = tanpa batas → tanpa kunci tambahan.
+ * Kapasitas terisi → kunci advisory `slot-kapasitas:{slot}` (serial antarpenerbit slot yang sama; posisi
+ * sesudah modal, sebelum peserta/invoice — penerbit lain tidak memegang kunci sesudah posisi ini saat
+ * menunggu, jadi tanpa siklus) lalu Σ muatan dihitung ulang dari baris tagihan hidup (READ COMMITTED: commit
+ * penerbit sebelumnya sudah terlihat). Melebihi → `SLOT_PENUH` (rollback seluruh penerbitan).
+ */
+export async function kunciDanCekKapasitasSlot(
+  tx: Tx,
+  slotId: string,
+  baris: readonly { readonly satuanJualId: string; readonly qty: number }[],
+): Promise<void> {
+  const k = await tx.execute<{ kapasitas: string | null }>(
+    sql`SELECT kapasitas_gram::text AS kapasitas FROM slot_kirim WHERE id = ${slotId}`,
+  );
+  const kapasitas = k.rows[0]?.kapasitas ?? null;
+  if (kapasitas === null) return;
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`slot-kapasitas:${slotId}`}))`);
+  const ids = [...new Set(baris.map((b) => b.satuanJualId))];
+  const berat = new Map<string, number | null>();
+  if (ids.length > 0) {
+    const r = await tx.execute<{ id: string; berat_gram: number | null }>(sql`
+      SELECT id, berat_gram FROM satuan_jual
+       WHERE id IN (${sql.join(
+         ids.map((x) => sql`${x}::uuid`),
+         sql`, `,
+       )})`);
+    for (const x of r.rows) berat.set(x.id, x.berat_gram);
+  }
+  // Muatan hidup slot: baris BARANG aktif dari tagihan DITERBITKAN/LUNAS — grup di slot (kecuali BATAL/GAGAL)
+  // dan pesanan individu di slot. qty teralokasi (setelah cut-off) bila sudah ada.
+  const t = await tx.execute<{ gram: string }>(sql`
+    SELECT COALESCE(sum(x.gram), 0)::text AS gram FROM (
+      SELECT sj.berat_gram::bigint * COALESCE(b.qty_teralokasi, b.qty) AS gram
+        FROM grup g
+        JOIN invoice i ON i.grup_id = g.id
+        JOIN baris_invoice b ON b.invoice_id = i.id
+        JOIN satuan_jual sj ON sj.id = b.satuan_jual_id
+       WHERE g.slot_kirim_id = ${slotId} AND g.status NOT IN ('BATAL', 'GAGAL')
+         AND i.status IN ('DITERBITKAN', 'LUNAS') AND b.jenis = 'BARANG' AND NOT b.dibatalkan
+      UNION ALL
+      SELECT sj.berat_gram::bigint * COALESCE(b.qty_teralokasi, b.qty) AS gram
+        FROM pesanan_individu p
+        JOIN invoice i ON i.id = p.invoice_id
+        JOIN baris_invoice b ON b.invoice_id = i.id
+        JOIN satuan_jual sj ON sj.id = b.satuan_jual_id
+       WHERE p.slot_kirim_id = ${slotId}
+         AND i.status IN ('DITERBITKAN', 'LUNAS') AND b.jenis = 'BARANG' AND NOT b.dibatalkan
+    ) x`);
+  const terpakai = Number(t.rows[0]?.gram ?? "0");
+  cekKapasitasSlot({
+    kapasitasGram: Number(kapasitas),
+    terpakaiGram: terpakai,
+    tambahanGram: beratMuatan(baris, berat),
+  });
 }
 
 async function kunciPesertaSaya(tx: Tx, kode: string, akunId: string, sekarang: Date) {

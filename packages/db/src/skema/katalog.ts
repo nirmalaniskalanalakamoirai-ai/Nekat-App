@@ -50,6 +50,14 @@ export const produk = pgTable(
       .notNull()
       .references(() => kategori.id, { onDelete: "restrict" }),
     nama: text("nama").notNull(),
+    /**
+     * T-064 (DP-01): slug URL unik `/p/:slug`. Diisi trigger DB `produk_isi_slug` (0026) dari nama bila
+     * NULL/tidak dikirim; tidak berubah saat nama diubah. `default(NULL)` hanya agar insert drizzle boleh
+     * tanpa slug (kolom tetap NOT NULL di DB setelah trigger).
+     */
+    slug: text("slug")
+      .notNull()
+      .default(sql`NULL`),
     deskripsi: text("deskripsi"),
     gambarUrl: text("gambar_url"),
     bebasPpn: boolean("bebas_ppn").notNull().default(false),

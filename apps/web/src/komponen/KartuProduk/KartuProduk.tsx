@@ -3,15 +3,14 @@
 // menerima `tampilanSatuan(satuan)`, fungsi yang SAMA dengan detail (PG-6). Promo = chip terpisah di
 // luar `Harga`. Progres grup = chip pendek dari induk (`chipKartu`, T-008 §1.6 / U-02).
 //
-// Harga kartu tetap konteks KATALOG walau pengguna punya grup (KP-01 T-027): katalog publik belum
-// mengirim `keteranganHarga` per sesi, dan "+" kartu masih masuk keranjang sementara (U-03), bukan grup.
+// T-064 (KP-01): harga kartu = konteks SESI dari server (harga grup + coret harga satuan bila tepat satu
+// grup berjalan yang syaratnya terpenuhi; selain itu konteks KATALOG), lewat `tampilanSatuan` yang sama
+// dengan detail. "+" mengikuti U-03 (induk: keranjang biasa / grup / lembar "Masukkan ke mana?").
 //
-// Penyesuaian karena field T-008 belum ada di API (dicatat di laporan T-026):
-// - `slug` → tautan memakai `id` produk (/p/{id}); `foto.alt` → foto dekoratif (alt kosong), nama
-//   produk sudah ada di tautan yang sama.
+// - Tautan memakai slug produk (DP-01; id bila belum ada slug). `foto.alt` belum ada → foto dekoratif.
 // - Stok `TERBATAS`/`sisa` belum ada → baris "Sisa {n}" tidak dirender.
-// - `TIDAK_DIKETAHUI` (T-019, IG-02 DEFAULT): chip "Stok sedang dicek, coba lagi sebentar", tombol "+"
-//   disabled; foto tidak diabukan (bukan stok habis).
+// - `TIDAK_DIKETAHUI` (IG-02): chip "Stok sedang dicek", tombol "+" TETAP aktif (tagihan ditahan sampai
+//   stok terkonfirmasi); foto tidak diabukan (bukan stok habis).
 import { useEffect, useId, useRef, type ReactNode } from "react";
 import { Link } from "react-router";
 import type { ChipProgres as DataChip } from "../../grup/progres";
@@ -43,6 +42,10 @@ export interface KartuProdukProps {
   readonly chipProgres?: DataChip | null;
   /** Waktu acuan "s.d. hari ini/besok" promo (dari induk; render tetap murni). */
   readonly sekarangMs: number;
+  /** T-064: barang ini sedang dikirim ke grup → "+" sementara nonaktif (cegah tambah ganda). */
+  readonly sedangMenambah?: boolean;
+  /** T-064 (U-03): tujuan "+" untuk nama aksesibel tombol (keranjang biasa / Grupmu / pilih). */
+  readonly tujuanTambah?: "KERANJANG" | "GRUP" | "PILIH";
 }
 
 export function KartuProduk({
@@ -54,6 +57,8 @@ export function KartuProduk({
   onUbahQty,
   chipProgres = null,
   sekarangMs,
+  sedangMenambah = false,
+  tujuanTambah = "KERANJANG",
 }: KartuProdukProps) {
   const idNama = useId();
   const idStatus = useId();
@@ -86,8 +91,15 @@ export function KartuProduk({
           ref={refCepat}
           type="button"
           className="kartu__tambah"
-          aria-label={TEKS.tambahAria(pendek, data.nama)}
-          disabled={!bolehBeli}
+          aria-label={
+            tujuanTambah === "GRUP"
+              ? TEKS.tambahAriaGrup(pendek, data.nama)
+              : tujuanTambah === "PILIH"
+                ? TEKS.tambahAriaPilih(pendek, data.nama)
+                : TEKS.tambahAria(pendek, data.nama)
+          }
+          disabled={!bolehBeli || sedangMenambah}
+          aria-busy={sedangMenambah ? true : undefined}
           aria-describedby={
             bolehBeli ? undefined : (alasan ?? (labelProduk !== null ? idStatus : undefined))
           }
@@ -104,7 +116,7 @@ export function KartuProduk({
 
   return (
     <article className="kartu" aria-labelledby={idNama}>
-      <Link to={pathDetail(data.id)} className="kartu__tautan">
+      <Link to={pathDetail(data)} className="kartu__tautan">
         <figure className={t.fotoAbu ? "kartu__foto kartu__foto--habis" : "kartu__foto"}>
           {data.gambarUrl ? (
             <img

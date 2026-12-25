@@ -6,6 +6,7 @@
 // Jalan bila DATABASE_URL_TEST diisi. SEMUA ANGKA FIKTIF.
 import {
   galatSimpanHarga,
+  isianSatuan,
   kunciModal,
   susunKatalog,
   type ModalKatalog,
@@ -181,20 +182,88 @@ describe.skipIf(!URL_ADMIN)("repo panel harga (PostgreSQL nyata)", () => {
   });
 
   it("dua simpan paralel dengan versi sama → tepat satu berhasil, satu KONFLIK", async () => {
-    const a = await repo().ambil(produkId);
-    const ubahA = u({ SATUAN: { mode: "RUPIAH", rupiah: 11_000 } });
-    const ubahB = u({ SATUAN: { mode: "RUPIAH", rupiah: 12_000 } });
-    const hasil = await Promise.allSettled([
-      repo().simpan(produkId, a?.versi ?? "", ubahA, cek(ubahA, "local"), log("paralel A")),
-      repo().simpan(produkId, a?.versi ?? "", ubahB, cek(ubahB, "local"), log("paralel B")),
-    ]);
+    // T-059 (tes flaky): kasus ini dulu (1) bergantung pada keadaan produk fixture yang ditinggalkan tes
+    // sebelumnya (modal/harga TC-GO-22) dan menghitung log_admin secara global, dan (2) mengandalkan waktu:
+    // kedua simpan belum tentu benar-benar bersaing (B bisa mulai setelah A commit), jadi jalur yang diuji
+    // berubah-ubah antar-run dan bergantung beban mesin. Kini: produk SENDIRI (terisolasi dari tes lain) dan
+    // persaingan DIPAKSA — koneksi ketiga memegang kunci baris produk sampai KEDUA simpan terbukti menunggu
+    // kunci (pg_stat_activity), baru dilepas. Hasil wajib deterministik: satu 200, satu KONFLIK.
+    const produkSendiri = await f.satu(
+      `INSERT INTO produk (kategori_id, nama, bebas_ppn) SELECT id, 'Gula Paralel', true FROM kategori WHERE kode = 'gula' RETURNING id`,
+    );
+    const skuSendiri = await f.satu(
+      `INSERT INTO sku (produk_id, kode_sku, satuan_dasar) VALUES ($1, 'GP-PARALEL', 'pcs') RETURNING id`,
+      [produkSendiri],
+    );
+    const sjSendiri = await f.satu(
+      `INSERT INTO satuan_jual (sku_id, jenis, isi_satuan_dasar, berat_gram) VALUES ($1, 'PCS_1', 1, 1000) RETURNING id`,
+      [skuSendiri],
+    );
+    const ubahDi = (rp: number): UbahHargaProduk => ({
+      bebasPpn: true,
+      satuan: [
+        {
+          id: sjSendiri,
+          sel: { SATUAN: { mode: "RUPIAH", rupiah: rp }, MITRA_GROSIR: null, FRANCHISE: null },
+          moqMitraGrosir: null,
+          bolehGrup: true,
+          modalRp: 9_000,
+        },
+      ],
+    });
+    const a = await repo().ambil(produkSendiri);
+    expect(a).not.toBeNull();
+    const ubahA = ubahDi(11_000);
+    const ubahB = ubahDi(12_000);
+
+    const pemegang = await f.db.$client.connect();
+    let hasil: PromiseSettledResult<{ versi: string }>[];
+    try {
+      await pemegang.query("BEGIN");
+      await pemegang.query("SELECT id FROM produk WHERE id = $1 FOR UPDATE", [produkSendiri]);
+      const pidPemegang = Number(
+        (await pemegang.query<{ pid: number }>("SELECT pg_backend_pid() AS pid")).rows[0]?.pid,
+      );
+      const jalan = Promise.allSettled([
+        repo().simpan(produkSendiri, a?.versi ?? "", ubahA, cek(ubahA, "local"), log("paralel A")),
+        repo().simpan(produkSendiri, a?.versi ?? "", ubahB, cek(ubahB, "local"), log("paralel B")),
+      ]);
+      // Tunggu sampai kedua simpan tertahan di kunci produk (bukan salah satunya sudah selesai).
+      let menunggu = 0;
+      for (let i = 0; i < 1_000 && menunggu < 2; i++) {
+        const r = await f.q(
+          `SELECT count(*)::int AS n FROM pg_stat_activity
+            WHERE datname = current_database() AND wait_event_type = 'Lock' AND pid <> $1`,
+          [pidPemegang],
+        );
+        menunggu = Number(r[0]?.["n"] ?? 0);
+        if (menunggu < 2) await new Promise((ok) => setTimeout(ok, 5));
+      }
+      expect(menunggu).toBe(2);
+      await pemegang.query("COMMIT");
+      hasil = await jalan;
+    } finally {
+      await pemegang.query("ROLLBACK").catch(() => undefined);
+      pemegang.release();
+    }
+
     expect(hasil.filter((x) => x.status === "fulfilled")).toHaveLength(1);
     const gagal = hasil.find((x) => x.status === "rejected");
     expect(gagal?.status === "rejected" && gagal.reason).toBeInstanceOf(GalatRepoAdmin);
     expect(gagal?.status === "rejected" && (gagal.reason as GalatRepoAdmin).kode).toBe("KONFLIK");
-    const n = await f.q(`SELECT count(*)::int AS n FROM log_admin WHERE alasan LIKE 'paralel%'`);
-    expect(n[0]?.["n"]).toBe(1);
-  });
+    // Log & harga akhir milik pemenang saja (dihitung per produk ini, bukan global).
+    const n = await f.q(
+      `SELECT alasan FROM log_admin WHERE entitas_jenis = 'harga_produk' AND entitas_id = $1`,
+      [produkSendiri],
+    );
+    expect(n).toHaveLength(1);
+    const pemenang = n[0]?.["alasan"] === "paralel A" ? 11_000 : 12_000;
+    const [h] = await f.q(
+      `SELECT harga_jual_rp::int AS rp FROM harga_level WHERE satuan_jual_id = $1 AND level = 'SATUAN'`,
+      [sjSendiri],
+    );
+    expect(h).toEqual({ rp: pemenang });
+  }, 30_000);
 
   it("galat domain di dalam transaksi → tidak ada yang tertulis; tanpa perubahan → ditolak", async () => {
     const a = await repo().ambil(produkId);
@@ -204,25 +273,22 @@ describe.skipIf(!URL_ADMIN)("repo panel harga (PostgreSQL nyata)", () => {
     ).rejects.toBeInstanceOf(GalatSimpanHarga);
     const b = await repo().ambil(produkId);
     expect(b?.versi).toBe(a?.versi);
+    // Isian = keadaan tersimpan saat ini apa adanya (tidak bergantung pada nilai yang ditulis tes lain).
+    const kini = b?.data.sku[0]?.satuan[0];
+    if (!kini) throw new Error("satuan fixture tidak ada");
     const sama: UbahHargaProduk = {
-      bebasPpn: true,
+      bebasPpn: b.data.produk.bebasPpn,
       satuan: [
         {
           id: f.id.sj,
-          sel: {
-            SATUAN: b?.data.sku[0]?.satuan[0]?.harga[0]?.hargaJualRp
-              ? { mode: "RUPIAH", rupiah: b.data.sku[0].satuan[0].harga[0].hargaJualRp }
-              : null,
-            MITRA_GROSIR: null,
-            FRANCHISE: null,
-          },
-          moqMitraGrosir: null,
-          bolehGrup: true,
+          sel: isianSatuan(kini),
+          moqMitraGrosir: kini.moqMitraGrosir,
+          bolehGrup: kini.bolehGrup,
         },
       ],
     };
     await expect(
-      repo().simpan(produkId, b?.versi ?? "", sama, cek(sama, "local"), log("sama")),
+      repo().simpan(produkId, b.versi, sama, cek(sama, "local"), log("sama")),
     ).rejects.toMatchObject({ kodeSimpan: "TIDAK_ADA_PERUBAHAN" });
   });
 

@@ -307,8 +307,26 @@ export function buatRepoSinkronInventori(db: Db): RepoSinkronInventori {
           tx
             .insert(logAudit)
             .values({ jenis, aktor: "SISTEM", refJenis: "satuan_jual", refId, data });
+        // T-059 (urutan kunci pembayaran.md §3.5, posisi modal): kunci SEMUA `satuan_jual` target dalam SATU
+        // pernyataan, urut id GLOBAL (bukan per potongan SKU), SEBELUM menyentuh `modal_satuan_jual` — sama
+        // dengan admin harga T-037 / impor T-038. Mode NO KEY UPDATE (bukan UPDATE): tetap bentrok dengan
+        // FOR SHARE pembaca, tetapi tidak menahan insert FK (item_keranjang, baris_invoice: FOR KEY SHARE)
+        // selama sinkron besar, dan tidak bisa bersiklus dengan transaksi yang sudah memegang KEY SHARE. Pembaca modal di dalam kunci
+        // (checkout, cut-off J-05, G7: `bacaModalEfektifTerkunci`) mengunci `satuan_jual` FOR SHARE urut id
+        // lalu `modal_satuan_jual`; tanpa kunci ini upsert per potongan (urutan id tidak global) bisa membentuk
+        // siklus dengan pembaca (modal A dipegang sinkron, modal B dipegang pembaca → 40P01). Satuan jual yang
+        // dibuat SESUDAH pernyataan ini (tidak terkunci) dilewati dan disinkron pada putaran berikutnya.
+        const terkunci = new Set(
+          (
+            await tx.execute<{ id: string }>(sql`
+              SELECT id FROM ${satuanJual}
+               WHERE sku_id = ANY(${`{${ids.join(",")}}`}::uuid[])
+               ORDER BY id FOR NO KEY UPDATE`)
+          ).rows.map((b) => b.id),
+        );
+        if (terkunci.size === 0) return r;
         for (const bagian of potong(ids)) {
-          const sj = await tx
+          const sjSemua = await tx
             .select({
               id: satuanJual.id,
               skuId: satuanJual.skuId,
@@ -320,6 +338,7 @@ export function buatRepoSinkronInventori(db: Db): RepoSinkronInventori {
             .leftJoin(modalSatuanJual, eq(modalSatuanJual.satuanJualId, satuanJual.id))
             .where(inArray(satuanJual.skuId, bagian))
             .orderBy(asc(satuanJual.id));
+          const sj = sjSemua.filter((x) => terkunci.has(x.id));
           if (sj.length === 0) continue;
           // Harga jual RUPIAH tersimpan (untuk peringatan "berhenti tayang" saat modal naik).
           const hargaRupiah = new Map<string, { level: string; harga: number }[]>();

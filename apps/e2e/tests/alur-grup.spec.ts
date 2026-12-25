@@ -1,5 +1,5 @@
-// Alur utama Belanja Bareng (T-043): E2E-06 buat grup → E2E-07 ikut grup (3 HP) → E2E-08 barang (lewat API,
-// RT-06) → E2E-09 checkout Siap & terbit → E2E-11 bayar dengan saldo → E2E-12 cut-off: harga turun,
+// Alur utama Belanja Bareng (T-043): E2E-06 buat grup → E2E-07 ikut grup (3 HP) → E2E-08 barang (T-064 DP-04 /
+// U-03: host lewat "Belanja Bareng" di detail, Ani lewat "+" kartu, Budi lewat API RT-06) → E2E-09 checkout Siap & terbit → E2E-11 bayar dengan saldo → E2E-12 cut-off: harga turun,
 // selisih masuk saldo → E2E-27 akses lintas akun.
 //
 // Pembayaran lajur A memakai Saldo NEKAT (saldo awal fixture, RT-03) sehingga tagihan LUNAS tanpa gateway.
@@ -71,11 +71,53 @@ test("alur utama: buat grup → ikut → checkout → bayar saldo → cut-off �
   await expect(ani.page.getByRole("heading", { name: "Anggota (3 orang)" })).toBeVisible();
   await expect(ani.page.getByRole("button", { name: "Ikut grup" })).toHaveCount(0);
 
-  // --- E2E-08 (sebagian, RT-06): tambah barang lewat API; progres & harga di UI ----------------------
-  for (const p of [host, ani, budi]) {
-    await p.api.kirim("PUT", `/api/grup/${kode}/keranjang/${satuanJualId}`, { qty: QTY });
+  // --- E2E-08 (T-064): tambah barang ke grup lewat UI (DP-04 / U-03: tepat satu grup → langsung masuk) ---
+  // Host: detail produk (link id lama → URL slug kanonis, DP-01) → "Belanja Bareng" × QTY.
+  await host.page.goto(`/p/${produk.id}`);
+  await expect(host.page).toHaveURL(/\/p\/gula-uji-[a-z0-9-]+$/);
+  const bb = host.page.getByRole("button", { name: "Belanja Bareng", exact: true });
+  for (let i = 0; i < QTY; i++) {
+    await bb.click();
+    await expect(bb).toBeEnabled();
   }
-  await host.page.reload();
+  await expect(host.page.getByText("Masuk ke Grupmu", { exact: true })).toBeVisible();
+  // Ani: "+" kartu katalog × QTY (U-03: satu grup → langsung ke Grupmu, tanpa stepper keranjang biasa).
+  await ani.page.goto(`/cari?q=${encodeURIComponent(produk.nama)}`);
+  const plus = ani.page
+    .getByRole("article", { name: produk.nama, exact: true })
+    .getByRole("button", { name: `Tambah 1 pcs ${produk.nama} ke Grupmu` });
+  for (let i = 0; i < QTY; i++) {
+    await plus.click();
+    await expect(plus).toBeEnabled();
+  }
+  await expect(ani.page.getByText("Masuk ke Grupmu", { exact: true })).toBeVisible();
+  // Budi: lewat API (RT-06, jalur API tetap diuji).
+  await budi.api.kirim("PUT", `/api/grup/${kode}/keranjang/${satuanJualId}`, { qty: QTY });
+  for (const p of [host, ani]) {
+    const g = (await p.api.get(`/api/grup/${kode}`)) as {
+      qtyDiKeranjang: Record<string, number>;
+    };
+    expect(g.qtyDiKeranjang[satuanJualId]).toBe(QTY);
+  }
+
+  // KP-01: syarat terpenuhi + tepat satu grup → kartu & detail menampilkan harga grup + coret (identik).
+  const hargaGrup = "Harga satuan Rp1.200, sekarang Rp1.100 per pcs, Harga Belanja Bareng.";
+  await expect
+    .poll(
+      async () => {
+        await host.page.goto(`/cari?q=${encodeURIComponent(produk.nama)}`);
+        return host.page.getByRole("article", { name: produk.nama, exact: true }).innerText();
+      },
+      { timeout: 15_000 },
+    )
+    .toContain("Rp1.100");
+  await expect(host.page.getByRole("article", { name: produk.nama, exact: true })).toContainText(
+    hargaGrup,
+  );
+  await host.page.goto(`/p/${produk.id}`);
+  await expect(host.page.getByRole("main").getByText(hargaGrup).first()).toBeAttached();
+
+  await host.page.goto(`/g/${kode}`);
   await expect(host.page.getByText("3 akun · syarat 3 akun")).toBeVisible();
   await expect(host.page.getByText("Harga Belanja Bareng berlaku")).toBeVisible();
   await expect(host.page.getByRole("list", { name: "Barang di keranjang grupmu" })).toContainText(

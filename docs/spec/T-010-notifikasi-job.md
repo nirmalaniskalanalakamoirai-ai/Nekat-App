@@ -340,6 +340,7 @@ Job `wa-template-sinkron` (J-15) menarik status template dari Meta (Graph API, r
 | J-18 | `pemeliharaan-harian` | `17 4 * * *` | `job_run(rawat:{tanggal})` | 600 dtk · 2× | T-045 |
 | J-19 | `wa-kirim` | event + `* * * * *` | `stately` (§3.3) | lease 2 mnt | T-016 |
 | J-20 | `wa-status` | event webhook | `stately`; UK `(wamid, status)` | 30 dtk · 5× | T-016 |
+| J-21 | `timpaan-di-bawah-modal` (audit T-046 #7) | `43 5 * * *` | `singleton`; alert `TIMPAAN_DI_BAWAH_MODAL_GUDANG` sekali per hari WIB (log_audit `ALERT_*`, ref = tanggal); hanya baca, tanpa perubahan otomatis | 300 dtk · 3× | T-059 |
 
 Jam J-09/J-11/J-12/J-14/J-16/J-17/J-18 = **DEFAULT** (N-09); semuanya `tz: Asia/Jakarta`, `missed: once`. Urutan harian: rekonsiliasi 03.17 → cek saldo 03.47 → pemeliharaan 04.17 → laporan 06.07 (laporan memuat hasil keduanya).
 

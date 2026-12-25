@@ -194,6 +194,18 @@ export class LayananGrup {
   }
 
   /**
+   * T-064 (KP-01, hemat): konteks grup SATU-SATUNYA milik akun. Daftar kode dibaca dulu (maks. 2); bukan
+   * tepat satu → null tanpa membaca grup/snapshot.
+   */
+  async grupTunggal(akunId: string): Promise<KonteksGrup | null> {
+    const kode = await this.#o.repo.daftarKodeGrupSaya({ akunId, batas: 2 });
+    const satu = kode.length === 1 ? kode[0] : undefined;
+    if (satu === undefined) return null;
+    const h = await this.baca(akunId, satu);
+    return h?.jenis === "ANGGOTA" ? h.konteks : null;
+  }
+
+  /**
    * T-033c (layar Buat Grup, T-007 H-04): slot zona yang SEKARANG masih boleh dipakai membuat grup
    * (`cekSlotBolehGabung`: DIBUKA dan sebelum batas grup baru). `null` = zona tidak dikenal/nonaktif.
    * Hanya penawaran: `POST /api/grup` tetap mengecek slot, zona tujuan, dan U-03 di dalam kunci.

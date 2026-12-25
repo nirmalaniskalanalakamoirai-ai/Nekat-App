@@ -16,8 +16,9 @@
 // `satuan_jual` FOR SHARE lebih dulu, pembaca menunggu penulis selesai SEBELUM pernyataan modal/timpaan
 // dimulai (snapshot baru melihat timpaan baru), atau penulis menunggu pembaca selesai. Penulis tidak pernah
 // mengunci grup/slot/reservasi/peserta/invoice/saldo, dan keduanya mengunci `satuan_jual` urut id → tanpa siklus.
-// Sinkron modal Gudang (`simpanModal`) hanya meng-upsert `modal_satuan_jual` per baris (tanpa cabut+sisip):
-// FOR SHARE atas baris itu sudah membaca versi terbarunya setelah menunggu.
+// Sinkron modal Gudang (`simpanModal`, T-059) juga mengunci semua `satuan_jual` targetnya FOR NO KEY UPDATE urut id
+// global dalam satu pernyataan sebelum meng-upsert `modal_satuan_jual` → menunggu/ditunggu pembaca di
+// `satuan_jual`, tidak pernah bersilang di baris modal.
 import { sql } from "drizzle-orm";
 import type { Tx } from "./ledger-saldo.js";
 

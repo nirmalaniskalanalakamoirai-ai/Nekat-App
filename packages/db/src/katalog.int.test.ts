@@ -155,4 +155,48 @@ describe.skipIf(!URL_ADMIN)("repo katalog (PostgreSQL nyata)", () => {
     ]);
     expect(snap.ditahan.map((d) => d.idSatuanJual)).toEqual([id["sjTanpa"]]);
   });
+
+  it("T-064 DP-01: slug otomatis unik dari nama, stabil saat nama diubah, CHECK format", async () => {
+    const [beras] = await q(`SELECT slug FROM produk WHERE id = '${id["pBeras"]}'`);
+    expect(beras?.["slug"]).toBe("beras-uji");
+    const data = await buatRepoKatalog(db).muatData();
+    expect(data.produk.find((p) => p.id === id["pBeras"])?.slug).toBe("beras-uji");
+
+    const sisip = (nama: string) =>
+      satu(`INSERT INTO produk (kategori_id, nama, bebas_ppn)
+        SELECT id, '${nama}', true FROM kategori WHERE kode = 'gula' RETURNING id`);
+    const slugDari = async (pid: string) =>
+      String((await q(`SELECT slug FROM produk WHERE id = '${pid}'`))[0]?.["slug"]);
+    // Nama kembar → dasar + 8 hex id (unik); simbol & huruf besar dinormalkan.
+    const kembar = await sisip("Beras  Uji!");
+    expect(await slugDari(kembar)).toBe(`beras-uji-${kembar.replace(/-/g, "").slice(0, 8)}`);
+    expect(await slugDari(await sisip("Gula Pasir (1 kg) / Premium"))).toBe(
+      "gula-pasir-1-kg-premium",
+    );
+    expect(await slugDari(await sisip("***"))).toBe("produk");
+    const panjang = await slugDari(await sisip("x".repeat(200)));
+    expect(panjang).toBe("x".repeat(60));
+    // Nama berbentuk UUID tidak boleh menjadi slug yang bisa tertukar dengan id.
+    const uuidNama = "0b9c3a52-1111-4222-8333-444455556666";
+    const pu = await sisip(uuidNama);
+    expect(await slugDari(pu)).toBe(`${uuidNama}-${pu.replace(/-/g, "").slice(0, 8)}`);
+
+    // Nama diubah → slug tetap (link yang sudah dibagikan tidak putus).
+    await q(`UPDATE produk SET nama = 'Beras Ganti Nama' WHERE id = '${id["pBeras"]}'`);
+    expect(await slugDari(id["pBeras"] ?? "")).toBe("beras-uji");
+
+    // CHECK & unik.
+    await expect(
+      q(`UPDATE produk SET slug = 'Huruf Besar' WHERE id = '${kembar}'`),
+    ).rejects.toThrow();
+    await expect(
+      q(`UPDATE produk SET slug = '${uuidNama}' WHERE id = '${kembar}'`),
+    ).rejects.toThrow();
+    await expect(
+      q(`UPDATE produk SET slug = 'beras-uji' WHERE id = '${kembar}'`),
+    ).rejects.toThrow();
+    // Slug dikosongkan → diisi ulang trigger (bukan NULL).
+    await q(`UPDATE produk SET slug = NULL WHERE id = '${kembar}'`);
+    expect(await slugDari(kembar)).toMatch(/^beras-uji-[0-9a-f]{8}$/);
+  });
 });

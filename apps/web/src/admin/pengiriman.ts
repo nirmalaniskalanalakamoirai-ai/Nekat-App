@@ -1,5 +1,11 @@
 // Logika murni panel "Picking & antar" (T-040): format berat, ringkasan hitungan, peringatan slot.
-import { LABEL_STATUS_GRUP, LABEL_STATUS_PAKET, type DetailPengirimanWeb } from "./api";
+import {
+  GalatAdmin,
+  LABEL_STATUS_GRUP,
+  LABEL_STATUS_PAKET,
+  type DetailPengirimanWeb,
+  type PaketWeb,
+} from "./api";
 
 const fmtAngka = new Intl.NumberFormat("id-ID", { maximumFractionDigits: 3 });
 
@@ -111,4 +117,66 @@ export function labelPemilikPicking(p: {
     kode: p.kodeGrup,
     status: LABEL_STATUS_GRUP[p.statusGrup] ?? p.statusGrup,
   };
+}
+
+// ---------- T-062 kode ambil drop point (salinan aturan domain; web tidak mengimpor @nekat/domain) ----------
+
+/** Alfabet tanpa karakter ambigu (0/O, 1/I/L), 6 simbol. */
+const POLA_KODE_AMBIL = /^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{6}$/;
+
+/** Huruf besar, tanpa spasi/tanda hubung (sama dengan domain `normalisasiKodeAmbil`). */
+export function normalisasiKodeAmbil(masukan: string): string {
+  return masukan.replace(/[\s-]/g, "").toUpperCase();
+}
+
+/** 6 simbol tanpa karakter ambigu (0/O, 1/I/L). */
+export function kodeAmbilSah(masukan: string): boolean {
+  return POLA_KODE_AMBIL.test(normalisasiKodeAmbil(masukan));
+}
+
+/**
+ * Perubahan status yang butuh TOTP ulang: tidak diambil (F-28), dan serah di drop point TANPA kode ambil
+ * (SIAP_DIAMBIL → DITERIMA lewat form status). Serah dengan kode memakai form terpisah.
+ */
+export function statusButuhTotp(paket: Pick<PaketWeb, "status">, ke: string): boolean {
+  return ke === "TIDAK_DIAMBIL" || (paket.status === "SIAP_DIAMBIL" && ke === "DITERIMA");
+}
+
+/** Paket menunggu diserahkan di drop point (tombol "Serah dengan kode"). */
+export function bisaSerahKode(paket: Pick<PaketWeb, "status" | "dropPoint">): boolean {
+  return paket.status === "SIAP_DIAMBIL" && paket.dropPoint !== null;
+}
+
+const jamWib = (iso: string) =>
+  new Intl.DateTimeFormat("id-ID", {
+    timeZone: "Asia/Jakarta",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(new Date(iso));
+
+/** Keterangan kode ambil untuk operator (tanpa kode). */
+export function keteranganKodeAmbil(paket: Pick<PaketWeb, "kodeAmbil">): string {
+  const k = paket.kodeAmbil;
+  if (!k) return "Pembeli belum membuka kode ambil di aplikasi.";
+  if (k.dipakai) return "Kode ambil sudah dipakai.";
+  if (k.diblokir) {
+    return "Kode salah terlalu sering: serah dengan kode diblokir. Cocokkan identitas lalu serah dengan TOTP.";
+  }
+  if (k.terkunciSampai) {
+    return `Kode salah berulang: serah dengan kode dikunci sampai ${jamWib(k.terkunciSampai)} WIB.`;
+  }
+  return "Kode ambil siap dicocokkan.";
+}
+
+/** Pesan hasil serah-kode yang gagal (sisa percobaan / terkunci); selain itu pesan server. */
+export function pesanSerahKode(e: unknown): string {
+  if (!(e instanceof GalatAdmin)) return "Gagal menyerahkan paket.";
+  const r = e.rincian as { sisaPercobaan?: unknown; terkunciSampai?: unknown } | null;
+  if (e.kode === "KODE_AMBIL_SALAH" && typeof r?.sisaPercobaan === "number") {
+    return `Kode ambil salah. Sisa ${String(r.sisaPercobaan)} percobaan sebelum dikunci sementara.`;
+  }
+  if (e.kode === "KODE_AMBIL_TERKUNCI" && typeof r?.terkunciSampai === "string") {
+    return `Kode salah berulang: serah dengan kode dikunci sampai ${jamWib(r.terkunciSampai)} WIB dan dicatat untuk ditinjau. Cocokkan identitas penerima lalu pakai "Ubah status" (serah tanpa kode + kode authenticator).`;
+  }
+  return e.message;
 }

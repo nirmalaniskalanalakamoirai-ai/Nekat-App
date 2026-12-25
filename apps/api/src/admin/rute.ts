@@ -87,6 +87,12 @@ export interface OpsiRuteAdmin {
   readonly aksiGrup?: AksiGrupAdmin | null;
   /** Picking & daftar antar per slot, status kirim paket (T-040); null/undefined = rute menjawab 503. */
   readonly pengiriman?: RepoAdminPengiriman | null;
+  /**
+   * T-062: KODE_AMBIL_KUNCI terpasang dan repo pengiriman dibuat dengan penyandi (`buatRepoAdminPengiriman(db,
+   * { kodeAmbil })`). false/kosong → POST serah-kode 503 (serah tanpa kode tetap TOTP).
+   */
+  readonly kodeAmbilAktif?: boolean;
+  readonly batasSerahKodePerMenit?: number;
   /** Laporan harian owner (T-041); null/undefined = rute /laporan menjawab 503. */
   readonly laporan?: RepoAdminLaporan | null;
   /** COD: status akun, cabut manual, nilai KPI (T-034); null/undefined = rute /cod menjawab 503. */
@@ -867,6 +873,11 @@ export const ruteAdmin: FastifyPluginCallbackZod<OpsiRuteAdmin> = (r, opsi, sele
       const a = wajib(auth);
       return a.verifikasiTotpTindakan(sesiDari(req).adminId, kode, a.ipHmac(req.ip));
     },
+    adminId: (req) => sesiDari(req).adminId,
+    kodeAmbilAktif: opsi.kodeAmbilAktif ?? false,
+    ...(opsi.batasSerahKodePerMenit !== undefined
+      ? { batasSerahKodePerMenit: opsi.batasSerahKodePerMenit }
+      : {}),
   });
 
   // ---------- Laporan harian (T-041) ----------

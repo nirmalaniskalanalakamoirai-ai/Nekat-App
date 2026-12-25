@@ -8,6 +8,7 @@ import { useOnline } from "../jaringan/online";
 import { tujuanBilaBelumMasuk } from "../masuk/tujuan";
 import { rupiah } from "../tagihan/format";
 import { ambilDetailPesanan, GalatPesanan } from "./api";
+import { KartuKodeAmbil } from "./KartuKodeAmbil";
 import {
   jamSlot,
   labelLangkah,
@@ -108,6 +109,11 @@ function Detail({ d, online }: { d: DetailPesanan; online: boolean }) {
               : ""}
         </p>
       </div>
+
+      {/* T-062: kode ambil drop point (hanya pemilik paket; server yang memutuskan) */}
+      {r.status === "SIAP_DIAMBIL" && (
+        <KartuKodeAmbil url={`/api/pesanan/${encodeURIComponent(r.id)}/kode-ambil`} />
+      )}
 
       {/* Kartu aksi sesuai status */}
       {t?.bisaDibayar && t.id && (

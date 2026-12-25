@@ -6,15 +6,17 @@ import {
   alasanBeliNonaktif,
   alasanStok,
   bolehUlang,
-  idProdukDariSlug,
   kodeDariTempelan,
+  kunciProdukDariSlug,
   labelStokProduk,
   langkahBelanjaBareng,
   opsiSatuan,
   pathDetail,
+  pathKanonis,
   putuskanKeadaan,
   satuanAwal,
   satuanTerpilih,
+  teksAlasanStok,
   type MasukanBelanjaBareng,
 } from "./detail";
 
@@ -29,13 +31,15 @@ const sat = (
   kode,
   isi: kode === "DUS" ? 24 : kode === "KOLI" ? 6 : kode === "LUSIN" ? 12 : 1,
   harga: { hargaSatuan: 2222, hargaBelanjaBareng: null },
-  tersedia: status === "TERSEDIA",
+  // IG-02: "sedang dicek" tetap bisa dibeli (server `tersedia` true); hanya HABIS yang tidak.
+  tersedia: status !== "HABIS",
   statusStok: status,
   labelStok: null,
 });
 
 const detail = (satuan: SatuanKartu[], extra: Partial<DetailProdukApi> = {}): DetailProdukApi => ({
   id: ID,
+  slug: null,
   nama: "Produk Fiktif",
   gambarUrl: null,
   tersedia: true,
@@ -50,17 +54,29 @@ const detail = (satuan: SatuanKartu[], extra: Partial<DetailProdukApi> = {}): De
   ...extra,
 });
 
-describe("slug & path", () => {
-  it("hanya UUID yang diterima (huruf besar/spasi dinormalkan); lainnya null tanpa memanggil API", () => {
-    expect(idProdukDariSlug(ID)).toBe(ID);
-    expect(idProdukDariSlug(` ${ID.toUpperCase()} `)).toBe(ID);
-    for (const x of [undefined, "", "minyak-goreng-1l", "../admin", `${ID}x`, "%2e%2e"]) {
-      expect(idProdukDariSlug(x)).toBeNull();
+describe("slug & path (DP-01)", () => {
+  it("UUID & slug diterima (huruf besar/spasi dinormalkan); lainnya null tanpa memanggil API", () => {
+    expect(kunciProdukDariSlug(ID)).toBe(ID);
+    expect(kunciProdukDariSlug(` ${ID.toUpperCase()} `)).toBe(ID);
+    expect(kunciProdukDariSlug("minyak-goreng-1l")).toBe("minyak-goreng-1l");
+    expect(kunciProdukDariSlug("Minyak-Goreng-1L")).toBe("minyak-goreng-1l");
+    for (const x of [undefined, "", "../admin", "a--b", "-a", "a b", "%2e%2e", "x".repeat(101)]) {
+      expect(kunciProdukDariSlug(x)).toBeNull();
     }
   });
-  it("pathDetail meng-encode id", () => {
+  it("pathDetail: slug bila ada, id bila tidak; selalu di-encode", () => {
     expect(pathDetail(ID)).toBe(`/p/${ID}`);
     expect(pathDetail("a/b")).toBe("/p/a%2Fb");
+    expect(pathDetail({ id: ID, slug: "minyak-goreng-1l" })).toBe("/p/minyak-goreng-1l");
+    expect(pathDetail({ id: ID, slug: null })).toBe(`/p/${ID}`);
+  });
+  it("pathKanonis: link id / beda huruf → URL slug; sudah kanonis / tanpa slug → null", () => {
+    expect(pathKanonis(ID, { slug: "minyak-goreng-1l" })).toBe("/p/minyak-goreng-1l");
+    expect(pathKanonis("Minyak-Goreng-1L", { slug: "minyak-goreng-1l" })).toBe(
+      "/p/minyak-goreng-1l",
+    );
+    expect(pathKanonis("minyak-goreng-1l", { slug: "minyak-goreng-1l" })).toBeNull();
+    expect(pathKanonis(ID, { slug: null })).toBeNull();
   });
 });
 
@@ -110,11 +126,18 @@ describe("satuan bawaan & terpilih", () => {
     const habis = opsiSatuan(detail([sat("p", "PCS_1", "HABIS"), sat("d", "DUS", "HABIS")]));
     expect(satuanTerpilih(habis, "d", "p")).toEqual({ id: "p", diganti: null });
   });
-  it("alasanStok: HABIS / DICEK / null", () => {
+  it("alasanStok: HABIS / DICEK / null (IG-02: sedang dicek tetap bisa dibeli)", () => {
     expect(alasanStok(sat("a", "PCS_1", "HABIS"))).toBe("HABIS");
-    expect(alasanStok(sat("a", "PCS_1", "TIDAK_DIKETAHUI"))).toBe("DICEK");
+    expect(alasanStok(sat("a", "PCS_1", "TIDAK_DIKETAHUI"))).toBeNull();
+    expect(alasanStok({ ...sat("a", "PCS_1", "TIDAK_DIKETAHUI"), tersedia: false })).toBe("DICEK");
     expect(alasanStok(sat("a", "PCS_1"))).toBeNull();
     expect(alasanStok(null)).toBe("HABIS");
+  });
+  it("teksAlasanStok (U-07): label K-20 hanya bila semua satuan habis", () => {
+    expect(teksAlasanStok("HABIS", true)).toBe("Stok habis, segera distok");
+    expect(teksAlasanStok("HABIS", false)).toBe("Stok habis");
+    expect(teksAlasanStok("DICEK", false)).toBe("Stok sedang dicek");
+    expect(teksAlasanStok(null, true)).toBeNull();
   });
   it("pilihan pengguna dipakai; jadi habis → diganti ke bawaan + pesan", () => {
     expect(satuanTerpilih(o, "d", "t")).toEqual({ id: "d", diganti: null });
@@ -205,7 +228,7 @@ describe("aksi beli (K-20)", () => {
         online: true,
         adaZona: true,
       }),
-    ).toBe("DICEK");
+    ).toBeNull(); // IG-02: sedang dicek boleh masuk keranjang
     expect(alasanBeliNonaktif({ satuan: null, online: true, adaZona: true })).toBe("HABIS");
   });
   it("label stok produk: server lebih dulu, cadangan teks K-20 / IG-02", () => {

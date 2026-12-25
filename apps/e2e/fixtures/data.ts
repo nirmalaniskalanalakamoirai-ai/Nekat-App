@@ -338,3 +338,36 @@ export async function idGrup(kode: string): Promise<string> {
 export async function statusGrup(kode: string): Promise<string> {
   return satu(`SELECT status FROM grup WHERE kode_link = $1`, [kode]);
 }
+
+// ---------------------------------------------------------------------------------------------------------
+// Kelayakan COD (RT-03): jalur yang sama dengan job KPI mingguan T-042 (packages/db/src/cod.int.test.ts)
+// ---------------------------------------------------------------------------------------------------------
+
+/**
+ * Akun LAYAK COD seperti hasil job evaluasi KPI mingguan: baris `status_cod` netral, lalu per minggu satu baris
+ * `log_status_cod` EVALUASI_MINGGUAN diikuti UPDATE (trigger tertunda menolak perubahan tanpa log). Tiga minggu
+ * lolos berturut → aktif. Bukan menulis `aktif = true` langsung. Minggu (Senin) & ambang = versi KPI bawaan.
+ */
+export async function jadikanLayakCod(akunId: string): Promise<void> {
+  await transaksi(async (c) => {
+    const ambang = await c.query<{ id: string }>(
+      `SELECT id FROM ambang_kpi_cod WHERE sumber = 'BAWAAN_KEPUTUSAN'`,
+    );
+    const ambangId = ambang.rows[0]?.id;
+    if (!ambangId) throw new Error("ambang KPI COD bawaan tidak ada (migrasi 0021)");
+    await c.query(`INSERT INTO status_cod (akun_id) VALUES ($1)`, [akunId]);
+    const minggu = ["2026-11-23", "2026-11-30", "2026-12-07"];
+    for (const [i, m] of minggu.entries()) {
+      const aktif = i === minggu.length - 1;
+      await c.query(
+        `INSERT INTO log_status_cod (akun_id, jenis, aktif_sebelum, aktif_sesudah, minggu_sebelum, minggu_sesudah, minggu_mulai, ambang_id)
+         VALUES ($1, 'EVALUASI_MINGGUAN', false, $2, $3, $4, $5, $6)`,
+        [akunId, aktif, i, i + 1, m, ambangId],
+      );
+      await c.query(
+        `UPDATE status_cod SET minggu_lolos_berturut = $2, aktif = $3 WHERE akun_id = $1`,
+        [akunId, i + 1, aktif],
+      );
+    }
+  });
+}

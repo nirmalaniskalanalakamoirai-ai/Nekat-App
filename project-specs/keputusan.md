@@ -249,3 +249,52 @@ Sumber: instruksi pemilik proyek di chat (21 Des 2026). Efan sudah keluar dari t
 **Tindakan manusia yang tetap ada (bukan keputusan, milik Joseph):** cek VA di sandbox Xendit (X-01), uji & persetujuan template WhatsApp di Meta (N-03, W-04, AG-13), server staging (K-19/T-045), merge PR.
 
 **Masih terbuka untuk Randy:** semua butir yang melibatkan Randy (dirangkum di issue #5); SK-08 (c)(d). Butir Efan/Joseph di PR yang belum di-merge (mis. LH-* di T-041) otomatis disetujui sesuai default saat PR itu di-merge.
+
+## 17. Butir Randy & Joseph disetujui sementara sesuai rekomendasi — DIPUTUSKAN 24 Des 2026 (sementara, dapat diubah)
+
+Sumber: instruksi pemilik proyek di chat (24 Des 2026): "jika bisa dilakukan tanpa keputusan Randy lanjutkan saja dengan memakai rekomendasimu, nanti ketika memang tidak sesuai dengan keputusan dikemudian hari baru kita ganti dan sesuaikan" dan "sama halnya dengan keputusan Joseph". Semua 134 butir yang masih terbuka di `keputusan-terbuka.md` (Randy 132 termasuk LH-03 & SK-08 (c)(d), Randy + Joseph 1 (LH-04), Joseph 1 (TT-09)) disetujui **sementara sesuai rekomendasi** (atau DEFAULT bila baris tidak punya rekomendasi). Teks lengkap ada di kolom Status tiap baris. **Sementara**: Randy/Joseph dapat mengubah kapan saja; perubahan dicatat sebagai butir baru dan kode disesuaikan.
+
+**Angka bisnis tidak diisi agen.** Kosong → gagal tertutup sampai diisi pemilik lewat panel/konfigurasi: ongkir minimum per zona (AL-02: antar rumah zona itu tidak tersedia), `cod.maks_jadwal_ulang` (CD-09: tanpa jadwal ulang otomatis), N hari pemberitahuan versi legal (SK-06: versi baru tidak bisa dijadwalkan), N menit perlindungan Siap (CK-12: perlindungan berlaku penuh), X% peringatan konsentrasi grup (GR-01: tanpa peringatan; batas bisnis kosong = hanya batas teknis), `pembayaran.tenggang_detik` (K-47/TT-01). Angka yang sudah tertulis sebagai batas teknis/nilai env tetap: 10 alamat (AL-01), 500 karakter pesan ajakan (U-05), angka OTP/sesi (W-01), jam tenang & pengingat WA (N-04, N-05).
+
+**Pembayaran, tagihan, saldo** (K-47, K-48, K-49, WH-05, TT-03, TT-04, CK-03, CK-08, CK-10, CK-11, CK-14, CU-05, CU-06, L-02, AG-02, AG-03, C16-01, C16-02)
+- K-47: cek status Xendit + masa tenggang sebelum mengeluarkan anggota; setelah dikeluarkan tidak dihidupkan kembali, nominal penuh ke saldo. WH-05: pembayaran baru ditolak bila ada tinjauan nominal/LUNAS_TERLAMBAT.
+- K-49: stok baris habis sebelum lunas → tagihan tetap, nilai baris REFUND setelah lunas, pembeli diberi tahu sebelum bayar.
+- CK-08: Fase 1 host tidak bisa pindah ke "bayar semua" setelah tagihan SENDIRI terbit; K-48 berlaku saat I6 dibangun.
+- CK-14: server menegakkan `totalDisetujuiRp` di semua mode. CU-05: pratinjau `?pakaiSaldo=1`.
+- TT-04/AG-02: aksi admin "tutup tagihan" four-eyes (T-039b). AG-03: `DANA_DITAHAN` dilepas setelah akun AKTIF, four-eyes.
+- C16-01: akun beku boleh baca saldo & status tagihan, mutasi ditolak. C16-02: hapus akun mencabut semua sesi; pembekuan tidak.
+
+**Grup, cut-off, keranjang** (U-03, U-07, U-08, GR-01, GR-02, GR-04, CO-01, CO-03, CO-04, CO-05, CO-09, CO-10, N-06, N-07, CK-12, IG-02, C-01, C-03, C-04, AD-02)
+- U-03: 1 grup → langsung; >1 → lembar "Masukkan ke mana?"; maks. 1 grup per akun per slot. U-08: "<3 Kurang {x} orang / ≥3 Grup terbuka".
+- GR-02: syarat dihitung ulang saat terbit dari akun siap bayar. GR-04: grup BATAL bila tidak ada akun AKTIF pengganti host.
+- CO-01: pilihan K-11 ditawarkan sebelum batas terbit. CO-03: F = min(D, harga cut-off), tidak pernah naik. CO-04: biaya admin ikut kembali pada A8. CO-05: kunci harga per peserta, peserta beku dana ditahan. CO-10: invarian Σ baris aktif.
+- IG-02: stok "tidak diketahui" boleh masuk keranjang, tagihan ditahan.
+- AD-02: aturan menjadi "harga final di tagihan, tidak pernah naik; selisih ke saldo" — teks CLAUDE.md diubah manusia.
+
+**Ongkir, slot, alamat** (K-44, O-03, O-04, O-08, O-09, O-10, O-11, O-13, ONG-04, Z-03, CU-03, CD-06, AL-01, AL-02, AL-03, AG-08, AG-09, IND-08)
+- K-44: sisa rupiah pembagian ongkir ke host; ongkir dibagi hanya ke anggota antar rumah. O-04: host ambil di drop point → sisa ke anggota antar rumah paling awal. O-03: ongkir per grup.
+- O-08: terbit otomatis tanpa tarif → peserta antar rumah dialihkan ke drop point + WA. O-09: host boleh pindah slot sebelum terbit. O-10 = F-21. O-11: antar gagal → drop point tanpa ongkir tambahan.
+- O-13: pagar keras hanya barang ≥ modal; kekurangan ongkir dicatat di `penanggungan_ongkir`.
+- CD-06: kapasitas slot ditegakkan di checkout grup & individu. AL-02: verifikasi titik oleh kurir + ongkir minimum per zona (angka pemilik). CU-03: antar rumah di checkout web memakai API alamat.
+- AG-09/IND-08: minta batal saat slot batal (pembeli) dan slot batal berisi pesanan individu → task lanjutan.
+
+**COD & pesanan individu** (K-52, K-53, K-54, K-56, CD-01, CD-02, CD-03, CD-07, CD-08, CD-09, CD-10, CD-12, AC-02, IND-02–IND-05, IND-07)
+- K-52/CD-12: KPI COD grup + individu, minggu Senin–Minggu WIB; minggu tanpa versi KPI dilewati; TIDAK_DIAMBIL = gagal. K-53: cabut manual reset 0, admin tidak beri COD manual. K-54: pesanan COD lama tetap COD. K-56: total batas COD termasuk ongkir & biaya admin, sebelum saldo.
+- CD-01: `cod.ambang_ubah` hanya owner. CD-02: versi KPI berlaku minggu berikutnya. CD-10: maks. 1 pesanan COD terbuka per akun.
+- CD-07: pesanan individu ikut promo (tampil terpisah), tanpa biaya admin. CD-08: harga individu ikut engine (kartu = detail).
+- AC-02: selisih tunai COD → task lanjutan (piutang/kerugian, persetujuan owner). IND-04/IND-05: jadwal ulang & retur stok (status KEMBALI) → task lanjutan.
+
+**Katalog, detail, checkout web** (U-02, KP-01, KP-02, KP-03, KP-05, DP-01–DP-05, DS-03, DS-11, CU-04, CU-07, LG-02, LG-04, LG-06, RT-06, AH-05, IC-05, A-04)
+- DP-01: slug unik produk. DP-04: tombol Belanja Bareng memasukkan barang ke grup (pola U-03). KP-01: harga grup per sesi setelah field server tersedia di katalog **dan** detail sekaligus.
+- Lainnya DEFAULT seperti tertulis (chip, satuan bawaan, level member promo, oracle margin, wajib masuk untuk lihat grup, tanpa nama grup Fase 1).
+
+**Picking, pengiriman, admin** (PK-02, PK-03, PK-04, PK-08, PK-09, PK-11, PK-13, PK-14, AG-01, AG-06, AG-10, AG-14, LH-03, LH-04)
+- PK-11: kode ambil drop point terenkripsi (AES-GCM) + tampilan H-11 + pencocokan panel. PK-14/LH-03: `kuotasi_ongkir`/`penanggungan_ongkir` + biaya kirim per order (pembagi = pesanan lunas).
+- AG-01: `grup.batalkan` & `slot.batalkan` owner + operasional senior; ekspor bukan untuk CS. AG-06: tampil-penuh kontak per peserta lewat tombol tercatat.
+- Lainnya DEFAULT seperti tertulis.
+
+**Notifikasi, login, hukum** (N-01, N-02, N-04, N-05, N-10, N-13, U-05, W-01, W-03, W-05, W-06, SP-01, SP-02, SP-04, SP-09, X-03, SK-01–SK-07, SK-08 (c)(d), TT-09)
+- N-02: Fase 1 tanpa SMS. N-13/SP-01: opt-in WA di layar OTP, bawaan tidak dicentang, berlaku untuk semua template pembeli. W-06: gagal OTP dihitung per (nomor, IP) + jeda bertahap + captcha.
+- SK-02/SK-03/SK-07: DEFAULT (draf tidak ke production, data minimum, penarikan lewat CS). SK-05: opt-in promo bersama fitur promo. SK-08 (c)(d): tautan legal & judul H-08 bersama H-13/T-028. TT-09: diterima (sudah diperbaiki).
+
+**Tetap menunggu tindakan luar (bukan keputusan agen):** teks hukum final konsultan (SK-01, SK-04; S&K §4–§8 & Kebijakan Privasi), nama badan usaha & kontak (#5, X-03), domain (#6, SP-02), persetujuan template WhatsApp di Meta (N-01, PK-11/WA-13, CD-04), server staging/production & kunci (K-19), perubahan teks CLAUDE.md (AD-02), angka pemilik di atas.
