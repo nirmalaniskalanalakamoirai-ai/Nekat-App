@@ -2,9 +2,10 @@
 //
 // URUTAN KUNCI (pembayaran.md §3.5; posisi `status_cod` ditetapkan T-034):
 //   … invoice → pembayaran → akun (FOR SHARE) → status_cod (FOR SHARE / FOR UPDATE) → akun_saldo (terakhir).
-//   - Cek kelayakan di transaksi penerbitan: `akun` FOR SHARE (status tidak berubah) lalu `status_cod` FOR SHARE
-//     → cabut manual yang bersamaan menunggu sampai penerbitan selesai (atau sebaliknya): COD tidak pernah
-//     diterbitkan untuk akun yang pencabutannya sudah COMMIT.
+//   - Cek kelayakan di transaksi penerbitan: `akun` FOR SHARE (status tidak berubah) lalu `status_cod` FOR UPDATE
+//     (T-060/CD-10: penerbitan COD akun yang sama berurutan sehingga hitungan "pesanan COD terbuka" tidak bisa
+//     dibalap) → cabut manual yang bersamaan menunggu sampai penerbitan selesai (atau sebaliknya): COD tidak
+//     pernah diterbitkan untuk akun yang pencabutannya sudah COMMIT. Tampilan (pratinjau) tetap FOR SHARE.
 //   - Cabut manual: `akun` FOR SHARE → `status_cod` FOR UPDATE → log_status_cod + log_admin + log_audit.
 //   - Job T-042 (belum dibangun) WAJIB memakai urutan yang sama per akun.
 // Ubah nilai KPI: kunci advisory `ambang_kpi_cod` (satu penyimpan pada satu waktu) + kunci optimistik id versi.
@@ -50,6 +51,30 @@ export interface MasukanCekCodTx {
   /** P-18: total sebelum potongan saldo, dihitung server. */
   readonly totalSebelumSaldoRp: number;
   readonly caraKirim: CaraKirimCod;
+  /**
+   * "TERBIT" = transaksi penerbitan: `status_cod` FOR UPDATE (CD-10, serial per akun). Bawaan "TAMPILAN" =
+   * FOR SHARE (pratinjau; penerbitan selalu cek ulang).
+   */
+  readonly mode?: "TERBIT" | "TAMPILAN";
+  /** Invoice yang sedang diterbitkan transaksi ini (sudah disisipkan) — tidak ikut dihitung "terbuka". */
+  readonly invoiceIdBaru?: string;
+}
+
+/**
+ * CD-10: pesanan COD akun yang masih TERBUKA = invoice COD (selalu INDIVIDU, K-31) berstatus `DITERBITKAN`
+ * (belum LUNAS, belum DIBATALKAN). Dibaca SETELAH `status_cod` dikunci FOR UPDATE di jalur terbit, sehingga
+ * penerbitan COD lain akun yang sama (yang memegang kunci itu sampai COMMIT) sudah terlihat.
+ */
+async function hitungCodTerbuka(
+  tx: Tx,
+  akunId: string,
+  kecuali: string | undefined,
+): Promise<number> {
+  const r = await tx.execute<{ n: number }>(sql`
+    SELECT count(*)::int AS n FROM invoice
+     WHERE pembayar_akun_id = ${akunId} AND metode_bayar = 'COD' AND status = 'DITERBITKAN'
+       ${kecuali === undefined ? sql`` : sql`AND id <> ${kecuali}`}`);
+  return r.rows[0]?.n ?? 0;
 }
 
 async function bacaBatas(q: Tx | Db): Promise<number | null> {
@@ -76,13 +101,15 @@ export async function cekKelayakanCodDalamTx(
       totalSebelumSaldoRp: m.totalSebelumSaldoRp,
       caraKirim: m.caraKirim,
       batasRp: null,
+      jumlahCodTerbuka: 0,
     });
   }
   const a = await tx.execute<{ status: string }>(
     sql`SELECT status FROM akun WHERE id = ${m.akunId} FOR SHARE`,
   );
+  const kunci = m.mode === "TERBIT" ? sql`FOR UPDATE` : sql`FOR SHARE`;
   const s = await tx.execute<{ aktif: boolean; minggu: number }>(
-    sql`SELECT aktif, minggu_lolos_berturut AS minggu FROM status_cod WHERE akun_id = ${m.akunId} FOR SHARE`,
+    sql`SELECT aktif, minggu_lolos_berturut AS minggu FROM status_cod WHERE akun_id = ${m.akunId} ${kunci}`,
   );
   const baris = s.rows[0];
   return cekKelayakanCod({
@@ -92,6 +119,7 @@ export async function cekKelayakanCodDalamTx(
     totalSebelumSaldoRp: m.totalSebelumSaldoRp,
     caraKirim: m.caraKirim,
     batasRp: await bacaBatas(tx),
+    jumlahCodTerbuka: await hitungCodTerbuka(tx, m.akunId, m.invoiceIdBaru),
   });
 }
 
@@ -132,6 +160,8 @@ export function buatRepoCodPembeli(db: Db): RepoCodPembeli {
         totalSebelumSaldoRp: 1,
         caraKirim: "ANTAR_RUMAH",
         batasRp: await bacaBatas(db),
+        // Status kelayakan AKUN (bukan per pesanan): pesanan COD terbuka (CD-10) dicek di pratinjau/terbit.
+        jumlahCodTerbuka: 0,
       });
       return h.boleh ? { tersedia: true, batasRp: h.batasRp } : { tersedia: false, batasRp: null };
     },

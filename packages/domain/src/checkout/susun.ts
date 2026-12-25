@@ -4,7 +4,7 @@
 // Urutan per peserta berbarang:
 //   1. Snapshot baris (K-15/P-08): `jenisHargaBaris` engine T-020 atas TabelHarga snapshot katalog yang
 //      sama dengan kartu (PG-6) dengan syarat grup saat terbit (K-09/K-14/K-18/P-05/K-27/P-21).
-//   2. Ongkir grup (O-03) dibagi `bagiOngkir` ke peserta ANTAR_RUMAH (K-25, K-44 DEFAULT, O-04).
+//   2. Ongkir grup (O-03) dibagi `bagiOngkir` ke peserta ANTAR_RUMAH (K-25; K-44 & O-04 DIPUTUSKAN 24 Des 2026 sementara).
 //   3. Diskon & gratis ongkir lewat engine T-032 per akun (engine-harga §6.1.5): P-15 tidak menumpuk,
 //      P-13 minimal belanja sesudah diskon, P-20 subsidi per harga barang, PG-3 dengan β (K-16).
 //   4. Biaya admin per akun (K-06/K-26; kosong = tidak ditagih), total.

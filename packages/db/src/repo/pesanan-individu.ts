@@ -6,8 +6,11 @@
 //   kunci advisory `pesanan-individu:{akun}:{kunci}` (ruang nama khusus jalur ini; idempotensi klien)
 //   → slot_kirim FOR SHARE → stok SKU (`stok_lokasi` gudang zona FOR UPDATE, urut sku_id) → modal FOR SHARE
 //     (`satuan_jual` → modal_satuan_jual → modal_timpaan, urut satuan_jual_id; `bacaModalEfektifTerkunci`, T-055)
+//   → [CD-06/T-060: slot berkapasitas → kunci advisory `slot-kapasitas:{slot}` + cek Σ muatan slot]
 //   → INSERT invoice (baris baru = terkunci transaksi ini)
-//   → [COD: `cekKelayakanCodDalamTx` = akun FOR SHARE → status_cod FOR SHARE]
+//   → [CD-07/T-060: reservasi kuota promo (invoice FOR SHARE → aturan FOR UPDATE → pemakaian; DISKON lalu
+//     GRATIS_ONGKIR), posisi promo §3.5: setelah invoice, sebelum akun]
+//   → [COD: `cekKelayakanCodDalamTx` = akun FOR SHARE → status_cod FOR UPDATE (CD-10: maks. 1 COD terbuka)]
 //   → pesanan_individu → baris_invoice → reservasi_stok (baris baru, tanpa tunggu kunci)
 //   → kunciLedgerBatch (invoice → akun FOR SHARE → akun_saldo) → debitCheckout → I2 bila saldo menutup penuh.
 // Tidak ada HTTP di dalam transaksi. Harga (snapshot katalog segar) & ongkir disiapkan pemanggil SEBELUM
@@ -17,6 +20,7 @@
 import {
   cekSlotIndividu,
   GalatCheckout,
+  levelDariJenisPelanggan,
   JENIS_AUDIT_TERBIT_INDIVIDU,
   kunciCodDiterbitkan,
   kunciWaIndividuCod,
@@ -25,6 +29,9 @@ import {
   type CaraKirimIndividu,
   type HasilKelayakanCod,
   type KodeTolakCod,
+  type AturanDiskon,
+  type AturanGratisOngkir,
+  type LevelHarga,
   type MetodeBayarIndividu,
   type PermintaanPesananIndividu,
   type RencanaIndividu,
@@ -42,15 +49,23 @@ import {
 } from "../skema/index.js";
 import {
   cekModalTerkiniBaris,
+  kunciDanCekKapasitasSlot,
   kunciDanCekStokBaris,
   nomorTagihan,
   RencanaBasi,
+  UlangiTanpaPromo,
   type OpsiRepoCheckout,
 } from "./checkout.js";
 import { cekKelayakanCodDalamTx } from "./cod.js";
 import { KUNCI_KONFIG_GRUP } from "./grup.js";
 import { debitCheckout, kunciLedgerBatch, type Tx } from "./ledger-saldo.js";
 import { bacaKonfigArmada } from "./ongkir.js";
+import {
+  bacaAturanPromoAktif,
+  bacaKonfigPromo,
+  buatKuotaPromo,
+  type KonfigPromoTersimpan,
+} from "./promo.js";
 
 type Pembaca = Db | Tx;
 
@@ -102,6 +117,9 @@ export interface PesananIndividuRingkas {
   readonly caraKirim: CaraKirimIndividu;
   readonly totalRp: number;
   readonly ongkirRp: number;
+  /** CD-07: diskon & subsidi gratis ongkir tampil terpisah (0 bila tanpa promo). */
+  readonly potonganRp: number;
+  readonly subsidiOngkirRp: number;
   readonly saldoDipakaiRp: number;
   readonly sisaBayarRp: number;
   readonly diterbitkanPada: Date;
@@ -143,6 +161,17 @@ export interface PerintahTerbitIndividu {
   readonly sekarang: Date;
 }
 
+/** CD-07: data promo akun pembeli untuk menyusun rencana (tanpa kunci; reservasi di dalam transaksi). */
+export interface DataPromoIndividu {
+  readonly konfig: KonfigPromoTersimpan;
+  /** null = akun tidak ada / jenis pelanggan tak dikenal → tanpa promo (gagal tertutup). */
+  readonly levelAkun: LevelHarga | null;
+  readonly diskon: readonly AturanDiskon[];
+  readonly gratisOngkir: readonly AturanGratisOngkir[];
+  /** Reservasi hidup akun per aturan (DIRESERVASI + TERPAKAI). */
+  readonly pemakaianAkun: ReadonlyMap<string, number>;
+}
+
 export interface HasilTerbitIndividu {
   readonly jenis: "BARU" | "ULANG";
   readonly pesanan: PesananIndividuRingkas;
@@ -157,6 +186,8 @@ export interface RepoPesananIndividu {
   /** `invoice.ttl_menit` mentah (gagal tertutup di domain). */
   ttlMenit(): Promise<number | null>;
   saldo(akunId: string): Promise<number>;
+  /** CD-07: aturan promo aktif + level & pemakaian akun. */
+  promo(akunId: string): Promise<DataPromoIndividu>;
   /** Slot DIBUKA di zona yang cut-off-nya belum lewat (urut cut-off). */
   slotTersedia(zonaId: string, sekarang: Date): Promise<SlotIndividu[]>;
   /** Cek COD untuk tampilan (tanpa kunci; penerbitan selalu cek ulang di dalam kunci). */
@@ -264,6 +295,8 @@ async function bacaRingkas(
     cara_kirim: string;
     total_rp: string;
     ongkir_rp: string;
+    potongan_rp: string;
+    subsidi_ongkir_rp: string;
     saldo_dipakai_rp: string;
     sisa_bayar_rp: string;
     diterbitkan_pada: Date | string;
@@ -282,7 +315,8 @@ async function bacaRingkas(
     tidak_diambil_pada: Date | string | null;
   }>(sql`
     SELECT i.id, i.nomor, i.status, i.metode_bayar, p.cara_kirim, i.total_rp::text AS total_rp,
-           i.ongkir_rp::text AS ongkir_rp, i.saldo_dipakai_rp::text AS saldo_dipakai_rp,
+           i.ongkir_rp::text AS ongkir_rp, i.potongan_rp::text AS potongan_rp,
+           i.subsidi_ongkir_rp::text AS subsidi_ongkir_rp, i.saldo_dipakai_rp::text AS saldo_dipakai_rp,
            i.sisa_bayar_rp::text AS sisa_bayar_rp, i.diterbitkan_pada, i.kedaluwarsa_pada, i.lunas_pada,
            s.id AS slot_id, s.tanggal::text AS tanggal, s.mulai::text AS mulai, s.selesai::text AS selesai,
            s.cut_off_pada, pk.status AS paket_status, pk.dibuat_pada AS paket_dibuat_pada, pk.dikirim_pada,
@@ -330,6 +364,8 @@ async function bacaRingkas(
     caraKirim: x.cara_kirim === "DROP_POINT" ? "DROP_POINT" : "ANTAR_RUMAH",
     totalRp: Number(x.total_rp),
     ongkirRp: Number(x.ongkir_rp),
+    potonganRp: Number(x.potongan_rp),
+    subsidiOngkirRp: Number(x.subsidi_ongkir_rp),
     saldoDipakaiRp: Number(x.saldo_dipakai_rp),
     sisaBayarRp: Number(x.sisa_bayar_rp),
     diterbitkanPada: waktu(x.diterbitkan_pada),
@@ -449,6 +485,8 @@ async function terbitkanDalam(
   const rencana = m.rencana;
   await kunciDanCekStokBaris(tx, t.gudangId, rencana.baris, o, m.sekarang);
   await cekModalTerkiniBaris(tx, rencana.baris);
+  // 3b. CD-06: kapasitas slot (antar rumah & drop point sama-sama diangkut), sebelum invoice.
+  await kunciDanCekKapasitasSlot(tx, p.slotId, rencana.baris);
   // Probe R4: pembeli menyetujui total yang IA LIHAT (sebelum saldo). Beda → muat ulang.
   if (m.totalDilihatRp !== rencana.totalRp) {
     throw new GalatCheckout("CHECKOUT_BERUBAH", { totalTerbaruRp: rencana.totalRp });
@@ -489,12 +527,32 @@ async function terbitkanDalam(
   // 4b. COD: `COD.cekKelayakan` di dalam transaksi (akun FOR SHARE → status_cod FOR SHARE), total sebelum
   // saldo (P-18), SEBELUM akun_saldo (dan sebelum baris lain disisipkan). Urutan aturan domain:
   // jenis → akun → kelayakan → cara kirim (K-59; trigger DB juga menolak) → batas. Gagal → rollback.
+  // 4a. CD-07: kuota promo (posisi promo §3.5: setelah invoice, sebelum akun). Gagal (kuota habis, batas per
+  // akun, …) → rollback; pemanggil menyusun ulang tanpa aturan itu (T-032 §5a.2, sama dengan grup).
+  const promoPerlu = [
+    ...(rencana.diskonAturanId === null
+      ? []
+      : [{ jenis: "DISKON" as const, aturanId: rencana.diskonAturanId }]),
+    ...(rencana.gratisOngkir.aturanId === null
+      ? []
+      : [{ jenis: "GRATIS_ONGKIR" as const, aturanId: rencana.gratisOngkir.aturanId }]),
+  ];
+  const promoGagal: string[] = [];
+  for (const x of promoPerlu) {
+    const h = await kuota.reservasi(tx, { ...x, invoiceId, akunId: m.akunId });
+    if (!h.ok) promoGagal.push(`${m.akunId}:${x.aturanId}`);
+  }
+  if (promoGagal.length > 0) throw new UlangiTanpaPromo(promoGagal);
+
   if (cod) {
     const h = await cekKelayakanCodDalamTx(tx, {
       akunId: m.akunId,
       jenisPesanan: "INDIVIDU",
       totalSebelumSaldoRp: rencana.totalRp,
       caraKirim: t.caraKirim,
+      // CD-10: status_cod FOR UPDATE (serial per akun) + hitung COD terbuka selain invoice ini.
+      mode: "TERBIT",
+      invoiceIdBaru: invoiceId,
     });
     if (!h.boleh)
       throw new GalatCodTerbit(h.kode, h.kode === "COD_MELEBIHI_BATAS" ? h.batasRp : null);
@@ -523,14 +581,15 @@ async function terbitkanDalam(
         hargaDibayarRp: b.hargaRp,
         modalSnapshotRp: b.modalRp,
         versiHarga: m.versiHarga(b.kanonikVersi),
-        potonganBarisRp: 0,
-        subsidiOngkirBarisRp: 0,
+        potonganBarisRp: b.potonganRp,
+        subsidiOngkirBarisRp: b.subsidiOngkirRp,
         bebasPpn: b.bebasPpn,
         ppnBarisRp: b.bebasPpn ? 0 : null,
         nilaiRp: b.nilaiRp,
         ppnFaktorPembilang: b.phi.pembilang,
         ppnFaktorPenyebut: b.phi.penyebut,
-        promoBatasBawahBp: null,
+        // Snapshot β hanya untuk baris berpromo (CHECK lantai 0014/0024, sama dengan grup).
+        promoBatasBawahBp: b.potonganRp + b.subsidiOngkirRp > 0 ? rencana.batasBawahBp : null,
       })
       .returning({ id: barisInvoice.id });
     if (!baris) throw new Error("insert baris tanpa id");
@@ -542,14 +601,21 @@ async function terbitkanDalam(
       status: "AKTIF",
     });
   }
-  if (rencana.ongkirRp > 0) {
+  // Baris non-barang: Σ nilai semua baris = total tagihan (CO-10). Promo tampil terpisah (CD-07).
+  const lain = [
+    { jenis: "DISKON", nama: "Diskon", nilai: 0 - Number(rencana.potonganRp) },
+    { jenis: "ONGKIR", nama: "Ongkir", nilai: Number(rencana.ongkirRp) },
+    { jenis: "SUBSIDI_ONGKIR", nama: "Gratis ongkir", nilai: 0 - Number(rencana.subsidiOngkirRp) },
+  ];
+  for (const x of lain) {
+    if (x.nilai === 0) continue;
     await tx.insert(barisInvoice).values({
       invoiceId,
       pesertaId: null,
-      jenis: "ONGKIR",
-      namaSnapshot: "Ongkir",
+      jenis: x.jenis,
+      namaSnapshot: x.nama,
       qty: 1,
-      nilaiRp: rencana.ongkirRp,
+      nilaiRp: x.nilai,
     });
   }
 
@@ -629,6 +695,12 @@ async function terbitkanDalam(
       saldoDipakaiRp: saldoDipakai,
       lunasLewatSaldo: lunas,
       ongkir: { ongkirRp: rencana.ongkirRp, ...m.auditOngkir },
+      promo: {
+        diskonAturanId: rencana.diskonAturanId,
+        gratisOngkirAturanId: rencana.gratisOngkir.aturanId,
+        potonganRp: rencana.potonganRp,
+        subsidiOngkirRp: rencana.subsidiOngkirRp,
+      },
     },
   });
 
@@ -636,6 +708,8 @@ async function terbitkanDalam(
   if (!hasil) throw new Error("pesanan individu hilang setelah terbit");
   return { jenis: "BARU", pesanan: hasil };
 }
+
+const kuota = buatKuotaPromo();
 
 export function buatRepoPesananIndividu(db: Db, o: OpsiRepoCheckout): RepoPesananIndividu {
   return {
@@ -673,6 +747,29 @@ export function buatRepoPesananIndividu(db: Db, o: OpsiRepoCheckout): RepoPesana
       );
       const n = Number(r.rows[0]?.saldo ?? "0");
       return Number.isSafeInteger(n) && n >= 0 ? n : 0;
+    },
+
+    async promo(akunId) {
+      const [konfig, aturan, akun, pakai] = await Promise.all([
+        bacaKonfigPromo(db),
+        bacaAturanPromoAktif(db),
+        db.execute<{ jenis_pelanggan: string }>(
+          sql`SELECT jenis_pelanggan FROM akun WHERE id = ${akunId}`,
+        ),
+        db.execute<{ aturan: string; n: number }>(sql`
+          SELECT COALESCE(aturan_diskon_id, aturan_gratis_ongkir_id) AS aturan, count(*)::int AS n
+            FROM pemakaian_promo
+           WHERE akun_id = ${akunId} AND status IN ('DIRESERVASI', 'TERPAKAI')
+           GROUP BY COALESCE(aturan_diskon_id, aturan_gratis_ongkir_id)`),
+      ]);
+      const jenis = akun.rows[0]?.jenis_pelanggan;
+      return {
+        konfig,
+        levelAkun: jenis === undefined ? null : levelDariJenisPelanggan(jenis),
+        diskon: aturan.diskon,
+        gratisOngkir: aturan.gratisOngkir,
+        pemakaianAkun: new Map(pakai.rows.map((x) => [x.aturan, x.n])),
+      };
     },
 
     async slotTersedia(zonaId, sekarang) {

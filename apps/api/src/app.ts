@@ -14,13 +14,14 @@ import { rutePesananIndividu, type OpsiRutePesananIndividu } from "./pesanan-ind
 import { ruteGrup, type OpsiRuteGrup } from "./grup/rute.js";
 import type { LayananKatalog } from "./katalog/layanan.js";
 import type { LayananPromoKatalog } from "./katalog/promo.js";
-import { ruteKatalog } from "./katalog/rute.js";
+import { ruteKatalog, type PenentuKonteksHarga } from "./katalog/rute.js";
 import { ruteSaldo, type OpsiRuteSaldo } from "./saldo/rute.js";
 import { ruteLegal, type OpsiRuteLegal } from "./legal/rute.js";
 import { keZonaLayanan, type KonfigLokasi } from "./lokasi.js";
 import { ruteMasuk, type OpsiRuteMasuk } from "./masuk/rute.js";
 import { ruteOngkir, type OpsiRuteOngkir } from "./ongkir/rute.js";
 import { rutePesanan, type OpsiRutePesanan } from "./pesanan/rute.js";
+import { ruteKodeAmbil, type OpsiRuteKodeAmbil } from "./kode-ambil/rute.js";
 import { ruteTagihan, type OpsiRuteTagihan } from "./tagihan/rute.js";
 import { ruteWebhookXendit, type OpsiRuteWebhookXendit } from "./webhook/xendit.js";
 
@@ -91,13 +92,33 @@ export const HEADER_KEAMANAN_API: Readonly<Record<string, string>> = {
 };
 
 /**
- * Respons publik yang SAMA untuk semua orang (boleh di-cache browser/proxy): liveness, zona, katalog,
- * teks legal. Selain ini (data akun, mutasi, admin, galat) → `Cache-Control: no-store` bila belum diisi.
+ * Pola rute (bukan URL mentah) yang responsnya SAMA untuk semua orang (boleh di-cache browser/proxy): liveness,
+ * zona, katalog, teks legal. T-059: dicocokkan dengan `req.routeOptions.url` (pola rute yang benar-benar
+ * dipilih router), jadi segmen titik (`/api/katalog/../saldo`), garis miring ganda, atau sufiks apa pun tidak
+ * bisa "meminjam" status publik dari awalan URL. Rute katalog baru TIDAK otomatis publik: tambahkan di sini.
  */
-export function responsPublikBolehCache(method: string, url: string): boolean {
+export const RUTE_PUBLIK_BOLEH_CACHE: ReadonlySet<string> = new Set([
+  "/health",
+  "/api/zona",
+  "/api/katalog/kategori",
+  "/api/katalog/produk",
+  "/api/katalog/produk/:id",
+  "/api/legal/:jenis",
+]);
+
+/**
+ * Respons publik boleh di-cache: GET/HEAD, pola rute terdaftar di `RUTE_PUBLIK_BOLEH_CACHE`, dan bukan galat
+ * (status < 400). Selain ini (data akun, mutasi, admin, 404/galat) → `Cache-Control: no-store` bila belum diisi.
+ * `pola` = `req.routeOptions.url` (undefined untuk 404 / rute tidak dikenal).
+ */
+export function responsPublikBolehCache(
+  method: string,
+  pola: string | undefined,
+  status = 200,
+): boolean {
   if (method !== "GET" && method !== "HEAD") return false;
-  const path = url.split("?")[0] ?? "";
-  return /^\/(health$|api\/zona$|api\/katalog\/|api\/legal\/[^/]+$)/.test(path);
+  if (status >= 400) return false;
+  return pola !== undefined && RUTE_PUBLIK_BOLEH_CACHE.has(pola);
 }
 
 export interface OpsiApp {
@@ -111,6 +132,8 @@ export interface OpsiApp {
   readonly katalog?: LayananKatalog | null;
   /** T-032: chip promo kartu/detail (U-09); null/undefined = `promo: null`. */
   readonly promoKatalog?: LayananPromoKatalog | null;
+  /** T-064 (KP-01): konteks harga katalog per sesi. null/undefined = selalu konteks KATALOG. */
+  readonly konteksHargaKatalog?: PenentuKonteksHarga | null;
   /** Panel admin (T-036); null/undefined = belum dikonfigurasi (rute /api/admin menjawab 503). */
   readonly admin?: OpsiRuteAdmin | null;
   /**
@@ -127,6 +150,11 @@ export interface OpsiApp {
   readonly tagihan?: OpsiRuteTagihan | null;
   /** T-035 status pesanan pembeli (H-11). Tanpa `autentikasi` → 401 (gagal tertutup). */
   readonly pesanan?: OpsiRutePesanan | null;
+  /**
+   * T-062 (PK-11) kode ambil drop point untuk pemilik paket. Tanpa `autentikasi` → 401; tanpa repo
+   * (KODE_AMBIL_KUNCI / DB kosong) → 503 KODE_AMBIL_NONAKTIF.
+   */
+  readonly kodeAmbil?: OpsiRuteKodeAmbil | null;
   /**
    * Saldo pengguna (T-021). Tanpa `autentikasi` (hook login pembeli T-016) rute selalu menjawab 401.
    * Tanpa repo: 503 setelah lolos autentikasi.
@@ -276,7 +304,10 @@ export function buatApp(opsi: OpsiApp = {}) {
     for (const [nama, nilai] of Object.entries(HEADER_KEAMANAN_API)) {
       if (!reply.hasHeader(nama)) void reply.header(nama, nilai);
     }
-    if (!reply.hasHeader("cache-control") && !responsPublikBolehCache(req.method, req.url)) {
+    if (
+      !reply.hasHeader("cache-control") &&
+      !responsPublikBolehCache(req.method, req.routeOptions.url, reply.statusCode)
+    ) {
       void reply.header("cache-control", "no-store");
     }
   });
@@ -337,6 +368,7 @@ export function buatApp(opsi: OpsiApp = {}) {
     layanan: opsi.katalog ?? null,
     lokasi,
     promo: opsi.promoKatalog ?? null,
+    konteksHarga: opsi.konteksHargaKatalog ?? null,
   });
 
   // T-036 panel admin: login + TOTP, RBAC, CSRF, CRUD katalog, stok, log.
@@ -356,6 +388,8 @@ export function buatApp(opsi: OpsiApp = {}) {
   void app.register(ruteTagihan, opsi.tagihan ?? { layanan: null, repoBaca: null });
   // T-035 status pesanan: GET /api/pesanan, GET /api/pesanan/:id. Ditolak 401 sampai login pembeli.
   void app.register(rutePesanan, opsi.pesanan ?? { repo: null });
+  // T-062 kode ambil drop point: GET /api/pesanan/:id/kode-ambil, GET /api/pesanan-individu/:id/kode-ambil.
+  void app.register(ruteKodeAmbil, opsi.kodeAmbil ?? { repo: null });
   // T-021 saldo pengguna: GET /api/saldo (saldo + riwayat). Ditolak 401 sampai login pembeli (T-016).
   void app.register(ruteSaldo, opsi.saldo ?? { repo: null });
   // T-034 status COD akun sesi: GET /api/cod/saya. Ditolak 401 sampai login pembeli (T-016).

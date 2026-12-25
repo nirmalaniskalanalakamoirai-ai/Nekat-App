@@ -7,11 +7,27 @@
 // → SATUAN, atau GROSIR_MOQ bila qty ≥ MOQ Mitra Grosir (P-05). Sel SATUAN tidak valid/kosong → satuan tidak
 // tayang → PRODUK_TIDAK_TAYANG (gagal tertutup: produk tidak bisa dibeli sendiri). Tidak ada harga/margin yang
 // diisi di sini; tidak ada baris di bawah modal (PG-1 tanpa PPN + CHECK DB).
-// Belum diputuskan → TIDAK diterapkan (gagal tertutup, dicatat sebagai keputusan terbuka di laporan T-051):
-//   - promo (diskon / gratis ongkir) untuk pesanan individu: tidak diterapkan;
-//   - biaya admin pesanan individu: tidak ditagih (`biaya_admin.per_akun_per_grup` khusus grup, K-06/K-26).
+// CD-07 (DIPUTUSKAN 24 Des 2026 sementara, keputusan.md §17):
+//   - promo (diskon / gratis ongkir) ikut aturan promo T-032 yang SAMA dengan grup (engine `evaluasiDiskon` /
+//     `evaluasiGratisOngkir`: P-15 tidak menumpuk, P-13 minimal belanja sesudah diskon, P-20 subsidi per
+//     harga barang, pagar PG-3 dengan β K-16; β kosong / level akun tak dikenal → tanpa promo, gagal
+//     tertutup). Ditampilkan terpisah (potongan & subsidi ongkir sebagai komponen sendiri), harga barang tetap
+//     harga engine yang sama dengan kartu (CD-08). Lantai modal & β diperiksa ulang per baris.
+//   - biaya admin TIDAK diterapkan pada pesanan individu (`biaya_admin.per_akun_per_grup` khusus grup).
 import { keRupiah, type Rupiah } from "@nekat/shared";
 import type { SatuanPerId } from "../grup/keranjang.js";
+import type { LevelHarga } from "../harga/tipe.js";
+import { evaluasiDiskon, evaluasiGratisOngkir } from "../promo/evaluasi.js";
+import type {
+  AlasanGratisOngkir,
+  AturanDiskon,
+  AturanGratisOngkir,
+  BarisPromo,
+  HasilGratisOngkir,
+  JalanKeluarGratisOngkir,
+  KonfigurasiPromo,
+  PeringatanPromo,
+} from "../promo/tipe.js";
 import { cekLantaiBaris, snapshotBaris, type KonteksSnapshotBaris } from "./susun.js";
 import { GalatCheckout, type BarisBarangRencana, type StatusPpn } from "./tipe.js";
 
@@ -30,6 +46,33 @@ export interface BarisPermintaanIndividu {
   readonly qty: number;
 }
 
+/** CD-07: data promo untuk satu akun pembeli (dibaca server; klien tidak pernah mengirim). */
+export interface PromoIndividu {
+  /** β K-16; null = promo tidak diterapkan (DS-06). */
+  readonly konfig: KonfigurasiPromo;
+  /** `levelDariJenisPelanggan`; null = level tak dikenal → tanpa promo (DS-03, gagal tertutup). */
+  readonly levelAkun: LevelHarga | null;
+  /** Zona tujuan pesanan (cakupan ZONA / gratis ongkir per zona). */
+  readonly zonaId: string | null;
+  readonly diskon: readonly AturanDiskon[];
+  readonly gratisOngkir: readonly AturanGratisOngkir[];
+  /** Reservasi hidup akun ini per aturan (pemeriksaan awal `maksPerAkun`; penegak akhir = DB). */
+  readonly pemakaianAkun: ReadonlyMap<string, number>;
+  /** Id aturan yang reservasinya GAGAL di percobaan sebelumnya (T-032 §5a.2) → dihitung ulang tanpanya. */
+  readonly dikecualikan: ReadonlySet<string>;
+}
+
+/** Tanpa promo (mis. tes atau pemanggil yang belum punya data promo): semua aturan kosong. */
+export const TANPA_PROMO_INDIVIDU: PromoIndividu = {
+  konfig: { batasBawahBp: null },
+  levelAkun: null,
+  zonaId: null,
+  diskon: [],
+  gratisOngkir: [],
+  pemakaianAkun: new Map(),
+  dikecualikan: new Set(),
+};
+
 export interface MasukanSusunIndividu {
   readonly baris: readonly BarisPermintaanIndividu[];
   /** Snapshot katalog gudang zona tujuan (INTERNAL: memuat modal). */
@@ -38,7 +81,17 @@ export interface MasukanSusunIndividu {
   readonly caraKirim: CaraKirimIndividu;
   /** Ongkir satu kiriman dari kalkulator T-031 (0 untuk drop point). */
   readonly ongkirRp: number;
+  /** CD-07: aturan promo akun pembeli. */
+  readonly promo: PromoIndividu;
   readonly sekarang: Date;
+}
+
+/** Ringkasan gratis ongkir untuk tampilan (P-27; sama bentuknya dengan checkout grup). */
+export interface GratisOngkirIndividu {
+  readonly status: HasilGratisOngkir["status"];
+  readonly aturanId: string | null;
+  readonly alasan: readonly AlasanGratisOngkir[];
+  readonly jalanKeluar: readonly JalanKeluarGratisOngkir[];
 }
 
 export interface RencanaIndividu {
@@ -51,6 +104,13 @@ export interface RencanaIndividu {
   /** subtotal − potongan + biaya admin + ongkir − subsidi (CHECK `invoice_total_konsisten`). */
   readonly totalRp: Rupiah;
   readonly statusPpn: StatusPpn;
+  /** CD-07: aturan diskon yang dipakai (P-15: paling banyak satu); null = tanpa diskon. */
+  readonly diskonAturanId: string | null;
+  readonly gratisOngkir: GratisOngkirIndividu;
+  /** β yang dipakai menyusun rencana (snapshot `promo_batas_bawah_bp` baris berpromo); null = tanpa promo. */
+  readonly batasBawahBp: number | null;
+  /** Peringatan untuk admin (tidak dikirim ke pembeli). */
+  readonly peringatanAdmin: readonly PeringatanPromo[];
 }
 
 export type HasilSusunIndividu =
@@ -97,24 +157,78 @@ function susun(m: MasukanSusunIndividu): RencanaIndividu {
     throw new GalatCheckout("NOMINAL_TIDAK_VALID");
   }
   const ctx: KonteksSnapshotBaris = { konfig: m.konfig, sekarang: m.sekarang };
-  const hasil: BarisBarangRencana[] = baris.map((b) => {
-    const dasar = snapshotBaris(m.satuan.get(b.satuanJualId), b.satuanJualId, b.qty, false, ctx);
-    const lengkap = { ...dasar, potonganRp: keRupiah(0), subsidiOngkirRp: keRupiah(0) };
-    // Tanpa promo: lantai modal tetap diperiksa (pertahanan berlapis, β tidak relevan).
-    cekLantaiBaris(lengkap, null);
+  const dasar = baris.map((b) =>
+    snapshotBaris(m.satuan.get(b.satuanJualId), b.satuanJualId, b.qty, false, ctx),
+  );
+  const barisPromo: BarisPromo[] = dasar.map((b) => ({
+    idBaris: b.idBaris,
+    idSatuanJual: b.satuanJualId,
+    idProduk: b.produkId,
+    kategoriIds: m.satuan.get(b.satuanJualId)?.kategoriIds ?? [],
+    hargaRp: b.hargaRp,
+    qty: b.qty,
+    modalRp: b.modalRp,
+    phi: b.phi,
+  }));
+  const p = m.promo;
+  const beta = p.konfig.batasBawahBp;
+  const konteks = {
+    sekarang: m.sekarang,
+    zonaId: p.zonaId,
+    levelAkun: p.levelAkun ?? "SATUAN",
+    pemakaianAkun: p.pemakaianAkun,
+  };
+  // Level akun tak dikenal → tanpa promo (gagal tertutup, DS-03), sama dengan checkout grup.
+  const boleh = <T extends { readonly id: string }>(xs: readonly T[]) =>
+    p.levelAkun === null ? [] : xs.filter((a) => !p.dikecualikan.has(a.id));
+  const diskon = evaluasiDiskon(barisPromo, boleh(p.diskon), konteks, p.konfig);
+  const gratis = evaluasiGratisOngkir(
+    barisPromo,
+    diskon.baris,
+    m.ongkirRp,
+    boleh(p.gratisOngkir),
+    konteks,
+    p.konfig,
+  );
+  const potPerBaris = new Map(diskon.baris.map((x) => [x.idBaris, x.potonganRp]));
+  const subPerBaris = new Map(
+    gratis.status === "BERLAKU" ? gratis.baris.map((x) => [x.idBaris, x.subsidiRp]) : [],
+  );
+  const hasil: BarisBarangRencana[] = dasar.map((b) => {
+    const lengkap = {
+      ...b,
+      potonganRp: potPerBaris.get(b.idBaris) ?? keRupiah(0),
+      subsidiOngkirRp: subPerBaris.get(b.idBaris) ?? keRupiah(0),
+    };
+    // Lantai modal (PG-1 tanpa PPN) + pagar β untuk baris berpromo (pertahanan berlapis).
+    cekLantaiBaris(lengkap, beta);
     return lengkap;
   });
   const subtotal = hasil.reduce((s, b) => s + BigInt(b.nilaiRp), 0n);
+  const potongan = hasil.reduce((s, b) => s + BigInt(b.potonganRp), 0n);
+  const subsidi = hasil.reduce((s, b) => s + BigInt(b.subsidiOngkirRp), 0n);
   const ongkir = BigInt(m.ongkirRp);
+  if (potongan > subtotal || subsidi > ongkir) throw new GalatCheckout("NOMINAL_TIDAK_VALID");
+  const pakaiPromo = potongan > 0n || subsidi > 0n;
   return {
     baris: hasil,
     subtotalBarangRp: rp(subtotal),
-    potonganRp: keRupiah(0),
+    potonganRp: rp(potongan),
+    // CD-07: biaya admin tidak diterapkan pada pesanan individu.
     biayaAdminRp: keRupiah(0),
     ongkirRp: rp(ongkir),
-    subsidiOngkirRp: keRupiah(0),
-    totalRp: rp(subtotal + ongkir),
+    subsidiOngkirRp: rp(subsidi),
+    totalRp: rp(subtotal - potongan + ongkir - subsidi),
     statusPpn: hasil.every((b) => b.bebasPpn) ? "BEBAS_PPN" : "MENUNGGU_KONSULTAN",
+    diskonAturanId: diskon.totalPotonganRp > 0 ? diskon.aturanId : null,
+    gratisOngkir: {
+      status: gratis.status,
+      aturanId: gratis.status === "BERLAKU" ? gratis.aturanId : null,
+      alasan: gratis.alasan,
+      jalanKeluar: gratis.jalanKeluar,
+    },
+    batasBawahBp: pakaiPromo ? beta : null,
+    peringatanAdmin: [...diskon.peringatanAdmin, ...gratis.peringatanAdmin],
   };
 }
 

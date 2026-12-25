@@ -25,6 +25,7 @@ import {
   buatRepoPengirimanWorker,
   buatRepoPesananIndividuSiap,
   buatRepoSinkronInventori,
+  buatRepoTimpaanModal,
   buatPencatatAlert,
   buatRepoTtl,
   buatRepoOutboxWa,
@@ -47,6 +48,7 @@ import { buatPortStokCutoff, jalankanCutoff } from "./cutoff/job.js";
 import { jalankanBatasTahan, jalankanLepasTahan, type PeristiwaTahanan } from "./cutoff/tahanan.js";
 import { kirimOutboxPicking } from "./inventori/picking.js";
 import { PengumpulPeristiwaSinkron, sinkronInventori } from "./inventori/sinkron.js";
+import { daftarkanJobCekTimpaan, jalankanCekTimpaan } from "./inventori/timpaan.js";
 import { daftarkanJobPembayaran, pengirimCek, sapuCek } from "./pembayaran/jobs.js";
 import {
   jalankanAlertPicking,
@@ -271,6 +273,21 @@ await daftarkanJobPengiriman(boss, {
       console.info(JSON.stringify({ job: "individu-siap", ...h }));
     }
   },
+});
+
+// T-059 (audit T-046 #7): cek harian timpaan modal aktif di bawah modal Gudang → satu alert admin per hari WIB
+// (jumlah + satuan_jual_id; tanpa nominal). Tidak mengubah data apa pun: admin meninjau di panel harga.
+const repoTimpaan = buatRepoTimpaanModal(db);
+await daftarkanJobCekTimpaan(boss, async () => {
+  const h = await jalankanCekTimpaan({
+    repo: repoTimpaan,
+    alert: async (a) => {
+      const baru = await pencatatAlert(a);
+      if (baru) alertOperasional(a.kode, a.ref, "timpaan");
+      return baru;
+    },
+  });
+  if (h.jumlah > 0) console.info(JSON.stringify({ job: "cek-timpaan", ...h }));
 });
 
 // T-041: J-16 laporan harian owner 06.07 WIB (N-09) → laporan_harian + outbox WA-30 (hitungan saja, N-11).

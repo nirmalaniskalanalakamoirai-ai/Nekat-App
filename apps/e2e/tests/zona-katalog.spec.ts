@@ -83,8 +83,9 @@ test("E2E-03 detail: harga satuan default sama dengan kartu; pilih satuan jual",
   const daftar = page.waitForResponse(
     (r) => new URL(r.url()).pathname === "/api/katalog/produk" && r.ok(),
   );
+  // T-064 (DP-01): kartu menautkan slug → detail diminta lewat slug.
   const detail = page.waitForResponse(
-    (r) => new URL(r.url()).pathname === `/api/katalog/produk/${produk.id}` && r.ok(),
+    (r) => new URL(r.url()).pathname.startsWith("/api/katalog/produk/") && r.ok(),
   );
   await page.goto(`/cari?q=${encodeURIComponent(produk.nama)}`);
   const kartuJson = ((await (await daftar).json()) as { produk: ProdukRingkas[] }).produk.find(
@@ -97,6 +98,9 @@ test("E2E-03 detail: harga satuan default sama dengan kartu; pilih satuan jual",
   await kartu.getByRole("link", { name: produk.nama }).click();
   const detailJson = (await (await detail).json()) as ProdukDetail;
   await expect(page.getByRole("heading", { name: produk.nama, level: 1 })).toBeVisible();
+  expect(kartuJson?.slug).toMatch(/^gula-uji-[a-z0-9-]+$/);
+  expect(detailJson.id).toBe(produk.id);
+  await expect(page).toHaveURL(new RegExp(`/p/${kartuJson?.slug ?? "-"}$`));
 
   // PG-6: satuan default detail = satuan kartu, harga & promo identik.
   expect(detailJson.satuanUtamaId).toBe(kartuJson?.satuan.id);
@@ -116,6 +120,11 @@ test("E2E-03 detail: harga satuan default sama dengan kartu; pilih satuan jual",
   await expect(
     page.getByRole("main").getByText("Rp3.450 per 3 pcs, Harga Belanja Bareng Rp3.150.").first(),
   ).toBeVisible();
+
+  // DP-01: link lama /p/{id} tetap berlaku dan diganti ke URL slug kanonis.
+  await page.goto(`/p/${produk.id}`);
+  await expect(page).toHaveURL(new RegExp(`/p/${kartuJson?.slug ?? "-"}$`));
+  await expect(page.getByRole("heading", { name: produk.nama, level: 1 })).toBeVisible();
 });
 
 interface HargaRingkas {
@@ -124,6 +133,7 @@ interface HargaRingkas {
 }
 interface ProdukRingkas {
   id: string;
+  slug: string | null;
   satuan: { id: string; harga: HargaRingkas };
   promo: unknown;
 }

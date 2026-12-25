@@ -4,6 +4,7 @@
 import {
   GalatRepoAdmin,
   type BarisUnduhAntar,
+  type HasilSerahKode,
   type KonteksLog,
   type RepoAdminPengiriman,
 } from "@nekat/db";
@@ -26,6 +27,7 @@ const PAKET = "0190f1a2-0000-7000-8000-0000000004c1";
 IZIN_PERAN["kirim_lihat"] = ["pengiriman.lihat"];
 IZIN_PERAN["kirim_semua"] = ["pengiriman.lihat", "pengiriman.ubah_status", "pii.lihat"];
 IZIN_PERAN["kirim_status"] = ["pengiriman.lihat", "pengiriman.ubah_status"];
+IZIN_PERAN["kirim_serah"] = ["pengiriman.lihat", "pengiriman.serah_kode"];
 
 const BARIS: BarisUnduhAntar = {
   unitKe: 1,
@@ -45,7 +47,10 @@ const BARIS: BarisUnduhAntar = {
   catatanKurir: null,
 };
 
-function repoPalsu(galat?: GalatRepoAdmin): RepoAdminPengiriman & { panggilan: string[] } {
+function repoPalsu(
+  galat?: GalatRepoAdmin,
+  serah: HasilSerahKode = { hasil: "DITERIMA", status: "DITERIMA", grupSelesai: false },
+): RepoAdminPengiriman & { panggilan: string[] } {
   const panggilan: string[] = [];
   return {
     panggilan,
@@ -80,6 +85,12 @@ function repoPalsu(galat?: GalatRepoAdmin): RepoAdminPengiriman & { panggilan: s
         ? Promise.reject(galat)
         : Promise.resolve({ status: "DIKIRIM", grupSelesai: false });
     },
+    serahDenganKode: (m) => {
+      panggilan.push(
+        `serah:${m.slotId}:${m.paketId}:${m.kode}:${m.versiSebelum}:${m.log.izinKode}:${m.log.alasan}`,
+      );
+      return galat ? Promise.reject(galat) : Promise.resolve(serah);
+    },
   };
 }
 
@@ -92,7 +103,12 @@ function cookieDari(setCookie: string | string[] | undefined, nama: string): str
   return "";
 }
 
-async function siapkan(o: { peran: string; repo?: RepoAdminPengiriman | null }) {
+async function siapkan(o: {
+  peran: string;
+  repo?: RepoAdminPengiriman | null;
+  kodeAmbilAktif?: boolean;
+  batasSerahKodePerMenit?: number;
+}) {
   let jam = new Date("2026-12-14T03:00:00Z");
   const auth = new RepoAuthPalsu();
   const rahasia = buatRahasiaTotp();
@@ -124,6 +140,10 @@ async function siapkan(o: { peran: string; repo?: RepoAdminPengiriman | null }) 
       sumberInventori: "local",
       originDiizinkan: KONFIG_UJI.originDiizinkan,
       batasMasukPerMenit: 100,
+      kodeAmbilAktif: o.kodeAmbilAktif ?? true,
+      ...(o.batasSerahKodePerMenit !== undefined
+        ? { batasSerahKodePerMenit: o.batasSerahKodePerMenit }
+        : {}),
     },
   });
   jam = new Date(jam.getTime() + 31_000);
@@ -419,5 +439,164 @@ describe("TOTP ulang T-040: unduhan berkontak & tidak diambil (F-28)", () => {
     });
     expect(r.statusCode).toBe(403);
     expect(panggilanDari(l.repo)).toEqual([]);
+  });
+});
+
+describe("serah drop point dengan kode ambil (T-062, PK-11)", () => {
+  const urlSerah = `/api/admin/pengiriman/slot/${SLOT}/paket/${PAKET}/serah-kode`;
+  const panggilanDari = (repo: RepoAdminPengiriman | null) =>
+    (repo as ReturnType<typeof repoPalsu>).panggilan;
+
+  it("izin pengiriman.serah_kode wajib; kode dinormalisasi; log tanpa kode", async () => {
+    const tanpaIzin = await siapkan({ peran: "kirim_status" });
+    const r = await tanpaIzin.app.inject({
+      method: "POST",
+      url: urlSerah,
+      headers: tanpaIzin.h,
+      payload: { kode: "AB3K9Z", versiSebelum: "1" },
+    });
+    expect(r.statusCode).toBe(403);
+    expect(panggilanDari(tanpaIzin.repo)).toEqual([]);
+    const l = await siapkan({ peran: "kirim_serah" });
+    const ok = await l.app.inject({
+      method: "POST",
+      url: urlSerah,
+      headers: l.h,
+      payload: { kode: " ab3-k9z ", versiSebelum: "7" },
+    });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json()).toEqual({ status: "DITERIMA", grupSelesai: false });
+    expect(panggilanDari(l.repo)).toEqual([
+      `serah:${SLOT}:${PAKET}:AB3K9Z:7:pengiriman.serah_kode:Serah di drop point dengan kode ambil`,
+    ]);
+  });
+
+  it("bentuk kode salah / field lain → 400 tanpa memanggil repo", async () => {
+    const l = await siapkan({ peran: "kirim_serah" });
+    for (const payload of [
+      { kode: "AB3K9", versiSebelum: "1" },
+      { kode: "AB0K9Z", versiSebelum: "1" },
+      { kode: "AB3K9Z", versiSebelum: "x" },
+      { kode: "AB3K9Z", versiSebelum: "1", kodeTotp: "123456" },
+      { versiSebelum: "1" },
+    ]) {
+      const r = await l.app.inject({ method: "POST", url: urlSerah, headers: l.h, payload });
+      expect(r.statusCode, JSON.stringify(payload)).toBe(400);
+    }
+    expect(panggilanDari(l.repo)).toEqual([]);
+  });
+
+  it("salah → 422 + sisa percobaan; terkunci → 423; galat repo DITOLAK → 422", async () => {
+    const salah = await siapkan({
+      peran: "kirim_serah",
+      repo: repoPalsu(undefined, { hasil: "SALAH", sisaPercobaan: 3 }),
+    });
+    const r1 = await salah.app.inject({
+      method: "POST",
+      url: urlSerah,
+      headers: salah.h,
+      payload: { kode: "AB3K9Z", versiSebelum: "1" },
+    });
+    expect(r1.statusCode).toBe(422);
+    expect(r1.json()).toMatchObject({ kode: "KODE_AMBIL_SALAH", sisaPercobaan: 3 });
+    const sampai = new Date("2026-12-14T03:30:00Z");
+    const kunci = await siapkan({
+      peran: "kirim_serah",
+      repo: repoPalsu(undefined, { hasil: "TERKUNCI", terkunciSampai: sampai }),
+    });
+    const r2 = await kunci.app.inject({
+      method: "POST",
+      url: urlSerah,
+      headers: kunci.h,
+      payload: { kode: "AB3K9Z", versiSebelum: "1" },
+    });
+    expect(r2.statusCode).toBe(423);
+    expect(r2.json()).toMatchObject({
+      kode: "KODE_AMBIL_TERKUNCI",
+      terkunciSampai: sampai.toISOString(),
+    });
+    const blokir = await siapkan({
+      peran: "kirim_serah",
+      repo: repoPalsu(undefined, { hasil: "DIBLOKIR" }),
+    });
+    const rb = await blokir.app.inject({
+      method: "POST",
+      url: urlSerah,
+      headers: blokir.h,
+      payload: { kode: "AB3K9Z", versiSebelum: "1" },
+    });
+    expect(rb.statusCode).toBe(423);
+    expect(rb.json<{ kode: string }>().kode).toBe("KODE_AMBIL_DIBLOKIR");
+    const tolak = await siapkan({
+      peran: "kirim_serah",
+      repo: repoPalsu(new GalatRepoAdmin("DITOLAK", "sudah dipakai")),
+    });
+    const r3 = await tolak.app.inject({
+      method: "POST",
+      url: urlSerah,
+      headers: tolak.h,
+      payload: { kode: "AB3K9Z", versiSebelum: "1" },
+    });
+    expect(r3.statusCode).toBe(422);
+  });
+
+  it("KODE_AMBIL_KUNCI kosong → 503 (gagal tertutup), bolehSerahKode false", async () => {
+    const l = await siapkan({ peran: "kirim_serah", kodeAmbilAktif: false });
+    const r = await l.app.inject({
+      method: "POST",
+      url: urlSerah,
+      headers: l.h,
+      payload: { kode: "AB3K9Z", versiSebelum: "1" },
+    });
+    expect(r.statusCode).toBe(503);
+    expect(r.json<{ kode: string }>().kode).toBe("KODE_AMBIL_NONAKTIF");
+    expect(panggilanDari(l.repo)).toEqual([]);
+  });
+
+  it("batas laju per admin → 429 + Retry-After", async () => {
+    const l = await siapkan({ peran: "kirim_serah", batasSerahKodePerMenit: 2 });
+    const kirim = () =>
+      l.app.inject({
+        method: "POST",
+        url: urlSerah,
+        headers: l.h,
+        payload: { kode: "AB3K9Z", versiSebelum: "1" },
+      });
+    expect((await kirim()).statusCode).toBe(200);
+    expect((await kirim()).statusCode).toBe(200);
+    const r = await kirim();
+    expect(r.statusCode).toBe(429);
+    expect(r.headers["retry-after"]).toBeDefined();
+    expect(panggilanDari(l.repo)).toHaveLength(2);
+  });
+
+  it("serah tanpa kode: DITERIMA + kodeTotp → TOTP diverifikasi & totpLolos; tanpa kodeTotp → repo yang menilai", async () => {
+    const l = await siapkan({ peran: "kirim_status" });
+    const body = { ke: "DITERIMA", versiSebelum: "5", alasan: "HP pembeli mati, cek KTP" };
+    const salah = await l.app.inject({
+      method: "POST",
+      url: urlStatus,
+      headers: l.h,
+      payload: { ...body, kodeTotp: "000000" },
+    });
+    expect(salah.statusCode).toBe(403);
+    const ok = await l.app.inject({
+      method: "POST",
+      url: urlStatus,
+      headers: l.h,
+      payload: { ...body, kodeTotp: l.totp() },
+    });
+    expect(ok.statusCode).toBe(200);
+    const biasa = await l.app.inject({
+      method: "POST",
+      url: urlStatus,
+      headers: l.h,
+      payload: body,
+    });
+    expect(biasa.statusCode).toBe(200);
+    expect(panggilanDari(l.repo)).toEqual([
+      `status:${SLOT}:${PAKET}:DITERIMA:5:HP pembeli mati, cek KTP:totp`,
+      `status:${SLOT}:${PAKET}:DITERIMA:5:HP pembeli mati, cek KTP`,
+    ]);
   });
 });

@@ -27,6 +27,7 @@ const syarat = (x: Partial<SyaratGrup> = {}): SyaratGrup => ({
 const grup = (x: Partial<GrupSaya> = {}, s: Partial<SyaratGrup> = {}): GrupSaya => ({
   kode: "QW7RTY",
   pathLink: "/g/QW7RTY",
+  zonaKode: "zona-uji",
   status: "DIBUKA",
   tagihanTerbit: false,
   peranSaya: "HOST",

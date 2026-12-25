@@ -1,0 +1,37 @@
+/* Lembar "Masukkan ke mana?" (T-064, U-03). Opsi = tombol blok ≥ 48 px, teks rata kiri. */
+.lembar-tujuan__daftar {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.lembar-tujuan__opsi {
+  display: grid;
+  gap: var(--space-1);
+  width: 100%;
+  min-height: 48px;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.lembar-tujuan__opsi:focus-visible {
+  outline: 3px solid var(--color-focus);
+  outline-offset: 2px;
+}
+.lembar-tujuan__nama {
+  font-weight: var(--weight-bold);
+}
+.lembar-tujuan__tanda {
+  font-weight: normal;
+  color: var(--color-text-muted);
+}
+.lembar-tujuan__ket {
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+}

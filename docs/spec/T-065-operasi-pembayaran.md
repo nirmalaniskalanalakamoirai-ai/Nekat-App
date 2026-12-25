@@ -4,7 +4,7 @@
 |---|---|
 | Squad | Build & QA (Joseph) — Payments & Billing Engineer |
 | Dasar | `project-specs/keputusan.md` §17 (DIPUTUSKAN 2026-12-24, sementara): TT-04, AG-01, AG-02, AG-03, AG-06, C16-01, C16-02; K-58 (21 Des); T-061 (WH-05/K-47) |
-| Migrasi | `0026_operasi_pembayaran_t065.sql` (dicadangkan **0029**; ganti nomor saat merge — isi tidak berubah, `when` 1797900000000) |
+| Migrasi | `0029_operasi_pembayaran_t065.sql` (sudah dinomori ulang ke **0029** saat merge — isi tidak berubah, `when` 1797900000000) |
 | Flow | `docs/flow/pembayaran.md` §4.2, §6.2, §8.2, §11 (FP-05, FP-13), §14 (TC-PAY-16b/c) |
 
 Tidak ada angka bisnis. Semua nominal berasal dari DB dan data tinjauan (hasil GET Xendit, bukan payload webhook).

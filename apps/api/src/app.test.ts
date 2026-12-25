@@ -54,13 +54,47 @@ describe("header keamanan global (T-057)", () => {
     }
     const h = await app.inject({ method: "GET", url: "/health" });
     expect(h.headers["cache-control"]).toBeUndefined();
-    expect(responsPublikBolehCache("GET", "/api/katalog/produk?q=beras")).toBe(true);
-    expect(responsPublikBolehCache("GET", "/api/legal/syarat")).toBe(true);
+    // Dicocokkan dengan POLA rute (req.routeOptions.url), bukan URL mentah (T-059).
+    expect(responsPublikBolehCache("GET", "/api/katalog/produk")).toBe(true);
+    expect(responsPublikBolehCache("GET", "/api/katalog/produk/:id")).toBe(true);
+    expect(responsPublikBolehCache("HEAD", "/api/legal/:jenis")).toBe(true);
     expect(responsPublikBolehCache("GET", "/api/zona")).toBe(true);
     expect(responsPublikBolehCache("POST", "/api/zona/cek")).toBe(false);
-    expect(responsPublikBolehCache("GET", "/api/zonax")).toBe(false);
+    expect(responsPublikBolehCache("GET", "/api/zona/cek")).toBe(false);
     expect(responsPublikBolehCache("GET", "/api/persetujuan")).toBe(false);
-    expect(responsPublikBolehCache("GET", "/api/legal/syarat/lain")).toBe(false);
+    expect(responsPublikBolehCache("GET", undefined)).toBe(false);
+    expect(responsPublikBolehCache("GET", "/api/katalog/produk", 503)).toBe(false);
+  });
+
+  it("URL dengan segmen titik / garis miring ganda / awalan publik tidak meminjam status publik (T-059)", async () => {
+    const a = buatApp({ logger: false });
+    // Rute uji pribadi di bawah awalan publik + rute publik yang menjawab 200.
+    a.get("/api/katalog/rahasia-uji", () => ({ pribadi: true }));
+    for (const url of [
+      "/api/katalog/../saldo",
+      "/api/katalog/%2e%2e/saldo",
+      "/api/katalog/./../pesanan",
+      "//api/saldo",
+      "/api//saldo",
+      "/api/katalog//kategori/../../saldo",
+      "/api/katalog/rahasia-uji",
+      "/api/legal/syarat/lain",
+      "/api/zonax",
+      "/health/../api/saldo",
+      "/api/katalog/produk/x/../../../saldo",
+    ]) {
+      const res = await a.inject({ method: "GET", url });
+      expect(res.headers["cache-control"], url).toBe("no-store");
+    }
+    // Rute publik yang tidak dikonfigurasi (503) juga no-store: galat tidak boleh di-cache.
+    const k = await a.inject({ method: "GET", url: "/api/katalog/kategori" });
+    expect(k.statusCode).toBeGreaterThanOrEqual(400);
+    expect(k.headers["cache-control"]).toBe("no-store");
+    // Rute publik sehat tetap tidak dipaksa no-store, walau dengan query string.
+    const h = await a.inject({ method: "GET", url: "/health?x=1" });
+    expect(h.statusCode).toBe(200);
+    expect(h.headers["cache-control"]).toBeUndefined();
+    await a.close();
   });
 
   it("nilai yang sudah diisi plugin tidak ditimpa", async () => {

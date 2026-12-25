@@ -8,7 +8,7 @@
 //     akun DIBEKUKAN tetap dicatat
 //   - cabut manual bersamaan dengan job: urutan kunci akun FOR SHARE → status_cod FOR UPDATE membuat keduanya
 //     berurutan; log_status_cod tetap satu rantai sebelum → sesudah
-//   - versi KPI (CD-02 DEFAULT): versi yang disimpan di tengah minggu baru dipakai minggu berikutnya (TC-COD-10)
+//   - versi KPI (CD-02): versi yang disimpan di tengah minggu baru dipakai minggu berikutnya (TC-COD-10)
 //   - job end-to-end: minggu terlewat dievaluasi berurutan, `job_run(kpi-cod:YYYY-Www)` SELESAI, rerun no-op
 //   - T-053a sumber individu: COD LUNAS tunai = selesai, DITOLAK = penolakan, gagal antar final setelah paket
 //     DIKIRIM = batal setelah kirim (tanpa paket berangkat = gagal lain); XENDIT paket DITERIMA / TIDAK_DIAMBIL;

@@ -603,6 +603,7 @@ export const LABEL_JENIS_TINJAUAN: Record<string, string> = {
   TIMPAAN_KEDALUWARSA: "Timpaan modal kedaluwarsa",
   PICKING_GAGAL: "Picking gagal",
   KONFLIK_IDEMPOTENSI: "Konflik idempotensi",
+  KODE_AMBIL_TERKUNCI: "Kode ambil salah berulang",
 };
 
 export const LABEL_SATUAN: Record<JenisSatuan, string> = {
@@ -696,6 +697,8 @@ export interface PaketWeb {
   jumlahUnit: number;
   versi: string;
   statusBerikut: string[];
+  /** T-062: keadaan kode ambil (tanpa kode). null = pembeli belum membuka kode / bukan drop point. */
+  kodeAmbil: { dipakai: boolean; terkunciSampai: string | null; diblokir: boolean } | null;
 }
 
 export interface DetailPengirimanWeb {
@@ -727,6 +730,8 @@ export interface DetailPengirimanWeb {
   } | null;
   bolehUbahStatus: boolean;
   bolehKontak: boolean;
+  /** T-062: izin pengiriman.serah_kode DAN kode ambil aktif di server. */
+  bolehSerahKode: boolean;
 }
 
 export interface BarisAntarCetak {
@@ -779,6 +784,13 @@ export const apiPengiriman = {
     minta<{ status: string; grupSelesai: boolean }>(
       "POST",
       `/pengiriman/slot/${slotId}/paket/${paketId}/status`,
+      d,
+    ),
+  /** T-062: serah di drop point dengan kode ambil dari layar pembeli (422 salah, 423 terkunci). */
+  serahKode: (slotId: string, paketId: string, d: { kode: string; versiSebelum: string }) =>
+    minta<{ status: string; grupSelesai: boolean }>(
+      "POST",
+      `/pengiriman/slot/${slotId}/paket/${paketId}/serah-kode`,
       d,
     ),
 };

@@ -9,6 +9,14 @@ export const ANTREAN = {
   cutoff: "slot-cutoff",
   /** J-01 sapu: tagihan DITERBITKAN lewat kedaluwarsa → antrean proses TTL (apps/worker/src/ttl/jobs.ts). */
   ttlSapu: "tagihan-ttl-sapu",
+  /** J-19 pengirim outbox WA (apps/worker/src/wa/jobs.ts, policy `stately`). WA_MODE=log → pesan_wa LOG. */
+  waKirim: "wa-kirim",
+  /** Outbox picking → LocalInventory (apps/worker/src/worker.ts ANTREAN_INVENTORI). Diterima → paket (G12). */
+  kirimPicking: "inventori-kirim-picking",
+  /** J-08 daftar antar per slot (ANTREAN_PENGIRIMAN). */
+  daftarAntar: "pengiriman-daftar-antar",
+  /** T-052c: pesanan individu (COD terbit / lunas) → outbox picking (ANTREAN_PENGIRIMAN). */
+  individuSiap: "pengiriman-individu-siap",
 } as const;
 
 export async function picuJob(nama: (typeof ANTREAN)[keyof typeof ANTREAN]): Promise<void> {
@@ -25,8 +33,9 @@ export async function picuJob(nama: (typeof ANTREAN)[keyof typeof ANTREAN]): Pro
   boss.on("error", () => undefined);
   await boss.start();
   try {
-    const id = await boss.send(nama, {});
-    if (id === null) throw new Error(`job ${nama} tidak masuk antrean`);
+    // null = policy antrean menolak job kedua karena sudah ada job MENUNGGU (mis. `stately` wa-kirim). Job yang
+    // menunggu itu baru berjalan setelah data tes di-commit, jadi efeknya sama dengan job baru.
+    await boss.send(nama, {});
   } finally {
     await boss.stop({ graceful: false });
   }

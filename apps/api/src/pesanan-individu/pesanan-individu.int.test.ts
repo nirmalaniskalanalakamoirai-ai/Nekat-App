@@ -1496,4 +1496,172 @@ describe.skipIf(!URL_ADMIN)("pesanan individu T-051 (PostgreSQL nyata)", () => {
       ]),
     ).toBe(0);
   });
+  // ---- T-060 (keputusan.md §17, DIPUTUSKAN 24 Des 2026 sementara) ----
+
+  it("CD-10: maks. 1 pesanan COD terbuka per akun (409 COD_MASIH_ADA_TERBUKA); Xendit tetap boleh; setelah ditutup boleh lagi", async () => {
+    const layak = await akunLayak();
+    const tujuan = { jenis: "ALAMAT", alamatId: await alamat(layak) };
+    const pertama = await terbit(layak, { metode: "COD", tujuan });
+    expect(pertama.status).toBe(201);
+    const kedua = await terbit(layak, { metode: "COD", tujuan });
+    expect(kedua.status).toBe(409);
+    expect(kedua.json).toMatchObject({ kode: "COD_MASIH_ADA_TERBUKA" });
+    expect(String(kedua.json["pesan"])).toMatch(/belum selesai/);
+    // Pratinjau menyebut alasannya (akun sudah layak); bayar online tetap tersedia.
+    const pr = await pratinjau(layak, tujuan);
+    expect((pr.json["metode"] as { cod: { tersedia: boolean; kode: string } }).cod).toMatchObject({
+      tersedia: false,
+      kode: "COD_MASIH_ADA_TERBUKA",
+    });
+    expect((await terbit(layak, { tujuan })).status).toBe(201);
+    expect(
+      await angka(
+        `SELECT count(*)::int AS v FROM invoice WHERE pembayar_akun_id = $1 AND metode_bayar = 'COD'`,
+        [layak],
+      ),
+    ).toBe(1);
+    // COD pertama selesai (dibatalkan) → tidak terbuka lagi → COD baru boleh.
+    await q(`UPDATE invoice SET status = 'DIBATALKAN' WHERE id = $1`, [pesanan(pertama).invoiceId]);
+    expect((await terbit(layak, { metode: "COD", tujuan })).status).toBe(201);
+  });
+
+  it("CD-10 paralel: dua COD bersamaan untuk akun yang sama → tepat satu terbit (status_cod FOR UPDATE)", async () => {
+    const layak = await akunLayak();
+    const tujuan = { jenis: "ALAMAT", alamatId: await alamat(layak) };
+    const total = await totalPratinjau(layak, tujuan);
+    const hasil = await Promise.all(
+      [0, 1, 2].map(() => terbit(layak, { metode: "COD", tujuan, total })),
+    );
+    expect(hasil.map((r) => r.status).sort()).toEqual([201, 409, 409]);
+    expect(
+      await angka(
+        `SELECT count(*)::int AS v FROM invoice WHERE pembayar_akun_id = $1 AND metode_bayar = 'COD'
+            AND status = 'DITERBITKAN'`,
+        [layak],
+      ),
+    ).toBe(1);
+  });
+
+  it("CD-06: kapasitas slot ditegakkan (drop point & antar rumah dihitung); tepat penuh boleh; NULL = tanpa batas", async () => {
+    const slotKap = await satu(
+      `INSERT INTO slot_kirim (zona_id, tanggal, mulai, selesai, cut_off_pada, kapasitas_gram)
+       VALUES ($1, '2099-01-03', '09:00', '23:00', '2099-01-02T00:00:00Z', 1500) RETURNING id`,
+      [v("zona1")],
+    );
+    id["slotKap"] = slotKap;
+    const a = await buatAkun();
+    const b = await buatAkun();
+    // sj1 = 500 g. 2 pcs (1.000 g) → muat; 2 pcs lagi (2.000 g > 1.500) → SLOT_PENUH; 1 pcs (1.500 g) → muat.
+    expect((await terbit(a, { slot: "slotKap" })).status).toBe(201);
+    const penuh = await terbit(b, {
+      slot: "slotKap",
+      tujuan: { jenis: "ALAMAT", alamatId: await alamat(b) },
+    });
+    expect(penuh.status).toBe(409);
+    expect(penuh.json).toMatchObject({ kode: "SLOT_PENUH" });
+    expect(String(penuh.json["pesan"])).toMatch(/penuh/);
+    expect(
+      (await terbit(b, { slot: "slotKap", baris: [{ satuanJualId: v("sj1"), qty: 1 }] })).status,
+    ).toBe(201);
+    expect(
+      (await terbit(b, { slot: "slotKap", baris: [{ satuanJualId: v("sj1"), qty: 1 }] })).status,
+    ).toBe(409);
+    // Tagihan yang kedaluwarsa membebaskan kapasitas (muatan dihitung ulang dari tagihan hidup).
+    const [lama] = await q(
+      `SELECT i.id FROM invoice i JOIN pesanan_individu p ON p.invoice_id = i.id
+        WHERE p.slot_kirim_id = $1 AND p.akun_id = $2`,
+      [slotKap, a],
+    );
+    await q(`UPDATE invoice SET status = 'KEDALUWARSA' WHERE id = $1`, [lama?.["id"]]);
+    expect((await terbit(a, { slot: "slotKap" })).status).toBe(201);
+    // Slot tanpa kapasitas (NULL) tidak dibatasi.
+    expect((await terbit(a, { baris: [{ satuanJualId: v("sj1"), qty: 50 }] })).status).toBe(201);
+  });
+
+  it("CD-06 paralel: dua akun bersamaan, sisa kapasitas cukup untuk satu → tepat satu terbit", async () => {
+    id["slotKap2"] = await satu(
+      `INSERT INTO slot_kirim (zona_id, tanggal, mulai, selesai, cut_off_pada, kapasitas_gram)
+       VALUES ($1, '2099-01-04', '09:00', '23:00', '2099-01-03T00:00:00Z', 1000) RETURNING id`,
+      [v("zona1")],
+    );
+    const akun = [await buatAkun(), await buatAkun(), await buatAkun()];
+    const total = await totalPratinjau(akun[0] ?? "", dp());
+    const hasil = await Promise.all(akun.map((x) => terbit(x, { slot: "slotKap2", total })));
+    expect(hasil.map((r) => r.status).sort()).toEqual([201, 409, 409]);
+  });
+
+  it("CD-07: promo diskon berlaku untuk pesanan individu (tampil terpisah, kuota direservasi), tanpa biaya admin", async () => {
+    await q(`INSERT INTO konfigurasi (kunci, nilai) VALUES ('promo.batas_bawah_bp', '0')
+             ON CONFLICT (kunci) DO UPDATE SET nilai = EXCLUDED.nilai`);
+    await q(`INSERT INTO konfigurasi (kunci, nilai) VALUES ('biaya_admin.per_akun_per_grup', '500')
+             ON CONFLICT (kunci) DO UPDATE SET nilai = EXCLUDED.nilai`);
+    const aturan =
+      await satu(`INSERT INTO aturan_diskon (nama, jenis, nilai_persen, cakupan_jenis, berlaku_mulai,
+        berlaku_sampai, kuota, aktif) VALUES ('Uji individu', 'PERSEN', 5, 'SEMUA', now() - interval '1 day',
+        now() + interval '1 day', 1, true) RETURNING id`);
+    try {
+      const akun = await buatAkun();
+      const pr = await pratinjau(akun, dp());
+      const rincian = pr.json["rincian"] as {
+        baris: { hargaRp: number }[];
+        subtotalBarangRp: number;
+        potonganRp: number;
+        biayaAdminRp: number;
+        subsidiOngkirRp: number;
+        totalRp: number;
+      };
+      // Harga barang tetap harga kartu (1.200); diskon komponen terpisah.
+      expect(rincian.baris[0]?.hargaRp).toBe(1_200);
+      expect(rincian.potonganRp).toBe(120);
+      expect(rincian.biayaAdminRp).toBe(0);
+      expect(rincian.totalRp).toBe(rincian.subtotalBarangRp - rincian.potonganRp);
+      const r = await terbit(akun);
+      expect(r.status).toBe(201);
+      const p = pesanan(r) as ReturnType<typeof pesanan> & { potonganRp: number };
+      expect(p.potonganRp).toBe(120);
+      const [i] = await q(
+        `SELECT potongan_rp::int AS pot, biaya_admin_rp::int AS adm, total_rp::int AS total FROM invoice WHERE id = $1`,
+        [p.invoiceId],
+      );
+      expect(i).toEqual({ pot: 120, adm: 0, total: 2_280 });
+      expect(
+        await angka(
+          `SELECT COALESCE(SUM(nilai_rp), 0)::int AS v FROM baris_invoice WHERE invoice_id = $1`,
+          [p.invoiceId],
+        ),
+      ).toBe(2_280);
+      expect(
+        await q(
+          `SELECT jenis, nilai_rp::int AS nilai FROM baris_invoice WHERE invoice_id = $1 AND jenis <> 'BARANG'`,
+          [p.invoiceId],
+        ),
+      ).toEqual([{ jenis: "DISKON", nilai: -120 }]);
+      expect(
+        await angka(
+          `SELECT count(*)::int AS v FROM baris_invoice WHERE invoice_id = $1 AND jenis = 'BARANG'
+             AND potongan_baris_rp = 120 AND promo_batas_bawah_bp = 0`,
+          [p.invoiceId],
+        ),
+      ).toBe(1);
+      expect(
+        await q(`SELECT akun_id, status FROM pemakaian_promo WHERE aturan_diskon_id = $1`, [
+          aturan,
+        ]),
+      ).toEqual([{ akun_id: akun, status: "DIRESERVASI" }]);
+      // Lunas → TERPAKAI (trigger status tagihan yang sama dengan grup).
+      await bayarLunas(akun, p.invoiceId);
+      expect(
+        await q(`SELECT status FROM pemakaian_promo WHERE aturan_diskon_id = $1`, [aturan]),
+      ).toEqual([{ status: "TERPAKAI" }]);
+      // Kuota habis → akun lain tanpa diskon.
+      const lain = await buatAkun();
+      const r2 = await terbit(lain);
+      expect(r2.status).toBe(201);
+      expect((pesanan(r2) as { potonganRp?: number }).potonganRp).toBe(0);
+      expect(await cariSelisihSaldo(db)).toEqual([]);
+    } finally {
+      await q(`UPDATE aturan_diskon SET aktif = false WHERE id = $1`, [aturan]);
+      await q(`DELETE FROM konfigurasi WHERE kunci = 'biaya_admin.per_akun_per_grup'`);
+    }
+  });
 });

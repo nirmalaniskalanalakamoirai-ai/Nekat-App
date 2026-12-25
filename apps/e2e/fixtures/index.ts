@@ -17,7 +17,13 @@ export interface FixtureE2E {
    * HP pembeli baru: context terpisah, zona tes tersimpan di perangkat, sudah masuk (OTP lewat API) dan
    * menyetujui S&K kecuali `setujuLegal: false`.
    */
-  pembeliBaru: (o?: { nama?: string; setujuLegal?: boolean; masuk?: boolean }) => Promise<Pembeli>;
+  pembeliBaru: (o?: {
+    nama?: string;
+    setujuLegal?: boolean;
+    masuk?: boolean;
+    /** Opt-in WA saat masuk (N-13); dibutuhkan tes yang memeriksa outbox/pesan_wa (E2E-13). */
+    waOptin?: boolean;
+  }) => Promise<Pembeli>;
 }
 
 async function contextBaru(browser: Browser, dibuka: BrowserContext[]): Promise<BrowserContext> {
@@ -53,6 +59,7 @@ export const test = dasar.extend<FixtureE2E>({
       const akun = await masukAkun(context, {
         ...(o.nama !== undefined ? { nama: o.nama } : {}),
         ...(o.setujuLegal !== undefined ? { setujuLegal: o.setujuLegal } : {}),
+        ...(o.waOptin !== undefined ? { waOptin: o.waOptin } : {}),
       });
       return { ...akun, page };
     });

@@ -1308,6 +1308,20 @@ describe.skipIf(!URL_ADMIN)("T-033a J-01 TTL tagihan (PostgreSQL nyata)", () => 
     expect(await rinci(a.grupId)).toBe(1);
     expect(await rinci(b.grupId)).toBe(1);
     expect(await rinci(c.grupId)).toBe(0);
+    // T-059: alasan tahan grup DITAHAN ikut di data alert; grup belum ditahan → null.
+    const dataRinci = async (g: string) =>
+      (
+        await q(
+          `SELECT data FROM log_audit WHERE jenis = 'ALERT_CUTOFF_TERTAHAN' AND ref_id = $1 LIMIT 1`,
+          [g],
+        )
+      )[0]?.["data"];
+    expect(await dataRinci(b.grupId)).toMatchObject({
+      status: "DITAHAN",
+      alasan: "DITAHAN",
+      alasanTahan: "DI_BAWAH_MODAL",
+    });
+    expect(await dataRinci(a.grupId)).toMatchObject({ alasanTahan: null });
     // Satu alert error agregat untuk jam ini (bukan satu per grup).
     expect(kirim).toHaveLength(1);
     const [glob] = await q(
