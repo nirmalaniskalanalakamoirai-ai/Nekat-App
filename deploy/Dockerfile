@@ -92,7 +92,7 @@ CMD ["node", "dist/main.js"]
 
 # ---------------------------------------------------------------------------------------------------
 # Target web: Caddy (HTTPS otomatis Let's Encrypt) menyajikan PWA + meneruskan /api ke container api.
-FROM caddy:2.10.2-alpine AS web
+FROM caddy:2.11.9-alpine AS web
 ENV XDG_CONFIG_HOME=/config \
     XDG_DATA_HOME=/data
 # User tanpa hak root. Port 80/443 tetap bisa dibuka karena biner caddy image resmi membawa file capability
