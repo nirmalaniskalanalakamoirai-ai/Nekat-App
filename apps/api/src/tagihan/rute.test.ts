@@ -260,12 +260,18 @@ describe("rute tagihan: audit O-3 akun dibekukan membaca tanpa instruksi bayar",
       });
     const beku = await rakit(true).inject({ method: "GET", url: URL_STATUS });
     expect(beku.statusCode).toBe(200);
-    expect(beku.json()).toMatchObject({ metodeTersedia: [], pembayaran: { instruksi: null } });
+    expect(beku.json()).toMatchObject({
+      metodeTersedia: [],
+      pembayaran: { instruksi: null },
+      hanyaBaca: true,
+    });
     const aktif = await rakit(false).inject({ method: "GET", url: URL_STATUS });
     expect(
       aktif.json<{ metodeTersedia: unknown[]; pembayaran: { instruksi: unknown } }>().pembayaran
         .instruksi,
     ).not.toBeNull();
     expect(aktif.json<{ metodeTersedia: unknown[] }>().metodeTersedia).toHaveLength(2);
+    // Akun aktif: penanda hanya-baca tidak dikirim (FE menampilkan jalan bayar seperti biasa).
+    expect(aktif.json<{ hanyaBaca?: boolean }>().hanyaBaca).toBeUndefined();
   });
 });

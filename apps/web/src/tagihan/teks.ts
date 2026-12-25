@@ -6,6 +6,8 @@ export const T = {
   memuat: "Memuat tagihan…",
   tidakDitemukan: "Tagihan tidak ditemukan.",
   gangguan: "Pembayaran sedang gangguan. Coba lagi beberapa menit.",
+  akunDibekukan:
+    "Akunmu sedang dibekukan. Status tagihan tetap bisa dilihat, tetapi tagihan ini tidak bisa dibayar sekarang.",
   cobaLagi: "Coba lagi",
   offline: "Tidak bisa cek status saat offline. Instruksi di bawah tetap berlaku.",
   bayar: "Bayar",

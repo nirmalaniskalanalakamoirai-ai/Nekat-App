@@ -176,6 +176,7 @@ export const ruteTagihan: FastifyPluginCallbackZod<OpsiRuteTagihan> = (r, opsi, 
         : [],
       waktuServer: sekarang.toISOString(),
       hasil,
+      ...(hanyaBaca ? { hanyaBaca: true } : {}),
     };
   };
 

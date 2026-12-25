@@ -192,7 +192,10 @@ export function HalamanTagihan() {
     tolakBerlaku,
   );
   const p = d.pembayaran;
-  const bolehPilih = keadaan === "PILIH_METODE" || (gantiMetode && keadaan === "MENUNGGU_BAYAR");
+  // C16-01: akun DIBEKUKAN hanya melihat status — tanpa tombol bayar, coba lagi, atau pesan "gangguan".
+  const beku = d.hanyaBaca === true;
+  const bolehPilih =
+    !beku && (keadaan === "PILIH_METODE" || (gantiMetode && keadaan === "MENUNGGU_BAYAR"));
   // Sedang dikonfirmasi/diperiksa: jangan tampilkan ajakan bayar (nominal, hitung mundur, QR/VA).
   const sedangDicek =
     keadaan === "MEMERIKSA" ||
@@ -241,7 +244,13 @@ export function HalamanTagihan() {
         </div>
       )}
 
-      {pesan && (
+      {beku && (
+        <p className="tagihan__peringatan" role="alert">
+          {T.akunDibekukan}
+        </p>
+      )}
+
+      {pesan && !beku && (
         <p className="tagihan__peringatan" role="alert">
           {pesan}
         </p>
@@ -249,7 +258,7 @@ export function HalamanTagihan() {
 
       <StatusAkhir keadaan={keadaan} d={d} />
 
-      {keadaan === "MENYIAPKAN" && p && (
+      {!beku && keadaan === "MENYIAPKAN" && p && (
         <div className="card l-stack">
           <p role="status">{T.menyiapkan}</p>
           <button
@@ -265,7 +274,7 @@ export function HalamanTagihan() {
         </div>
       )}
 
-      {keadaan === "BAYAR_SALDO" && (
+      {!beku && keadaan === "BAYAR_SALDO" && (
         <div className="card l-stack">
           {galatSaldo === null ? (
             <button
@@ -312,7 +321,7 @@ export function HalamanTagihan() {
         </p>
       )}
 
-      {keadaan === "MENUNGGU_BAYAR" && !gantiMetode && (
+      {!beku && keadaan === "MENUNGGU_BAYAR" && !gantiMetode && (
         <button
           type="button"
           className="btn btn--ghost btn--block"
