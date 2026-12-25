@@ -16,9 +16,7 @@
 --      VALIDATE).
 -- Fungsi baru: `SET search_path = pg_catalog, public, pg_temp` (CWE-426, T-056).
 --
--- URUTAN: branch paralel memakai 0026/0027. Berkas ini bernomor 0026 di branch-nya sendiri (jurnal wajib idx
--- berurutan) dengan `when` = 1797800000000 (di atas 0026/0027 paralel = 1797600000000/1797700000000), sehingga
--- saat merge cukup diganti nama/tag/idx menjadi 0028 tanpa mengubah isi atau `when`.
+-- URUTAN: dinomori ulang 0026 → 0027 saat merge main (setelah 0026 T-060); `when` tetap 1797800000000.
 
 -- 1. kode_ambil_paket -------------------------------------------------------------------------------------
 CREATE TABLE "kode_ambil_paket" (

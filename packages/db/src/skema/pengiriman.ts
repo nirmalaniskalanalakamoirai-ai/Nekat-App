@@ -119,7 +119,7 @@ export const daftarAntarStop = pgTable(
 );
 
 /**
- * T-062 (PK-11, migrasi 0026→0028 saat merge): kode ambil drop point per paket. `kodeSandi` = AES-256-GCM
+ * T-062 (PK-11, migrasi 0027): kode ambil drop point per paket. `kodeSandi` = AES-256-GCM
  * (iv‖tag‖ct, AAD paket_id), `kodeHmac` = HMAC-SHA256 terikat paket_id; kunci dari env KODE_AMBIL_KUNCI.
  * Trigger: INSERT hanya untuk paket SIAP_DIAMBIL ber-drop point; isi tetap; dipakai sekali; tanpa DELETE.
  */
