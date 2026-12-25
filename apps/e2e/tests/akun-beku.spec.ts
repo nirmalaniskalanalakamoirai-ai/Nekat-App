@@ -43,7 +43,8 @@ test("E2E-25: akun dibekukan setelah gabung → progres turun, checkout & tagiha
   await bekukan(budi.id);
   await host.page.reload();
   await expect(host.page.getByText("2 akun · syarat 3 akun")).toBeVisible();
-  await expect(host.page.getByText("Kurang 1 orang lagi")).toBeVisible();
+  // U-08 (T-064): status grup < minimum akun = "Kurang {x} orang".
+  await expect(host.page.getByText("Kurang 1 orang", { exact: true })).toBeVisible();
   await expect(host.page.getByRole("paragraph").filter({ hasText: "Total kamu" })).toHaveText(
     /^Total kamu\s*Rp3\.600$/,
   );
