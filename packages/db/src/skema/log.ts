@@ -70,6 +70,8 @@ export const JENIS_TINJAUAN = [
   "NOMINAL_TIDAK_COCOK",
   "PICKING_GAGAL",
   "KONFLIK_IDEMPOTENSI",
+  // T-062 (PK-11): kode ambil drop point salah berulang → paket dikunci sementara.
+  "KODE_AMBIL_TERKUNCI",
 ] as const;
 export const STATUS_TINJAUAN = ["TERBUKA", "SELESAI", "DIABAIKAN"] as const;
 

@@ -134,12 +134,19 @@ export const SEED_IZIN: readonly (readonly [
     false,
   ],
   ["pengiriman.ubah_status", "Ubah status kirim paket (alasan wajib, tercatat)", false],
+  // T-062 (migrasi kode ambil): serah di drop point dengan kode ambil pembeli (salah berulang dikunci).
+  [
+    "pengiriman.serah_kode",
+    "Serah paket di drop point dengan mencocokkan kode ambil pembeli (salah berulang dikunci)",
+    false,
+  ],
   // T-041 (migrasi 0020): laporan harian (hitungan). Nominal uang tetap butuh `laporan.keuangan` + TOTP.
   ["laporan.lihat", "Lihat laporan harian (hitungan) & unduh CSV tanpa nominal uang", false],
   // T-034 (migrasi 0021): COD — izin terpisah per tindakan (cabut manual & ubah nilai KPI: TOTP ulang + alasan).
   ["cod.lihat", "Lihat status COD akun, riwayat, dan nilai KPI COD", false],
   ["cod.cabut", "Cabut COD akun secara manual (alasan wajib, TOTP, tercatat)", false],
-  ["cod.ambang_ubah", "Ubah nilai KPI COD (versi baru, alasan wajib, TOTP, tercatat)", false],
+  // CD-01 (DIPUTUSKAN 24 Des 2026 sementara; migrasi 0026): ubah nilai KPI COD hanya owner.
+  ["cod.ambang_ubah", "Ubah nilai KPI COD (versi baru, alasan wajib, TOTP, tercatat)", true],
   // T-051 (migrasi 0022): penyelesaian pesanan COD (konfirmasi tunai four-eyes K-60, gagal antar/penolakan).
   ["cod.tunai_catat", "Catat tunai COD diterima (nomor bukti, alasan, TOTP, tercatat)", false],
   [

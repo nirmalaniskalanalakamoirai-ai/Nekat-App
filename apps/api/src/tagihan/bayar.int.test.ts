@@ -414,6 +414,25 @@ describe.skipIf(!URL_ADMIN)("bayar tagihan QRIS/VA (PostgreSQL nyata + mock Xend
     expect(r.json).toMatchObject({ kode: "SUDAH_LUNAS" });
   });
 
+  it("WH-05 (T-061): pembayaran LUNAS_TERLAMBAT / NOMINAL_TIDAK_COCOK → 409 tanpa pembayaran baru & tanpa panggilan Xendit", async () => {
+    const akun = await buatAkun();
+    const kasus = [
+      ["LUNAS_TERLAMBAT", "PEMBAYARAN_TERLAMBAT_ADA"],
+      ["NOMINAL_TIDAK_COCOK", "PEMBAYARAN_DITINJAU"],
+    ] as const;
+    for (const [statusLama, kode] of kasus) {
+      const inv = await buatTagihan(akun);
+      await q(`INSERT INTO pembayaran (invoice_id, metode, jumlah_rp, kunci_idempotensi, status, kedaluwarsa_pada, paid_at_gateway)
+               VALUES ('${inv}', 'QRIS', 150000, 'bayar:${inv}:1', '${statusLama}', now(), now())`);
+      const sebelum = mock.permintaan.length;
+      const r = await bayar(akun, inv, { metode: "QRIS" });
+      expect(r.status).toBe(409);
+      expect(r.json).toMatchObject({ kode });
+      expect(await pembayaranDb(inv)).toHaveLength(1);
+      expect(mock.permintaan.length).toBe(sebelum);
+    }
+  });
+
   it("migrasi 0008: LUNAS_TERLAMBAT di luar UK satu-hidup; KEDALUWARSA/GAGAL → LUNAS_TERLAMBAT boleh, → LUNAS tidak", async () => {
     const akun = await buatAkun();
     const inv = await buatTagihan(akun);

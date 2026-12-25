@@ -174,7 +174,13 @@ cd /opt/nekat/deploy
 ```
 
 Ini membuat `deploy/.env.produksi` (hanya bisa dibaca user Anda, diabaikan git) berisi kunci acak untuk
-database, login, admin, dan checkout. Kunci tidak ditampilkan.
+database, login, admin, checkout, dan kode ambil drop point (`KODE_AMBIL_KUNCI`). Kunci tidak ditampilkan.
+
+**Server yang sudah berjalan sebelum T-062** (file `.env.produksi` sudah ada): jalankan lagi
+`./nekat.sh siapkan-env`. File lama tidak ditimpa; hanya `KODE_AMBIL_KUNCI` yang masih kosong diisi kunci
+acak. Lalu `./nekat.sh mulai` dan simpan ulang salinan `.env.produksi`. Tanpa kunci ini kode ambil nonaktif
+(pembeli tidak melihat kode; serah di drop point hanya dengan kode authenticator admin). Mengganti kunci
+membuat kode yang sedang beredar tidak berlaku (paket tersebut diserahkan tanpa kode).
 
 ### 6b. Isi bagian yang harus diisi manual
 
@@ -412,7 +418,7 @@ aplikasi memakai `nekat_app` yang tidak bisa mengubah struktur tabel.
 
 | Perintah | Fungsi |
 |---|---|
-| `./nekat.sh siapkan-env` | Buat `.env.produksi` berisi kunci acak (sekali) |
+| `./nekat.sh siapkan-env` | Buat `.env.produksi` berisi kunci acak (sekali); file lama: hanya melengkapi kunci baru yang kosong (`KODE_AMBIL_KUNCI`) |
 | `./nekat.sh mulai` | Build + jalankan / terapkan perubahan `.env.produksi` |
 | `./nekat.sh status` | Status container + versi aktif |
 | `./nekat.sh cek` | Cek konfigurasi ✓/✗ + alamat webhook (tanpa rahasia) |

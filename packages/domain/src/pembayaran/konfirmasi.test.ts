@@ -57,7 +57,7 @@ describe("putuskanKonfirmasi (§6.2)", () => {
       expect(putuskanKonfirmasi(paid(), k({ invoiceStatus: s })).jenis).toBe("TERLAMBAT");
     }
     expect(putuskanKonfirmasi(paid(), k({ grupMenerimaBayar: false })).jenis).toBe("TERLAMBAT");
-    // K-47 DEFAULT: tidak menghidupkan peserta; tanda dalam TTL untuk admin.
+    // K-47 (DIPUTUSKAN 2026-12-24): tidak menghidupkan peserta; tanda dalam TTL untuk admin.
     expect(putuskanKonfirmasi(paid(), k({ pesertaMenungguBayar: false }))).toEqual({
       jenis: "TERLAMBAT",
       dalamTtl: true,

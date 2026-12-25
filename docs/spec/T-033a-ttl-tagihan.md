@@ -31,7 +31,7 @@ Tidak ada angka bisnis di kode maupun dokumen ini. `invoice.ttl_menit` dan `pemb
 | Penjadwalan `startAfter = kedaluwarsa_pada + tenggang` saat tagihan terbit | T-033 (penerbit tagihan) | Sapuan tiap menit menjadi jalur utama. Keterlambatan maksimal ±1 menit + tenggang |
 | Filter COD `metode_bayar <> 'COD'` | K-57 (kolom belum ada) | Fase 1 hanya tagihan grup, dan grup tanpa COD (K-31). TODO di `sapuJatuhTempo` |
 | Tabel `alert_operasional` + WA-31 ke admin | T-041 | Alert = log terstruktur `{"alert":true,kode,ref,sumber}` level error + baris `log_audit ALERT_{kode}` sebagai dedup (TT-05) |
-| Guard bayar ulang setelah LUNAS_TERLAMBAT / peserta DIKELUARKAN | K-47, WH-05 (T-029) | Tidak diubah (lihat T-030 §3) |
+| Guard bayar ulang setelah LUNAS_TERLAMBAT / peserta DIKELUARKAN | K-47, WH-05 (T-029) | Dikerjakan T-061 (DIPUTUSKAN 2026-12-24 sementara; lihat pembayaran.md §4.2) |
 | Alert `JOB_TERLAMBAT` (`job_terlambat_detik > 300`) | T-045 metrik | Belum. `CUTOFF_TERTAHAN` menangkap dampaknya di tingkat grup |
 
 ## 2. Alur J-01 per tagihan (`LayananTtl.proses`)

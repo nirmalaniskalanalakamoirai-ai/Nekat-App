@@ -25,6 +25,7 @@ import {
   snapshotLogHarga,
   tandaKonfirmasi,
   terapkanUbahHarga,
+  timpaanDiBawahModalGudang,
   ALASAN_LUAR_HARGA,
   type AturanDiskon,
   type DampakPromoHarga,
@@ -166,6 +167,8 @@ function dtoHasil(h: HasilPanelHarga, data: DataHargaProduk) {
             dataPada: m?.modal.dataPada?.toISOString() ?? null,
           },
           timpaan: m?.timpaan ?? null,
+          // T-059 (audit T-046 #7): timpaan aktif < modal Gudang terkini → tandai untuk ditinjau admin.
+          timpaanDiBawahModalGudang: m ? timpaanDiBawahModalGudang(m) : false,
           sel: Object.fromEntries(
             LEVEL_HARGA.map((l) => {
               const c = s.tabel.sel[l];

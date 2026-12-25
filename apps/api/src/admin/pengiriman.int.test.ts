@@ -169,8 +169,10 @@ describe.skipIf(!URL_ADMIN)("panel picking & antar T-040 (PostgreSQL nyata)", ()
     );
     expect(izin.map((r) => `${String(r["peran_kode"])}:${String(r["izin_kode"])}`)).toEqual([
       "admin:pengiriman.lihat",
+      "admin:pengiriman.serah_kode",
       "admin:pengiriman.ubah_status",
       "owner:pengiriman.lihat",
+      "owner:pengiriman.serah_kode",
       "owner:pengiriman.ubah_status",
     ]);
     const r = await app.inject({

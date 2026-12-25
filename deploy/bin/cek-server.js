@@ -7,6 +7,7 @@
 import { createRequire } from "node:module";
 import { bacaKonfigInventory, bacaKonfigPembayaran, bacaKonfigWhatsApp } from "@nekat/adapters";
 import { alamatAtauCidr, bacaKonfigAdmin } from "../dist/admin/konfig.js";
+import { bacaKonfigKodeAmbil } from "../dist/kode-ambil/konfig.js";
 import { bacaKonfigMasuk } from "../dist/masuk/konfig.js";
 
 const env = process.env;
@@ -134,6 +135,16 @@ try {
   else salah("Panel admin nonaktif (ADMIN_TOTP_KUNCI/ADMIN_HMAC_KUNCI kosong)");
 } catch (e) {
   salah(`Panel admin: ${pesanGalat(e)}`);
+}
+// T-062: kode ambil drop point. Kosong = fitur nonaktif (gagal tertutup, serah hanya tanpa kode + TOTP).
+try {
+  if (bacaKonfigKodeAmbil(env)) ok("Kode ambil drop point aktif");
+  else
+    info(
+      "Kode ambil drop point nonaktif (KODE_AMBIL_KUNCI kosong): ./nekat.sh siapkan-env mengisinya",
+    );
+} catch (e) {
+  salah(`Kode ambil: ${pesanGalat(e)}`);
 }
 try {
   const wa = bacaKonfigWhatsApp(env, { versiKunciHp: kunciHp });

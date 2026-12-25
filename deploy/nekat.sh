@@ -2,7 +2,8 @@
 # Pembungkus operasi NEKAT di server (T-045b). Panduan untuk pemilik: docs/panduan/deploy-server.md
 #
 # Pemakaian (dari folder deploy/):
-#   ./nekat.sh siapkan-env          buat .env.produksi berisi kunci acak (sekali, saat server baru)
+#   ./nekat.sh siapkan-env          buat .env.produksi berisi kunci acak (sekali, saat server baru);
+#                                   file lama: hanya melengkapi kunci baru yang kosong (KODE_AMBIL_KUNCI)
 #   ./nekat.sh mulai                build image versi git saat ini + jalankan semua (aman diulang)
 #   ./nekat.sh status               status container (sehat/tidak)
 #   ./nekat.sh cek                  cek konfigurasi tanpa mencetak rahasia + alamat webhook Xendit
@@ -64,9 +65,34 @@ wajib_env_file() {
 acak_base64() { head -c "$1" /dev/urandom | base64 | tr -d '\n'; }
 acak_hex() { head -c "$1" /dev/urandom | od -An -tx1 | tr -d ' \n'; }
 
+# File lama (sebelum T-062): isi KODE_AMBIL_KUNCI bila belum ada/kosong. Kunci lain TIDAK disentuh.
+# Nilai tidak dicetak; diteruskan lewat ENVIRON (bukan argumen yang terlihat di `ps`).
+lengkapi_kunci_baru() {
+  if grep -q '^KODE_AMBIL_KUNCI=..*' "$ENV_FILE"; then
+    return 0
+  fi
+  local lama
+  lama="$(umask)"
+  umask 077
+  if grep -q '^KODE_AMBIL_KUNCI=' "$ENV_FILE"; then
+    N_KAMBIL="$(acak_base64 32)" awk '
+      /^KODE_AMBIL_KUNCI=$/ { print "KODE_AMBIL_KUNCI=" ENVIRON["N_KAMBIL"]; next }
+      { print }
+    ' "$ENV_FILE" >"$ENV_FILE.baru"
+  else
+    { cat "$ENV_FILE"; printf '\n# T-062 kode ambil drop point (otomatis)\nKODE_AMBIL_KUNCI=%s\nKODE_AMBIL_KUNCI_VERSI=1\n' \
+      "$(acak_base64 32)"; } >"$ENV_FILE.baru"
+  fi
+  mv "$ENV_FILE.baru" "$ENV_FILE"
+  chmod 600 "$ENV_FILE"
+  umask "$lama"
+  echo "✓ KODE_AMBIL_KUNCI ditambahkan ke $ENV_FILE (kunci acak, tidak ditampilkan). Simpan ulang salinan file ini."
+}
+
 siapkan_env() {
   if [[ -f "$ENV_FILE" ]]; then
     echo "✓ $ENV_FILE sudah ada; tidak ditimpa (kunci lama dipakai akun & admin). Ubah dengan: nano .env.produksi"
+    lengkapi_kunci_baru
     return 0
   fi
   local sandi lama
@@ -76,7 +102,8 @@ siapkan_env() {
   # Salin contoh; isi baris [otomatis] dengan nilai acak. Nilai tidak pernah dicetak ke layar, dan
   # diteruskan ke awk lewat ENVIRON (bukan `-v`, yang terlihat di daftar proses `ps`).
   N_PG="$sandi" N_HP="$(acak_base64 32)" N_OTP="$(acak_base64 32)" N_SESI="$(acak_base64 32)" \
-    N_TOTP="$(acak_base64 32)" N_AHMAC="$(acak_base64 32)" N_HARGA="$(acak_base64 48)" awk '
+    N_TOTP="$(acak_base64 32)" N_AHMAC="$(acak_base64 32)" N_HARGA="$(acak_base64 48)" \
+    N_KAMBIL="$(acak_base64 32)" awk '
     /^POSTGRES_PASSWORD=$/ { print "POSTGRES_PASSWORD=" ENVIRON["N_PG"]; next }
     /^DATABASE_URL=$/ { print "DATABASE_URL=postgres://nekat:" ENVIRON["N_PG"] "@db:5432/nekat"; next }
     /^HP_HMAC_KUNCI=$/ { print "HP_HMAC_KUNCI=" ENVIRON["N_HP"]; next }
@@ -85,6 +112,7 @@ siapkan_env() {
     /^ADMIN_TOTP_KUNCI=$/ { print "ADMIN_TOTP_KUNCI=" ENVIRON["N_TOTP"]; next }
     /^ADMIN_HMAC_KUNCI=$/ { print "ADMIN_HMAC_KUNCI=" ENVIRON["N_AHMAC"]; next }
     /^VERSI_HARGA_KUNCI=$/ { print "VERSI_HARGA_KUNCI=" ENVIRON["N_HARGA"]; next }
+    /^KODE_AMBIL_KUNCI=$/ { print "KODE_AMBIL_KUNCI=" ENVIRON["N_KAMBIL"]; next }
     { print }
   ' "$CONTOH" >"$ENV_FILE.baru"
   mv "$ENV_FILE.baru" "$ENV_FILE"

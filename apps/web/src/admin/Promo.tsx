@@ -27,7 +27,7 @@ import {
   persenKeBpBatas,
   wibKeIso,
 } from "./promo";
-import { kodeTotpDariForm } from "./totp";
+import { kodeTotpDariForm, kosongkanKodeTotp } from "./totp";
 
 const KUNCI = ["admin", "promo"] as const;
 const fmtWaktu = new Intl.DateTimeFormat("id-ID", {
@@ -105,7 +105,8 @@ function KartuBatas({ d, boleh }: { d: DataPromo; boleh: boolean }) {
           className="l-cluster"
           onSubmit={(e) => {
             e.preventDefault();
-            const f = new FormData(e.currentTarget);
+            const form = e.currentTarget;
+            const f = new FormData(form);
             try {
               const persen = nilaiForm(f, "persen").trim();
               const bp = persen === "" ? null : wajib(persenKeBpBatas(persen), "Batas bawah");
@@ -118,6 +119,9 @@ function KartuBatas({ d, boleh }: { d: DataPromo; boleh: boolean }) {
                   kodeTotp: kodeTotpDariForm(f),
                 },
                 {
+                  onSuccess: () => {
+                    kosongkanKodeTotp(form);
+                  },
                   onError: (err) => {
                     setGalat(pesanGalat(err, "Gagal menyimpan."));
                   },
@@ -231,7 +235,8 @@ function FormDiskon() {
         className="l-stack"
         onSubmit={(e) => {
           e.preventDefault();
-          const f = new FormData(e.currentTarget);
+          const form = e.currentTarget;
+          const f = new FormData(form);
           const pratinjauSaja = e.nativeEvent.submitter?.getAttribute("value") === "pratinjau";
           try {
             const d = dataDiskonDariForm(f);
@@ -253,7 +258,12 @@ function FormDiskon() {
             } else {
               buat.mutate(
                 { ...d, alasan: nilaiForm(f, "alasan"), kodeTotp: kodeTotpDariForm(f) },
-                { onError: gagal },
+                {
+                  onSuccess: () => {
+                    kosongkanKodeTotp(form);
+                  },
+                  onError: gagal,
+                },
               );
             }
           } catch (err) {
@@ -374,7 +384,8 @@ function TombolStatus({
       className="l-cluster"
       onSubmit={(e) => {
         e.preventDefault();
-        const f = new FormData(e.currentTarget);
+        const form = e.currentTarget;
+        const f = new FormData(form);
         let kodeTotp: string;
         try {
           kodeTotp = kodeTotpDariForm(f);
@@ -386,6 +397,7 @@ function TombolStatus({
         ubah(!aktif, nilaiForm(f, "alasan"), kodeTotp)
           .then(() => {
             setGalat(null);
+            kosongkanKodeTotp(form);
           })
           .catch((err: unknown) => {
             setGalat(pesanGalat(err, "Gagal mengubah status."));
@@ -491,7 +503,8 @@ function FormGratisOngkir() {
         className="l-stack"
         onSubmit={(e) => {
           e.preventDefault();
-          const f = new FormData(e.currentTarget);
+          const form = e.currentTarget;
+          const f = new FormData(form);
           try {
             const mulai = wibKeIso(nilaiForm(f, "berlakuMulai"));
             const sampai = wibKeIso(nilaiForm(f, "berlakuSampai"));
@@ -528,6 +541,9 @@ function FormGratisOngkir() {
             };
             setGalat(null);
             buat.mutate(data, {
+              onSuccess: () => {
+                kosongkanKodeTotp(form);
+              },
               onError: (err) => {
                 setGalat(pesanGalat(err, "Gagal menyimpan."));
               },

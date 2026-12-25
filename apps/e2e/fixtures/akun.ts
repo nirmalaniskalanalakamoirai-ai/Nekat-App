@@ -100,7 +100,7 @@ function buatApi(req: APIRequestContext): ApiAkun {
 /** Masuk lewat API OTP di context ini. `setujuLegal` (bawaan true): persetujuan S&K versi berlaku dicatat. */
 export async function masukAkun(
   context: BrowserContext,
-  o: { nomorHp?: string; setujuLegal?: boolean; nama?: string } = {},
+  o: { nomorHp?: string; setujuLegal?: boolean; nama?: string; waOptin?: boolean } = {},
 ): Promise<AkunUji> {
   const nomorHp = o.nomorHp ?? nomorHpAcak();
   const req = context.request;
@@ -109,7 +109,8 @@ export async function masukAkun(
   const kode = await kodeOtpTerakhir(req, nomorHp);
   const v = await req.post("/api/masuk/verifikasi", {
     headers: headerMutasi(),
-    data: { nomorHp, kode },
+    // Opt-in WA (N-13) dicentang di form masuk; tanpa opt-in pengirim outbox tidak mengirim (TANPA_OPTIN).
+    data: { nomorHp, kode, ...(o.waOptin ? { waOptin: true } : {}) },
   });
   expect(v.status(), await v.text()).toBe(200);
   const e164 = `+62${nomorHp.slice(1)}`;

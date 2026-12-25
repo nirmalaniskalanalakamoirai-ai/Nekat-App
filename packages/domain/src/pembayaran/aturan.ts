@@ -9,7 +9,11 @@ export type KodeGalatBayar =
   | "SUDAH_LUNAS"
   | "METODE_TIDAK_DIIZINKAN"
   | "KANAL_TIDAK_VALID"
-  | "GATEWAY_TIDAK_AKTIF";
+  | "GATEWAY_TIDAK_AKTIF"
+  // WH-05 (DIPUTUSKAN 2026-12-24, sementara): pembayaran baru ditolak selama tinjauan nominal terbuka
+  // atau sudah ada pembayaran LUNAS_TERLAMBAT untuk tagihan itu.
+  | "PEMBAYARAN_DITINJAU"
+  | "PEMBAYARAN_TERLAMBAT_ADA";
 
 /** Galat use case. Pesan aman ditampilkan (tanpa data internal). */
 export class GalatBayar extends Error {
@@ -66,6 +70,46 @@ export function cekBolehBayar(
     }
   } else if (kanal !== null) {
     throw new GalatBayar("KANAL_TIDAK_VALID", "Metode ini tidak memakai pilihan bank.");
+  }
+}
+
+/** Kondisi tagihan yang dibaca repo DI DALAM kunci invoice (sesudah `cekBolehBayar`). */
+export interface KondisiBayarUlang {
+  /**
+   * Ada pembayaran NOMINAL_TIDAK_COCOK, atau tinjauan NOMINAL_TIDAK_COCOK berstatus TERBUKA untuk salah satu
+   * pembayaran tagihan ini (K-58: tagihan menunggu keputusan admin; job TTL juga melewatinya).
+   */
+  readonly tinjauanNominal: boolean;
+  /** Ada pembayaran LUNAS_TERLAMBAT (uangnya sudah dikreditkan ke saldo lewat BAYAR_TERLAMBAT, §6.3). */
+  readonly bayarTerlambat: boolean;
+  /**
+   * Tagihan grup dengan ≥ 1 peserta aktif yang TIDAK lagi MENUNGGU_BAYAR (mis. sudah DIKELUARKAN). Pembayaran
+   * baru pasti berakhir LUNAS_TERLAMBAT (§6.2 butuh semua peserta MENUNGGU_BAYAR) — K-47: peserta yang sudah
+   * dikeluarkan tidak dihidupkan kembali, jadi jangan buka QR/VA baru.
+   */
+  readonly pesertaTidakMenunggu: boolean;
+}
+
+/**
+ * WH-05 + K-47 (DIPUTUSKAN 2026-12-24, sementara): T-029 menolak pembayaran baru — dan tidak menampilkan ulang
+ * instruksi pembayaran hidup — bila tagihan punya tinjauan nominal terbuka atau pembayaran LUNAS_TERLAMBAT,
+ * atau pesertanya sudah tidak menunggu bayar. Mencegah pembeli membayar dua kali untuk satu tagihan.
+ */
+export function cekBolehBayarUlang(k: KondisiBayarUlang): void {
+  if (k.tinjauanNominal) {
+    throw new GalatBayar(
+      "PEMBAYARAN_DITINJAU",
+      "Pembayaranmu sebelumnya sedang kami periksa. Tunggu kabar dari kami sebelum membayar lagi.",
+    );
+  }
+  if (k.bayarTerlambat) {
+    throw new GalatBayar(
+      "PEMBAYARAN_TERLAMBAT_ADA",
+      "Pembayaranmu sebelumnya sudah masuk ke Poin NEKAT, jadi tagihan ini tidak bisa dibayar lagi. Hubungi CS bila butuh bantuan.",
+    );
+  }
+  if (k.pesertaTidakMenunggu) {
+    throw new GalatBayar("TAGIHAN_TIDAK_AKTIF", "Tagihan ini sudah tidak bisa dibayar.");
   }
 }
 

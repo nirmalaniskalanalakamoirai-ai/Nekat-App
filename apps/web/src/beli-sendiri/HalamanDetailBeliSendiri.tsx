@@ -5,6 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, Navigate, useLocation, useParams } from "react-router";
 import { GalatGrup } from "../grup/api";
 import { tujuanBilaBelumMasuk } from "../masuk/tujuan";
+import { KartuKodeAmbil } from "../pesanan/KartuKodeAmbil";
 import { jamSlot, tanggalSlot, waktuSingkat } from "../pesanan/teks";
 import { rupiah } from "../tagihan/format";
 import { apiBeliSendiri, type PesananIndividuDetail } from "./api";
@@ -84,6 +85,13 @@ function Detail({ p }: { p: PesananIndividuDetail }) {
         {codTerbuka && <p className="pesanan__jadwal">{T.tunaiDisiapkan(rupiah(p.sisaBayarRp))}</p>}
       </div>
 
+      {/* T-062: kode ambil drop point (paket SIAP_DIAMBIL; server hanya untuk pemilik) */}
+      {p.paket?.status === "SIAP_DIAMBIL" && (
+        <KartuKodeAmbil
+          url={`/api/pesanan-individu/${encodeURIComponent(p.invoiceId)}/kode-ambil`}
+        />
+      )}
+
       {bayar && (
         <Link to={bayar} className="btn btn--primary btn--block">
           {T.bayarSekarang}
@@ -131,10 +139,22 @@ function Detail({ p }: { p: PesananIndividuDetail }) {
             </li>
           ))}
         </ul>
+        {p.potonganRp > 0 && (
+          <p className="pesanan__baris">
+            <span>{T.diskon}</span>
+            <span className="num">−{rupiah(p.potonganRp)}</span>
+          </p>
+        )}
         {p.ongkirRp > 0 && (
           <p className="pesanan__baris">
             <span>{T.ongkir}</span>
             <span className="num">{rupiah(p.ongkirRp)}</span>
+          </p>
+        )}
+        {p.subsidiOngkirRp > 0 && (
+          <p className="pesanan__baris">
+            <span>{T.gratisOngkir}</span>
+            <span className="num">−{rupiah(p.subsidiOngkirRp)}</span>
           </p>
         )}
         <p className="pesanan__baris">

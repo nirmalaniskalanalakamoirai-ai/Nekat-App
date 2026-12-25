@@ -11,11 +11,13 @@
 // T-051 (K-57): invoice INDIVIDU (grup_id NULL) melewati kunci grup & peserta (pembayaran.md §3.5 "Pesanan
 // individu: invoice → pembayaran → akun → akun_saldo"); selalu "menerima pembayaran" selama DITERBITKAN.
 // T-053a: LUNAS individu → outbox WA `individu_pembayaran_diterima` (kunci per pembayaran, payload tanpa grupId).
-// Pembayaran individu TERLAMBAT belum ber-WA (WA-15 memuat nama grup; templat individu belum diputuskan).
+// T-061 (K-47): pembayaran individu TERLAMBAT → WA `individu_pembayaran_terlambat` (WA-15 tanpa nama grup).
 import {
   BASI_WA_INDIVIDU_JAM,
+  BASI_WA_INDIVIDU_TERLAMBAT_JAM,
   hasilDariAksi,
   kunciWaIndividuPembayaran,
+  kunciWaIndividuTerlambat,
   payloadWaIndividu,
   putuskanKonfirmasi,
   type AksiKonfirmasi,
@@ -479,6 +481,27 @@ export function buatRepoKonfirmasi(db: Db): RepoKonfirmasi {
                 jumlahRp: p.jumlahRp,
                 invoiceId: ref.invoiceId,
               });
+            } else if (!k.duplikat && grupId === null) {
+              // K-47 (T-061): pesanan individu — nominal penuh ke saldo + WA-15i (tanpa nama grup).
+              await tx
+                .insert(outbox)
+                .values({
+                  jenis: "WA",
+                  kunciIdempotensi: kunciWaIndividuTerlambat(pid, inv.pembayarAkunId),
+                  payload: payloadWaIndividu({
+                    template: "individu_pembayaran_terlambat",
+                    peristiwa: "PESANAN_INDIVIDU_TERLAMBAT",
+                    akunId: inv.pembayarAkunId,
+                    ref: { jenis: "pembayaran", id: pid },
+                    invoiceId: ref.invoiceId,
+                    nominalRp: p.jumlahRp,
+                  }),
+                  kirimSetelah: m.sekarang,
+                  kedaluwarsaPesan: new Date(
+                    m.sekarang.getTime() + BASI_WA_INDIVIDU_TERLAMBAT_JAM * JAM_MS,
+                  ),
+                })
+                .onConflictDoNothing({ target: outbox.kunciIdempotensi });
             } else if (!k.duplikat && grupId !== null) {
               await sisipkanOutboxWa(tx, {
                 template: "pembayaran_terlambat",

@@ -44,6 +44,11 @@ export const IZIN = {
   PENGIRIMAN_LIHAT: "pengiriman.lihat",
   /** Ubah status kirim paket (alasan wajib, log_admin + log_audit). */
   PENGIRIMAN_UBAH_STATUS: "pengiriman.ubah_status",
+  /**
+   * T-062 (migrasi kode ambil, PK-11): serah paket di drop point dengan mencocokkan kode ambil pembeli
+   * (batas laju + kunci salah berulang). Serah TANPA kode tetap lewat `pengiriman.ubah_status` + TOTP ulang.
+   */
+  PENGIRIMAN_SERAH_KODE: "pengiriman.serah_kode",
   // T-041 (migrasi 0020): laporan harian owner.
   /** Riwayat laporan harian per tanggal + unduh CSV TANPA nominal uang (hitungan saja). */
   LAPORAN_LIHAT: "laporan.lihat",
