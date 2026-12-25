@@ -212,7 +212,8 @@ Aturan sekarang (hanya `INVENTORY_SOURCE=local`):
 2. **Idempoten**: pengurangan hanya terjadi bila transisi status itu terjadi di transaksi yang sama, di bawah
    kunci grup / reservasi. Kiriman ulang, replay outbox, atau dua worker paralel → 0 transisi → 0 pengurangan.
 3. **Urutan kunci** (pembayaran.md §3.5): `stok_lokasi` FOR UPDATE urut `(gudang_id, sku_id)` — grup: sesudah
-   `grup`, sebelum `peserta_grup`; individu: sebelum `reservasi_stok` invoice. Sama dengan checkout, sehingga
+   `grup`, sebelum `peserta_grup`; individu: `slot_kirim` pesanan FOR KEY SHARE (T-063, termasuk loop baca
+   ulang) → `stok_lokasi` → `reservasi_stok` invoice → invoice FOR SHARE. Sama dengan checkout, sehingga
    checkout dan picking pada SKU yang sama berurutan dan stok bebas tidak pernah melonjak di antaranya.
 4. **Tidak pernah negatif**: bila `tersedia` < unit keluar, `tersedia` dijepit ke 0 dan `log_audit`
    `STOK_NEGATIF` (data: SKU, gudang, `tersediaSebelum`, `keluar`, `kurang`, `tindakan = HITUNG_ULANG_STOK`)

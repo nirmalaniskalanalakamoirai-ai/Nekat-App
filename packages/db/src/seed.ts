@@ -149,6 +149,27 @@ export const SEED_IZIN: readonly (readonly [
     false,
   ],
   ["cod.antar_catat", "Catat gagal antar / penolakan pesanan COD (alasan, TOTP, tercatat)", false],
+  // T-063 (migrasi 0027→0030 saat merge): jadwal ulang COD (IND-04), retur barang (IND-05), selisih tunai (AC-02).
+  [
+    "cod.jadwal_ulang",
+    "Jadwalkan ulang antar pesanan COD yang gagal antar ke slot lain (alasan, TOTP, tercatat)",
+    false,
+  ],
+  [
+    "pengiriman.retur",
+    "Catat barang pesanan individu yang batal kembali ke gudang + retur stok (alasan, TOTP)",
+    false,
+  ],
+  [
+    "cod.selisih_catat",
+    "Catat selisih tunai COD sebagai piutang/kerugian (alasan, TOTP, menunggu owner)",
+    false,
+  ],
+  [
+    "cod.selisih_setujui",
+    "Setujui/tolak catatan selisih tunai COD admin lain (owner, four-eyes, TOTP)",
+    true,
+  ],
   ["admin.kelola", "Kelola admin", true],
   ["admin.reset_totp", "Reset TOTP admin lain", true],
   ["laporan.keuangan", "Lihat laporan keuangan", true],

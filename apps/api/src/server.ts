@@ -29,6 +29,7 @@ import {
   buatRepoAdminPromo,
   buatRepoAuthAdmin,
   buatRepoCheckout,
+  buatRepoPascaKirim,
   buatRepoPenyelesaianCod,
   buatRepoPesananIndividu,
   buatRepoStatusPesanan,
@@ -300,6 +301,9 @@ if (db && konfigAdmin) {
     cod: buatRepoAdminCod(db),
     // T-051: penyelesaian pesanan COD (tunai four-eyes K-60, gagal antar/penolakan; izin cod.* + TOTP ulang).
     codPesanan: buatRepoPenyelesaianCod(db),
+    // T-063: jadwal ulang COD (IND-04), barang kembali (IND-05; retur stok lokal / tinjauan Gudang), selisih tunai
+    // (AC-02, owner four-eyes). Izin cod.jadwal_ulang / pengiriman.retur / cod.selisih_* + TOTP ulang.
+    pascaKirim: buatRepoPascaKirim(db, { sumberInventori: konfigInventory.sumber }),
     sumberInventori: konfigInventory.sumber,
     originDiizinkan: konfigAdmin.originDiizinkan,
     batasMasukGlobalPerMenit: konfigAdmin.masukGlobalPerMenit,

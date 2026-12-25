@@ -267,6 +267,14 @@ async function konfirmasiMenunggu(tx: Db | Tx, invoiceId: string, kunci: boolean
   return r.rows[0] ? keKonfirmasi(r.rows[0]) : null;
 }
 
+/** T-063 AC-02: catatan selisih tunai yang hidup (menunggu owner / disetujui) menutup jalur tunai & antar. */
+async function selisihHidup(tx: Tx, invoiceId: string): Promise<boolean> {
+  const r = await tx.execute<{ ada: boolean }>(sql`
+    SELECT EXISTS (SELECT 1 FROM selisih_tunai_cod WHERE invoice_id = ${invoiceId}
+                     AND status IN ('MENUNGGU_PERSETUJUAN', 'DISETUJUI')) AS ada`);
+  return r.rows[0]?.ada === true;
+}
+
 export function buatRepoPenyelesaianCod(db: Db): RepoPenyelesaianCod {
   return {
     async daftarTerbuka(halaman, perHalaman) {
@@ -339,6 +347,12 @@ export function buatRepoPenyelesaianCod(db: Db): RepoPenyelesaianCod {
             throw new GalatPenyelesaianCod(
               "SUDAH_ADA_KONFIRMASI",
               "Tunai pesanan ini sudah dicatat dan menunggu persetujuan admin lain.",
+            );
+          }
+          if (await selisihHidup(tx, m.invoiceId)) {
+            throw new GalatPenyelesaianCod(
+              "SUDAH_ADA_KONFIRMASI",
+              "Selisih tunai pesanan ini sudah dicatat dan menunggu persetujuan owner.",
             );
           }
           cekJumlahTunai(m.jumlahRp, t.sisaBayarRp);
@@ -447,6 +461,12 @@ export function buatRepoPenyelesaianCod(db: Db): RepoPenyelesaianCod {
             throw new GalatPenyelesaianCod(
               "SUDAH_ADA_KONFIRMASI",
               "Tunai pesanan ini sudah dicatat dan menunggu persetujuan. Putuskan konfirmasi itu dulu.",
+            );
+          }
+          if (await selisihHidup(tx, m.invoiceId)) {
+            throw new GalatPenyelesaianCod(
+              "SUDAH_ADA_KONFIRMASI",
+              "Selisih tunai pesanan ini sudah dicatat dan menunggu persetujuan owner. Putuskan dulu.",
             );
           }
           const n = await tx.execute<{ n: number }>(sql`

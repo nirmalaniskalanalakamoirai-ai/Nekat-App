@@ -9,6 +9,7 @@ import { jamSlot, tanggalSlot, waktuSingkat } from "../pesanan/teks";
 import { rupiah } from "../tagihan/format";
 import { apiBeliSendiri, type PesananIndividuDetail } from "./api";
 import {
+  catatanStatusIndividu,
   langkahIndividu,
   T_BELI_SENDIRI as T,
   teksStatusIndividu,
@@ -64,6 +65,7 @@ export function HalamanDetailBeliSendiri() {
 function Detail({ p }: { p: PesananIndividuDetail }) {
   const bayar = tujuanSetelahTerbit(p);
   const codTerbuka = p.metodeBayar === "COD" && p.status === "DITERBITKAN";
+  const catatan = catatanStatusIndividu(p);
   return (
     <section className="pesanan l-stack" aria-labelledby="judul-halaman">
       <Link to="/pesanan" className="pesanan__kembali">
@@ -82,6 +84,7 @@ function Detail({ p }: { p: PesananIndividuDetail }) {
           {T.jadwal}: {tanggalSlot(p.slot.tanggal)} · {jamSlot(p.slot.mulai, p.slot.selesai)} WIB
         </p>
         {codTerbuka && <p className="pesanan__jadwal">{T.tunaiDisiapkan(rupiah(p.sisaBayarRp))}</p>}
+        {catatan && <p className="pesanan__jadwal">{catatan}</p>}
       </div>
 
       {bayar && (

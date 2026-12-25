@@ -9,6 +9,7 @@
 import {
   GalatRepoAdmin,
   type RepoAdminCod,
+  type RepoPascaKirim,
   type RepoPenyelesaianCod,
   type RepoAdminGrup,
   type RepoAdminKatalog,
@@ -91,6 +92,8 @@ export interface OpsiRuteAdmin {
   readonly cod?: RepoAdminCod | null;
   /** Penyelesaian pesanan COD (T-051): tunai four-eyes, gagal antar/penolakan; null/undefined = 503. */
   readonly codPesanan?: RepoPenyelesaianCod | null;
+  /** T-063: jadwal ulang COD, barang kembali, selisih tunai; null/undefined = rute tindakan itu 503. */
+  readonly pascaKirim?: RepoPascaKirim | null;
   /** Satuan tayang untuk pratinjau dampak promo (T-032); null = aktivasi diskon 503. */
   readonly dampakPromo?: (() => Promise<readonly SatuanDampakBernama[]>) | null;
   readonly sumberInventori: NamaSumberInventory;
@@ -893,6 +896,7 @@ export const ruteAdmin: FastifyPluginCallbackZod<OpsiRuteAdmin> = (r, opsi, sele
 
   daftarRuteCodPesananAdmin(r, {
     repo: opsi.codPesanan ?? null,
+    pascaKirim: opsi.pascaKirim ?? null,
     konteks,
     izinSesi: (req) => new Set(sesiDari(req).izin),
     adminSesi: (req) => sesiDari(req).adminId,

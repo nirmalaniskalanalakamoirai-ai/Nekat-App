@@ -323,7 +323,7 @@ describe.skipIf(!URL_ADMIN)("T-066 stok lokal berkurang saat picking (PostgreSQL
       await terapkanPickingIndividuDiterima(
         tx,
         inv,
-        { metodeBayar: "XENDIT", status: "DIBATALKAN" },
+        { metodeBayar: "XENDIT", status: "DIBATALKAN", dibatalkan: false },
         SETELAH,
         { stokLokal: true },
       );
@@ -331,6 +331,24 @@ describe.skipIf(!URL_ADMIN)("T-066 stok lokal berkurang saat picking (PostgreSQL
     expect(await tersedia(b.sku)).toBe(100);
     expect(await statusReservasi(inv)).toEqual(["AKTIF"]);
     expect(await audit("HITUNG_ULANG_STOK", inv)).toBe(1);
+    // T-063 IND-08: slot batal (Xendit tetap LUNAS, dibatalkan_pada terisi) → juga sinyal hitung ulang.
+    const inv2 = await pesananIndividu(slot, b, 2);
+    await db.transaction(async (tx) => {
+      await terapkanPickingIndividuDiterima(
+        tx,
+        inv2,
+        { metodeBayar: "XENDIT", status: "LUNAS", dibatalkan: true },
+        SETELAH,
+        { stokLokal: true },
+      );
+    });
+    expect(await tersedia(b.sku)).toBe(100);
+    expect(await statusReservasi(inv2)).toEqual(["AKTIF"]);
+    const [sig] = await q(
+      `SELECT data FROM log_audit WHERE jenis = 'HITUNG_ULANG_STOK' AND ref_id = $1`,
+      [inv2],
+    );
+    expect(sig?.["data"]).toMatchObject({ statusInvoice: "LUNAS", dibatalkanSlot: true });
     // Mode Gudang: tanpa sinyal (stok bukan milik NEKAT).
     await db.transaction(async (tx) => {
       await terapkanPickingDiterima(tx, g.grupId, "BATAL", SETELAH, { stokLokal: false });

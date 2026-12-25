@@ -60,6 +60,17 @@ export type SumberKredit =
       readonly pesertaId: string;
       readonly slotId: string;
     }
+  /**
+   * T-063 IND-08: slot dibatalkan berisi pesanan individu Xendit LUNAS → dana tersisa ke saldo pembayar.
+   * Kunci `refund:{invoice_id}:SLOT_BATAL:{slot_id}` (pola SLOT_BATAL F-21, identitas = invoice karena pesanan
+   * individu tidak punya peserta).
+   */
+  | {
+      readonly jenis: "REFUND";
+      readonly alasan: "SLOT_BATAL_INDIVIDU";
+      readonly invoiceId: string;
+      readonly slotId: string;
+    }
   | { readonly jenis: "REFUND"; readonly alasan: "STOK_HABIS"; readonly barisInvoiceId: string }
   | {
       readonly jenis: "REFUND";
@@ -170,6 +181,15 @@ function identitasRefund(s: SumberRefund): IdentitasEntri {
         kunciIdempotensi: `refund:${p}:SLOT_BATAL:${uuidKanonik(s.slotId)}`,
         referensiJenis: "PESERTA_GRUP",
         referensiId: p,
+      };
+    }
+    case "SLOT_BATAL_INDIVIDU": {
+      const i = uuidKanonik(s.invoiceId);
+      return {
+        jenis: "REFUND",
+        kunciIdempotensi: `refund:${i}:SLOT_BATAL:${uuidKanonik(s.slotId)}`,
+        referensiJenis: "INVOICE",
+        referensiId: i,
       };
     }
     case "STOK_HABIS": {
