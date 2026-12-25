@@ -564,6 +564,12 @@ function KartuSatuan({
       {sumber === "gudang" && (
         <fieldset className="hrg-timpaan adm-grid">
           <legend>Timpaan modal (P-25, opsional)</legend>
+          {s.timpaanDiBawahModalGudang && (
+            <p className="adm-peringatan">
+              Timpaan aktif lebih rendah dari modal Gudang terkini. Tinjau apakah timpaan masih
+              perlu.
+            </p>
+          )}
           <label className="adm-field">
             Modal timpaan (Rp)
             <input

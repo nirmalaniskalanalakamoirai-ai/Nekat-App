@@ -249,11 +249,13 @@ export type KodeAlertTtl =
   // T-042 (J-11 KPI COD mingguan): tidak ada versi ambang sah untuk minggu itu / akun gagal dievaluasi.
   | "KPI_COD_TANPA_AMBANG"
   | "KPI_COD_GAGAL"
-  | "KPI_COD_GAGAL_BERULANG";
+  | "KPI_COD_GAGAL_BERULANG"
+  // T-059 (audit T-046 #7): timpaan modal aktif di bawah modal Gudang terkini — laporan harian, tanpa perubahan.
+  | "TIMPAAN_DI_BAWAH_MODAL_GUDANG";
 
 export interface PermintaanAlert {
   readonly kode: KodeAlertTtl;
-  readonly refJenis: "invoice" | "grup" | "konfigurasi" | "slot" | "kpi_cod";
+  readonly refJenis: "invoice" | "grup" | "konfigurasi" | "slot" | "kpi_cod" | "timpaan";
   readonly ref: string;
   /** Identitas jendela dedup (mis. jam WIB atau `w{n}`); satu alert per (kode, ref, jendela). */
   readonly jendela: string;
@@ -661,6 +663,11 @@ export interface GrupTertahan {
   readonly status: string;
   /** MENUNGGU_TAGIHAN (tagihan DITERBITKAN / peserta MENUNGGU_BAYAR), DITAHAN, atau BELUM_FINAL. */
   readonly alasan: "MENUNGGU_TAGIHAN" | "DITAHAN" | "BELUM_FINAL";
+  /**
+   * Alasan tahan grup (`grup.alasan_status`, mis. `HARGA_TIDAK_TERSEDIA`, `DI_BAWAH_MODAL`) bila DITAHAN;
+   * null untuk status lain (T-059, tindak lanjut T-023b: admin langsung tahu sebab tanpa membuka grup).
+   */
+  readonly alasanTahan: string | null;
   readonly cutOffPada: Date;
 }
 
@@ -715,7 +722,7 @@ export async function alertCutoffTertahan(d: {
       ref: g.grupId,
       jendela,
       jendelaAgregat: jamWibAlert(sekarang),
-      data: { status: g.status, alasan: g.alasan },
+      data: { status: g.status, alasan: g.alasan, alasanTahan: g.alasanTahan },
     });
     if (baru) {
       dikirim++;

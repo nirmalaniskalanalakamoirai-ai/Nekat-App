@@ -630,10 +630,11 @@ export function buatRepoTtl(db: Db, opsi: OpsiRepoTtl = {}): RepoTtl {
       const r = await db.execute<{
         id: string;
         status: string;
+        alasan_status: string | null;
         cut_off_pada: Date | string;
         menunggu_tagihan: boolean;
       }>(sql`
-        SELECT g.id, g.status, s.cut_off_pada,
+        SELECT g.id, g.status, g.alasan_status, s.cut_off_pada,
                (EXISTS (SELECT 1 FROM invoice i WHERE i.grup_id = g.id AND i.status = 'DITERBITKAN')
                 OR EXISTS (SELECT 1 FROM peserta_grup p
                             WHERE p.grup_id = g.id AND p.status = 'MENUNGGU_BAYAR')) AS menunggu_tagihan
@@ -650,6 +651,8 @@ export function buatRepoTtl(db: Db, opsi: OpsiRepoTtl = {}): RepoTtl {
             : x.status === "TAGIHAN_TERBIT" && x.menunggu_tagihan
               ? "MENUNGGU_TAGIHAN"
               : "BELUM_FINAL",
+        // Kode alasan tahan (teks bebas dibatasi agar log alert tetap ringkas; tanpa PII — kode sistem).
+        alasanTahan: x.status === "DITAHAN" ? (x.alasan_status?.slice(0, 100) ?? null) : null,
         cutOffPada: waktu(x.cut_off_pada) ?? sekarang,
       }));
     },
