@@ -1,7 +1,8 @@
 // Job TTL tagihan J-01 (T-033a). Sumber wajib: docs/flow/pembayaran.md §4.1 I4, §6.2, §7, §8.2;
 // docs/spec/T-010-notifikasi-job.md §4.2 J-01, §4.3 (kontrak alert); docs/spec/T-023-cutoff-grup.md §1, §8;
-// keputusan K-12 (dikeluarkan + grup batal bila lunas < syarat), K-47 (DEFAULT: bayar setelah dikeluarkan →
-// LUNAS_TERLAMBAT → saldo), F-13, K-29.
+// keputusan K-12 (dikeluarkan + grup batal bila lunas < syarat), K-47 (DIPUTUSKAN 2026-12-24 sementara: GET
+// Xendit + masa tenggang sebelum mengeluarkan; bayar setelah dikeluarkan → LUNAS_TERLAMBAT, nominal penuh ke
+// saldo, tidak dihidupkan kembali), F-13, K-29.
 //
 // Urutan per tagihan (pembayaran.md §7):
 //   1. Lewati tagihan yang bukan DITERBITKAN, belum lewat `kedaluwarsa_pada + tenggang`, atau punya
@@ -57,7 +58,7 @@ export const KUNCI_KONFIG_TTL = {
 export interface KonfigurasiTtl {
   /** F-26/K-07 (`invoice.ttl_menit`). Hanya prasyarat: tagihan memakai snapshot `kedaluwarsa_pada`. */
   readonly ttlMenit: number;
-  /** Masa tenggang teknis setelah `kedaluwarsa_pada` (K-47 DEFAULT, nilai diisi Joseph). 0 sah. */
+  /** Masa tenggang teknis setelah `kedaluwarsa_pada` (K-47/TT-01; nilai diisi pemilik, kosong = tutup). 0 sah. */
   readonly tenggangDetik: number;
 }
 

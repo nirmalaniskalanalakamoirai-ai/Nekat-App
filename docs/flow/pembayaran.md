@@ -123,6 +123,7 @@ Aturan:
 - Maksimal **satu** pembayaran `MENUNGGU`/`LUNAS` per invoice (`pembayaran_satu_hidup_uk`: `UK (invoice_id) WHERE status IN ('MENUNGGU','LUNAS')`).
 - **`LUNAS_TERLAMBAT`** (status baru, **perlu migrasi**: tambah ke `STATUS_PEMBAYARAN`; sengaja **di luar** partial UK) = uang diterima Xendit tetapi tidak melunasi invoice. Dipakai untuk: invoice KEDALUWARSA/DIBATALKAN/DIGANTI, `paid_at > kedaluwarsa_pada`, grup tidak lagi menerima pembayaran, pembayaran lama (KEDALUWARSA/GAGAL) yang tetap terbayar, dan pembayaran lama yang terbayar padahal invoice **sudah LUNAS lewat pembayaran lain**. `paid_at_gateway` & `webhook_diterima_pada` tetap diisi. Tidak pernah ada transisi KEDALUWARSA/GAGAL → LUNAS (status mundur, melanggar UK → rollback → 5xx berulang).
 - `kunci_idempotensi` = `bayar:{invoice_id}:{n}` (`n` = urutan upaya per invoice, dihitung di dalam kunci invoice). Dua `POST /bayar` bersamaan untuk invoice yang sama → yang kedua menerima **pembayaran hidup yang sudah ada** (MENUNGGU) beserta instruksinya, bukan baris baru (UK menolak insert kedua → baca ulang & kembalikan).
+- **Bayar ulang ditolak (WH-05 + K-47, DIPUTUSKAN 2026-12-24 sementara; T-061):** di dalam kunci invoice, `POST /bayar` menolak — juga tidak mengembalikan instruksi pembayaran hidup — bila tagihan punya pembayaran `NOMINAL_TIDAK_COCOK` atau tinjauan `NOMINAL_TIDAK_COCOK` TERBUKA atas salah satu pembayarannya (409 `PEMBAYARAN_DITINJAU`), punya pembayaran `LUNAS_TERLAMBAT` (409 `PEMBAYARAN_TERLAMBAT_ADA`), atau peserta aktifnya tidak lagi MENUNGGU_BAYAR (409 `TAGIHAN_TIDAK_AKTIF`; pembayaran baru pasti berakhir LUNAS_TERLAMBAT). Peserta/tinjauan dibaca tanpa kunci (posisinya sebelum invoice di §3.5); penulisnya juga mengunci invoice sehingga hasilnya konsisten. Balapan "POST lebih dulu, PAID terlambat sesudahnya" bisa menyisakan satu pembayaran MENUNGGU; uang tetap tidak ganda (pembayaran lama hanya ke saldo, yang baru melunasi tagihan bila dibayar).
 - **Ganti metode** (mis. QRIS → VA): pembayaran lama dibatalkan di Xendit **lebih dulu**; hanya bila Xendit mengonfirmasi batal (atau GET = sudah kedaluwarsa) baris lama → KEDALUWARSA lalu pembayaran baru dibuat. Batal ke Xendit gagal/timeout → **tidak** membuat pembayaran baru; FE menampilkan instruksi lama + "coba ganti metode lagi". Bila GET saat batal = PAID → proses sebagai PAID. `kedaluwarsa_pada` invoice tidak berubah.
 - Gagal permanen dari `buatPembayaran` (`METODE_TIDAK_DIDUKUNG`, `NOMINAL_DI_BAWAH_MINIMUM`) → MENUNGGU → GAGAL di transaksi berikutnya, sehingga UK lepas dan pembeli bisa memilih metode lain. Gagal sementara (timeout/5xx) → tetap MENUNGGU, ulang dengan `external_id` sama (FP-01).
 
@@ -209,7 +210,7 @@ Ketersediaan metode (server menentukan; FE hanya menampilkan daftar dari server)
 | PAID | pembayaran sudah LUNAS atau LUNAS_TERLAMBAT | no-op (termasuk event `SETTLED` setelah `PAID`) | DUPLIKAT |
 | PAID | pembayaran MENUNGGU, tetapi invoice KEDALUWARSA / DIBATALKAN / DIGANTI, **atau** `paid_at > kedaluwarsa_pada`, **atau** grup sudah BATAL / lewat masa terima pembayaran | pembayaran → **LUNAS_TERLAMBAT**, bayar terlambat §6.3 | TERLAMBAT |
 | PAID | pembayaran **∉ {MENUNGGU, LUNAS, LUNAS_TERLAMBAT}** (KEDALUWARSA / GAGAL), termasuk pembayaran lama yang tetap terbayar padahal invoice **sudah LUNAS lewat pembayaran lain** | pembayaran → **LUNAS_TERLAMBAT** (tidak menyentuh partial UK), bayar terlambat §6.3; invoice & pembayaran lain tidak berubah | TERLAMBAT |
-| PAID | invoice DITERBITKAN tetapi peserta sudah DIKELUARKAN oleh job TTL padahal `paid_at ≤ kedaluwarsa_pada` | **Menunggu K-47.** DEFAULT SEMENTARA: LUNAS_TERLAMBAT + bayar terlambat §6.3 (tidak menghidupkan peserta) | TERLAMBAT |
+| PAID | invoice DITERBITKAN tetapi peserta sudah DIKELUARKAN oleh job TTL padahal `paid_at ≤ kedaluwarsa_pada` | **K-47 (DIPUTUSKAN 2026-12-24, sementara):** LUNAS_TERLAMBAT + bayar terlambat §6.3 (peserta tidak dihidupkan kembali; nominal penuh ke saldo; `log_audit.dalamTtl = true`) | TERLAMBAT |
 | PAID | pembayaran NOMINAL_TIDAK_COCOK | no-op, tetap di tinjauan (K-58) | DUPLIKAT |
 | EXPIRED | pembayaran MENUNGGU | pembayaran KEDALUWARSA; invoice **tidak** langsung KEDALUWARSA kecuali `sekarang ≥ kedaluwarsa_pada` (ditangani job TTL §7) | DIPROSES |
 | EXPIRED | pembayaran LUNAS / LUNAS_TERLAMBAT / KEDALUWARSA | diabaikan (status hanya maju), log | DUPLIKAT |
@@ -235,7 +236,7 @@ Outbox WA: "Pembayaranmu masuk setelah batas waktu · Rp{n} masuk ke Poin NEKAT"
 
 ## 7. Kedaluwarsa (job `ttl:{invoice_id}`)
 
-Pemicu: job dijadwalkan saat terbit pada `kedaluwarsa_pada` + tenggang dari kunci **`pembayaran.tenggang_detik` di tabel `konfigurasi`** (bukan kolom; **menunggu K-47**, DEFAULT SEMENTARA: nilai teknis kecil diisi Joseph, bukan memperpanjang batas bayar). Cron cadangan tiap menit memakai indeks `(status, kedaluwarsa_pada) WHERE status='DITERBITKAN' AND metode_bayar <> 'COD'` (M-01; kolom `invoice.metode_bayar` baru, K-57).
+Pemicu: job dijadwalkan saat terbit pada `kedaluwarsa_pada` + tenggang dari kunci **`pembayaran.tenggang_detik` di tabel `konfigurasi`** (bukan kolom; K-47 DIPUTUSKAN 2026-12-24 sementara: masa tenggang teknis, bukan memperpanjang batas bayar; **nilai diisi pemilik** — kosong → gagal tertutup + alert `TTL_KONFIGURASI`, TT-01). Cron cadangan tiap menit memakai indeks `(status, kedaluwarsa_pada) WHERE status='DITERBITKAN' AND metode_bayar <> 'COD'` (M-01; kolom `invoice.metode_bayar` baru, K-57).
 
 **Invoice COD tidak pernah disentuh job ini** (filter `metode_bayar <> 'COD'` di job, cron cadangan, dan indeks; job `ttl:{invoice_id}` tidak dijadwalkan untuk COD). Penutupan invoice COD hanya lewat §10.3.
 
@@ -363,7 +364,7 @@ Biaya kirim pesanan COD yang ditolak: **menunggu K-55** (DEFAULT SEMENTARA: tida
 | FP-07 | Webhook duplikat / bersamaan | Constraint unik | `200` tanpa efek | — | `webhook_proses = DUPLIKAT` |
 | FP-08 | Webhook tidak datang | Job TTL / rekonsiliasi | GET sebelum kedaluwarsa (§7.2) | — | Selisih rekonsiliasi |
 | FP-09 | PAID setelah kedaluwarsa / grup batal / DIGANTI / pembayaran lama (KEDALUWARSA, GAGAL) atau invoice sudah LUNAS lewat pembayaran lain | §6.2 | Pembayaran → LUNAS_TERLAMBAT (bukan LUNAS), `BAYAR_TERLAMBAT` ke saldo pembayar | WA "masuk ke Poin NEKAT" | `TERLAMBAT` |
-| FP-10 | PAID dengan `paid_at ≤ TTL` tiba setelah job TTL | §6.2 | **K-47** (DEFAULT: ke saldo) | Seperti FP-09 | `TERLAMBAT` + tanda "dalam TTL" |
+| FP-10 | PAID dengan `paid_at ≤ TTL` tiba setelah job TTL | §6.2 | **K-47** (DIPUTUSKAN 2026-12-24 sementara): LUNAS_TERLAMBAT, nominal penuh ke saldo, tidak dihidupkan kembali | Seperti FP-09 (individu: WA-15i) | `TERLAMBAT` + tanda "dalam TTL" |
 | FP-11 | Saldo tidak cukup (balapan) | CHECK / guard dalam kunci | Rollback, ringkasan dimuat ulang | "Saldo berubah, cek lagi ringkasan" | — |
 | FP-12 | Ledger gagal ditulis | Error DB | Rollback seluruh transaksi; webhook `5xx` | Status tidak berubah | Error tracking |
 | FP-13 | Akun pembayar dibekukan saat kredit | Status akun di dalam kunci | DANA_DITAHAN + tinjauan (F-10) | "Dana sedang ditinjau" | `DANA_DITAHAN` |
@@ -540,7 +541,7 @@ Log tidak pernah memuat token, kunci, nomor VA lengkap, QR string, nama/HP pemba
 | TC-PAY-13 | `external_id` tak dikenal | `YATIM`, `200`, tinjauan |
 | TC-PAY-14 | GET Xendit timeout | `503`, tanpa efek; retry berikutnya diproses |
 | TC-PAY-15 | PAID setelah invoice & pembayaran KEDALUWARSA | Pembayaran KEDALUWARSA → **LUNAS_TERLAMBAT** (tidak pernah → LUNAS); `BAYAR_TERLAMBAT` = seluruh nominal ke pembayar; peserta tetap DIKELUARKAN; webhook ulang → `DUPLIKAT` |
-| TC-PAY-16 | PAID `paid_at` 1 detik sebelum TTL, webhook tiba setelah job TTL | Perilaku sesuai K-47 (DEFAULT: ke saldo) |
+| TC-PAY-16 | PAID `paid_at` 1 detik sebelum TTL, webhook tiba setelah job TTL | K-47: LUNAS_TERLAMBAT + `BAYAR_TERLAMBAT` = seluruh nominal, peserta tetap DIKELUARKAN, POST bayar berikutnya ditolak (T-061) |
 | TC-PAY-17 | Job TTL: GET = PAID | Diproses PAID, tidak dikeluarkan |
 | TC-PAY-18 | Grup batal (lunas < 3) setelah 2 akun lunas | 2 `REFUND` (termasuk porsi saldo & biaya admin), invoice tetap LUNAS |
 | TC-PAY-19 | Mode `HOST`: selisih cut-off | `SELISIH_HARGA` ke host saja |
@@ -599,7 +600,7 @@ ID sementara; dipindah ke `project-specs/keputusan-terbuka.md` oleh sesi berikut
 
 | ID | Pertanyaan | Pemilik | Rekomendasi / DEFAULT SEMENTARA |
 |---|---|---|---|
-| K-47 | Pembayaran dengan `paid_at` sebelum batas 60 menit tetapi konfirmasinya baru tiba setelah anggota dikeluarkan otomatis: anggota dihidupkan kembali (bila grup masih menunggu pelunasan) atau dana masuk saldo? | Randy | Job TTL selalu menanyakan status ke Xendit dulu dan menunggu masa tenggang teknis singkat (konfigurasi, diisi Joseph) sebelum mengeluarkan. Setelah dikeluarkan **tidak** dihidupkan kembali; seluruh nominal masuk saldo pembayar (`BAYAR_TERLAMBAT`) |
+| K-47 | Pembayaran dengan `paid_at` sebelum batas 60 menit tetapi konfirmasinya baru tiba setelah anggota dikeluarkan otomatis: anggota dihidupkan kembali (bila grup masih menunggu pelunasan) atau dana masuk saldo? | Randy | Job TTL selalu menanyakan status ke Xendit dulu dan menunggu masa tenggang teknis singkat (konfigurasi, diisi Joseph) sebelum mengeluarkan. Setelah dikeluarkan **tidak** dihidupkan kembali; seluruh nominal masuk saldo pembayar (`BAYAR_TERLAMBAT`) — **DIPUTUSKAN 2026-12-24 (sementara), dikerjakan T-061** |
 | K-48 | Host memilih "Saya bayar semua" setelah sebagian anggota sudah membayar/sedang membayar tagihan sendiri: siapa yang masuk tagihan gabungan, dan bagaimana bila QR lama tetap dibayar? | Randy | Tagihan gabungan hanya mencakup anggota yang **belum lunas**; QR/VA lama dibatalkan dulu; bila QR lama tetap terbayar setelah diganti → nominal penuh ke saldo anggota itu (`BAYAR_TERLAMBAT`). Host tidak pernah membayar bagian anggota yang sudah lunas |
 | K-49 | Stok satu baris habis (K-29) **sebelum** tagihan dilunasi: tagihan diterbitkan ulang dengan nominal baru, atau tagihan tetap dan nilai baris dikembalikan ke saldo setelah lunas? | Randy | Tagihan & QR/VA tetap (hindari balapan pembayaran); setelah lunas nilai baris yang batal langsung dikreditkan `REFUND`; pembeli diberi tahu sebelum membayar |
 | K-50 | Sisa bayar setelah dipotong saldo bisa lebih kecil dari nominal minimum kanal Xendit (mis. VA). Apa yang dilakukan? | Joseph | Sistem otomatis mengurangi pemakaian saldo agar sisa = minimum kanal yang dipilih (tagihan tidak bertambah); kanal yang tetap tidak memenuhi disembunyikan. Angka minimum dari dokumentasi/kontrak Xendit di T-029 |
