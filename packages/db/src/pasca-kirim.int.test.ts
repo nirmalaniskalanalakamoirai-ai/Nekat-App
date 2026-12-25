@@ -53,6 +53,8 @@ async function galat(p: Promise<unknown>): Promise<string> {
   return "TIDAK GAGAL";
 }
 
+const keGalat = (e: unknown): Error => (e instanceof Error ? e : new Error(String(e)));
+
 interface Pesanan {
   readonly invoiceId: string;
   readonly akunId: string;
@@ -591,6 +593,55 @@ describe.skipIf(!URL_ADMIN)("T-063 pasca-terbit pesanan individu (PostgreSQL nya
           [pl.invoiceId],
         ),
       ).toEqual([{ data: { statusInvoice: "LUNAS", dibatalkanSlot: true } }]);
+    });
+
+    it("konkurensi: batal slot vs picking individu diterima (keduanya reservasi → invoice) → tanpa deadlock 40P01", async () => {
+      for (let putaran = 0; putaran < 3; putaran++) {
+        const s1 = await fx.buatSlot();
+        const sGanti = await fx.buatSlot();
+        const p = await pesanan({ slotId: s1, metode: "XENDIT", status: "LUNAS" });
+        const versiSlot = String(
+          (
+            await q(
+              `SELECT (extract(epoch from diubah_pada) * 1000000)::bigint::text AS v FROM slot_kirim WHERE id = $1`,
+              [s1],
+            )
+          )[0]?.["v"],
+        );
+        const picking = db.transaction(async (tx) => {
+          const inv = await kunciInvoicePicking(tx, p.invoiceId);
+          return terapkanPickingIndividuDiterima(tx, p.invoiceId, inv, new Date());
+        });
+        const batal = buatRepoAdminGrup(db).batalkanSlot({
+          slotId: s1,
+          slotTujuanId: sGanti,
+          versiSebelum: versiSlot,
+          abaikanKapasitas: false,
+          log: log("slot.batalkan"),
+        });
+        const [hp, hb] = await Promise.allSettled([picking, batal]);
+        // Tidak ada deadlock: salah satu urutan menang dengan hasil konsisten.
+        for (const h of [hp, hb]) {
+          if (h.status === "rejected")
+            expect(await galat(Promise.reject(keGalat(h.reason)))).not.toMatch(/deadlock/i);
+        }
+        expect(hp.status).toBe("fulfilled");
+        const paket = await q(`SELECT 1 FROM paket WHERE invoice_id = $1`, [p.invoiceId]);
+        const refund = await q(
+          `SELECT 1 FROM ledger_saldo WHERE invoice_id = $1 AND jenis = 'REFUND'`,
+          [p.invoiceId],
+        );
+        if (hb.status === "fulfilled") {
+          // Batal slot menang: pesanan direfund, picking yang menyusul tidak membuat paket.
+          expect(paket).toHaveLength(0);
+          expect(refund).toHaveLength(1);
+        } else {
+          // Picking menang: paket ada → batal slot ditolak (halangan) tanpa refund.
+          expect(await galat(Promise.reject(keGalat(hb.reason)))).toMatch(/sudah dipaketkan/);
+          expect(paket).toHaveLength(1);
+          expect(refund).toHaveLength(0);
+        }
+      }
     });
 
     it("halangan: pesanan individu sudah dipaketkan → seluruh batal slot ditolak tanpa efek", async () => {

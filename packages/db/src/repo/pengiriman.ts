@@ -142,8 +142,8 @@ export interface InvoicePicking {
 }
 
 /**
- * Kunci untuk picking individu, dipanggil SEBELUM baris outbox diubah: `reservasi_stok` invoice FOR UPDATE (posisi
- * "stok SKU", urut id) → invoice FOR SHARE. Urutan sama dengan pembatalan COD (cod-penyelesaian) sehingga
+ * Kunci untuk picking individu, dipanggil SEBELUM baris outbox diubah: slot pesanan FOR KEY SHARE (T-063) →
+ * `reservasi_stok` invoice FOR UPDATE (posisi "stok SKU", urut id) → invoice FOR SHARE. Urutan sama dengan pembatalan COD (cod-penyelesaian) sehingga
  * pembatalan dan penandaan picking tidak saling mengunci mati; status invoice tetap sampai commit.
  * T-063: penanda batal slot (`pesanan_individu.dibatalkan_pada`) dibaca SETELAH kunci invoice — pembatal slot
  * (IND-08) memegang invoice FOR UPDATE sampai commit, jadi nilai yang terbaca sudah final untuk transaksi ini.
@@ -152,6 +152,22 @@ export async function kunciInvoicePicking(
   tx: Tx,
   invoiceId: string,
 ): Promise<InvoicePicking | null> {
+  // T-063 (review): INSERT paket mengambil FOR KEY SHARE atas slot_kirim lewat FK. Batal slot F-21 (IND-08)
+  // memegang slot FOR UPDATE lalu reservasi → invoice. Agar urutan sama (§3.5: slot → stok SKU → invoice), slot
+  // pesanan dikunci FOR KEY SHARE LEBIH DULU di sini. Slot pesanan belum bisa berubah sebelum ada paket (jadwal ulang
+  // IND-04 mensyaratkan paket), tetapi tetap dibaca ulang setelah kunci.
+  for (let i = 0; i < 3; i++) {
+    const a = await tx.execute<{ slot_kirim_id: string }>(
+      sql`SELECT slot_kirim_id FROM pesanan_individu WHERE invoice_id = ${invoiceId}`,
+    );
+    const slot = a.rows[0]?.slot_kirim_id;
+    if (!slot) break;
+    await tx.execute(sql`SELECT id FROM slot_kirim WHERE id = ${slot} FOR KEY SHARE`);
+    const b = await tx.execute<{ slot_kirim_id: string }>(
+      sql`SELECT slot_kirim_id FROM pesanan_individu WHERE invoice_id = ${invoiceId}`,
+    );
+    if (b.rows[0]?.slot_kirim_id === slot) break;
+  }
   await tx.execute(sql`
     SELECT r.id FROM reservasi_stok r JOIN baris_invoice b ON b.id = r.baris_invoice_id
      WHERE b.invoice_id = ${invoiceId} ORDER BY r.id FOR UPDATE OF r`);
