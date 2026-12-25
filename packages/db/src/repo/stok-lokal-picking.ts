@@ -71,10 +71,13 @@ export async function kurangiStokPicking(
   if (total.size === 0) return;
   const rincian: { skuId: string; gudangId: string; qty: string; sebelum: string | null }[] = [];
   for (const k of urut([...total.values()])) {
-    // Baris sudah dikunci pemanggil → nilai yang dibaca = nilai yang diubah.
+    // Pemanggil sudah memegang kunci baris ini (`kunciStokLokal`), jadi SELECT biasa di transaksi yang sama
+    // membaca nilai yang tidak bisa diubah transaksi lain sebelum UPDATE di bawah.
     const r = await tx.execute<{ sebelum: string }>(sql`
       SELECT tersedia::text AS sebelum FROM stok_lokasi
-       WHERE gudang_id = ${k.gudangId} AND sku_id = ${k.skuId} FOR UPDATE`);
+       WHERE gudang_id = ${k.gudangId} AND sku_id = ${k.skuId}`);
+    // null = baris stok tidak ada. Normalnya tidak terjadi (checkout menolak SKU tanpa baris stok dan baris
+    // stok tidak dihapus aplikasi); dijaga defensif: tidak ada yang dikurangi, dicatat STOK_NEGATIF.
     const sebelum = r.rows[0]?.sebelum ?? null;
     if (sebelum !== null) {
       await tx.execute(sql`
@@ -107,5 +110,24 @@ export async function kurangiStokPicking(
     refJenis: ref.jenis,
     refId: ref.id,
     data: { baris: rincian },
+  });
+}
+
+/**
+ * T-066: picking diterima untuk grup/pesanan yang TIDAK lagi diproses (batal/gagal di antara klaim outbox dan
+ * penandaan) → stok tidak dikurangi otomatis (barang mungkin sudah diambil dari rak, mungkin belum), tetapi
+ * admin diberi sinyal `log_audit` `HITUNG_ULANG_STOK` untuk menghitung ulang SKU itu.
+ */
+export async function sinyalHitungUlangStok(
+  tx: Tx,
+  ref: { readonly jenis: "grup" | "invoice"; readonly id: string },
+  data: Record<string, unknown>,
+): Promise<void> {
+  await tx.insert(logAudit).values({
+    jenis: "HITUNG_ULANG_STOK",
+    aktor: "SISTEM",
+    refJenis: ref.jenis,
+    refId: ref.id,
+    data: { ...data, sumber: "PICKING_DITERIMA_TANPA_PERUBAHAN" },
   });
 }

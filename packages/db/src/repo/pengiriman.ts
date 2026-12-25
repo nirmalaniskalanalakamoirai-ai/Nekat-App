@@ -31,7 +31,12 @@ import type { Db } from "../koneksi.js";
 import { logAdmin, logAudit, outbox } from "../skema/index.js";
 import { GalatRepoAdmin, type Halaman, type KonteksLog } from "./admin-katalog.js";
 import type { Tx } from "./ledger-saldo.js";
-import { kunciStokLokal, kurangiStokPicking, type StokKeluar } from "./stok-lokal-picking.js";
+import {
+  kunciStokLokal,
+  kurangiStokPicking,
+  sinyalHitungUlangStok,
+  type StokKeluar,
+} from "./stok-lokal-picking.js";
 
 const VERSI = (kolom: SQL) => sql`(extract(epoch from ${kolom}) * 1000000)::bigint::text`;
 const tgl = (v: unknown): Date | null =>
@@ -87,6 +92,11 @@ export async function terapkanPickingDiterima(
 ): Promise<HasilPickingDiterima> {
   if (statusGrup !== "HARGA_TERKUNCI") {
     await audit(tx, "PICKING_DITERIMA_TANPA_PERUBAHAN", "grup", grupId, { statusGrup });
+    // DIPROSES/SELESAI = kiriman ulang normal (stok sudah dikurangi sekali). Status lain (batal/gagal/tidak
+    // ada) = barang dipicking untuk grup yang tidak dikirim → sinyal hitung ulang (mode lokal).
+    if (opsi.stokLokal && statusGrup !== "DIPROSES" && statusGrup !== "SELESAI") {
+      await sinyalHitungUlangStok(tx, { jenis: "grup", id: grupId }, { statusGrup });
+    }
     return { grupDiproses: false, paketBaru: 0 };
   }
   // T-066: stok SKU dikunci sesudah grup dan sebelum peserta (urutan §3.5).
@@ -223,6 +233,14 @@ export async function terapkanPickingIndividuDiterima(
     await audit(tx, "PICKING_DITERIMA_TANPA_PERUBAHAN", "invoice", invoiceId, {
       statusInvoice: inv?.status ?? null,
     });
+    // Pesanan batal di antara klaim outbox dan penandaan → barang mungkin sudah dipicking (mode lokal).
+    if (opsi.stokLokal) {
+      await sinyalHitungUlangStok(
+        tx,
+        { jenis: "invoice", id: invoiceId },
+        { statusInvoice: inv?.status ?? null },
+      );
+    }
     return { grupDiproses: false, paketBaru: 0 };
   }
   const r = await tx.execute(sql`

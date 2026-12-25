@@ -226,7 +226,17 @@ Aturan sekarang (hanya `INVENTORY_SOURCE=local`):
    grup terkunci yang belum dipicking tetap dihitung karena masih di rak). Atur stok memakai pemeriksaan
    `tersediaSebelum` sehingga picking yang mengurangi stok sejak halaman dimuat → `KONFLIK`, muat ulang.
 7. **Barang kembali** (COD ditolak, paket gagal antar, picking diterima untuk grup/pesanan yang sudah batal)
-   tidak menambah `tersedia` otomatis: admin menghitung ulang.
+   tidak menambah `tersedia` otomatis: admin menghitung ulang. Picking diterima untuk grup yang tidak lagi
+   `HARGA_TERKUNCI`/`DIPROSES`/`SELESAI` atau pesanan individu yang tidak lagi boleh diproses → `tersedia`
+   tidak diubah + `log_audit` `HITUNG_ULANG_STOK` (sinyal hitung ulang SKU).
+8. **Cut-off grup lain (CO-06)**: `tersedia` dan klaim grup lain dibaca dalam **satu pernyataan**
+   (`stokLokalDanKlaim`, satu snapshot); hasil `konfirmasiStok` hanya batas atas: stok bebas =
+   min(konfirmasi, `tersedia` snapshot) − klaim snapshot. Picking yang commit di antara konfirmasi dan klaim
+   (mengurangi `tersedia` sekaligus menghapus klaimnya) atau konfirmasi replay yang lebih tua tidak bisa
+   menyebabkan alokasi berlebih; paling buruk alokasi kurang (refund).
+9. **Indeks (ditunda)**: suku "unit teralokasi grup `HARGA_TERKUNCI`" di checkout dimulai dari tabel `grup`
+   (status tanpa indeks); indeks parsial `grup (id) WHERE status = 'HARGA_TERKUNCI'` butuh migrasi — ditunda,
+   cukup untuk skala pilot.
 
 ## 10. Tes kontrak (dibuat di T-018/T-019)
 

@@ -7,6 +7,7 @@ import { LocalInventory } from "@nekat/adapters";
 import {
   buatDb,
   buatPenyimpanIdempotensiPg,
+  buatRepoCutoff,
   buatRepoInventoriLokal,
   buatRepoOutboxPicking,
   buatRepoPesananIndividuSiap,
@@ -30,6 +31,7 @@ import {
   terapkanPickingDiterima,
   terapkanPickingIndividuDiterima,
 } from "../../../../packages/db/src/repo/pengiriman.js";
+import { buatPortStokCutoff } from "../cutoff/job.js";
 import { kirimOutboxPicking } from "../inventori/picking.js";
 import { jalankanPesananIndividuSiap } from "./jobs.js";
 
@@ -299,6 +301,41 @@ describe.skipIf(!URL_ADMIN)("T-066 stok lokal berkurang saat picking (PostgreSQL
     });
     expect(await tersedia(g.sku)).toBe(94);
     expect(await audit("STOK_LOKAL_KELUAR_PICKING", g.grupId)).toBe(1);
+    // Kiriman ulang untuk grup DIPROSES = normal → tanpa sinyal hitung ulang.
+    expect(await audit("HITUNG_ULANG_STOK", g.grupId)).toBe(0);
+  });
+
+  it("picking diterima untuk grup/pesanan yang sudah batal → stok tetap + sinyal HITUNG_ULANG_STOK", async () => {
+    const slot = await fx.buatSlot();
+    const g = await grupTerkunciUji(fx, slot, [{ qty: 3 }]);
+    await aturStok(g.sku, 100);
+    await db.transaction(async (tx) => {
+      await kunciGrupPicking(tx, g.grupId);
+      await terapkanPickingDiterima(tx, g.grupId, "BATAL", SETELAH, { stokLokal: true });
+    });
+    expect(await tersedia(g.sku)).toBe(100);
+    expect(await audit("HITUNG_ULANG_STOK", g.grupId)).toBe(1);
+
+    const b = await barangBaru(100);
+    const inv = await pesananIndividu(slot, b, 6);
+    await db.transaction(async (tx) => {
+      await kunciInvoicePicking(tx, inv, { stokLokal: true });
+      await terapkanPickingIndividuDiterima(
+        tx,
+        inv,
+        { metodeBayar: "XENDIT", status: "DIBATALKAN" },
+        SETELAH,
+        { stokLokal: true },
+      );
+    });
+    expect(await tersedia(b.sku)).toBe(100);
+    expect(await statusReservasi(inv)).toEqual(["AKTIF"]);
+    expect(await audit("HITUNG_ULANG_STOK", inv)).toBe(1);
+    // Mode Gudang: tanpa sinyal (stok bukan milik NEKAT).
+    await db.transaction(async (tx) => {
+      await terapkanPickingDiterima(tx, g.grupId, "BATAL", SETELAH, { stokLokal: false });
+    });
+    expect(await audit("HITUNG_ULANG_STOK", g.grupId)).toBe(1);
   });
 
   it("paralel: 6 konsumen picking + cek checkout bersamaan → tiap pesanan dikurangi sekali, stok bebas tetap", async () => {
@@ -307,7 +344,8 @@ describe.skipIf(!URL_ADMIN)("T-066 stok lokal berkurang saat picking (PostgreSQL
     const inv = [];
     for (let i = 0; i < 3; i++) inv.push(await pesananIndividu(slot, b, 6));
     await harapBebas(b.sku, b.sj, 82);
-    expect((await siap()).xendit.diantrekan).toBe(3);
+    // ≥ 3: pesanan lunas dari tes sebelumnya (SKU lain) bisa ikut diantrekan.
+    expect((await siap()).xendit.diantrekan).toBeGreaterThanOrEqual(3);
 
     const hasil = await Promise.all([
       ...Array.from({ length: 6 }, () =>
@@ -338,6 +376,39 @@ describe.skipIf(!URL_ADMIN)("T-066 stok lokal berkurang saat picking (PostgreSQL
     }
     expect(await tersedia(b.sku)).toBe(82);
     await harapBebas(b.sku, b.sj, 82);
+  });
+
+  it("cut-off grup lain: picking commit di antara konfirmasi dan klaim → tidak alokasi berlebih", async () => {
+    const slot = await fx.buatSlot();
+    const a = await grupTerkunciUji(fx, slot, [{ qty: 2 }, { qty: 4 }]);
+    await aturStok(a.sku, 100);
+    const grupLain = "0000000b-0000-4000-8000-0000000000b1";
+    const port = (sumberStok: NamaSumberInventory) =>
+      buatPortStokCutoff({
+        inventory: {
+          // Konfirmasi NYATA (LocalInventory) dibaca, LALU picking grup A commit sebelum klaim dibaca.
+          konfirmasiStok: async (r) => {
+            const x = await lokal.konfirmasiStok(r);
+            await kirimPicking();
+            return x;
+          },
+        },
+        repo: buatRepoCutoff(db),
+        maksUmurDataMenit: 15,
+        sumberStok,
+      });
+    const sekarang = new Date();
+    const hasil = await port("local")({
+      grupId: grupLain,
+      gudangId: fx.id["gudang"] ?? "",
+      kebutuhan: [{ skuId: a.sku, qtySatuanDasar: 100 }],
+      cutOffPada: new Date(sekarang.getTime() - 60_000),
+      sekarang,
+    });
+    expect((await fx.statusGrup(a.grupId)).status).toBe("DIPROSES");
+    expect(await tersedia(a.sku)).toBe(94);
+    // Konfirmasi melihat 100 (sebelum picking), snapshot: tersedia 94, klaim A sudah hilang → 94, bukan 100.
+    expect(hasil instanceof Map ? hasil.get(a.sku) : hasil).toBe(94);
   });
 
   it("jepit: tersedia (4) < unit dipicking (6) → tersedia 0 + log_audit STOK_NEGATIF", async () => {

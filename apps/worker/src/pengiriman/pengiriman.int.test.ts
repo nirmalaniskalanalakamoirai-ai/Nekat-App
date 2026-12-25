@@ -197,6 +197,8 @@ describe.skipIf(!URL_ADMIN)("T-040 picking & daftar antar (PostgreSQL nyata)", (
         },
         repo: repoCutoff,
         maksUmurDataMenit: 15,
+        // Konfirmasi tiruan (bukan LocalInventory) → jalur CO-06 biasa.
+        sumberStok: "gudang",
         tidur: () => Promise.resolve(),
       }),
       harga: portHarga,
