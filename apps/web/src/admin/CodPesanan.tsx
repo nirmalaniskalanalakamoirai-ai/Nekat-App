@@ -3,6 +3,8 @@
 // authenticator baru + kunci versi): tunai diterima, putuskan konfirmasi tunai (admin LAIN, K-60), gagal antar /
 // ditolak. Tanpa PII: hanya data yang dikirim server (tanpa nama/alamat/HP pembeli). Tidak ada tindakan
 // "tagih ongkir" (K-55). Tombol hanya tampil bila server mengizinkan (boleh*); server tetap memeriksa semuanya.
+// T-063 (keputusan.md §17 sementara): jadwal ulang setelah gagal antar (IND-04; CD-09 tanpa otomatis), barang
+// kembali ke gudang setelah batal (IND-05), selisih tunai piutang/kerugian dengan persetujuan owner lain (AC-02).
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link, useParams } from "react-router";
@@ -31,7 +33,13 @@ import {
   type IzinCod,
   type JenisKejadianAntar,
   type KonfirmasiTunaiWeb,
+  type JenisSelisihTunai,
+  LABEL_JENIS_SELISIH,
+  LABEL_STATUS_PAKET_COD,
+  labelSlotPasca,
   type SaringanCod,
+  type SelisihTunaiWeb,
+  type SlotPascaKirimWeb,
 } from "./cod-pesanan";
 import { FormTindakanUang, jadwalSlot, pesanGalat, rupiah, waktu } from "./GrupUmum";
 import { Paginasi } from "./Paginasi";
@@ -138,7 +146,33 @@ export function HalamanCodPesanan() {
           onGanti={setHalaman}
         />
       )}
+      <PerluRetur />
     </section>
+  );
+}
+
+/** T-063 IND-05: pesanan batal yang barangnya sudah dikemas/diantar dan belum dicatat kembali ke gudang. */
+function PerluRetur() {
+  const q = useQuery({ queryKey: [...KUNCI, "retur"], queryFn: () => apiCodPesanan.perluRetur() });
+  if (!q.data || q.data.pesanan.length === 0) return null;
+  return (
+    <div className="card l-stack adm-kartu" aria-labelledby="judul-cod-retur">
+      <h2 id="judul-cod-retur">Barang perlu dicatat kembali ke gudang</h2>
+      <p className="adm-catatan">
+        Pesanan ini sudah dibatalkan tetapi paketnya sudah dikemas atau diantar. Buka pesanan lalu
+        catat barang kembali setelah diterima petugas gudang.
+      </p>
+      <ul className="adm-daftar">
+        {q.data.pesanan.map((x) => (
+          <li key={x.invoiceId}>
+            <Link className="adm-tautan" to={`/admin/cod/pesanan/${x.invoiceId}`}>
+              {x.nomor}
+            </Link>{" "}
+            · {labelDari(LABEL_STATUS_PAKET_COD, x.statusPaket)} · {labelSlotPasca(x.slot)}
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 
@@ -229,6 +263,31 @@ export function DetailCodPesanan({ izin }: { izin: IzinCod }) {
       {r.bolehCatatAntar && (
         <FormAntar key={`antar:${p.versi}`} p={p} onSelesai={selesai} onGagal={gagal} />
       )}
+      {r.bolehJadwalUlang === true && (
+        <FormJadwalUlang
+          key={`jadwal:${p.versi}`}
+          p={p}
+          calon={r.calonSlotJadwalUlang ?? []}
+          onSelesai={selesai}
+          onGagal={gagal}
+        />
+      )}
+      {r.bolehCatatSelisih === true && (
+        <FormSelisih key={`selisih:${p.versi}`} p={p} onSelesai={selesai} onGagal={gagal} />
+      )}
+      {r.bolehPutuskanSelisih === true && p.pascaKirim?.selisihMenunggu && (
+        <FormPutuskanSelisih
+          key={`selisih-putus:${p.versi}:${p.pascaKirim.selisihMenunggu.id}`}
+          invoiceId={p.invoiceId}
+          versi={p.versi}
+          selisih={p.pascaKirim.selisihMenunggu}
+          onSelesai={selesai}
+          onGagal={gagal}
+        />
+      )}
+      {r.bolehRetur === true && (
+        <FormRetur key={`retur:${p.versi}`} p={p} onSelesai={selesai} onGagal={gagal} />
+      )}
     </section>
   );
 }
@@ -256,6 +315,17 @@ function Ringkasan({ p }: { p: DetailPesananCodWeb }) {
             ? " (batas jadwal ulang belum diisi: tidak dibatalkan otomatis)"
             : ` dari maksimal ${String(p.maksJadwalUlang)} jadwal ulang`}
         </dd>
+        {p.pascaKirim?.paket && (
+          <>
+            <dt>Paket</dt>
+            <dd>
+              {labelDari(LABEL_STATUS_PAKET_COD, p.pascaKirim.paket.status)}
+              {p.pascaKirim.jumlahJadwalUlang > 0
+                ? ` · dijadwalkan ulang ${String(p.pascaKirim.jumlahJadwalUlang)}×`
+                : ""}
+            </dd>
+          </>
+        )}
         <dt>Persetujuan admin kedua</dt>
         <dd>
           {p.ambangFourEyesRp === null
@@ -347,7 +417,7 @@ function FormTunai({ p, onSelesai, onGagal }: PropsTindakan & { p: DetailPesanan
     <FormTindakanUang
       id="cod-tunai"
       judul="Tunai diterima"
-      penjelasan={`Catat tunai yang diterima kurir: harus sama dengan sisa bayar ${rupiah(p.sisaBayarRp)} (selisih tunai belum bisa dicatat di panel). ${
+      penjelasan={`Catat tunai yang diterima kurir: harus sama dengan sisa bayar ${rupiah(p.sisaBayarRp)}. Tunai kurang dicatat lewat "Catat selisih tunai". ${
         kedua
           ? "Setelah dicatat, pesanan menunggu persetujuan admin LAIN sebelum lunas; kamu tidak bisa menyetujui catatanmu sendiri."
           : "Di bawah ambang: pesanan langsung lunas setelah dicatat."
@@ -364,7 +434,7 @@ function FormTunai({ p, onSelesai, onGagal }: PropsTindakan & { p: DetailPesanan
         }
         if (jumlahRp !== p.sisaBayarRp) {
           setGalatIsian(
-            `Jumlah ${rupiah(jumlahRp)} berbeda dengan sisa bayar ${rupiah(p.sisaBayarRp)}. Selisih tunai belum bisa dicatat di sini; laporkan ke pemilik squad.`,
+            `Jumlah ${rupiah(jumlahRp)} berbeda dengan sisa bayar ${rupiah(p.sisaBayarRp)}. Bila tunai kurang, pakai "Catat selisih tunai".`,
           );
           return;
         }
@@ -517,5 +587,228 @@ function FormAntar({ p, onSelesai, onGagal }: PropsTindakan & { p: DetailPesanan
         ))}
       </fieldset>
     </FormTindakanUang>
+  );
+}
+
+// ---------- T-063 ----------
+
+function FormJadwalUlang({
+  p,
+  calon,
+  onSelesai,
+  onGagal,
+}: PropsTindakan & { p: DetailPesananCodWeb; calon: readonly SlotPascaKirimWeb[] }) {
+  const m = useMutation({
+    mutationFn: (d: { alasan: string; kodeTotp: string; slotTujuanId: string }) =>
+      apiCodPesanan.jadwalUlang(p.invoiceId, { ...d, versiSebelum: p.versi }),
+    onSuccess: onSelesai,
+    onError: onGagal,
+  });
+  if (calon.length === 0) {
+    return (
+      <p className="adm-peringatan" role="status">
+        Belum ada slot lain di zona ini untuk menjadwalkan ulang. Buka slot baru lebih dulu.
+      </p>
+    );
+  }
+  return (
+    <FormTindakanUang
+      id="cod-jadwal-ulang"
+      judul="Jadwalkan ulang pengantaran"
+      penjelasan="Paket kembali ke tahap dikemas dan masuk daftar antar slot baru. Pesanan tetap menunggu pembayaran tunai; pembeli mendapat WA jadwal baru. Tidak ada jadwal ulang otomatis (batas jadwal ulang belum diisi pemilik)."
+      labelTombol="Jadwalkan ulang"
+      sibuk={m.isPending}
+      galat={m.error ? pesanGalat(m.error, "Gagal menjadwalkan ulang.") : null}
+      onKirim={(d, f) => {
+        m.mutate({ ...d, slotTujuanId: nilaiForm(f, "slotTujuanId") });
+      }}
+    >
+      <label className="adm-field">
+        <span>Slot baru (zona sama, sesudah slot sekarang)</span>
+        <select className="input" name="slotTujuanId" required>
+          {calon.map((s) => (
+            <option key={s.id} value={s.id}>
+              {labelSlotPasca(s)}
+              {s.status === "DITUTUP" ? " · sudah cut-off" : ""}
+            </option>
+          ))}
+        </select>
+      </label>
+    </FormTindakanUang>
+  );
+}
+
+function FormRetur({ p, onSelesai, onGagal }: PropsTindakan & { p: DetailPesananCodWeb }) {
+  const m = useMutation({
+    mutationFn: (d: { alasan: string; kodeTotp: string }) =>
+      apiCodPesanan.retur(p.invoiceId, { ...d, versiSebelum: p.versi }),
+    onSuccess: onSelesai,
+    onError: onGagal,
+  });
+  const lokal = p.pascaKirim?.sumberStokRetur !== "GUDANG";
+  return (
+    <FormTindakanUang
+      id="cod-retur"
+      judul="Barang kembali ke gudang"
+      penjelasan={
+        lokal
+          ? "Catat setelah barang benar-benar diterima kembali di gudang. Status paket menjadi KEMBALI dan stok barang ditambahkan kembali."
+          : "Catat setelah barang benar-benar diterima kembali di gudang. Status paket menjadi KEMBALI; stok di sistem Gudang dikoreksi manual (masuk antrean tinjauan)."
+      }
+      labelTombol="Catat barang kembali"
+      sibuk={m.isPending}
+      galat={m.error ? pesanGalat(m.error, "Gagal mencatat barang kembali.") : null}
+      onKirim={(d) => {
+        m.mutate(d);
+      }}
+    />
+  );
+}
+
+const PILIHAN_SELISIH: readonly JenisSelisihTunai[] = ["PIUTANG", "KERUGIAN"];
+
+function FormSelisih({ p, onSelesai, onGagal }: PropsTindakan & { p: DetailPesananCodWeb }) {
+  const [galatIsian, setGalatIsian] = useState<string | null>(null);
+  const [jenis, setJenis] = useState<JenisSelisihTunai>("PIUTANG");
+  const m = useMutation({
+    mutationFn: (d: {
+      alasan: string;
+      kodeTotp: string;
+      jumlahDiterimaRp: number;
+      nomorBukti: string;
+    }) => apiCodPesanan.catatSelisih(p.invoiceId, { ...d, jenis, versiSebelum: p.versi }),
+    onSuccess: onSelesai,
+    onError: onGagal,
+  });
+  return (
+    <FormTindakanUang
+      id="cod-selisih"
+      judul="Catat selisih tunai"
+      penjelasan={`Untuk tunai yang diterima KURANG dari sisa bayar ${rupiah(p.sisaBayarRp)}. Selisihnya dicatat sebagai piutang atau kerugian (bukan beban pembeli) dan pesanan baru lunas setelah disetujui owner lain.`}
+      labelTombol="Catat selisih"
+      sibuk={m.isPending}
+      galat={galatIsian ?? (m.error ? pesanGalat(m.error, "Gagal mencatat selisih tunai.") : null)}
+      onKirim={(d, f) => {
+        const teks = nilaiForm(f, "jumlahDiterimaRp").trim();
+        const jumlah = teks === "0" ? 0 : rupiahDariIsian(teks);
+        const nomorBukti = nomorBuktiDariIsian(nilaiForm(f, "nomorBukti"));
+        if (jumlah === null || jumlah >= p.sisaBayarRp) {
+          setGalatIsian(
+            `Isi tunai yang diterima dalam rupiah, kurang dari sisa bayar ${rupiah(p.sisaBayarRp)}.`,
+          );
+          return;
+        }
+        if (nomorBukti === null) {
+          setGalatIsian("Nomor bukti 3–64 karakter: huruf, angka, / . _ -");
+          return;
+        }
+        setGalatIsian(null);
+        m.mutate({ ...d, jumlahDiterimaRp: jumlah, nomorBukti });
+      }}
+    >
+      <label className="adm-field">
+        <span>Tunai yang benar-benar diterima (Rp)</span>
+        <input className="input adm-angka" name="jumlahDiterimaRp" inputMode="numeric" required />
+      </label>
+      <label className="adm-field">
+        <span>Nomor nota / bukti serah terima</span>
+        <input
+          className="input"
+          name="nomorBukti"
+          required
+          minLength={3}
+          maxLength={64}
+          pattern="[A-Za-z0-9/._\-]{3,64}"
+          autoComplete="off"
+        />
+      </label>
+      <fieldset className="l-stack">
+        <legend>Dicatat sebagai</legend>
+        {PILIHAN_SELISIH.map((j) => (
+          <label key={j} className="adm-centang">
+            <input
+              type="radio"
+              name="jenisSelisih"
+              value={j}
+              checked={jenis === j}
+              onChange={() => {
+                setJenis(j);
+              }}
+            />
+            <span>{LABEL_JENIS_SELISIH[j]}</span>
+          </label>
+        ))}
+      </fieldset>
+    </FormTindakanUang>
+  );
+}
+
+function FormPutuskanSelisih({
+  invoiceId,
+  versi,
+  selisih,
+  onSelesai,
+  onGagal,
+}: PropsTindakan & { invoiceId: string; versi: string; selisih: SelisihTunaiWeb }) {
+  const [setuju, setSetuju] = useState<boolean | null>(null);
+  const m = useMutation({
+    mutationFn: (d: { alasan: string; kodeTotp: string; setuju: boolean }) =>
+      apiCodPesanan.putuskanSelisih(invoiceId, {
+        ...d,
+        versiSebelum: versi,
+        selisihId: selisih.id,
+      }),
+    onSuccess: onSelesai,
+    onError: onGagal,
+  });
+  const ringkas = `Dicatat ${selisih.dicatatOlehNama ?? "admin lain"} pada ${waktu(selisih.dicatatPada)}: diterima ${rupiah(selisih.jumlahDiterimaRp)} dari ${rupiah(selisih.sisaBayarRp)}, selisih ${rupiah(selisih.selisihRp)} (${labelDari(LABEL_JENIS_SELISIH, selisih.jenis)}), bukti ${selisih.nomorBukti}.`;
+  return (
+    <div className="card l-stack adm-kartu" aria-labelledby="judul-cod-selisih-putus">
+      <h2 id="judul-cod-selisih-putus">Persetujuan owner: selisih tunai</h2>
+      <p>{ringkas}</p>
+      <div className="l-cluster">
+        <button
+          type="button"
+          className={setuju === true ? "btn btn--primary" : "btn btn--secondary"}
+          aria-pressed={setuju === true}
+          onClick={() => {
+            setSetuju(true);
+            m.reset();
+          }}
+        >
+          Setujui
+        </button>
+        <button
+          type="button"
+          className={setuju === false ? "btn btn--danger" : "btn btn--secondary"}
+          aria-pressed={setuju === false}
+          onClick={() => {
+            setSetuju(false);
+            m.reset();
+          }}
+        >
+          Tolak
+        </button>
+      </div>
+      {setuju !== null && (
+        <FormTindakanUang
+          key={String(setuju)}
+          id="cod-selisih-putus"
+          judul={setuju ? "Setujui selisih tunai" : "Tolak selisih tunai"}
+          bahaya={!setuju}
+          penjelasan={
+            setuju
+              ? "Pesanan menjadi lunas dan selisih tercatat sebagai piutang/kerugian. Pembeli tidak ditagih lagi."
+              : "Catatan ditolak; pesanan kembali menunggu pembayaran tunai dan perlu dicatat ulang."
+          }
+          labelTombol={setuju ? "Setujui & tandai lunas" : "Tolak catatan"}
+          sibuk={m.isPending}
+          galat={m.error ? pesanGalat(m.error, "Gagal menyimpan keputusan.") : null}
+          onKirim={(d) => {
+            m.mutate({ ...d, setuju });
+          }}
+        />
+      )}
+    </div>
   );
 }

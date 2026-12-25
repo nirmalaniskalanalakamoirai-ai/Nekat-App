@@ -248,16 +248,17 @@ export interface RepoPengirimanWorker {
 const MULAI_SLOT = sql`((s.tanggal + s.mulai) AT TIME ZONE 'Asia/Jakarta')`;
 
 /** T-052c: invoice individu masih boleh diproses (COD DITERBITKAN/LUNAS, Xendit LUNAS). Alias invoice `i`. */
-const INVOICE_INDIVIDU_SIAP = sql`((i.metode_bayar = 'COD' AND i.status IN ('DITERBITKAN', 'LUNAS'))
-  OR (i.metode_bayar = 'XENDIT' AND i.status = 'LUNAS'))`;
+const INVOICE_INDIVIDU_SIAP = sql`(((i.metode_bayar = 'COD' AND i.status IN ('DITERBITKAN', 'LUNAS'))
+  OR (i.metode_bayar = 'XENDIT' AND i.status = 'LUNAS'))
+  AND NOT EXISTS (SELECT 1 FROM pesanan_individu pi_b WHERE pi_b.invoice_id = i.id AND pi_b.dibatalkan_pada IS NOT NULL))`;
 
 /**
  * Paket masuk daftar antar: paket grup, atau paket individu yang pesanannya belum batal. Paket individu yang
  * sudah berangkat (bukan DIKEMAS) tetap tercatat walau pesanannya batal di jalan (COD ditolak saat diantar).
- * Alias paket `p`.
+ * T-063: paket KEMBALI (barang sudah kembali ke gudang, IND-05) tidak masuk versi baru. Alias paket `p`.
  */
-const PAKET_MASUK_ANTAR = sql`(p.invoice_id IS NULL OR p.status <> 'DIKEMAS'
-  OR EXISTS (SELECT 1 FROM invoice i WHERE i.id = p.invoice_id AND ${INVOICE_INDIVIDU_SIAP}))`;
+const PAKET_MASUK_ANTAR = sql`(p.status <> 'KEMBALI' AND (p.invoice_id IS NULL OR p.status <> 'DIKEMAS'
+  OR EXISTS (SELECT 1 FROM invoice i WHERE i.id = p.invoice_id AND ${INVOICE_INDIVIDU_SIAP})))`;
 
 /** Kode tampilan paket: grup `{kode_grup}-{nomor}`, individu = nomor tagihan. Alias `g` (grup), `i` (invoice). */
 const KODE_PAKET = sql`COALESCE(g.kode_link || '-' || p.nomor::text, i.nomor)`;

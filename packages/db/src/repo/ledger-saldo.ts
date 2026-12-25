@@ -531,6 +531,21 @@ async function ikatSumber(tx: Tx, s: SumberKredit): Promise<SumberTerikat> {
           await wajibPesertaDiInvoice(tx, i, uuidKanonik(s.pesertaId));
           return { invoiceId: i };
         }
+        case "SLOT_BATAL_INDIVIDU": {
+          // T-063 IND-08: invoice wajib pesanan individu yang (masih) di slot yang dibatalkan itu.
+          const i = uuidKanonik(s.invoiceId);
+          const r = await tx.execute<{ ok: boolean }>(sql`
+            SELECT EXISTS (SELECT 1 FROM pesanan_individu p JOIN invoice v ON v.id = p.invoice_id
+                            WHERE p.invoice_id = ${i} AND v.jenis_pesanan = 'INDIVIDU'
+                              AND p.slot_kirim_id = ${uuidKanonik(s.slotId)}) AS ok`);
+          if (r.rows[0]?.ok !== true) {
+            throw new GalatSaldo(
+              "SUMBER_TIDAK_SESUAI",
+              "Invoice bukan pesanan individu di slot itu",
+            );
+          }
+          return { invoiceId: i };
+        }
         case "STOK_HABIS":
         case "ALOKASI": {
           const [b] = await tx

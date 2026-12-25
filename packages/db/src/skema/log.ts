@@ -70,6 +70,8 @@ export const JENIS_TINJAUAN = [
   "NOMINAL_TIDAK_COCOK",
   "PICKING_GAGAL",
   "KONFLIK_IDEMPOTENSI",
+  // T-063 IND-05: barang kembali di mode Gudang (stok Gudang dikoreksi manual).
+  "RETUR_GUDANG",
 ] as const;
 export const STATUS_TINJAUAN = ["TERBUKA", "SELESAI", "DIABAIKAN"] as const;
 

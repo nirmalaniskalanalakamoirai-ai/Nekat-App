@@ -558,11 +558,18 @@ export const apiGrup = {
     id: string,
     d: TindakanUangGrup & { slotTujuanId: string; abaikanKapasitas: boolean },
   ) =>
-    minta<{ slotDibatalkan: boolean; dipindah: string[]; perluSlotLain: string[] }>(
-      "POST",
-      `/slot/${id}/batalkan`,
-      d,
-    ),
+    minta<{
+      slotDibatalkan: boolean;
+      dipindah: string[];
+      perluSlotLain: string[];
+      /** T-063 IND-08: pesanan individu di slot yang dibatalkan (opsional untuk server lama). */
+      individu?: {
+        dibatalkan: number;
+        direfund: number;
+        danaKembaliRp: number;
+        danaDitahan: number;
+      };
+    }>("POST", `/slot/${id}/batalkan`, d),
   tinjauan: (f: { jenis?: string; status?: string; halaman: number }) =>
     minta<{ total: number; tinjauan: TinjauanAdmin[] }>("GET", `/tinjauan${qs(f)}`),
   tutupTinjauan: (id: string, alasan: string) =>
@@ -603,6 +610,7 @@ export const LABEL_JENIS_TINJAUAN: Record<string, string> = {
   TIMPAAN_KEDALUWARSA: "Timpaan modal kedaluwarsa",
   PICKING_GAGAL: "Picking gagal",
   KONFLIK_IDEMPOTENSI: "Konflik idempotensi",
+  RETUR_GUDANG: "Barang kembali (stok Gudang dikoreksi manual)",
 };
 
 export const LABEL_SATUAN: Record<JenisSatuan, string> = {

@@ -22,7 +22,10 @@ export type TemplateWaIndividu =
   | "individu_pembayaran_terlambat"
   | "individu_tagihan_kedaluwarsa"
   | "individu_tagihan_kedaluwarsa_poin"
-  | "individu_cod_diterbitkan";
+  | "individu_cod_diterbitkan"
+  | "individu_jadwal_ulang"
+  | "individu_slot_batal"
+  | "individu_slot_batal_dana";
 
 /** Basi WA pembayaran diterima & kedaluwarsa individu: + 24 jam (sama dengan WA-02; WA-03 grup = cut-off + 24). */
 export const BASI_WA_INDIVIDU_JAM = 24;
@@ -53,7 +56,24 @@ export function templateWaKedaluwarsaIndividu(
   return saldoBalikRp > 0 ? "individu_tagihan_kedaluwarsa_poin" : "individu_tagihan_kedaluwarsa";
 }
 
+/** T-063 IND-04: 1 per jadwal ulang ke-n (`ke` di kunci → tiap jadwal ulang satu pesan). */
+export const kunciWaIndividuJadwalUlang = (invoiceId: string, akunId: string, ke: number): string =>
+  `wa:individu_jadwal_ulang:invoice:${uuid(invoiceId)}:${uuid(akunId)}:${String(ke)}`;
+
+/** T-063 IND-08: 1 per pesanan per akun; satu kunci untuk varian tanpa dana & `_dana`. */
+export const kunciWaIndividuSlotBatal = (invoiceId: string, akunId: string): string =>
+  `wa:individu_slot_batal:invoice:${uuid(invoiceId)}:${uuid(akunId)}`;
+
+/** Dana kembali > 0 → varian `_dana`. */
+export function templateWaSlotBatalIndividu(
+  danaRp: number,
+): "individu_slot_batal" | "individu_slot_batal_dana" {
+  return danaRp > 0 ? "individu_slot_batal_dana" : "individu_slot_batal";
+}
+
 export type PeristiwaWaIndividu =
+  | "PESANAN_INDIVIDU_JADWAL_ULANG"
+  | "PESANAN_INDIVIDU_SLOT_BATAL"
   | "PESANAN_INDIVIDU_LUNAS"
   | "PESANAN_INDIVIDU_TERLAMBAT"
   | "PESANAN_INDIVIDU_KEDALUWARSA"

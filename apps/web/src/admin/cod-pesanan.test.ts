@@ -253,3 +253,116 @@ describe("isian form", () => {
     }
   });
 });
+
+describe("T-063 jadwal ulang, retur, selisih tunai", () => {
+  const PASCA = {
+    jumlahJadwalUlang: 1,
+    dibatalkanPada: null,
+    paket: {
+      id: "p1",
+      status: "DIKEMAS",
+      caraKirim: "ANTAR_RUMAH",
+      antarGagal: false,
+      kembaliPada: null,
+    },
+    jadwalUlang: [
+      {
+        ke: 1,
+        slotAsal: {
+          id: "s1",
+          tanggal: "2030-01-02",
+          mulai: "09:00",
+          selesai: "12:00",
+          status: "DITUTUP",
+        },
+        slotTujuan: {
+          id: "s2",
+          tanggal: "2030-01-03",
+          mulai: "09:00",
+          selesai: "12:00",
+          status: "DIBUKA",
+        },
+        adminNama: "Budi",
+        alasan: "tidak di rumah",
+        dibuatPada: "2030-01-02T06:00:00.000Z",
+      },
+    ],
+    retur: null,
+    selisih: [
+      {
+        id: "x1",
+        sisaBayarRp: 150_000,
+        jumlahDiterimaRp: 140_000,
+        selisihRp: 10_000,
+        jenis: "PIUTANG",
+        nomorBukti: "NOTA-9",
+        status: "MENUNGGU_PERSETUJUAN",
+        dicatatOlehNama: "Ani",
+        dicatatOlehSaya: false,
+        dicatatPada: "2030-01-03T06:00:00.000Z",
+        diputusOlehNama: null,
+        diputusPada: null,
+      },
+    ],
+    selisihMenunggu: null,
+    sumberStokRetur: "LOKAL" as const,
+  };
+
+  it("garis waktu memuat jadwal ulang & selisih tunai, urut waktu", () => {
+    const b = garisWaktuCod({ konfirmasi: [], kejadian: [], pascaKirim: PASCA });
+    expect(b.map((x) => x.judul)).toEqual(["Dijadwalkan ulang (ke-1)", "Selisih tunai dicatat"]);
+    expect(b[0]?.rincian).toContain("2030-01-02 · 09:00–12:00 → 2030-01-03 · 09:00–12:00");
+    expect(b[1]?.rincian).toContain("selisih Rp10.000");
+    expect(b[1]?.nada).toBe("menunggu");
+  });
+
+  it("pesan keadaan: selisih menunggu (pencatat / owner / tanpa izin) dan pesanan batal perlu retur", () => {
+    const [pertama] = PASCA.selisih;
+    if (!pertama) throw new Error("fixture");
+    const s = { ...pertama, dicatatOlehSaya: true };
+    expect(
+      pesanKeadaanCod(respons({ pascaKirim: { ...PASCA, selisihMenunggu: s } }), SEMUA_IZIN)[0],
+    ).toMatch(/owner lain/);
+    expect(
+      pesanKeadaanCod(
+        respons(
+          { pascaKirim: { ...PASCA, selisihMenunggu: { ...s, dicatatOlehSaya: false } } },
+          { bolehPutuskanSelisih: true },
+        ),
+        SEMUA_IZIN,
+      )[0],
+    ).toMatch(/keputusanmu/);
+    expect(
+      pesanKeadaanCod(respons({ status: "DIBATALKAN" }, { bolehRetur: true }), SEMUA_IZIN)[0],
+    ).toMatch(/Catat barang kembali/);
+  });
+
+  it("pesan hasil tindakan T-063", () => {
+    expect(
+      pesanHasilCod({
+        statusInvoice: "DITERBITKAN",
+        versi: "4",
+        statusSelisih: "MENUNGGU_PERSETUJUAN",
+      }),
+    ).toMatch(/persetujuan owner/);
+    expect(
+      pesanHasilCod({
+        statusInvoice: "DIBATALKAN",
+        versi: "4",
+        statusPaket: "KEMBALI",
+        stokDikembalikan: true,
+      }),
+    ).toMatch(/stok sudah dikembalikan/);
+    expect(
+      pesanHasilCod({
+        statusInvoice: "DIBATALKAN",
+        versi: "4",
+        statusPaket: "KEMBALI",
+        stokDikembalikan: false,
+      }),
+    ).toMatch(/dikoreksi manual/);
+    expect(
+      pesanHasilCod({ statusInvoice: "DITERBITKAN", versi: "4", statusPaket: "DIKEMAS" }),
+    ).toMatch(/dijadwalkan ulang/);
+  });
+});

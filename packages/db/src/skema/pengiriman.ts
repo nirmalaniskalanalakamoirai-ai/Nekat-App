@@ -30,6 +30,8 @@ export const STATUS_PAKET_DB = [
   "SIAP_DIAMBIL",
   "DITERIMA",
   "TIDAK_DIAMBIL",
+  // T-063 IND-05: barang pesanan individu yang batal kembali ke gudang (status akhir, lewat retur_paket).
+  "KEMBALI",
 ] as const;
 
 export const paket = pgTable(
@@ -55,6 +57,8 @@ export const paket = pgTable(
     siapDiambilPada: ts("siap_diambil_pada"),
     diterimaPada: ts("diterima_pada"),
     tidakDiambilPada: ts("tidak_diambil_pada"),
+    kembaliPada: ts("kembali_pada"),
+    jadwalUlangKe: smallint("jadwal_ulang_ke").notNull().default(0),
     ...kolomAudit,
   },
   (t) => [

@@ -41,8 +41,10 @@ export function keputusanSiapIndividu(o: {
   readonly jenisPesanan: string;
   readonly metodeBayar: string;
   readonly statusInvoice: string;
+  /** T-063 IND-08: pesanan ditandai batal (slot batal; Xendit LUNAS tetap LUNAS tetapi dananya kembali). */
+  readonly dibatalkan?: boolean;
 }): KeputusanSiapIndividu {
-  if (o.jenisPesanan !== "INDIVIDU") return "LEWATI";
+  if (o.jenisPesanan !== "INDIVIDU" || o.dibatalkan === true) return "LEWATI";
   if (o.metodeBayar === "COD") {
     return o.statusInvoice === "DITERBITKAN" || o.statusInvoice === "LUNAS" ? "SIAP" : "LEWATI";
   }
