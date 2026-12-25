@@ -2,7 +2,8 @@
 // - IND-04 jadwal ulang COD gagal antar: paket DIKIRIM → DIKEMAS di slot baru, syarat gagal antar, slot tujuan,
 //   kapasitas CD-06, kunci optimistik & paralel, guard DB (slot paket/pesanan hanya lewat jadwal_ulang_antar), KPI.
 // - IND-05 barang kembali: paket KEMBALI, reservasi DIKEMBALIKAN, stok lokal bertambah tepat sekali (paralel),
-//   mode Gudang gagal tertutup (stok tetap + tinjauan RETUR_GUDANG), guard DB.
+//   stok TIDAK diubah di mode mana pun (review putaran 1: mode lokal belum mengurangi stok saat picking) →
+//   tinjauan RETUR_STOK berisi sumber & qty, tepat sekali walau paralel, guard DB.
 // - IND-08 slot batal berisi pesanan individu: COD & Xendit belum bayar → DIBATALKAN (+ tutup tagihan gateway),
 //   Xendit LUNAS → REFUND sisa dana ke saldo (kunci deterministik), WA, tidak dipicking; halangan → tanpa efek.
 // - AC-02 selisih tunai: catatan menunggu owner lain, four-eyes kode + DB, LUNAS hanya setelah disetujui.
@@ -19,6 +20,7 @@ import {
 } from "./repo/fixture-grup-admin.test-util.js";
 import { SUMBER_KPI_COD_INDIVIDU } from "./repo/kpi-cod.js";
 import { buatRepoPascaKirim } from "./repo/pasca-kirim.js";
+import { kunciInvoicePicking, terapkanPickingIndividuDiterima } from "./repo/pengiriman.js";
 import { buatRepoPesananIndividuSiap } from "./repo/pesanan-individu-siap.js";
 import { jalankanSeed } from "./seed.js";
 
@@ -381,7 +383,7 @@ describe.skipIf(!URL_ADMIN)("T-063 pasca-terbit pesanan individu (PostgreSQL nya
   });
 
   describe("IND-05 barang kembali", () => {
-    it("lokal: paket KEMBALI, reservasi DIKEMBALIKAN, stok +qty sekali walau paralel; ulang ditolak", async () => {
+    it("lokal: paket KEMBALI, reservasi DIKEMBALIKAN, stok TIDAK berubah, satu tinjauan RETUR_STOK walau paralel", async () => {
       const s1 = await fx.buatSlot();
       const p = await pesanan({ slotId: s1, metode: "COD" });
       const paket = await paketkan(p, s1);
@@ -406,11 +408,31 @@ describe.skipIf(!URL_ADMIN)("T-063 pasca-terbit pesanan individu (PostgreSQL nya
           ]),
         ),
       ).toMatch(/reservasi_dikembalikan/);
+      // CHECK: stok tidak pernah ditandai dikembalikan otomatis.
+      expect(
+        await galat(
+          q(
+            `INSERT INTO retur_paket (paket_id, invoice_id, sumber_stok, stok_dikembalikan, admin_id, alasan)
+             VALUES ($1, $2, 'LOKAL', true, $3, 'uji cek')`,
+            [paket, p.invoiceId, admin1],
+          ),
+        ),
+      ).toMatch(/retur_paket_stok/);
       const sebelum = await stok(p.sku);
       const v = await versi(p.invoiceId);
       const h = await Promise.allSettled([retur(v), retur(v), retur(v)]);
       expect(h.filter((x) => x.status === "fulfilled")).toHaveLength(1);
-      expect(await stok(p.sku)).toBe(sebelum + 6);
+      // Review putaran 1: stok_lokasi tidak ditambah (picking lokal belum menguranginya → hindari stok ganda).
+      expect(await stok(p.sku)).toBe(sebelum);
+      const tl = await q(
+        `SELECT data, status FROM antrean_tinjauan WHERE jenis = 'RETUR_STOK' AND entitas_id = $1`,
+        [p.invoiceId],
+      );
+      expect(tl).toHaveLength(1);
+      expect(tl[0]).toMatchObject({
+        status: "TERBUKA",
+        data: { sumberStok: "LOKAL", baris: [{ skuId: p.sku, qtySatuanDasar: 6 }] },
+      });
       expect(
         (await q(`SELECT status, kembali_pada FROM paket WHERE id = $1`, [paket]))[0]?.["status"],
       ).toBe("KEMBALI");
@@ -425,7 +447,8 @@ describe.skipIf(!URL_ADMIN)("T-063 pasca-terbit pesanan individu (PostgreSQL nya
             paket,
           ])
         )[0],
-      ).toEqual({ sumber_stok: "LOKAL", stok_dikembalikan: true });
+      ).toEqual({ sumber_stok: "LOKAL", stok_dikembalikan: false });
+
       expect(await galat(retur())).toMatch(/sudah kembali/);
       // Paket KEMBALI tidak bisa diubah lagi.
       expect(
@@ -435,7 +458,7 @@ describe.skipIf(!URL_ADMIN)("T-063 pasca-terbit pesanan individu (PostgreSQL nya
       ).toMatch(/paket_status_maju/);
     });
 
-    it("mode Gudang: stok NEKAT tidak diubah, tinjauan RETUR_GUDANG berisi qty", async () => {
+    it("mode Gudang: stok NEKAT tidak diubah, tinjauan RETUR_STOK (sumber GUDANG) berisi qty", async () => {
       const s1 = await fx.buatSlot();
       const p = await pesanan({ slotId: s1, metode: "COD" });
       await paketkan(p, s1, false);
@@ -449,10 +472,13 @@ describe.skipIf(!URL_ADMIN)("T-063 pasca-terbit pesanan individu (PostgreSQL nya
       expect(h).toMatchObject({ statusPaket: "KEMBALI", stokDikembalikan: false });
       expect(await stok(p.sku)).toBe(sebelum);
       const t = await q(
-        `SELECT data FROM antrean_tinjauan WHERE jenis = 'RETUR_GUDANG' AND entitas_id = $1`,
+        `SELECT data FROM antrean_tinjauan WHERE jenis = 'RETUR_STOK' AND entitas_id = $1`,
         [p.invoiceId],
       );
-      expect(t[0]?.["data"]).toMatchObject({ baris: [{ skuId: p.sku, qtySatuanDasar: 6 }] });
+      expect(t[0]?.["data"]).toMatchObject({
+        sumberStok: "GUDANG",
+        baris: [{ skuId: p.sku, qtySatuanDasar: 6 }],
+      });
     });
   });
 
@@ -550,6 +576,21 @@ describe.skipIf(!URL_ADMIN)("T-063 pasca-terbit pesanan individu (PostgreSQL nya
           ),
         ),
       ).toMatch(/tidak siap diproses/);
+      // Balapan: picking sudah terkirim ke Gudang sebelum slot batal, diterima sesudahnya → tanpa paket, hanya
+      // audit PICKING_DITERIMA_TANPA_PERUBAHAN (tidak galat trigger, tidak ada paket untuk pesanan yang direfund).
+      const hp = await db.transaction(async (tx) => {
+        const inv = await kunciInvoicePicking(tx, pl.invoiceId);
+        expect(inv).toMatchObject({ metodeBayar: "XENDIT", status: "LUNAS", dibatalkan: true });
+        return terapkanPickingIndividuDiterima(tx, pl.invoiceId, inv, new Date());
+      });
+      expect(hp.paketBaru).toBe(0);
+      expect(await q(`SELECT 1 FROM paket WHERE invoice_id = $1`, [pl.invoiceId])).toHaveLength(0);
+      expect(
+        await q(
+          `SELECT data FROM log_audit WHERE jenis = 'PICKING_DITERIMA_TANPA_PERUBAHAN' AND ref_id = $1`,
+          [pl.invoiceId],
+        ),
+      ).toEqual([{ data: { statusInvoice: "LUNAS", dibatalkanSlot: true } }]);
     });
 
     it("halangan: pesanan individu sudah dipaketkan → seluruh batal slot ditolak tanpa efek", async () => {

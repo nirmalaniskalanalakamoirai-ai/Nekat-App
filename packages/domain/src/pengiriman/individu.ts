@@ -135,6 +135,8 @@ export function teksBayarTunai(rp: number): string {
 export function paketIndividuBolehDiubah(o: {
   readonly metodeBayar: string;
   readonly statusInvoice: string;
+  /** T-063 IND-08: pesanan ditandai batal karena slot batal (Xendit LUNAS tetap LUNAS). */
+  readonly dibatalkan?: boolean;
 }): boolean {
   return keputusanSiapIndividu({ jenisPesanan: "INDIVIDU", ...o }) === "SIAP";
 }

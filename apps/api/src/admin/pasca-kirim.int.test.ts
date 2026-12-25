@@ -270,7 +270,7 @@ describe.skipIf(!URL_ADMIN)("panel COD T-063 (PostgreSQL nyata, HTTP)", () => {
     expect((await detail(adm, inv)).bolehJadwalUlang).toBe(false);
   });
 
-  it("retur: ditolak saat masih terbuka (422 sebelum TOTP); setelah ditolak pembeli → daftar retur → sukses, stok +3", async () => {
+  it("retur: ditolak saat masih terbuka (422 sebelum TOTP); setelah ditolak pembeli → daftar retur → sukses, stok tetap + tinjauan", async () => {
     const s1 = await fx.buatSlot();
     const { inv, sku } = await pesananCod(s1);
     const d0 = await detail(adm, inv);
@@ -301,10 +301,17 @@ describe.skipIf(!URL_ADMIN)("panel COD T-063 (PostgreSQL nyata, HTTP)", () => {
       kodeTotp: totp(rahasiaAdmin),
     });
     expect(r.statusCode).toBe(200);
-    expect(r.json()).toMatchObject({ statusPaket: "KEMBALI", stokDikembalikan: true });
+    expect(r.json()).toMatchObject({ statusPaket: "KEMBALI", stokDikembalikan: false });
+    // Stok tidak ditambah otomatis (review putaran 1); admin menghitung ulang dari tinjauan RETUR_STOK.
     expect(await fx.angka(`SELECT tersedia AS v FROM stok_lokasi WHERE sku_id = $1`, [sku])).toBe(
-      53,
+      50,
     );
+    expect(
+      await fx.angka(
+        `SELECT count(*)::int AS v FROM antrean_tinjauan WHERE jenis = 'RETUR_STOK' AND entitas_id = $1`,
+        [inv],
+      ),
+    ).toBe(1);
   });
 
   it("selisih: admin catat → admin tidak punya izin memutus (403) → owner memutus → LUNAS", async () => {

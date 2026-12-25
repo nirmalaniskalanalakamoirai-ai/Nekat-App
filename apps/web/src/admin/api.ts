@@ -610,7 +610,7 @@ export const LABEL_JENIS_TINJAUAN: Record<string, string> = {
   TIMPAAN_KEDALUWARSA: "Timpaan modal kedaluwarsa",
   PICKING_GAGAL: "Picking gagal",
   KONFLIK_IDEMPOTENSI: "Konflik idempotensi",
-  RETUR_GUDANG: "Barang kembali (stok Gudang dikoreksi manual)",
+  RETUR_STOK: "Barang kembali ke gudang (hitung ulang stok)",
 };
 
 export const LABEL_SATUAN: Record<JenisSatuan, string> = {

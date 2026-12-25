@@ -10,7 +10,10 @@
 --      `cod.maks_jadwal_ulang` tetap kosong → tidak ada jadwal ulang otomatis; admin yang memutuskan.
 --   3. `paket.status` + 'KEMBALI', `paket.kembali_pada`, `paket.jadwal_ulang_ke`; `retur_paket` (IND-05/PK-04,
 --      append-only): barang pesanan individu yang DIBATALKAN kembali ke gudang. `reservasi_stok.status` +
---      'DIKEMBALIKAN' (hanya dari TERPAKAI, hanya bila ada retur paket invoice itu).
+--      'DIKEMBALIKAN' (hanya dari TERPAKAI, hanya bila ada retur paket invoice itu). Stok TIDAK diubah otomatis di
+--      mode mana pun (mode lokal belum mengurangi `stok_lokasi.tersedia` saat picking; menambah saat retur akan
+--      menggandakan stok): tinjauan RETUR_STOK (`data.sumberStok`) → admin menghitung ulang lewat panel stok
+--      (lokal) atau sistem Gudang. `stok_dikembalikan` selalu false sampai task pengurangan stok saat picking.
 --   4. `selisih_tunai_cod` (AC-02): tunai diterima < sisa bayar → catatan piutang/kerugian yang wajib disetujui
 --      OWNER lain (four-eyes); invoice COD baru LUNAS setelah DISETUJUI. Tidak ada tagihan tambahan ke pembeli
 --      (P-19) dan tidak mengubah harga (bukan harga, jadi tidak menyentuh pagar modal).
@@ -208,15 +211,16 @@ CREATE TABLE "retur_paket" (
   "id" uuid PRIMARY KEY DEFAULT uuid_v7() NOT NULL,
   "paket_id" uuid NOT NULL REFERENCES "paket"("id") ON DELETE RESTRICT,
   "invoice_id" uuid NOT NULL REFERENCES "invoice"("id") ON DELETE RESTRICT,
-  -- LOKAL: stok_lokasi ditambah di transaksi yang sama. GUDANG: InventorySource belum punya kontrak retur →
-  -- stok NEKAT TIDAK diubah (gagal tertutup), antrean tinjauan RETUR_GUDANG untuk ditangani manual di Gudang.
+  -- Sumber stok saat retur (LOKAL / GUDANG). Keduanya: stok NEKAT TIDAK diubah, tinjauan RETUR_STOK (gagal
+  -- tertutup; InventorySource belum punya kontrak retur, mode lokal belum mengurangi stok saat picking).
   "sumber_stok" text NOT NULL,
   "stok_dikembalikan" boolean NOT NULL,
   "admin_id" uuid NOT NULL REFERENCES "admin"("id") ON DELETE RESTRICT,
   "alasan" text NOT NULL,
   "dibuat_pada" timestamp with time zone DEFAULT now() NOT NULL,
   CONSTRAINT "retur_paket_sumber" CHECK (sumber_stok IN ('LOKAL', 'GUDANG')),
-  CONSTRAINT "retur_paket_stok" CHECK ((sumber_stok = 'LOKAL') = stok_dikembalikan),
+  -- Dilonggarkan oleh task yang mengurangi stok lokal saat picking; sampai itu stok tidak pernah dikembalikan otomatis.
+  CONSTRAINT "retur_paket_stok" CHECK (NOT stok_dikembalikan),
   CONSTRAINT "retur_paket_alasan" CHECK (char_length(btrim(alasan)) BETWEEN 3 AND 500)
 );
 --> statement-breakpoint
@@ -433,13 +437,13 @@ END;
 $$;
 --> statement-breakpoint
 
--- Tinjauan RETUR_GUDANG: barang kembali di mode Gudang (stok Gudang dikoreksi manual; NEKAT tidak menebak).
+-- Tinjauan RETUR_STOK: barang kembali ke gudang; admin menghitung ulang stok (panel stok lokal / sistem Gudang).
 ALTER TABLE "antrean_tinjauan" DROP CONSTRAINT "tinjauan_jenis";
 --> statement-breakpoint
 ALTER TABLE "antrean_tinjauan" ADD CONSTRAINT "tinjauan_jenis" CHECK (jenis IN ('MODAL_PECAHAN', 'HARGA_PECAHAN',
   'INVOICE_FINAL_BELUM_LUNAS', 'KATEGORI', 'SKU_BELUM_DIPETAKAN', 'TIMPAAN_KEDALUWARSA', 'GRUP_DITAHAN',
   'DANA_DITAHAN', 'PEMBAYARAN_YATIM', 'NOMINAL_TIDAK_COCOK', 'PICKING_GAGAL', 'KONFLIK_IDEMPOTENSI',
-  'RETUR_GUDANG')) NOT VALID;
+  'RETUR_STOK')) NOT VALID;
 --> statement-breakpoint
 ALTER TABLE "antrean_tinjauan" VALIDATE CONSTRAINT "tinjauan_jenis";
 --> statement-breakpoint
@@ -502,6 +506,9 @@ BEGIN
     RAISE EXCEPTION 'selisih_tunai_cod: DELETE tidak diizinkan' USING ERRCODE = 'insufficient_privilege';
   END IF;
   IF TG_OP = 'INSERT' THEN
+    -- Serialkan dengan konfirmasi tunai invoice yang sama walau penulis lain tidak mengunci invoice lebih dulu
+    -- (repo sudah memegangnya FOR UPDATE → no-op; urutan kunci invoice tetap pertama).
+    PERFORM 1 FROM public.invoice WHERE id = NEW.invoice_id FOR UPDATE;
     SELECT i.metode_bayar, i.status, i.sisa_bayar_rp INTO inv FROM public.invoice i WHERE i.id = NEW.invoice_id;
     IF inv.metode_bayar IS DISTINCT FROM 'COD' OR inv.status IS DISTINCT FROM 'DITERBITKAN'
        OR NEW.sisa_bayar_rp IS DISTINCT FROM inv.sisa_bayar_rp THEN
@@ -548,6 +555,8 @@ LANGUAGE plpgsql
 SET search_path = pg_catalog, public, pg_temp
 AS $$
 BEGIN
+  -- Serialkan dengan catatan selisih invoice yang sama (lihat cek_selisih_tunai_cod).
+  PERFORM 1 FROM public.invoice WHERE id = NEW.invoice_id FOR UPDATE;
   IF EXISTS (SELECT 1 FROM public.selisih_tunai_cod s
               WHERE s.invoice_id = NEW.invoice_id AND s.status IN ('MENUNGGU_PERSETUJUAN', 'DISETUJUI')) THEN
     RAISE EXCEPTION 'konfirmasi_tunai_cod: sudah ada catatan selisih tunai untuk invoice ini'

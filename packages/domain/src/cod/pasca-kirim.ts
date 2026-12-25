@@ -123,9 +123,11 @@ export const PESAN_JADWAL_ULANG: Readonly<Partial<Record<KodeGalatPascaKirim, st
 export type SumberStokRetur = "LOKAL" | "GUDANG";
 
 /**
- * Sumber stok retur dari konfigurasi InventorySource (`INVENTORY_SOURCE`): `local` → stok NEKAT ditambah di
- * transaksi yang sama. Selain itu (Gudang): port `InventorySource` belum punya kontrak retur (T-009, I-01) →
- * gagal tertutup: stok NEKAT tidak diubah, tinjauan untuk ditangani manual di Gudang.
+ * Sumber stok retur dari konfigurasi InventorySource (`INVENTORY_SOURCE`): `local` → LOKAL, selain itu GUDANG.
+ * Hanya label untuk catatan retur & tinjauan RETUR_STOK: stok TIDAK diubah otomatis di mode mana pun (review
+ * T-063 putaran 1) — mode lokal belum mengurangi `stok_lokasi.tersedia` saat picking sehingga penambahan saat retur
+ * menggandakan stok; port `InventorySource` belum punya kontrak retur (T-009, I-01). Admin menghitung ulang stok
+ * lewat panel stok (lokal, tercatat log_admin) atau sistem Gudang.
  */
 export function sumberStokRetur(sumberInventori: string): SumberStokRetur {
   return sumberInventori === "local" ? "LOKAL" : "GUDANG";

@@ -1,6 +1,7 @@
 // Repositori tindakan pasca-terbit pesanan individu (T-063; keputusan.md §17 sementara):
 //   IND-04  jadwal ulang antar COD yang gagal antar (paket DIKIRIM/DIKEMAS → DIKEMAS di slot baru),
-//   IND-05  barang pesanan individu yang dibatalkan kembali ke gudang (paket KEMBALI + retur stok),
+//   IND-05  barang pesanan individu yang dibatalkan kembali ke gudang (paket KEMBALI, reservasi DIKEMBALIKAN,
+//           tinjauan RETUR_STOK agar admin menghitung ulang stok lewat panel; stok tidak diubah otomatis),
 //   IND-08  slot batal (F-21) berisi pesanan individu → batal + dana kembali (dipanggil dari batalkanSlot),
 //   AC-02   selisih tunai COD → catatan piutang/kerugian yang wajib disetujui owner lain.
 // Semua tindakan admin: alasan wajib, kunci optimistik `pesanan_individu.versi` (naik 1), log_admin + log_audit di
@@ -10,8 +11,8 @@
 //   jadwalUlang: slot_kirim asal & tujuan FOR SHARE (urut id) → satuan_jual baris FOR SHARE (urut id; berat tetap)
 //     → [kapasitas: advisory `slot-kapasitas:{tujuan}` + Σ muatan, CD-06] → invoice FOR UPDATE
 //     → pesanan_individu FOR UPDATE → paket FOR UPDATE → konfirmasi/selisih (baca).
-//   retur: [LOKAL: stok_lokasi gudang FOR UPDATE, urut sku_id (posisi "stok SKU")] → reservasi_stok invoice
-//     FOR UPDATE (urut id) → invoice FOR UPDATE → pesanan_individu FOR UPDATE → paket FOR UPDATE.
+//   retur: reservasi_stok invoice FOR UPDATE (urut id, posisi "stok SKU") → invoice FOR UPDATE
+//     → pesanan_individu FOR UPDATE → paket FOR UPDATE. stok_lokasi TIDAK disentuh (review T-063 putaran 1).
 //   selisih: invoice FOR UPDATE → pesanan_individu FOR UPDATE → konfirmasi_tunai_cod / selisih_tunai_cod FOR UPDATE.
 //   slot batal (di dalam transaksi batalkanSlot, setelah grup & slot): reservasi_stok semua pesanan individu slot
 //     FOR UPDATE (urut id) → invoice FOR UPDATE (urut id) → pesanan_individu FOR UPDATE (urut invoice) →
@@ -59,7 +60,7 @@ const daftarUuid = (ids: readonly string[]) =>
   );
 
 export interface OpsiRepoPascaKirim {
-  /** `INVENTORY_SOURCE` (`local` | `gudang`): menentukan retur stok lokal atau tinjauan Gudang. */
+  /** `INVENTORY_SOURCE` (`local` | `gudang`): dicatat di retur & tinjauan (lokal: panel stok; Gudang: manual). */
   readonly sumberInventori: string;
 }
 
@@ -124,7 +125,7 @@ export interface DetailPascaKirim {
   } | null;
   readonly selisih: readonly SelisihTunaiAdmin[];
   readonly selisihMenunggu: SelisihTunaiAdmin | null;
-  /** Sumber retur stok yang berlaku di server ini (LOKAL / GUDANG). */
+  /** Sumber stok di server ini (LOKAL → hitung ulang di panel stok; GUDANG → koreksi di sistem Gudang). */
   readonly sumberStokRetur: SumberStokRetur;
 }
 
@@ -429,10 +430,15 @@ export function buatRepoPascaKirim(db: Db, o: OpsiRepoPascaKirim): RepoPascaKiri
 
     async daftarPerluRetur(batas) {
       const r = await db.execute(sql`
-        SELECT i.id, i.nomor, i.metode_bayar, pk.status AS paket_status, i.diubah_pada, ${KOLOM_SLOT("s")}
+        SELECT i.id, i.nomor, i.metode_bayar, pk.status AS paket_status, ${KOLOM_SLOT("s")},
+               -- Waktu batal: penanda slot batal (IND-08) atau kejadian antar COD yang membatalkan (§10.3).
+               COALESCE(pi.dibatalkan_pada,
+                        (SELECT max(e.dibuat_pada) FROM kejadian_antar_cod e
+                          WHERE e.invoice_id = i.id AND e.membatalkan)) AS dibatalkan_pada
           FROM paket pk
           JOIN invoice i ON i.id = pk.invoice_id
           JOIN slot_kirim s ON s.id = pk.slot_kirim_id
+          JOIN pesanan_individu pi ON pi.invoice_id = i.id
          WHERE pk.invoice_id IS NOT NULL AND pk.status IN ('DIKEMAS', 'DIKIRIM') AND i.status = 'DIBATALKAN'
          ORDER BY s.tanggal, s.mulai, i.id
          LIMIT ${batas}`);
@@ -442,7 +448,7 @@ export function buatRepoPascaKirim(db: Db, o: OpsiRepoPascaKirim): RepoPascaKiri
         metodeBayar: String(x["metode_bayar"]),
         statusPaket: String(x["paket_status"]),
         slot: slotDari(x, "s"),
-        dibatalkanPada: tgl(x["diubah_pada"]),
+        dibatalkanPada: tgl(x["dibatalkan_pada"]),
       }));
     },
 
@@ -614,25 +620,7 @@ export function buatRepoPascaKirim(db: Db, o: OpsiRepoPascaKirim): RepoPascaKiri
       db
         .transaction(async (tx): Promise<HasilPascaKirim> => {
           const alasan = validasiAlasanCod(m.log.alasan);
-          // Baca tanpa kunci: reservasi invoice (sku, gudang, qty). Pada invoice final isinya tidak bisa berubah
-          // (trigger reservasi_invoice_final); statusnya diperiksa ulang di dalam kunci.
-          const rr0 = await tx.execute<{ sku_id: string; gudang_id: string }>(sql`
-            SELECT DISTINCT r.sku_id, r.gudang_id FROM reservasi_stok r
-              JOIN baris_invoice b ON b.id = r.baris_invoice_id
-             WHERE b.invoice_id = ${m.invoiceId} AND r.status = 'TERPAKAI'`);
-          // 1. LOKAL: stok_lokasi FOR UPDATE urut sku (posisi "stok SKU", sama dengan checkout).
-          if (sumberStok === "LOKAL") {
-            for (const g of [...new Set(rr0.rows.map((x) => x.gudang_id))].sort()) {
-              const sku = rr0.rows
-                .filter((x) => x.gudang_id === g)
-                .map((x) => x.sku_id)
-                .sort();
-              await tx.execute(sql`
-                SELECT sku_id FROM stok_lokasi WHERE gudang_id = ${g} AND sku_id IN (${daftarUuid(sku)})
-                 ORDER BY sku_id FOR UPDATE`);
-            }
-          }
-          // 2. reservasi_stok invoice FOR UPDATE (urut id) → invoice → pesanan_individu → paket.
+          // reservasi_stok invoice FOR UPDATE (urut id, posisi "stok SKU") → invoice → pesanan_individu → paket.
           const rr = await tx.execute<{
             id: string;
             sku_id: string;
@@ -655,16 +643,11 @@ export function buatRepoPascaKirim(db: Db, o: OpsiRepoPascaKirim): RepoPascaKiri
           if (h) throw new GalatPascaKirim(h, PESAN_RETUR[h] ?? "Retur tidak bisa dicatat.");
           if (!pk) throw new Error("paket hilang setelah cek domain");
           const terpakai = rr.rows.filter((r) => r.status === "TERPAKAI");
-          const kunciLokal = new Set(rr0.rows.map((x) => `${x.gudang_id}:${x.sku_id}`));
-          if (terpakai.some((r) => !kunciLokal.has(`${r.gudang_id}:${r.sku_id}`))) {
-            // Reservasi menjadi TERPAKAI setelah bacaan awal (tidak wajar untuk invoice final) → ulang.
-            throw new GalatPascaKirim(
-              "KONFLIK",
-              "Data stok pesanan berubah. Muat ulang lalu coba lagi.",
-            );
-          }
-          const stokDikembalikan = sumberStok === "LOKAL";
-          // 3. Catatan retur (trigger) → paket KEMBALI → reservasi DIKEMBALIKAN → stok lokal bertambah.
+          // Review round 1 (T-063): stok_lokasi TIDAK diubah di mode mana pun. Mode lokal belum mengurangi
+          // `tersedia` saat picking (tersedia − Σ AKTIF), jadi menambah stok di sini akan menggandakan barang
+          // dan membuka jual ganda (CO-06). Admin menghitung ulang lewat panel stok (tercatat log_admin).
+          const stokDikembalikan = false;
+          // Catatan retur (trigger) → paket KEMBALI → reservasi DIKEMBALIKAN → tinjauan RETUR_STOK.
           const rt = await tx.execute<{ id: string }>(sql`
             INSERT INTO retur_paket (paket_id, invoice_id, sumber_stok, stok_dikembalikan, admin_id, alasan)
             VALUES (${pk.id}, ${m.invoiceId}, ${sumberStok}, ${stokDikembalikan}, ${m.log.adminId}, ${alasan})
@@ -686,33 +669,23 @@ export function buatRepoPascaKirim(db: Db, o: OpsiRepoPascaKirim): RepoPascaKiri
             x.qty += r.qty;
             perStok.set(k, x);
           }
-          if (stokDikembalikan) {
-            for (const x of perStok.values()) {
-              // Hanya baris stok yang sudah ada (reservasi FK ke stok_lokasi), di bawah kunci langkah 1.
-              const s = await tx.execute(sql`
-                UPDATE stok_lokasi SET tersedia = tersedia + ${x.qty}, diubah_pada = now()
-                 WHERE sku_id = ${x.sku} AND gudang_id = ${x.gudang}`);
-              if (s.rowCount !== 1) throw new Error("stok_lokasi hilang di dalam kunci");
-            }
-          } else {
-            await tx
-              .insert(antreanTinjauan)
-              .values({
-                jenis: "RETUR_GUDANG",
-                entitasJenis: "invoice",
-                entitasId: m.invoiceId,
-                data: {
-                  returId,
-                  paketId: pk.id,
-                  baris: [...perStok.values()].map((x) => ({
-                    skuId: x.sku,
-                    gudangId: x.gudang,
-                    qtySatuanDasar: x.qty,
-                  })),
-                },
-              })
-              .onConflictDoNothing();
-          }
+          // Tanpa onConflict: retur_paket unik per paket (= per invoice), jadi tinjauan terbuka ganda untuk invoice
+          // yang sama tidak mungkin; bila terjadi, galat UK membatalkan seluruh retur (tidak ditelan diam-diam).
+          await tx.insert(antreanTinjauan).values({
+            jenis: "RETUR_STOK",
+            entitasJenis: "invoice",
+            entitasId: m.invoiceId,
+            data: {
+              returId,
+              paketId: pk.id,
+              sumberStok,
+              baris: [...perStok.values()].map((x) => ({
+                skuId: x.sku,
+                gudangId: x.gudang,
+                qtySatuanDasar: x.qty,
+              })),
+            },
+          });
           const versi = await naikVersi(tx, m.invoiceId);
           await catatLog(
             tx,

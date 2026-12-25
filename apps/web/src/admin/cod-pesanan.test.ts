@@ -360,7 +360,7 @@ describe("T-063 jadwal ulang, retur, selisih tunai", () => {
         statusPaket: "KEMBALI",
         stokDikembalikan: false,
       }),
-    ).toMatch(/dikoreksi manual/);
+    ).toMatch(/hitung ulang stok/);
     expect(
       pesanHasilCod({ statusInvoice: "DITERBITKAN", versi: "4", statusPaket: "DIKEMAS" }),
     ).toMatch(/dijadwalkan ulang/);

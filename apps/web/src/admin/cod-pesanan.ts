@@ -319,7 +319,7 @@ export function garisWaktuCod(
       kunci: "retur",
       waktu: r.dibuatPada,
       judul: "Barang kembali ke gudang",
-      rincian: `${r.stokDikembalikan ? "Stok dikembalikan" : "Stok Gudang dikoreksi manual (tinjauan)"} · ${r.alasan}`,
+      rincian: `${r.stokDikembalikan ? "Stok dikembalikan" : r.sumberStok === "GUDANG" ? "Stok Gudang dikoreksi manual (tinjauan)" : "Stok dihitung ulang di menu Stok (tinjauan)"} · ${r.alasan}`,
       oleh: r.adminNama ?? "admin",
       nada: "netral",
     });
@@ -459,7 +459,7 @@ export function pesanHasilCod(h: HasilTindakanCodWeb): string {
   if (h.statusPaket === "KEMBALI") {
     return h.stokDikembalikan === true
       ? "Barang tercatat kembali ke gudang dan stok sudah dikembalikan."
-      : "Barang tercatat kembali ke gudang. Stok Gudang perlu dikoreksi manual (lihat antrean tinjauan).";
+      : "Barang tercatat kembali ke gudang. Stok tidak ditambah otomatis: hitung ulang stok lalu tutup antrean tinjauan.";
   }
   if (h.statusPaket === "DIKEMAS" && h.statusInvoice === "DITERBITKAN") {
     return "Pesanan dijadwalkan ulang. Paket kembali ke tahap dikemas di slot baru dan pembeli mendapat WA.";

@@ -652,7 +652,7 @@ function FormRetur({ p, onSelesai, onGagal }: PropsTindakan & { p: DetailPesanan
       judul="Barang kembali ke gudang"
       penjelasan={
         lokal
-          ? "Catat setelah barang benar-benar diterima kembali di gudang. Status paket menjadi KEMBALI dan stok barang ditambahkan kembali."
+          ? "Catat setelah barang benar-benar diterima kembali di gudang. Status paket menjadi KEMBALI. Stok tidak ditambah otomatis: pesanan masuk antrean tinjauan, lalu hitung ulang stok di menu Stok."
           : "Catat setelah barang benar-benar diterima kembali di gudang. Status paket menjadi KEMBALI; stok di sistem Gudang dikoreksi manual (masuk antrean tinjauan)."
       }
       labelTombol="Catat barang kembali"

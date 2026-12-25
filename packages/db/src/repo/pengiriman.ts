@@ -137,12 +137,16 @@ export async function terapkanPickingDiterima(
 export interface InvoicePicking {
   readonly metodeBayar: string;
   readonly status: string;
+  /** T-063 IND-08: `pesanan_individu.dibatalkan_pada` terisi (slot batal; Xendit LUNAS tetap LUNAS). */
+  readonly dibatalkan: boolean;
 }
 
 /**
  * Kunci untuk picking individu, dipanggil SEBELUM baris outbox diubah: `reservasi_stok` invoice FOR UPDATE (posisi
  * "stok SKU", urut id) → invoice FOR SHARE. Urutan sama dengan pembatalan COD (cod-penyelesaian) sehingga
  * pembatalan dan penandaan picking tidak saling mengunci mati; status invoice tetap sampai commit.
+ * T-063: penanda batal slot (`pesanan_individu.dibatalkan_pada`) dibaca SETELAH kunci invoice — pembatal slot
+ * (IND-08) memegang invoice FOR UPDATE sampai commit, jadi nilai yang terbaca sudah final untuk transaksi ini.
  */
 export async function kunciInvoicePicking(
   tx: Tx,
@@ -155,7 +159,15 @@ export async function kunciInvoicePicking(
     sql`SELECT metode_bayar, status FROM invoice WHERE id = ${invoiceId} FOR SHARE`,
   );
   const i = r.rows[0];
-  return i ? { metodeBayar: i.metode_bayar, status: i.status } : null;
+  if (!i) return null;
+  const b = await tx.execute<{ dibatalkan: boolean }>(sql`
+    SELECT EXISTS (SELECT 1 FROM pesanan_individu WHERE invoice_id = ${invoiceId}
+                     AND dibatalkan_pada IS NOT NULL) AS dibatalkan`);
+  return {
+    metodeBayar: i.metode_bayar,
+    status: i.status,
+    dibatalkan: b.rows[0]?.dibatalkan === true,
+  };
 }
 
 /**
@@ -173,10 +185,15 @@ export async function terapkanPickingIndividuDiterima(
 ): Promise<HasilPickingDiterima> {
   if (
     !inv ||
-    !paketIndividuBolehDiubah({ metodeBayar: inv.metodeBayar, statusInvoice: inv.status })
+    !paketIndividuBolehDiubah({
+      metodeBayar: inv.metodeBayar,
+      statusInvoice: inv.status,
+      dibatalkan: inv.dibatalkan,
+    })
   ) {
     await audit(tx, "PICKING_DITERIMA_TANPA_PERUBAHAN", "invoice", invoiceId, {
       statusInvoice: inv?.status ?? null,
+      dibatalkanSlot: inv?.dibatalkan ?? false,
     });
     return { grupDiproses: false, paketBaru: 0 };
   }
