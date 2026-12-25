@@ -2,7 +2,8 @@
 // GET /api/grup/slot-kirim?zona= (hanya slot yang masih boleh dipakai), tempat ambil = drop point zona
 // (bawaan pusat zona, CK-01) lewat `dropPointKode` (LG-01). Setelah dibuat → H-05 untuk mengajak tetangga.
 // T-064 (CU-07 / U-03): satuan terpilih di detail produk ikut masuk ke grup baru (PUT qty 1) setelah dibuat;
-// gagal menambah tidak membatalkan grup (pesan di H-05 tidak diubah; barang bisa ditambah ulang dari detail).
+// gagal menambah tidak membatalkan grup; H-05 menampilkan catatan "barang tadi gagal dimasukkan" (state
+// `barangGagal`) dengan tautan kembali ke produk.
 // Ditunda: nama grup (LG-04, Fase 1 tanpa nama), antar ke rumah (API alamat).
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
@@ -102,7 +103,12 @@ export function HalamanBuatGrup() {
       if (barangIkut) void qc.invalidateQueries({ queryKey: ["grup", k.grup.kode] });
       else qc.setQueryData<BacaGrup>(["grup", k.grup.kode], { ...k, jenis: "ANGGOTA" });
       void segarkanGrupSaya(qc);
-      void navigate(pathGrup(k.grup.kode), dariProduk ? { state: { dariProduk } } : undefined);
+      // Barang dari detail gagal masuk → H-05 menampilkan catatan khusus (bukan diam).
+      const barangGagal = satuanIkut !== null && !barangIkut;
+      void navigate(
+        pathGrup(k.grup.kode),
+        dariProduk ? { state: { dariProduk, barangGagal } } : undefined,
+      );
     },
     onError: (e) => {
       const g =

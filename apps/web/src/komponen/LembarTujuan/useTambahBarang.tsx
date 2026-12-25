@@ -51,8 +51,10 @@ export function useTambahBarang(
 
   const keGrup = async (kode: string, t: Tertunda) => {
     setSibuk(t.barang.satuanJualId);
+    let katalogBerubah = true;
     try {
-      const n = await tambahSatuKeGrup(kode, t.barang.satuanJualId);
+      const { qty: n, syaratBerubah } = await tambahSatuKeGrup(kode, t.barang.satuanJualId);
+      katalogBerubah = syaratBerubah;
       snack.umumkan(TEKS.masukKeGrupmuLive(t.barang.nama, n));
       snack.tampilkan({
         pesan: TEKS.masukKeGrupmu,
@@ -76,8 +78,9 @@ export function useTambahBarang(
       }
     } finally {
       setSibuk(null);
-      // Syarat grup bisa berubah → pita & harga per sesi (KP-01) dimuat ulang.
-      void segarkanGrupSaya(qc);
+      // Pita grup selalu dimuat ulang; harga per sesi (KP-01) hanya bila `syarat.terpenuhi` berubah
+      // (atau tidak bisa dipastikan, mis. galat).
+      void segarkanGrupSaya(qc, { katalog: katalogBerubah });
     }
   };
 

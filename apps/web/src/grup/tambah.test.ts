@@ -4,6 +4,7 @@ import { aturCsrfPembeli } from "../masuk/api";
 import { GalatGrup, type GrupSaya } from "./api";
 import {
   bacaPilihanSesi,
+  grupDiZona,
   grupSudahTutup,
   OPSI_KERANJANG,
   opsiAwal,
@@ -15,6 +16,7 @@ import {
 const grup = (kode: string): GrupSaya => ({
   kode,
   pathLink: `/g/${kode}`,
+  zonaKode: "zona-uji",
   status: "DIBUKA",
   tagihanTerbit: false,
   peranSaya: "HOST",
@@ -35,6 +37,17 @@ const grup = (kode: string): GrupSaya => ({
     kurangRupiah: null,
     terpenuhi: false,
   },
+});
+
+describe("grupDiZona (tujuan hanya grup di zona katalog aktif)", () => {
+  it("grup zona lain / zona tak diketahui / tanpa zona aktif tidak ditawarkan", () => {
+    const lain = { ...grup("ABCD23"), zonaKode: "zona-lain" };
+    const tanpa = { ...grup("ZZZZ22"), zonaKode: null };
+    const daftar = [grup("QW7RTY"), lain, tanpa];
+    expect(grupDiZona(daftar, "zona-uji").map((g) => g.kode)).toEqual(["QW7RTY"]);
+    expect(grupDiZona(daftar, "zona-lain").map((g) => g.kode)).toEqual(["ABCD23"]);
+    expect(grupDiZona(daftar, undefined)).toEqual([]);
+  });
 });
 
 describe("tujuanTambah (U-03)", () => {
@@ -97,9 +110,9 @@ describe("tambahSatuKeGrup", () => {
       status,
       headers: { "content-type": "application/json" },
     });
-  const anggota = (qty: number, tagihanTerbit = false) => ({
+  const anggota = (qty: number, tagihanTerbit = false, terpenuhi = false) => ({
     jenis: "ANGGOTA",
-    grup: { kode: "QW7RTY", tagihanTerbit },
+    grup: { kode: "QW7RTY", tagihanTerbit, syarat: { terpenuhi } },
     keranjang: { baris: qty > 0 ? [{ satuanJualId: "sj-1", qty }] : [] },
   });
 
@@ -112,21 +125,21 @@ describe("tambahSatuKeGrup", () => {
     aturCsrfPembeli(null);
   });
 
-  function pasang(baca: unknown) {
+  function pasang(baca: unknown, hasilPut: unknown = {}) {
     panggil.length = 0;
     vi.stubGlobal(
       "fetch",
       vi.fn((url: string, init?: RequestInit) => {
         const method = init?.method ?? "GET";
         panggil.push({ method, url, body: typeof init?.body === "string" ? init.body : null });
-        return Promise.resolve(method === "GET" ? json(200, baca) : json(200, {}));
+        return Promise.resolve(method === "GET" ? json(200, baca) : json(200, hasilPut));
       }),
     );
   }
 
   it("qty server + 1 lewat PUT absolut (baris baru → 1, baris ada → n + 1)", async () => {
     pasang(anggota(0));
-    expect(await tambahSatuKeGrup("QW7RTY", "sj-1")).toBe(1);
+    expect((await tambahSatuKeGrup("QW7RTY", "sj-1")).qty).toBe(1);
     expect(panggil.map((p) => `${p.method} ${p.url}`)).toEqual([
       "GET /api/grup/QW7RTY",
       "PUT /api/grup/QW7RTY/keranjang/sj-1",
@@ -134,8 +147,17 @@ describe("tambahSatuKeGrup", () => {
     expect(panggil[1]?.body).toBe(JSON.stringify({ qty: 1 }));
 
     pasang(anggota(4));
-    expect(await tambahSatuKeGrup("QW7RTY", "sj-1")).toBe(5);
+    expect((await tambahSatuKeGrup("QW7RTY", "sj-1")).qty).toBe(5);
     expect(panggil[1]?.body).toBe(JSON.stringify({ qty: 5 }));
+  });
+
+  it("syaratBerubah hanya bila terpenuhi berubah (KP-01: katalog tidak dimuat ulang tanpa perlu)", async () => {
+    pasang(anggota(1, false, false), { grup: { syarat: { terpenuhi: false } } });
+    expect((await tambahSatuKeGrup("QW7RTY", "sj-1")).syaratBerubah).toBe(false);
+    pasang(anggota(1, false, false), { grup: { syarat: { terpenuhi: true } } });
+    expect((await tambahSatuKeGrup("QW7RTY", "sj-1")).syaratBerubah).toBe(true);
+    pasang(anggota(1, false, true), {});
+    expect((await tambahSatuKeGrup("QW7RTY", "sj-1")).syaratBerubah).toBe(true);
   });
 
   it("tagihan sudah terbit → GRUP_TUTUP tanpa PUT; bukan anggota → 404", async () => {

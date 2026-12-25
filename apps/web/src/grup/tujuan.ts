@@ -88,6 +88,15 @@ export function satuanAsal(state: unknown): string | null {
     : null;
 }
 
+/** T-064: state H-05 dari Buat Grup — barang dari detail gagal dimasukkan ke grup baru. */
+export function barangAsalGagal(state: unknown): boolean {
+  return (
+    typeof state === "object" &&
+    state !== null &&
+    (state as { barangGagal?: unknown }).barangGagal === true
+  );
+}
+
 /** Body `tujuan` LG-01; null bila belum ada drop point. */
 export function tujuanDropPoint(kode: string | null): TujuanKirim | null {
   return kode ? { jenis: "DROP_POINT", dropPointKode: kode } : null;

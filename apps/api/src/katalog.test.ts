@@ -495,10 +495,10 @@ describe("API katalog (T-025)", () => {
     await app.close();
   });
 
-  it("KP-01: tamu (null) → konteks KATALOG, boleh di-cache; penentu gagal → KATALOG + privat", async () => {
+  it("KP-01: tamu (null) → konteks KATALOG, private no-cache; penentu gagal → KATALOG + privat", async () => {
     const tamu = siapkan({ konteksHarga: () => Promise.resolve(null) }).app;
     const r = await tamu.inject({ method: "GET", url: "/api/katalog/produk" });
-    expect(r.headers["cache-control"]).toBeUndefined();
+    expect(r.headers["cache-control"]).toBe("private, no-cache");
     const beras = r.json<Daftar>().produk.find((p) => p.nama === "Beras Uji Wangi");
     expect(beras?.satuan.harga).toMatchObject({ hargaAktif: 1_000_000, keteranganHarga: null });
     await tamu.close();

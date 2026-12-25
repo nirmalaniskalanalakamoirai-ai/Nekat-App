@@ -52,9 +52,9 @@ describe("buatKonteksHargaSesi", () => {
         dipanggil++;
         return Promise.resolve({ akunId: AKUN });
       },
-      grupSaya: () => {
+      grupTunggal: () => {
         dipanggil++;
-        return Promise.resolve([grup()]);
+        return Promise.resolve(grup());
       },
     });
     expect(await f(req(), GUDANG)).toBeNull();
@@ -67,7 +67,7 @@ describe("buatKonteksHargaSesi", () => {
     ) =>
       buatKonteksHargaSesi({
         autentikasi: () => Promise.resolve(hasil),
-        grupSaya: (akunId) => Promise.resolve(akunId === AKUN ? [grup()] : []),
+        grupTunggal: (akunId) => Promise.resolve(akunId === AKUN ? grup() : null),
       });
     expect(await dengan(null)(req("x=1"), GUDANG)).toBeNull();
     expect(await dengan({ tolak: "AKUN_DIBEKUKAN" })(req("x=1"), GUDANG)).toBeNull();

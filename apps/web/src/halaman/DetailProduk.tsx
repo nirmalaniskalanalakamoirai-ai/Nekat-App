@@ -26,8 +26,9 @@ import { AjakTetangga } from "../grup/AjakTetangga";
 import { PATH_BUAT_GRUP, pathGrup } from "../grup/kode";
 import { linkGrup } from "../grup/link";
 import { chipKartu, grupBerjalan, type GrupSaya } from "../grup/progres";
+import { grupDiZona } from "../grup/tambah";
 import { KUNCI_GRUP_SAYA } from "../grup/sesi";
-import { satuanPendek } from "../harga/format";
+import { formatRupiah, satuanPendek } from "../harga/format";
 import { ID_PITA_OFFLINE, useOnline } from "../jaringan/online";
 import { ambilDetail, kunciDetail, tampilanSatuan, type DetailProdukApi } from "../katalog/api";
 import {
@@ -340,6 +341,14 @@ function IsiDetail({ d }: { d: DetailProdukApi }) {
           ? undefined
           : idAlasan;
 
+  // KP-01: harga tampil = harga grup, tetapi "Tambah ke keranjang" = keranjang biasa (beli sendiri, harga
+  // satuan) → dijelaskan di dekat tombol agar tidak mengejutkan. Angka dari server apa adanya.
+  const idCatatanSendiri = useId();
+  const hargaSendiri =
+    s?.harga.sesi?.keteranganHarga === "GRUP_BERLAKU" ? formatRupiah(s.harga.hargaSatuan) : null;
+  const catatanSendiri =
+    hargaSendiri !== null && s ? TEKS.catatanBeliSendiri(hargaSendiri, satuanPendek(s.kode)) : null;
+
   const onTambah = () => {
     if (!s) return;
     const baru = ubahKeranjang((k) =>
@@ -400,14 +409,16 @@ function IsiDetail({ d }: { d: DetailProdukApi }) {
     asal,
   });
   const lembar = useRef<HTMLDialogElement>(null);
-  const tb = useTambahBarang(grupSaya, sekarangMs, snack);
+  // U-03: tujuan hanya grup berjalan di zona katalog aktif (grup zona lain tidak ditawarkan).
+  const grupTujuan = grupDiZona(grupSaya, zonaKode);
+  const tb = useTambahBarang(grupTujuan, sekarangMs, snack);
   const onBelanjaBareng = () => {
     if (langkah.jenis === "MASUK" || langkah.jenis === "SETUJU_SK") {
       void navigate(langkah.ke);
       return;
     }
     if (langkah.jenis !== "LEMBAR" || !s) return;
-    if (grupSaya.length > 0) {
+    if (grupTujuan.length > 0) {
       // DP-04 / U-03: 1 grup → langsung masuk; > 1 → lembar "Masukkan ke mana?".
       tb.tambah({ satuanJualId: s.id, nama: d.nama }, onTambah);
       return;
@@ -549,6 +560,12 @@ function IsiDetail({ d }: { d: DetailProdukApi }) {
         </section>
       )}
 
+      {/* KP-01: penjelas tombol keranjang biasa saat harga tampil = harga grup. */}
+      {catatanSendiri !== null && qty === 0 && (
+        <p id={idCatatanSendiri} className="detail__catatan">
+          {catatanSendiri}
+        </p>
+      )}
       {/* Ruang setinggi bilah CTA, hanya di halaman yang memang punya bilah CTA. */}
       <div className="detail__ruang-cta" aria-hidden="true" />
       <div className="l-cta-bar l-cta-bar--above-nav detail__cta">
@@ -571,7 +588,9 @@ function IsiDetail({ d }: { d: DetailProdukApi }) {
               type="button"
               className="btn btn--secondary detail__tombol"
               disabled={alasan !== null}
-              aria-describedby={idAlasanBeli}
+              aria-describedby={
+                idAlasanBeli ?? (catatanSendiri !== null ? idCatatanSendiri : undefined)
+              }
               onClick={onTambah}
             >
               {TEKS.tambahKeranjang}

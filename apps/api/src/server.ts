@@ -475,7 +475,7 @@ const konteksHargaKatalog =
   layananGrup && autentikasiPembeli.autentikasi
     ? buatKonteksHargaSesi({
         autentikasi: autentikasiPembeli.autentikasi,
-        grupSaya: (akunId) => layananGrup.grupSaya(akunId),
+        grupTunggal: (akunId) => layananGrup.grupTunggal(akunId),
       })
     : null;
 const grup: OpsiRuteGrup = {

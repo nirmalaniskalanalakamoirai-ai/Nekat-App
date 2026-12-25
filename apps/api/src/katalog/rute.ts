@@ -312,8 +312,9 @@ export const ruteKatalog: FastifyPluginCallbackZod<OpsiRuteKatalog> = (r, opsi, 
 
   /**
    * Konteks harga sesi (KP-01). Respons yang bergantung pada sesi TIDAK boleh di-cache bersama
-   * (`private, no-store`); semua respons katalog `Vary: Cookie`. Gagal → konteks KATALOG + log (harga
-   * satuan, tidak pernah lebih murah dari yang berhak).
+   * (`private, no-store`); respons tamu `private, no-cache` (tidak dipakai ulang tanpa validasi, mis.
+   * setelah masuk); semua respons katalog `Vary: Cookie`. Gagal → konteks KATALOG + log (harga satuan,
+   * tidak pernah lebih murah dari yang berhak).
    */
   async function konteksDari(
     req: FastifyRequest,
@@ -324,7 +325,10 @@ export const ruteKatalog: FastifyPluginCallbackZod<OpsiRuteKatalog> = (r, opsi, 
     void reply.header("vary", "cookie");
     try {
       const k = await penentuKonteks(req, gudangId);
-      if (k === null) return KONTEKS_KATALOG;
+      if (k === null) {
+        void reply.header("cache-control", "private, no-cache");
+        return KONTEKS_KATALOG;
+      }
       void reply.header("cache-control", "private, no-store");
       return k;
     } catch (err) {

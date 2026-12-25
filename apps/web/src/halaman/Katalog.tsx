@@ -12,6 +12,7 @@ import { GalatApi } from "../api/klien";
 import { apiGrup } from "../grup/api";
 import { KUNCI_GRUP_SAYA } from "../grup/sesi";
 import { chipKartu, grupBerjalan } from "../grup/progres";
+import { grupDiZona } from "../grup/tambah";
 import { satuanPendek } from "../harga/format";
 import { ID_PITA_OFFLINE, useOnline } from "../jaringan/online";
 import {
@@ -218,11 +219,13 @@ export function Katalog() {
   // ---- Keranjang sementara ----
   const alasanHalaman = zonaKode === undefined ? idCatatanZona : null;
 
-  const tb = useTambahBarang(grupSaya, sekarangMs, snack);
-  // U-03: dengan grup berjalan, "+" kartu menuju grup → kartu tidak menampilkan stepper keranjang biasa.
-  const keGrup = grupSaya.length > 0;
+  // U-03: tujuan "+" hanya grup berjalan di zona katalog aktif (grup zona lain tetap tampil di pita).
+  const grupTujuan = grupDiZona(grupSaya, zonaKode);
+  const tb = useTambahBarang(grupTujuan, sekarangMs, snack);
+  // Dengan grup tujuan, "+" kartu menuju grup → kartu tidak menampilkan stepper keranjang biasa.
+  const keGrup = grupTujuan.length > 0;
   const tujuanTambah =
-    grupSaya.length === 0 ? "KERANJANG" : grupSaya.length === 1 ? "GRUP" : "PILIH";
+    grupTujuan.length === 0 ? "KERANJANG" : grupTujuan.length === 1 ? "GRUP" : "PILIH";
 
   const onTambah = (p: KartuProdukApi) => {
     tb.tambah({ satuanJualId: p.satuan.id, nama: p.nama }, () => {

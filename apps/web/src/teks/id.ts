@@ -108,6 +108,8 @@ export const TEKS = {
   masukkanKeManaInfo: "Kamu punya lebih dari satu grup. Pilih tujuan barang ini.",
   grupmuKirim: (jadwal: string) => `Grupmu · kirim ${jadwal}`,
   keranjangBiasa: "Keranjang biasa",
+  catatanBeliSendiri: (harga: string, satuan: string) =>
+    `"Tambah ke keranjang" = beli sendiri, harga satuan ${harga}/${satuan}.`,
   keranjangBiasaInfo: "Beli sendiri, harga satuan.",
   terakhirDipilih: "terakhir dipilih",
   tagihanGrupTerbit: "Tagihan grup sudah terbit. Barang masuk keranjang biasa.",

@@ -58,6 +58,7 @@ function detailMentah(
 const grup = (): GrupSaya => ({
   kode: "QW7RTY",
   pathLink: "/g/QW7RTY",
+  zonaKode: "zona-uji",
   status: "DIBUKA",
   tagihanTerbit: false,
   peranSaya: "HOST",
@@ -210,6 +211,30 @@ describe("DetailProduk: isi (T-028)", () => {
   it("K-27: satuan tanpa Harga Belanja Bareng diberi catatan", () => {
     const html = render({ mentah: detailMentah(TIGA) });
     expect(html).toContain("Satuan ini tidak dapat Harga Belanja Bareng");
+  });
+});
+
+describe("DetailProduk: harga per sesi (T-064, KP-01)", () => {
+  it("konteks GRUP: harga grup + coret; tombol keranjang biasa dijelaskan 'beli sendiri, harga satuan'", () => {
+    const pcs = {
+      ...satuanApi("sj-pcs", "PCS_1", 2222, 1111),
+      harga: {
+        hargaSatuan: 2222,
+        hargaBelanjaBareng: 1111,
+        hargaAktif: 1111,
+        hargaCoret: 2222,
+        keteranganHarga: "GRUP_BERLAKU",
+      },
+    };
+    const html = render({ mentah: detailMentah([pcs]) });
+    expect(html).toContain("Harga satuan Rp2.222, sekarang Rp1.111 per pcs, Harga Belanja Bareng.");
+    expect(html).toContain(
+      "&quot;Tambah ke keranjang&quot; = beli sendiri, harga satuan Rp2.222/pcs.",
+    );
+  });
+  it("konteks KATALOG: tanpa catatan beli sendiri", () => {
+    const html = render({ mentah: detailMentah([satuanApi("sj-pcs", "PCS_1", 2222, 1111)]) });
+    expect(html).not.toContain("beli sendiri, harga satuan");
   });
 });
 

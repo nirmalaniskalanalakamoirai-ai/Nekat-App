@@ -15,7 +15,17 @@ export type TujuanTambah =
   | { readonly jenis: "GRUP"; readonly kode: string }
   | { readonly jenis: "PILIH"; readonly grup: readonly GrupSaya[] };
 
-/** Keputusan tujuan dari hasil `grupBerjalan` (urutan server: cut-off terdekat dulu). */
+/**
+ * Grup yang boleh menjadi tujuan tombol tambah: hanya grup di zona katalog aktif (harga & stok katalog
+ * berasal dari gudang zona itu). Grup zona lain tidak ditawarkan (tetap tampil di pita). Tanpa zona aktif /
+ * zona grup tidak diketahui → tidak ditawarkan.
+ */
+export function grupDiZona(grup: readonly GrupSaya[], zonaKode: string | undefined): GrupSaya[] {
+  if (zonaKode === undefined) return [];
+  return grup.filter((g) => g.zonaKode === zonaKode);
+}
+
+/** Keputusan tujuan dari hasil `grupDiZona(grupBerjalan(…))` (urutan server: cut-off terdekat dulu). */
 export function tujuanTambah(grup: readonly GrupSaya[]): TujuanTambah {
   const satu = grup.length === 1 ? grup[0] : undefined;
   if (satu) return { jenis: "GRUP", kode: satu.kode };
@@ -64,11 +74,24 @@ export function grupSudahTutup(e: unknown): boolean {
   );
 }
 
+export interface HasilTambahGrup {
+  /** Qty baru satuan ini di keranjang grup. */
+  readonly qty: number;
+  /**
+   * `syarat.terpenuhi` grup berubah karena tambahan ini (atau tidak bisa dipastikan) → harga per sesi di
+   * katalog (KP-01) perlu dimuat ulang. false = harga katalog tetap.
+   */
+  readonly syaratBerubah: boolean;
+}
+
 /**
- * Tambah 1 satuan ke keranjang grup: baca qty terbaru (GET /api/grup/:kode) lalu PUT qty + 1. Hasil =
- * qty baru di grup. Tagihan sudah terbit → `GalatGrup` 409 GRUP_TUTUP (pemanggil mengalihkan).
+ * Tambah 1 satuan ke keranjang grup: baca qty terbaru (GET /api/grup/:kode) lalu PUT qty + 1. Tagihan
+ * sudah terbit → `GalatGrup` 409 GRUP_TUTUP (pemanggil mengalihkan).
  */
-export async function tambahSatuKeGrup(kode: string, satuanJualId: string): Promise<number> {
+export async function tambahSatuKeGrup(
+  kode: string,
+  satuanJualId: string,
+): Promise<HasilTambahGrup> {
   const b = await apiGrup.baca(kode);
   if (b.jenis !== "ANGGOTA") {
     throw new GalatGrup(404, "GRUP_TIDAK_DITEMUKAN", "Link grup tidak ditemukan.");
@@ -78,10 +101,16 @@ export async function tambahSatuKeGrup(kode: string, satuanJualId: string): Prom
   }
   const lama = b.keranjang.baris.find((x) => x.satuanJualId === satuanJualId)?.qty ?? 0;
   const baru = lama + 1;
-  await mintaGrup<unknown>(
+  const sebelum = b.grup.syarat.terpenuhi as unknown;
+  const r = await mintaGrup<{ grup?: { syarat?: { terpenuhi?: unknown } } } | null>(
     "PUT",
     pathApiGrup(kode, `/keranjang/${encodeURIComponent(satuanJualId)}`),
     { qty: baru },
   );
-  return baru;
+  const sesudah = r?.grup?.syarat?.terpenuhi;
+  return {
+    qty: baru,
+    syaratBerubah:
+      typeof sesudah !== "boolean" || typeof sebelum !== "boolean" || sesudah !== sebelum,
+  };
 }

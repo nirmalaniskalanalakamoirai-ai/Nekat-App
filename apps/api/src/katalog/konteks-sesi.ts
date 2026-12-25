@@ -13,8 +13,11 @@ import type { KonteksHargaKatalog, PenentuKonteksHarga } from "./rute.js";
 
 export interface OpsiKonteksSesi {
   readonly autentikasi: AutentikasiPembeli;
-  /** `LayananGrup.grupSaya`: grup tahap pengumpulan (DIBUKA/AKTIF, tagihan belum terbit) milik akun. */
-  readonly grupSaya: (akunId: string) => Promise<readonly KonteksGrup[]>;
+  /**
+   * `LayananGrup.grupTunggal`: konteks grup tahap pengumpulan bila akun punya TEPAT SATU; null bila 0 atau
+   * > 1 (daftar kode dibaca dulu, grup/snapshot tidak dibaca bila bukan satu — hemat per permintaan katalog).
+   */
+  readonly grupTunggal: (akunId: string) => Promise<KonteksGrup | null>;
 }
 
 const POLA_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -40,6 +43,7 @@ export function buatKonteksHargaSesi(o: OpsiKonteksSesi): PenentuKonteksHarga {
     if (sesi === null || "tolak" in sesi) return null;
     const akunId = typeof sesi.akunId === "string" ? sesi.akunId.toLowerCase() : "";
     if (!POLA_UUID.test(akunId)) return null;
-    return konteksDariGrup(await o.grupSaya(akunId), gudangId);
+    const satu = await o.grupTunggal(akunId);
+    return konteksDariGrup(satu ? [satu] : [], gudangId);
   };
 }

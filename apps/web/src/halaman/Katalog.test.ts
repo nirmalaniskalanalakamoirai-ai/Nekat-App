@@ -44,6 +44,7 @@ const halaman: HalamanProduk = {
 const grup = (terpenuhi: boolean): GrupSaya => ({
   kode: "QW7RTY",
   pathLink: "/g/QW7RTY",
+  zonaKode: "zona-uji",
   status: terpenuhi ? "AKTIF" : "DIBUKA",
   tagihanTerbit: false,
   peranSaya: "HOST",

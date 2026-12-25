@@ -102,6 +102,8 @@ export interface GrupSaya {
   readonly peranSaya: "HOST" | "ANGGOTA";
   readonly slot: SlotGrup;
   readonly syarat: SyaratGrup;
+  /** T-064: kode zona grup; null = tidak dikirim (tujuan "+" hanya grup di zona katalog aktif). */
+  readonly zonaKode: string | null;
 }
 
 type Obj = Record<string, unknown>;
@@ -172,6 +174,7 @@ export function keDaftarGrupSaya(x: unknown): GrupSaya[] {
       peranSaya: peran,
       slot,
       syarat,
+      zonaKode: isStr(g["zonaKode"]) ? g["zonaKode"] : null,
     });
   }
   return hasil;

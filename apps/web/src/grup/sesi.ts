@@ -16,10 +16,14 @@ const KUNCI_KATALOG = ["katalog"] as const;
  * Setelah gabung / keluar grup / tambah barang ke grup: tandai basi; pita katalog dan harga per sesi
  * (KP-01: syarat grup bisa berubah) dimuat ulang saat dipakai.
  */
-export async function segarkanGrupSaya(qc: QueryClient): Promise<void> {
+export async function segarkanGrupSaya(
+  qc: QueryClient,
+  o: { readonly katalog?: boolean } = {},
+): Promise<void> {
   await Promise.all([
     qc.invalidateQueries({ queryKey: KUNCI_GRUP_SAYA, exact: true }),
-    qc.invalidateQueries({ queryKey: KUNCI_KATALOG }),
+    // `katalog: false` (tambah barang tanpa perubahan syarat): harga per sesi tidak berubah.
+    o.katalog === false ? Promise.resolve() : qc.invalidateQueries({ queryKey: KUNCI_KATALOG }),
   ]);
 }
 
