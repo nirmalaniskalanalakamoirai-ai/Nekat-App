@@ -2,7 +2,10 @@
 //   POST /api/tagihan/:id/bayar        { metode: QRIS|VA, kanal? } → instruksi bayar (idempoten, §4.2)
 //                                      { metode: COD } → 422 COD_TIDAK_UNTUK_GRUP (T-034, K-31; milik akun dulu)
 //                                      / 422 COD_DIPILIH_SAAT_CHECKOUT (pesanan individu XENDIT, T-051)
-//   GET  /api/tagihan/:id/pembayaran   → status tagihan + pembayaran terbaru (dipolling FE)
+//   POST /api/tagihan/:id/bayar-saldo  { jumlahDisetujuiRp } → lunasi penuh dengan saldo (T-065; hanya tagihan
+//                                      yang QR lamanya terbayar terlambat — WH-05 jalur SALDO, rekomendasi agen)
+//   GET  /api/tagihan/:id/pembayaran   → status tagihan + pembayaran terbaru (dipolling FE). C16-01: akun
+//                                      DIBEKUKAN boleh membaca (mutasi tetap 403 AKUN_DIBEKUKAN)
 // Nominal selalu dari server; klien tidak pernah mengirim nominal/akun (§3.1). Tagihan akun lain → 404.
 // Respons memuat QR string / nomor VA → `Cache-Control: no-store`; tidak ada log body (Fastify tidak
 // mencatat body; jangan tambahkan). GET tidak memanggil Xendit (status lunas datang dari T-030).
@@ -10,6 +13,7 @@
 // AUTENTIKASI (T-016c): `hookAutentikasi` bersama; server.ts menyuntikkan sesi login OTP T-016. Login
 // nonaktif → 401 (gagal tertutup). POST wajib CSRF (403 CSRF_TIDAK_VALID); akun dibekukan/dihapus → 403.
 // X-06: POST bayar dibatasi per akun (jendela 1 menit, memori per proses; H3: 1 VPS) → 429 + Retry-After.
+import type { RepoBayarSaldo } from "@nekat/db";
 import type {
   JenisHasilBayar,
   LayananBayar,
@@ -42,6 +46,8 @@ export interface OpsiRuteTagihan {
   /** null = DB/gateway belum dikonfigurasi (503 setelah lolos autentikasi). */
   readonly layanan: LayananBayar | null;
   readonly repoBaca: Pick<RepoPembayaran, "baca"> | null;
+  /** T-065 bayar dengan saldo; null/undefined = 503 setelah lolos autentikasi. */
+  readonly repoBayarSaldo?: RepoBayarSaldo | null;
   readonly autentikasi?: AutentikasiPembeli;
   readonly jam?: () => Date;
   /** X-06: maks POST bayar per akun per menit. Bawaan `BATAS_BAYAR_PER_AKUN_PER_MENIT_BAWAAN`. */
@@ -91,13 +97,17 @@ const GALAT = {
   INTERNAL: { kode: "INTERNAL", pesan: "Terjadi kesalahan. Coba lagi nanti." },
 } as const;
 
-const STATUS_GALAT: Record<GalatBayar["kode"], 404 | 409 | 422 | 503> = {
+const STATUS_GALAT: Record<GalatBayar["kode"], 403 | 404 | 409 | 422 | 503> = {
   TAGIHAN_TIDAK_DITEMUKAN: 404,
   TAGIHAN_TIDAK_AKTIF: 409,
   TAGIHAN_KEDALUWARSA: 409,
   SUDAH_LUNAS: 409,
   PEMBAYARAN_DITINJAU: 409,
   PEMBAYARAN_TERLAMBAT_ADA: 409,
+  BAYAR_SALDO_TIDAK_TERSEDIA: 409,
+  SALDO_KURANG: 409,
+  TOTAL_BERUBAH: 409,
+  AKUN_DIBEKUKAN: 403,
   METODE_TIDAK_DIIZINKAN: 422,
   KANAL_TIDAK_VALID: 422,
   GATEWAY_TIDAK_AKTIF: 503,
@@ -181,7 +191,11 @@ export const ruteTagihan: FastifyPluginCallbackZod<OpsiRuteTagihan> = (r, opsi, 
     return reply.code(500).send(GALAT.INTERNAL);
   });
 
-  r.addHook("onRequest", hookAutentikasi(opsi.autentikasi ?? tolakSemuaSampaiT016));
+  // C16-01 (DIPUTUSKAN 2026-12-24 sementara): akun DIBEKUKAN boleh GET status tagihan; POST tetap 403.
+  r.addHook(
+    "onRequest",
+    hookAutentikasi(opsi.autentikasi ?? tolakSemuaSampaiT016, undefined, { bekuBolehBaca: true }),
+  );
   r.addHook("onSend", async (_req, reply: FastifyReply) => {
     void reply.header("cache-control", "no-store");
   });
@@ -239,6 +253,43 @@ export const ruteTagihan: FastifyPluginCallbackZod<OpsiRuteTagihan> = (r, opsi, 
         kanal: body.kanal ?? null,
       });
       return keDto(h.tagihan, h.pembayaran, h.hasil);
+    },
+  );
+
+  r.post(
+    "/api/tagihan/:id/bayar-saldo",
+    {
+      schema: {
+        params: skemaParam,
+        body: z.strictObject({
+          jumlahDisetujuiRp: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+        }),
+        response: respons,
+      },
+      // X-06: batas laju yang sama dengan POST bayar (per akun sesi).
+      preHandler: async (req, reply) => {
+        const akunId = req.akunSesi?.akunId;
+        if (!akunId) return;
+        if (!batasBayar.ambil(akunId)) {
+          await reply
+            .code(429)
+            .header("retry-after", String(batasBayar.sisaDetik(akunId)))
+            .send(GALAT.TERLALU_SERING);
+        }
+      },
+    },
+    async (req, reply) => {
+      const sesi = req.akunSesi;
+      if (!sesi) return reply.code(401).send(GALAT_BELUM_MASUK);
+      if (!opsi.repoBayarSaldo) return reply.code(503).send(GALAT.BELUM_SIAP);
+      const h = await opsi.repoBayarSaldo.bayar({
+        invoiceId: req.params.id,
+        akunId: sesi.akunId,
+        jumlahDisetujuiRp: req.body.jumlahDisetujuiRp,
+        sekarang: jam(),
+      });
+      const d = opsi.repoBaca ? await opsi.repoBaca.baca(req.params.id, sesi.akunId) : null;
+      return keDto(h.tagihan, d?.pembayaran ?? null, "OK");
     },
   );
 

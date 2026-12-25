@@ -92,3 +92,24 @@ export async function mulaiBayar(
     throw e;
   }
 }
+
+/**
+ * T-065: lunasi tagihan dengan Poin NEKAT (hanya setelah QR lama terbayar terlambat). `jumlahDisetujuiRp` = sisa
+ * bayar yang dilihat pembeli; server menolak (409 TOTAL_BERUBAH) bila berubah. CSRF dicoba ulang SEKALI.
+ */
+export async function bayarSaldo(id: string, jumlahDisetujuiRp: number): Promise<DataTagihan> {
+  const kirim = async (segarkan: boolean) =>
+    minta(`/api/tagihan/${encodeURIComponent(id)}/bayar-saldo`, {
+      method: "POST",
+      headers: { "x-csrf-token": await csrf(segarkan) },
+      body: JSON.stringify({ jumlahDisetujuiRp }),
+    });
+  try {
+    return await kirim(false);
+  } catch (e) {
+    if (e instanceof GalatTagihan && e.status === 403 && e.kode === "CSRF_TIDAK_VALID") {
+      return kirim(true);
+    }
+    throw e;
+  }
+}

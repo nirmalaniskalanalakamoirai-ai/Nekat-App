@@ -18,7 +18,11 @@ export type PenolakanSesi = "CSRF" | "AKUN_DIBEKUKAN" | "AKUN_DIHAPUS";
  * Fungsi lama yang hanya mengembalikan `{ akunId } | null` tetap kompatibel.
  */
 export type HasilAutentikasiPembeli =
-  { readonly akunId: string } | { readonly tolak: PenolakanSesi } | null;
+  | { readonly akunId: string }
+  // C16-01: penolakan AKUN_DIBEKUKAN membawa akunId sesi agar rute baca (saldo, status tagihan) yang memilih
+  // `bekuBolehBaca` tetap bisa melayani GET; semua rute lain tetap menolak 403.
+  | { readonly tolak: PenolakanSesi; readonly akunId?: string }
+  | null;
 
 export type AutentikasiPembeli = (req: FastifyRequest) => Promise<HasilAutentikasiPembeli>;
 
@@ -60,12 +64,31 @@ export const GALAT_BELUM_MASUK = {
  * Buat hook onRequest. Sesi dengan akunId rusak diperlakukan sebagai tidak masuk (401), bukan 500.
  * `galat` = isi respons 401 (pesan per fitur; bawaan pesan tagihan untuk kompatibilitas T-021/T-029).
  */
+export interface OpsiHookAutentikasi {
+  /**
+   * C16-01 (DIPUTUSKAN 2026-12-24 sementara): akun DIBEKUKAN boleh GET/HEAD (baca saldo & status tagihan).
+   * Mutasi tetap 403 AKUN_DIBEKUKAN. Akun DIHAPUS & CSRF tidak terpengaruh.
+   */
+  readonly bekuBolehBaca?: boolean;
+}
+
 export function hookAutentikasi(
   autentikasi: AutentikasiPembeli,
   galat: { readonly kode: string; readonly pesan: string } = GALAT_BELUM_MASUK,
+  opsi: OpsiHookAutentikasi = {},
 ) {
   return async (req: FastifyRequest, reply: FastifyReply): Promise<void> => {
-    const sesi = await autentikasi(req);
+    let sesi = await autentikasi(req);
+    if (
+      opsi.bekuBolehBaca === true &&
+      sesi !== null &&
+      "tolak" in sesi &&
+      sesi.tolak === "AKUN_DIBEKUKAN" &&
+      typeof sesi.akunId === "string" &&
+      (req.method === "GET" || req.method === "HEAD")
+    ) {
+      sesi = { akunId: sesi.akunId };
+    }
     // T-016c: penolakan eksplisit (CSRF / akun dibekukan / dihapus) → 403, bukan 401.
     if (sesi !== null && "tolak" in sesi) {
       // Alasan tak dikenal (mis. implementasi lain) tetap ditolak: gagal tertutup.

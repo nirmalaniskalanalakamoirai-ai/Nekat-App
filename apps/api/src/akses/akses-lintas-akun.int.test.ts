@@ -33,6 +33,7 @@ import {
   buatRepoImporProduk,
   buatRepoKatalog,
   buatRepoMasukPembeli,
+  buatRepoBayarSaldo,
   buatRepoPembayaran,
   buatRepoPersetujuanLegal,
   buatRepoPratinjauOngkir,
@@ -176,6 +177,14 @@ const IDOR: Readonly<Record<string, SpekIdor>> = {
   "GET /api/tagihan/:id/pembayaran": {
     minta: (c) => ({ url: `/api/tagihan/${c.tagihanId}/pembayaran` }),
     kontrolA: 200,
+  },
+  // T-065: pemilik tanpa pembayaran LUNAS_TERLAMBAT → 409 BAYAR_SALDO_TIDAK_TERSEDIA; akun lain → 404.
+  "POST /api/tagihan/:id/bayar-saldo": {
+    minta: (c) => ({
+      url: `/api/tagihan/${c.tagihanId}/bayar-saldo`,
+      payload: { jumlahDisetujuiRp: 1 },
+    }),
+    kontrolA: 409,
   },
   "GET /api/pesanan/:id": { minta: (c) => ({ url: `/api/pesanan/${c.pesertaId}` }), kontrolA: 200 },
   "GET /api/pesanan-individu/:id": {
@@ -540,6 +549,7 @@ describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQ
       pesanan: { repo: buatRepoStatusPesanan(db), ...auth },
       tagihan: {
         repoBaca: repoBayar,
+        repoBayarSaldo: buatRepoBayarSaldo(db),
         layanan: new LayananBayar({
           repo: repoBayar,
           gateway: new GatewayPalsu({ kanalVa: ["BNI"] }),

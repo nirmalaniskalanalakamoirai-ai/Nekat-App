@@ -116,7 +116,9 @@ stateDiagram-v2
     LUNAS --> [*]
     LUNAS_TERLAMBAT --> [*]: ledger BAYAR_TERLAMBAT (§6.3)
     KEDALUWARSA --> [*]
-    NOMINAL_TIDAK_COCOK --> [*]: antrean_tinjauan (K-58)
+    NOMINAL_TIDAK_COCOK --> LUNAS: tutup tagihan TERIMA_NOMINAL DISETUJUI admin kedua (T-065)
+    NOMINAL_TIDAK_COCOK --> LUNAS_TERLAMBAT: tutup tagihan KEMBALIKAN_KE_SALDO DISETUJUI admin kedua (T-065)
+    NOMINAL_TIDAK_COCOK --> [*]: antrean_tinjauan (K-58) sampai diputus
 ```
 
 Aturan:
@@ -124,6 +126,7 @@ Aturan:
 - **`LUNAS_TERLAMBAT`** (status baru, **perlu migrasi**: tambah ke `STATUS_PEMBAYARAN`; sengaja **di luar** partial UK) = uang diterima Xendit tetapi tidak melunasi invoice. Dipakai untuk: invoice KEDALUWARSA/DIBATALKAN/DIGANTI, `paid_at > kedaluwarsa_pada`, grup tidak lagi menerima pembayaran, pembayaran lama (KEDALUWARSA/GAGAL) yang tetap terbayar, dan pembayaran lama yang terbayar padahal invoice **sudah LUNAS lewat pembayaran lain**. `paid_at_gateway` & `webhook_diterima_pada` tetap diisi. Tidak pernah ada transisi KEDALUWARSA/GAGAL → LUNAS (status mundur, melanggar UK → rollback → 5xx berulang).
 - `kunci_idempotensi` = `bayar:{invoice_id}:{n}` (`n` = urutan upaya per invoice, dihitung di dalam kunci invoice). Dua `POST /bayar` bersamaan untuk invoice yang sama → yang kedua menerima **pembayaran hidup yang sudah ada** (MENUNGGU) beserta instruksinya, bukan baris baru (UK menolak insert kedua → baca ulang & kembalikan).
 - **Bayar ulang ditolak (WH-05 + K-47, DIPUTUSKAN 2026-12-24 sementara; T-061):** di dalam kunci invoice, `POST /bayar` menolak — juga tidak mengembalikan instruksi pembayaran hidup — bila tagihan punya pembayaran `NOMINAL_TIDAK_COCOK` atau tinjauan `NOMINAL_TIDAK_COCOK` TERBUKA atas salah satu pembayarannya (409 `PEMBAYARAN_DITINJAU`), punya pembayaran `LUNAS_TERLAMBAT` (409 `PEMBAYARAN_TERLAMBAT_ADA`), atau peserta aktifnya tidak lagi MENUNGGU_BAYAR (409 `TAGIHAN_TIDAK_AKTIF`; pembayaran baru pasti berakhir LUNAS_TERLAMBAT). Peserta/tinjauan dibaca tanpa kunci (posisinya sebelum invoice di §3.5); penulisnya juga mengunci invoice sehingga hasilnya konsisten. Balapan "POST lebih dulu, PAID terlambat sesudahnya" bisa menyisakan satu pembayaran MENUNGGU; uang tetap tidak ganda (pembayaran lama hanya ke saldo, yang baru melunasi tagihan bila dibayar).
+- **Bayar dengan saldo (T-065, konsekuensi T-061 — rekomendasi agen, sementara):** bila tagihan punya pembayaran `LUNAS_TERLAMBAT` (QR lama terbayar terlambat, nominalnya sudah masuk saldo) sementara tagihan masih DITERBITKAN, belum lewat `kedaluwarsa_pada`, grup TAGIHAN_TERBIT, dan peserta MENUNGGU_BAYAR, pembeli melunasi lewat `POST /api/tagihan/:id/bayar-saldo` `{ jumlahDisetujuiRp }` (= sisa bayar yang dilihat; beda → 409 `TOTAL_BERUBAH`). WH-05 jalur `SALDO` tidak diblokir `LUNAS_TERLAMBAT` (jalur gateway tetap 409 `PEMBAYARAN_TERLAMBAT_ADA`); tinjauan nominal & peserta tidak menunggu tetap menolak. Saldo wajib menutup penuh (tanpa pelunasan sebagian; kurang → 409 `SALDO_KURANG`), akun AKTIF (beku → 403). Satu transaksi (grup → peserta → invoice → pembayaran → akun → akun_saldo): ledger `PAKAI_CHECKOUT` kunci `debit-lunas:{invoice_id}`, `saldo_dipakai_rp = total`, `sisa_bayar_rp = 0`, invoice LUNAS (`lunas_pada` = waktu debit), peserta → LUNAS, QR/VA MENUNGGU lain → KEDALUWARSA + outbox `BATAL_PEMBAYARAN_XENDIT` (terbayar sesudahnya → §6.3). Permintaan diulang = hasil yang sama. Tagihan tanpa pembayaran terlambat → 409 `BAYAR_SALDO_TIDAK_TERSEDIA`.
 - **Ganti metode** (mis. QRIS → VA): pembayaran lama dibatalkan di Xendit **lebih dulu**; hanya bila Xendit mengonfirmasi batal (atau GET = sudah kedaluwarsa) baris lama → KEDALUWARSA lalu pembayaran baru dibuat. Batal ke Xendit gagal/timeout → **tidak** membuat pembayaran baru; FE menampilkan instruksi lama + "coba ganti metode lagi". Bila GET saat batal = PAID → proses sebagai PAID. `kedaluwarsa_pada` invoice tidak berubah.
 - Gagal permanen dari `buatPembayaran` (`METODE_TIDAK_DIDUKUNG`, `NOMINAL_DI_BAWAH_MINIMUM`) → MENUNGGU → GAGAL di transaksi berikutnya, sehingga UK lepas dan pembeli bisa memilih metode lain. Gagal sementara (timeout/5xx) → tetap MENUNGGU, ulang dengan `external_id` sama (FP-01).
 
@@ -212,6 +215,7 @@ Ketersediaan metode (server menentukan; FE hanya menampilkan daftar dari server)
 | PAID | pembayaran **∉ {MENUNGGU, LUNAS, LUNAS_TERLAMBAT}** (KEDALUWARSA / GAGAL), termasuk pembayaran lama yang tetap terbayar padahal invoice **sudah LUNAS lewat pembayaran lain** | pembayaran → **LUNAS_TERLAMBAT** (tidak menyentuh partial UK), bayar terlambat §6.3; invoice & pembayaran lain tidak berubah | TERLAMBAT |
 | PAID | invoice DITERBITKAN tetapi peserta sudah DIKELUARKAN oleh job TTL padahal `paid_at ≤ kedaluwarsa_pada` | **K-47 (DIPUTUSKAN 2026-12-24, sementara):** LUNAS_TERLAMBAT + bayar terlambat §6.3 (peserta tidak dihidupkan kembali; nominal penuh ke saldo; `log_audit.dalamTtl = true`) | TERLAMBAT |
 | PAID | pembayaran NOMINAL_TIDAK_COCOK | no-op, tetap di tinjauan (K-58) | DUPLIKAT |
+| PAID, nominal beda | pembayaran sudah diputus admin (tutup tagihan DISETUJUI, T-065) | tanpa tinjauan baru | NOMINAL_TIDAK_COCOK |
 | EXPIRED | pembayaran MENUNGGU | pembayaran KEDALUWARSA; invoice **tidak** langsung KEDALUWARSA kecuali `sekarang ≥ kedaluwarsa_pada` (ditangani job TTL §7) | DIPROSES |
 | EXPIRED | pembayaran LUNAS / LUNAS_TERLAMBAT / KEDALUWARSA | diabaikan (status hanya maju), log | DUPLIKAT |
 | FAILED | pembayaran MENUNGGU | pembayaran GAGAL; invoice tetap DITERBITKAN; FE menawarkan coba lagi | DIPROSES |
@@ -268,6 +272,7 @@ Peringatan sebelum TTL habis: WA pengingat (F-17, jadwal di T-010). **K-39** (pe
 | Sumber | Jenis ledger | Kunci idempotensi | Akun | Ditulis oleh (transaksi) |
 |---|---|---|---|---|
 | Saldo dipakai saat tagihan terbit | `PAKAI_CHECKOUT` (−) | `debit:{invoice_id}` | pembayar | penerbitan invoice (I1/I2) |
+| Tagihan aktif dilunasi dengan saldo setelah QR lama terbayar terlambat (T-065) | `PAKAI_CHECKOUT` (−) | `debit-lunas:{invoice_id}` | pembayar | `bayar-saldo` (§4.2) |
 | Invoice KEDALUWARSA / DIBATALKAN / DIGANTI sebelum lunas | `SALDO_BALIK` (+) | `saldo-balik:{invoice_id}` | pembayar | I4 / I5 / I6 |
 | Grup batal setelah lunas (lunas < 3, admin, DITAHAN dibatalkan F-13) | `REFUND` (+) | `refund:{peserta_id}:GRUP_BATAL:{grup_id}` | pembayar | transisi grup → BATAL |
 | Slot dibatalkan operasional, anggota minta batal (F-21) | `REFUND` (+) | `refund:{peserta_id}:SLOT_BATAL:{slot_id}` | pembayar | pembatalan peserta atas slot |
@@ -278,6 +283,8 @@ Peringatan sebelum TTL habis: WA pengingat (F-17, jadwal di T-010). **K-39** (pe
 | Ongkir dibayar, pengiriman batal | `REFUND_ONGKIR` (+) | `refund_ongkir:{invoice_id}:{peserta_id}` | pembayar | pembatalan pengiriman |
 | PAID terlambat | `BAYAR_TERLAMBAT` (+) | `bayar_terlambat:{pembayaran_id}` | pembayar | webhook / job TTL (§6.3) |
 | Koreksi admin (four-eyes) | `KOREKSI_ADMIN` (±) | `koreksi:{pengajuan_id}` | akun target | keputusan koreksi DISETUJUI |
+| Tutup tagihan NOMINAL_TIDAK_COCOK (T-065): kelebihan bayar (TERIMA_NOMINAL) / seluruh nominal (KEMBALIKAN_KE_SALDO) | `KOREKSI_ADMIN` (+), pengaju koreksi = admin A, penyetuju = admin B | `koreksi:{pengajuan_koreksi_id}` | pembayar | persetujuan `pengajuan_tinjauan` |
+| Lepas DANA_DITAHAN (T-065, AG-03) | jenis & kunci ASLI (`refund:{peserta}:GRUP_BATAL:{grup}`, `bayar_terlambat:{pembayaran}`, `saldo-balik:{invoice}`) | sama | pembayar (AKTIF) | persetujuan `pengajuan_tinjauan` |
 | Pencairan (dikunci H5) | `PENCAIRAN` (−) / `PENCAIRAN_BATAL` (+) | `cair:{pencairan_id}` / `cair-batal:{pencairan_id}` | pemilik | di luar dokumen ini |
 
 Semua kunci **diturunkan dari identitas sumber** (deterministik): eksekusi ulang dari sumber yang sama selalu menghasilkan kunci yang sama → constraint unik menolak entri ganda. Tidak memakai nomor urut (`{seq}`), karena urutan bisa berbeda antar-percobaan dan membuat refund ganda lolos. `job_cutoff_id` = identitas **stabil** satu cut-off (mis. kunci `job_run` `cutoff:{slot_id}`), bukan id percobaan/lease. Rumus nominal kredit cut-off & refund baris: `engine-harga.md` §5.
@@ -359,7 +366,7 @@ Biaya kirim pesanan COD yang ditolak: **menunggu K-55** (DEFAULT SEMENTARA: tida
 | FP-02 | Kunci Xendit/env tidak ada atau **salah mode** | Pagar start-up: production **menolak** kunci test (prefiks/mode kunci test), non-production **menolak** kunci live; `XENDIT_CALLBACK_TOKEN` test & live adalah nilai terpisah per lingkungan | Aplikasi tidak menerima checkout berbayar & webhook (fail closed); alert DevOps; nilai kunci tidak pernah dicetak di log | "Pembayaran sedang gangguan" | Alert |
 | FP-03 | Token webhook salah | W1 | `401`, log keamanan | — | Alert bila berulang (indikasi serangan / rotasi token) |
 | FP-04 | GET konfirmasi gagal | W4 | `503`, Xendit mengulang; rekonsiliasi harian | Status tetap "menunggu" | — |
-| FP-05 | Nominal tidak cocok | W5 | NOMINAL_TIDAK_COCOK + tinjauan (**K-58**) | "Pembayaran sedang diperiksa" | `antrean_tinjauan NOMINAL_TIDAK_COCOK` |
+| FP-05 | Nominal tidak cocok | W5 | NOMINAL_TIDAK_COCOK + tinjauan (**K-58**); admin menutup four-eyes (T-065, TT-04/AG-02): TERIMA_NOMINAL (≥ tagihan, dibayar ≤ batas, grup/peserta menunggu) → LUNAS + kelebihan ke saldo, atau KEMBALIKAN_KE_SALDO → LUNAS_TERLAMBAT + seluruh nominal ke saldo | "Pembayaran sedang diperiksa" (tanpa "Coba lagi") | `antrean_tinjauan NOMINAL_TIDAK_COCOK` |
 | FP-06 | Pembayaran yatim | W3 | Tinjauan (**K-58**) | — | `PEMBAYARAN_YATIM` |
 | FP-07 | Webhook duplikat / bersamaan | Constraint unik | `200` tanpa efek | — | `webhook_proses = DUPLIKAT` |
 | FP-08 | Webhook tidak datang | Job TTL / rekonsiliasi | GET sebelum kedaluwarsa (§7.2) | — | Selisih rekonsiliasi |
@@ -367,7 +374,7 @@ Biaya kirim pesanan COD yang ditolak: **menunggu K-55** (DEFAULT SEMENTARA: tida
 | FP-10 | PAID dengan `paid_at ≤ TTL` tiba setelah job TTL | §6.2 | **K-47** (DIPUTUSKAN 2026-12-24 sementara): LUNAS_TERLAMBAT, nominal penuh ke saldo, tidak dihidupkan kembali | Seperti FP-09 (individu: WA-15i) | `TERLAMBAT` + tanda "dalam TTL" |
 | FP-11 | Saldo tidak cukup (balapan) | CHECK / guard dalam kunci | Rollback, ringkasan dimuat ulang | "Saldo berubah, cek lagi ringkasan" | — |
 | FP-12 | Ledger gagal ditulis | Error DB | Rollback seluruh transaksi; webhook `5xx` | Status tidak berubah | Error tracking |
-| FP-13 | Akun pembayar dibekukan saat kredit | Status akun di dalam kunci | DANA_DITAHAN + tinjauan (F-10) | "Dana sedang ditinjau" | `DANA_DITAHAN` |
+| FP-13 | Akun pembayar dibekukan saat kredit | Status akun di dalam kunci | DANA_DITAHAN + tinjauan (F-10); dilepas four-eyes setelah akun AKTIF (T-065, AG-03) dengan kunci ledger asli; individu → WA-15i saat dilepas | "Dana sedang ditinjau" | `DANA_DITAHAN` |
 | FP-14 | Host ganti ke bayar semua saat anggota sedang bayar | Pembayaran lama LUNAS setelah DIGANTI | **K-48** (DEFAULT: bagian anggota ke saldo anggota) | WA bayar terlambat | `TERLAMBAT` |
 | FP-15 | Stok habis baris sebelum lunas | INV | Tagihan Xendit: **K-49** (DEFAULT: tagihan tetap, nilai baris dikreditkan `REFUND` saat lunas). Tagihan COD: tagihan dikurangi, sisa tunai dulu, saldo hanya kelebihan (§10.3) | Xendit: "1 barang habis · nilainya masuk Poin NEKAT setelah bayar"; COD: "Tagihan tunai menjadi Rp{n}" | Notifikasi stok ulang (K-29) |
 | FP-16 | Sisa bayar < minimum kanal | Cek §5.1.2 | **K-50** | Metode yang tidak bisa disembunyikan | — |
@@ -540,6 +547,8 @@ Log tidak pernah memuat token, kunci, nomor VA lengkap, QR string, nama/HP pemba
 | TC-PAY-13 | `external_id` tak dikenal | `YATIM`, `200`, tinjauan |
 | TC-PAY-14 | GET Xendit timeout | `503`, tanpa efek; retry berikutnya diproses |
 | TC-PAY-15 | PAID setelah invoice & pembayaran KEDALUWARSA | Pembayaran KEDALUWARSA → **LUNAS_TERLAMBAT** (tidak pernah → LUNAS); `BAYAR_TERLAMBAT` = seluruh nominal ke pembayar; peserta tetap DIKELUARKAN; webhook ulang → `DUPLIKAT` |
+| TC-PAY-16b | QR lama LUNAS_TERLAMBAT, tagihan masih aktif | QRIS/VA baru 409 `PEMBAYARAN_TERLAMBAT_ADA`; `bayar-saldo` melunasi sekali (6× paralel → satu debit), QR hidup ditutup (T-065) |
+| TC-PAY-16c | Tutup tagihan four-eyes | Pengaju ≠ pemutus (DB), versi, TOTP sekali pakai; 2 pemutus paralel → satu KOREKSI_ADMIN; NOMINAL_TIDAK_COCOK tidak bisa keluar tanpa pengajuan DISETUJUI (trigger) (T-065) |
 | TC-PAY-16 | PAID `paid_at` 1 detik sebelum TTL, webhook tiba setelah job TTL | K-47: LUNAS_TERLAMBAT + `BAYAR_TERLAMBAT` = seluruh nominal, peserta tetap DIKELUARKAN, POST bayar berikutnya ditolak (T-061) |
 | TC-PAY-17 | Job TTL: GET = PAID | Diproses PAID, tidak dikeluarkan |
 | TC-PAY-18 | Grup batal (lunas < 3) setelah 2 akun lunas | 2 `REFUND` (termasuk porsi saldo & biaya admin), invoice tetap LUNAS |

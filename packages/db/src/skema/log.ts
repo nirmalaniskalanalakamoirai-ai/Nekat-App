@@ -2,6 +2,7 @@
 // outbox, job_run, idempotensi_inventori: lihat operasional.ts (T-013b).
 import { sql } from "drizzle-orm";
 import {
+  bigint,
   bigserial,
   check,
   index,
@@ -12,7 +13,8 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import { admin } from "./akun.js";
-import { bytea, dalam, idUuid, kolomAudit, ts } from "./_umum.js";
+import { bytea, dalam, idUuid, kolomAudit, rupiah, ts } from "./_umum.js";
+import { pengajuanKoreksiSaldo } from "./saldo.js";
 
 /** Append-only (M5). sebelum/sesudah tanpa PII. */
 export const logAdmin = pgTable(
@@ -85,10 +87,13 @@ export const antreanTinjauan = pgTable(
     ditanganiOleh: uuid("ditangani_oleh").references(() => admin.id, { onDelete: "restrict" }),
     catatan: text("catatan"),
     selesaiPada: ts("selesai_pada"),
+    // T-065 (0026→0029): kunci optimistik tindakan admin (pengajuan/keputusan four-eyes) atas tinjauan ini.
+    versi: bigint("versi", { mode: "number" }).notNull().default(1),
     ...kolomAudit,
   },
   (t) => [
     check("tinjauan_jenis", dalam("jenis", JENIS_TINJAUAN)),
+    check("tinjauan_versi_positif", sql`versi >= 1`),
     check("tinjauan_status", dalam("status", STATUS_TINJAUAN)),
     check(
       "tinjauan_ditutup_lengkap",
@@ -98,6 +103,67 @@ export const antreanTinjauan = pgTable(
       .on(t.jenis, t.entitasJenis, t.entitasId)
       .where(sql`status = 'TERBUKA'`),
     index("tinjauan_status_idx").on(t.status, t.jenis, t.dibuatPada),
+  ],
+);
+
+export const TINDAKAN_PENGAJUAN_TINJAUAN = [
+  "TERIMA_NOMINAL",
+  "KEMBALIKAN_KE_SALDO",
+  "LEPAS_DANA",
+] as const;
+export const STATUS_PENGAJUAN_TINJAUAN = ["MENUNGGU_PERSETUJUAN", "DISETUJUI", "DITOLAK"] as const;
+
+/**
+ * T-065 (migrasi 0026→0029): pengajuan tindakan uang atas satu tinjauan (TT-04/AG-02 tutup tagihan, AG-03 lepas
+ * dana) — admin A mengajukan, admin LAIN memutus (CHECK four-eyes). Satu pengajuan hidup per tinjauan; isi tetap,
+ * status hanya maju, DELETE ditolak (trigger `pengajuan_tinjauan_jaga`). `jumlah_rp` = nominal ke saldo yang
+ * dihitung server saat diajukan (diperiksa ulang saat diputus).
+ */
+export const pengajuanTinjauan = pgTable(
+  "pengajuan_tinjauan",
+  {
+    id: idUuid(),
+    tinjauanId: uuid("tinjauan_id")
+      .notNull()
+      .references(() => antreanTinjauan.id, { onDelete: "restrict" }),
+    tindakan: text("tindakan").notNull(),
+    jumlahRp: rupiah("jumlah_rp").notNull(),
+    status: text("status").notNull(),
+    diajukanOleh: uuid("diajukan_oleh")
+      .notNull()
+      .references(() => admin.id, { onDelete: "restrict" }),
+    alasanAjukan: text("alasan_ajukan").notNull(),
+    diajukanPada: ts("diajukan_pada").notNull().defaultNow(),
+    diputusOleh: uuid("diputus_oleh").references(() => admin.id, { onDelete: "restrict" }),
+    alasanPutus: text("alasan_putus"),
+    diputusPada: ts("diputus_pada"),
+    pengajuanKoreksiId: uuid("pengajuan_koreksi_id").references(() => pengajuanKoreksiSaldo.id, {
+      onDelete: "restrict",
+    }),
+    ...kolomAudit,
+  },
+  (t) => [
+    check("pengajuan_tinjauan_tindakan", dalam("tindakan", TINDAKAN_PENGAJUAN_TINJAUAN)),
+    check("pengajuan_tinjauan_status", dalam("status", STATUS_PENGAJUAN_TINJAUAN)),
+    check("pengajuan_tinjauan_jumlah_nonneg", sql`jumlah_rp >= 0`),
+    check("pengajuan_tinjauan_alasan", sql`char_length(btrim(alasan_ajukan)) BETWEEN 3 AND 500`),
+    check(
+      "pengajuan_tinjauan_four_eyes",
+      sql`diputus_oleh IS NULL OR diputus_oleh <> diajukan_oleh`,
+    ),
+    check(
+      "pengajuan_tinjauan_koreksi_hanya_disetujui",
+      sql`pengajuan_koreksi_id IS NULL OR status = 'DISETUJUI'`,
+    ),
+    uniqueIndex("pengajuan_tinjauan_satu_hidup_uk")
+      .on(t.tinjauanId)
+      .where(sql`status IN ('MENUNGGU_PERSETUJUAN', 'DISETUJUI')`),
+    uniqueIndex("pengajuan_tinjauan_koreksi_uk")
+      .on(t.pengajuanKoreksiId)
+      .where(sql`pengajuan_koreksi_id IS NOT NULL`),
+    index("pengajuan_tinjauan_menunggu_idx")
+      .on(t.diajukanPada)
+      .where(sql`status = 'MENUNGGU_PERSETUJUAN'`),
   ],
 );
 

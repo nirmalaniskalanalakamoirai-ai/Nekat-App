@@ -13,7 +13,13 @@ export type KodeGalatBayar =
   // WH-05 (DIPUTUSKAN 2026-12-24, sementara): pembayaran baru ditolak selama tinjauan nominal terbuka
   // atau sudah ada pembayaran LUNAS_TERLAMBAT untuk tagihan itu.
   | "PEMBAYARAN_DITINJAU"
-  | "PEMBAYARAN_TERLAMBAT_ADA";
+  | "PEMBAYARAN_TERLAMBAT_ADA"
+  // T-065 (konsekuensi T-061, rekomendasi agen): bayar tagihan dengan saldo hanya untuk tagihan yang QR lamanya
+  // terbayar terlambat; saldo harus menutup sisa bayar penuh dan nominal yang disetujui pembeli wajib sama.
+  | "BAYAR_SALDO_TIDAK_TERSEDIA"
+  | "SALDO_KURANG"
+  | "TOTAL_BERUBAH"
+  | "AKUN_DIBEKUKAN";
 
 /** Galat use case. Pesan aman ditampilkan (tanpa data internal). */
 export class GalatBayar extends Error {
@@ -90,26 +96,73 @@ export interface KondisiBayarUlang {
   readonly pesertaTidakMenunggu: boolean;
 }
 
+/** Jalur pelunasan: gateway (QR/VA baru, T-029) atau saldo (T-065, `POST /api/tagihan/:id/bayar-saldo`). */
+export type JalurBayar = "GATEWAY" | "SALDO";
+
 /**
  * WH-05 + K-47 (DIPUTUSKAN 2026-12-24, sementara): T-029 menolak pembayaran baru — dan tidak menampilkan ulang
  * instruksi pembayaran hidup — bila tagihan punya tinjauan nominal terbuka atau pembayaran LUNAS_TERLAMBAT,
  * atau pesertanya sudah tidak menunggu bayar. Mencegah pembeli membayar dua kali untuk satu tagihan.
+ *
+ * T-065 (rekomendasi agen, sementara): jalur `SALDO` TIDAK diblokir oleh pembayaran LUNAS_TERLAMBAT — uang QR
+ * lama sudah ada di saldo, jadi melunasi tagihan yang masih aktif dari saldo tidak menarik uang baru dari
+ * pembeli. Tinjauan nominal & peserta yang sudah tidak menunggu bayar tetap menolak kedua jalur.
  */
-export function cekBolehBayarUlang(k: KondisiBayarUlang): void {
+export function cekBolehBayarUlang(k: KondisiBayarUlang, jalur: JalurBayar = "GATEWAY"): void {
   if (k.tinjauanNominal) {
     throw new GalatBayar(
       "PEMBAYARAN_DITINJAU",
       "Pembayaranmu sebelumnya sedang kami periksa. Tunggu kabar dari kami sebelum membayar lagi.",
     );
   }
-  if (k.bayarTerlambat) {
+  if (k.bayarTerlambat && jalur === "GATEWAY") {
     throw new GalatBayar(
       "PEMBAYARAN_TERLAMBAT_ADA",
-      "Pembayaranmu sebelumnya sudah masuk ke Poin NEKAT, jadi tagihan ini tidak bisa dibayar lagi. Hubungi CS bila butuh bantuan.",
+      "Pembayaranmu sebelumnya sudah masuk ke Poin NEKAT. Lunasi tagihan ini dengan Poin NEKAT, bukan QRIS/VA baru.",
     );
   }
   if (k.pesertaTidakMenunggu) {
     throw new GalatBayar("TAGIHAN_TIDAK_AKTIF", "Tagihan ini sudah tidak bisa dibayar.");
+  }
+}
+
+/** Kondisi pelunasan dengan saldo, dibaca DI DALAM kunci (T-065). */
+export interface KondisiBayarSaldo extends KondisiBayarUlang {
+  /** Saldo akun pembayar (dibaca di bawah kunci `akun_saldo`). */
+  readonly saldoRp: number;
+  readonly statusAkun: string;
+  /** Nominal yang dilihat & disetujui pembeli di layar (CK-14: server menegakkan). */
+  readonly jumlahDisetujuiRp: number;
+}
+
+/**
+ * T-065: syarat `bayar-saldo` setelah `cekBolehBayar`-setara (status/kedaluwarsa dicek pemanggil): tinjauan & peserta
+ * seperti WH-05 jalur SALDO; hanya tagihan dengan pembayaran LUNAS_TERLAMBAT (kasus T-061 — jalur lain tidak
+ * dibuka tanpa keputusan); nominal yang disetujui = sisa bayar; akun AKTIF; saldo menutup penuh (tanpa
+ * pelunasan sebagian — sisa bayar pembayaran hidup tidak pernah berubah).
+ */
+export function cekBolehBayarSaldo(k: KondisiBayarSaldo, sisaBayarRp: number): void {
+  cekBolehBayarUlang(k, "SALDO");
+  if (!k.bayarTerlambat) {
+    throw new GalatBayar(
+      "BAYAR_SALDO_TIDAK_TERSEDIA",
+      "Tagihan ini dibayar lewat QRIS atau Virtual Account.",
+    );
+  }
+  if (k.jumlahDisetujuiRp !== sisaBayarRp) {
+    throw new GalatBayar("TOTAL_BERUBAH", "Nominal tagihan berubah. Muat ulang lalu periksa lagi.");
+  }
+  if (k.statusAkun !== "AKTIF") {
+    throw new GalatBayar(
+      "AKUN_DIBEKUKAN",
+      "Akunmu sedang dibekukan. Hubungi admin NEKAT untuk bantuan.",
+    );
+  }
+  if (k.saldoRp < sisaBayarRp) {
+    throw new GalatBayar(
+      "SALDO_KURANG",
+      "Poin NEKAT kamu tidak cukup untuk melunasi tagihan ini. Hubungi CS bila butuh bantuan.",
+    );
   }
 }
 
