@@ -812,6 +812,9 @@ async function bacaDaftarPicking(db: Db | Tx, slotId: string): Promise<BarisPick
         LEFT JOIN paket pk ON pk.peserta_id = (e->>'anggotaId')::uuid
        WHERE o.jenis = 'PICKING' AND o.status <> 'KEDALUWARSA' AND g.slot_kirim_id = ${slotId}
          AND g.status IN ${STATUS_GRUP_PENGIRIMAN}
+         -- T-067 (AG-09): baris anggota yang minta batal tidak dipicking/dikirim.
+         AND NOT EXISTS (SELECT 1 FROM batal_peserta_slot bp
+                          WHERE bp.peserta_id = (e->>'anggotaId')::uuid)
       UNION ALL
       SELECT i.nomor AS kode, (e->>'skuId')::uuid AS sku_id, (e->>'qty')::bigint AS qty,
              e->>'caraKirim' AS cara_kirim, (e->>'dropPointId')::uuid AS dp_id

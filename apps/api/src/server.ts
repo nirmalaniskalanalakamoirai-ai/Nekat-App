@@ -32,6 +32,7 @@ import {
   buatRepoPascaKirim,
   buatRepoPenyelesaianCod,
   buatRepoPesananIndividu,
+  buatRepoMintaBatalAnggota,
   buatRepoStatusPesanan,
   buatRepoGrup,
   buatRepoKatalog,
@@ -573,7 +574,12 @@ const app = buatApp({
   saldo: { repo: repoSaldo, ...autentikasiPembeli },
   cod: { repo: db ? buatRepoCodPembeli(db) : null, ...autentikasiPembeli },
   tagihan,
-  pesanan: { repo: db ? buatRepoStatusPesanan(db) : null, ...autentikasiPembeli },
+  pesanan: {
+    repo: db ? buatRepoStatusPesanan(db) : null,
+    // T-067 (AG-09): anggota minta batal setelah jadwal grup dipindah F-21.
+    mintaBatal: db ? buatRepoMintaBatalAnggota(db) : null,
+    ...autentikasiPembeli,
+  },
   legal,
   webhookXendit,
   grup,

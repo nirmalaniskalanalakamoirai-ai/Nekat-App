@@ -285,6 +285,17 @@ export {
   type DetailPesananMentah,
   type RepoStatusPesanan,
 } from "./repo/status-pesanan.js";
+// T-067 anggota minta batal setelah slot dibatalkan (AG-09, F-21 langkah 4).
+export {
+  bacaInfoSlotDipindah,
+  buatRepoMintaBatalAnggota,
+  daftarBatalAnggotaGrup,
+  mintaBatalAnggota,
+  type HasilMintaBatal,
+  type InfoSlotDipindah,
+  type KodeTolakMintaBatal,
+  type RepoMintaBatalAnggota,
+} from "./repo/minta-batal-anggota.js";
 // T-037 panel admin "Harga & Margin".
 export {
   buatRepoAdminHarga,
