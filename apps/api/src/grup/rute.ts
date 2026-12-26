@@ -52,6 +52,8 @@ export interface BatasGrup {
   readonly permintaanPerIpPerMenit: number;
   /** POST /api/grup per akun per jam. */
   readonly buatPerAkunPerJam: number;
+  /** O-09 (T-068): POST /api/grup/:kode/pindah-slot per akun per jam (teknis). */
+  readonly pindahSlotPerAkunPerJam: number;
 }
 
 export const BATAS_GRUP_BAWAAN: BatasGrup = {
@@ -60,6 +62,7 @@ export const BATAS_GRUP_BAWAAN: BatasGrup = {
   permintaanPerAkunPerMenit: 120,
   permintaanPerIpPerMenit: 600,
   buatPerAkunPerJam: 20,
+  pindahSlotPerAkunPerJam: 10,
 };
 
 const skemaGalat = z.object({ kode: z.string(), pesan: z.string() });
@@ -87,7 +90,7 @@ const GALAT = {
   INTERNAL: { kode: "INTERNAL", pesan: "Terjadi kesalahan. Coba lagi nanti." },
 } as const;
 
-export const STATUS_GALAT_GRUP: Record<KodeGalatGrup, 403 | 404 | 409 | 422 | 503> = {
+export const STATUS_GALAT_GRUP: Record<KodeGalatGrup, 403 | 404 | 409 | 422 | 429 | 503> = {
   GRUP_TIDAK_DITEMUKAN: 404,
   SLOT_TIDAK_DITEMUKAN: 404,
   SLOT_DITUTUP: 409,
@@ -109,6 +112,7 @@ export const STATUS_GALAT_GRUP: Record<KodeGalatGrup, 403 | 404 | 409 | 422 | 50
   BUKAN_HOST: 403,
   SLOT_SAMA: 409,
   SLOT_TUJUAN_TIDAK_VALID: 422,
+  BATAS_PINDAH_SLOT: 429,
   SLOT_PENUH: 409,
   ANGGOTA_PUNYA_GRUP_DI_SLOT: 409,
 };
@@ -377,6 +381,7 @@ export const ruteGrup: FastifyPluginCallbackZod<OpsiRuteGrup> = (r, opsi, selesa
   const batasUmum = new BatasLaju({ maks: b.permintaanPerAkunPerMenit, jendelaMs: MENIT });
   const batasUmumIp = new BatasLaju({ maks: b.permintaanPerIpPerMenit, jendelaMs: MENIT });
   const batasBuat = new BatasLaju({ maks: b.buatPerAkunPerJam, jendelaMs: 60 * MENIT });
+  const batasPindah = new BatasLaju({ maks: b.pindahSlotPerAkunPerJam, jendelaMs: 60 * MENIT });
   const pakaiKode = (url: string | undefined) => url?.includes(":kode") === true;
 
   r.setErrorHandler((err, req, reply) => {
@@ -444,6 +449,13 @@ export const ruteGrup: FastifyPluginCallbackZod<OpsiRuteGrup> = (r, opsi, selesa
     }
     if (req.method === "POST" && req.routeOptions.url === "/api/grup" && !batasBuat.ambil(ka)) {
       return tolak(reply, batasBuat.sisaDetik(ka));
+    }
+    if (
+      req.method === "POST" &&
+      req.routeOptions.url === "/api/grup/:kode/pindah-slot" &&
+      !batasPindah.ambil(ka)
+    ) {
+      return tolak(reply, batasPindah.sisaDetik(ka));
     }
   });
   r.addHook("onResponse", async (req, reply) => {

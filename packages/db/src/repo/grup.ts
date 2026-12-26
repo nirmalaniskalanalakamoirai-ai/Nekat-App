@@ -79,6 +79,12 @@ export const KUNCI_KONFIG_GRUP = {
   minMenitGrupBaru: "slot.min_menit_grup_baru",
 } as const;
 
+/**
+ * O-09 (T-068): batas TEKNIS pemindahan slot oleh host per grup per 24 jam (anti spam WA & pencabutan Siap
+ * berulang). Bukan angka bisnis.
+ */
+export const MAKS_PINDAH_SLOT_PER_GRUP_PER_HARI = 3;
+
 /** Percobaan membuat kode unik sebelum menyerah (ruang 32^6; tabrakan sangat jarang, M-10). */
 const PERCOBAAN_KODE = 8;
 
@@ -627,7 +633,7 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
           // (semua dibekukan) → grup BATAL; peserta sisa ikut BATAL (belum ada tagihan → tanpa dana). Akun
           // beku tidak menerima WA (T-010 §2.1), jadi tidak ada outbox.
           if (sisa.length > 0) {
-            await tx
+            const dibatalkan = await tx
               .update(pesertaGrup)
               .set({ status: "BATAL", diubahPada: m.sekarang })
               .where(
@@ -638,7 +644,26 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
                   ),
                   eq(pesertaGrup.status, "AKTIF"),
                 ),
-              );
+              )
+              .returning({ keranjangId: pesertaGrup.keranjangId });
+            // Keranjang peserta sisa ikut ditinggalkan (sama dengan keluar sukarela).
+            if (dibatalkan.length > 0) {
+              await tx
+                .update(keranjang)
+                .set({
+                  status: "DITINGGALKAN",
+                  siapPada: null,
+                  pakaiSaldo: false,
+                  siapTotalRp: null,
+                  diubahPada: m.sekarang,
+                })
+                .where(
+                  inArray(
+                    keranjang.id,
+                    dibatalkan.map((x) => x.keranjangId),
+                  ),
+                );
+            }
           }
           await tx
             .update(grup)
@@ -681,6 +706,21 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
         if (!saya) throw galatGrup("GRUP_TIDAK_DITEMUKAN");
         if (saya.peran !== "HOST") throw galatGrup("BUKAN_HOST");
         cekGrupMasihMengumpulkan(g);
+        // Batas teknis per grup (anti spam WA/pencabutan Siap berulang), dihitung di bawah kunci grup.
+        const [jml] = await tx
+          .select({ n: count() })
+          .from(logAudit)
+          .where(
+            and(
+              eq(logAudit.jenis, "GRUP_PINDAH_SLOT_HOST"),
+              eq(logAudit.refJenis, "grup"),
+              eq(logAudit.refId, g.id),
+              gt(logAudit.waktu, new Date(m.sekarang.getTime() - 24 * 3_600_000)),
+            ),
+          );
+        if ((jml?.n ?? 0) >= MAKS_PINDAH_SLOT_PER_GRUP_PER_HARI) {
+          throw galatGrup("BATAS_PINDAH_SLOT");
+        }
         // 2. Kedua slot FOR SHARE, urut id naik (tanpa siklus dengan F-21 yang mengunci grup slot asalnya lebih
         //    dulu lalu kedua slot urut id).
         const slotR = await tx
@@ -739,7 +779,19 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
         // Jadwal berubah → total/ongkir yang disetujui tidak lagi pasti sama (K-22/CK-11).
         await cabutSiapSemua(tx, g.id, m.sekarang);
         const { status } = await perbaruiSyarat(tx, g, m.satuan, m.konfig, m.sekarang);
-        // 7. WA ke anggota lain (template baru WA-16b menunggu persetujuan Meta; kunci per akun × slot tujuan).
+        // 7. Audit lebih dulu: id-nya masuk kunci WA, sehingga A→B→A→B tetap memberi tahu tiap pemindahan.
+        const [jejak] = await tx
+          .insert(logAudit)
+          .values({
+            jenis: "GRUP_PINDAH_SLOT_HOST",
+            aktor: "PENGGUNA",
+            refJenis: "grup",
+            refId: g.id,
+            data: { akunId: m.akunId, slotAsalId: asal.id, slotTujuanId: tujuan.id },
+          })
+          .returning({ id: logAudit.id });
+        if (!jejak) throw new Error("audit pindah slot gagal ditulis");
+        // WA ke anggota lain (template baru WA-16b menunggu persetujuan Meta).
         for (const x of hidup) {
           if (x.akunId === m.akunId) continue;
           await tx
@@ -747,7 +799,7 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
             .values({
               grupId: g.id,
               jenis: "WA",
-              kunciIdempotensi: `wa:grup_slot_diubah_host:grup:${g.id}:${x.akunId}:${tujuan.id}`,
+              kunciIdempotensi: `wa:grup_slot_diubah_host:grup:${g.id}:${x.akunId}:${String(jejak.id)}`,
               payload: {
                 template: "grup_slot_diubah_host",
                 versi: 1,
@@ -762,13 +814,6 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
             })
             .onConflictDoNothing({ target: outbox.kunciIdempotensi });
         }
-        await tx.insert(logAudit).values({
-          jenis: "GRUP_PINDAH_SLOT_HOST",
-          aktor: "PENGGUNA",
-          refJenis: "grup",
-          refId: g.id,
-          data: { akunId: m.akunId, slotAsalId: asal.id, slotTujuanId: tujuan.id },
-        });
         return wajibAnggota(
           await bacaKeadaan(tx, { ...g, status, slotKirimId: tujuan.id }, m.akunId),
         );

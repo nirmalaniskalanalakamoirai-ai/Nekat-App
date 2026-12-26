@@ -5,6 +5,7 @@ import { randomBytes } from "node:crypto";
 import {
   buatDb,
   buatPembacaSnapshotInventori,
+  buatRepoAdminGrup,
   buatRepoGrup,
   buatRepoKatalog,
   jalankanMigrasi,
@@ -656,6 +657,12 @@ describe.skipIf(!URL_ADMIN)("engine grup T-022a (PostgreSQL nyata)", () => {
     ).toBe("BATAL");
     expect(
       await nilai(
+        `SELECT k.status AS v FROM keranjang k JOIN grup g ON g.id = k.grup_id
+          WHERE g.kode_link = '${kode}' AND k.akun_id = '${beku}'`,
+      ),
+    ).toBe("DITINGGALKAN");
+    expect(
+      await nilai(
         `SELECT count(*)::int AS v FROM outbox o JOIN grup g ON g.id = o.grup_id WHERE g.kode_link = '${kode}'`,
       ),
     ).toBe(0);
@@ -948,7 +955,7 @@ describe.skipIf(!URL_ADMIN)("engine grup T-022a (PostgreSQL nyata)", () => {
   const slotBaru = async (o: { kapasitas?: number; zona?: string } = {}) => {
     hariSlotO09 += 1;
     return satu(`INSERT INTO slot_kirim (zona_id, tanggal, mulai, selesai, cut_off_pada, kapasitas_gram)
-      VALUES ('${v(o.zona ?? "zona1")}', DATE '2099-02-01' + ${String(hariSlotO09)}, '09:00', '23:00',
+      VALUES ('${v(o.zona ?? "zona1")}', DATE '2099-06-01' + ${String(hariSlotO09)}, '09:00', '23:00',
               '2099-01-01T00:00:00Z', ${o.kapasitas === undefined ? "NULL" : String(o.kapasitas)}) RETURNING id`);
   };
   const pindah = (akun: string, kode: string, slotId: string) =>
@@ -1094,5 +1101,122 @@ describe.skipIf(!URL_ADMIN)("engine grup T-022a (PostgreSQL nyata)", () => {
       await nilai(`SELECT count(*)::int AS v FROM outbox o JOIN grup g ON g.id = o.grup_id
         WHERE g.kode_link = '${kode}'`),
     ).toBe(2);
+  });
+  it("O-09 batas: maks 3 pindah per grup per hari (429 BATAS_PINDAH_SLOT); A→B→A tetap memberi WA tiap pindah", async () => {
+    const asal = await slotBaru();
+    const tujuan = await slotBaru();
+    const { h, kode } = await grupTiga(asal);
+    for (const s of [tujuan, asal, tujuan]) expect((await pindah(h, kode, s)).status).toBe(200);
+    const ke4 = await pindah(h, kode, asal);
+    expect(ke4.status).toBe(429);
+    expect(ke4.json["kode"]).toBe("BATAS_PINDAH_SLOT");
+    expect(await slotGrup(kode)).toBe(tujuan);
+    // 2 anggota × 3 pemindahan (kunci WA memuat id audit, bukan hanya slot tujuan).
+    expect(
+      await nilai(`SELECT count(*)::int AS v FROM outbox o JOIN grup g ON g.id = o.grup_id
+        WHERE g.kode_link = '${kode}' AND o.payload->>'template' = 'grup_slot_diubah_host'`),
+    ).toBe(6);
+  });
+
+  it("O-09 batas laju per akun → 429 TERLALU_SERING", async () => {
+    const a2 = buatAppUji({ batas: { pindahSlotPerAkunPerJam: 1 } });
+    try {
+      const { h, kode } = await grupTiga(await slotBaru());
+      const tujuan = await slotBaru();
+      expect(
+        (await minta(h, "POST", `/api/grup/${kode}/pindah-slot`, { slotKirimId: tujuan }, a2))
+          .status,
+      ).toBe(200);
+      const r = await minta(
+        h,
+        "POST",
+        `/api/grup/${kode}/pindah-slot`,
+        { slotKirimId: tujuan },
+        a2,
+      );
+      expect(r.status).toBe(429);
+      expect(r.json["kode"]).toBe("TERLALU_SERING");
+    } finally {
+      await a2.close();
+    }
+  });
+
+  it("O-09 ↔ admin membatalkan slot tujuan: status slot dibaca ulang di bawah kunci (SLOT_DITUTUP), tanpa grup di slot batal", async () => {
+    // Urutan 1 (deterministik): admin memegang slot tujuan FOR UPDATE dan menandainya DIBATALKAN; pindah menunggu
+    // kunci itu lalu membaca status terbaru.
+    const asal = await slotBaru();
+    const tujuan = await slotBaru();
+    const { h, kode } = await grupTiga(asal);
+    const c = await db.$client.connect();
+    try {
+      await c.query("BEGIN");
+      await c.query(`SELECT id FROM slot_kirim WHERE id = $1 FOR UPDATE`, [tujuan]);
+      await c.query(`UPDATE slot_kirim SET status = 'DIBATALKAN' WHERE id = $1`, [tujuan]);
+      const janji = pindah(h, kode, tujuan);
+      await new Promise((r) => setTimeout(r, 300));
+      await c.query("COMMIT");
+      const r = await janji;
+      expect(r.json["kode"]).toBe("SLOT_DITUTUP");
+      expect(await slotGrup(kode)).toBe(asal);
+    } finally {
+      c.release();
+    }
+
+    // Urutan acak: pindah host vs F-21 (batalkanSlot slot tujuan → slot C). Invarian: grup tidak pernah berada di
+    // slot DIBATALKAN; F-21 yang kalah balapan → KONFLIK/DITOLAK (grup pengumpulan, O-10 belum diizinkan).
+    const adminId = await satu(
+      `INSERT INTO admin (nama, nomor_hp_e164) VALUES ('Admin Uji O-09', '+62812999${String(90000 + Math.floor(Math.random() * 9999))}') RETURNING id`,
+    );
+    const repoAdmin = buatRepoAdminGrup(db);
+    for (let putaran = 0; putaran < 6; putaran++) {
+      const a1 = await slotBaru();
+      const b1 = await slotBaru();
+      const c1 = await slotBaru();
+      const g = await grupTiga(a1);
+      const versi = String(
+        await nilai(
+          `SELECT (extract(epoch from diubah_pada) * 1000000)::bigint::text AS v FROM slot_kirim WHERE id = '${b1}'`,
+        ),
+      );
+      const [rp, rb] = await Promise.allSettled([
+        pindah(g.h, g.kode, b1),
+        repoAdmin.batalkanSlot({
+          slotId: b1,
+          slotTujuanId: c1,
+          versiSebelum: versi,
+          abaikanKapasitas: false,
+          log: { adminId, izinKode: "slot.batalkan", ipHmac: null, alasan: "uji balapan O-09" },
+          sekarang: new Date(),
+        }),
+      ]);
+      const slotNow = String(await slotGrup(g.kode));
+      const statusSlot = await nilai(`SELECT status AS v FROM slot_kirim WHERE id = '${slotNow}'`);
+      expect(statusSlot, `putaran ${String(putaran)}`).toBe("DIBUKA");
+      const pindahOk = rp.status === "fulfilled" && rp.value.status === 200;
+      const batalOk = rb.status === "fulfilled";
+      expect(pindahOk && batalOk, `putaran ${String(putaran)}`).toBe(false);
+      if (batalOk) expect(slotNow).toBe(a1);
+      if (pindahOk) expect(slotNow).toBe(b1);
+    }
+  });
+
+  it("pagar DB F-21: slot pengganti dengan cut-off lewat ditolak trigger (BT-02 berlapis)", async () => {
+    const { kode } = await grupTiga(await slotBaru());
+    const lewat =
+      await satu(`INSERT INTO slot_kirim (zona_id, tanggal, mulai, selesai, cut_off_pada)
+      VALUES ('${v("zona1")}', '2098-12-31', '09:00', '23:00', now() - interval '1 minute') RETURNING id`);
+    // Bentuk F-21: slot asal DIBATALKAN, grup HARGA_TERKUNCI (status diatur langsung hanya untuk menguji pagar).
+    await q(`UPDATE slot_kirim SET status = 'DIBATALKAN'
+      WHERE id = (SELECT slot_kirim_id FROM grup WHERE kode_link = '${kode}')`);
+    await q(`ALTER TABLE grup DISABLE TRIGGER USER`);
+    try {
+      await q(`UPDATE grup SET status = 'HARGA_TERKUNCI', tagihan_diterbitkan_pada = now()
+        WHERE kode_link = '${kode}'`);
+    } finally {
+      await q(`ALTER TABLE grup ENABLE TRIGGER USER`);
+    }
+    await expect(
+      q(`UPDATE grup SET slot_kirim_id = '${lewat}' WHERE kode_link = '${kode}'`),
+    ).rejects.toThrow(/cut-off slot tujuan sudah lewat \(F-21/);
   });
 });

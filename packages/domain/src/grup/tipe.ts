@@ -103,6 +103,7 @@ export type KodeGalatGrup =
   | "BUKAN_HOST"
   | "SLOT_SAMA"
   | "SLOT_TUJUAN_TIDAK_VALID"
+  | "BATAS_PINDAH_SLOT"
   | "SLOT_PENUH"
   | "ANGGOTA_PUNYA_GRUP_DI_SLOT";
 
@@ -139,6 +140,8 @@ export const PESAN_GALAT_GRUP: Readonly<Record<KodeGalatGrup, string>> = {
   BUKAN_HOST: "Hanya host yang bisa memindah jadwal kirim grup.",
   SLOT_SAMA: "Grup sudah di jadwal ini. Pilih jadwal lain.",
   SLOT_TUJUAN_TIDAK_VALID: "Jadwal kirim tujuan tidak ditemukan. Pilih jadwal lain.",
+  BATAS_PINDAH_SLOT:
+    "Jadwal kirim grup ini sudah terlalu sering dipindah. Coba lagi besok atau hubungi CS.",
   SLOT_PENUH: "Jadwal kirim itu sudah penuh. Pilih jadwal lain.",
   ANGGOTA_PUNYA_GRUP_DI_SLOT:
     "Ada anggota yang sudah punya grup lain di jadwal itu. Pilih jadwal lain.",

@@ -6,7 +6,8 @@
 -- 0031 (1798200000000) sehingga cukup ganti nama berkas + idx/tag jurnal.
 --
 -- Cabang yang diizinkan (selain itu ditolak `check_violation`):
---   a. F-21 (tidak berubah): slot asal DIBATALKAN, tujuan DIBUKA zona sama, grup HARGA_TERKUNCI.
+--   a. F-21: slot asal DIBATALKAN, tujuan DIBUKA zona sama dengan cut-off setelah now() (BT-02, baru), grup
+--      HARGA_TERKUNCI.
 --   b. O-09: grup DIBUKA/AKTIF tanpa tagihan (lama & baru), slot asal DIBUKA, tujuan DIBUKA di zona yang
 --      sama dengan cut-off setelah now(). Status slot dibaca FOR SHARE (pemindah sudah memegang kedua slot
 --      FOR SHARE urut id; tidak menambah antrean baru).
@@ -43,6 +44,11 @@ BEGIN
   -- a. F-21.
   IF asal.status IS DISTINCT FROM 'DIBATALKAN' THEN
     RAISE EXCEPTION 'grup_pindah_slot: slot asal belum DIBATALKAN' USING ERRCODE = 'check_violation';
+  END IF;
+  -- BT-02 (pertahanan berlapis): cut-off slot pengganti F-21 belum lewat.
+  IF tujuan.cut_off_pada IS NULL OR tujuan.cut_off_pada <= now() THEN
+    RAISE EXCEPTION 'grup_pindah_slot: cut-off slot tujuan sudah lewat (F-21, BT-02)'
+      USING ERRCODE = 'check_violation';
   END IF;
   IF OLD.status <> 'HARGA_TERKUNCI' OR NEW.status <> 'HARGA_TERKUNCI' THEN
     RAISE EXCEPTION 'grup_pindah_slot: hanya grup HARGA_TERKUNCI yang dipindah (F-21), status %', OLD.status
