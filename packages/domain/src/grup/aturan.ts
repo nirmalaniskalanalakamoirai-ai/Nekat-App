@@ -140,13 +140,13 @@ export function cekBolehUbahKeranjang(
 
 /** Info satuan jual yang relevan untuk aturan ubah baris (dari snapshot katalog tayang). */
 export interface SatuanUntukAturan {
-  /** `TERSEDIA` saja yang boleh masuk/ditambah (K-20; DEFAULT IG-02 untuk `TIDAK_DIKETAHUI`). */
+  /** `HABIS` tidak boleh masuk/ditambah (K-20); `TIDAK_DIKETAHUI` boleh (IG-02, tagihan ditahan). */
   readonly statusStok: string;
 }
 
 /**
  * PUT qty absolut (idempoten). `qtyBaru = 0` = hapus. Menambah baris baru / menaikkan qty wajib satuan
- * tayang + stok TERSEDIA; mengurangi / menghapus selalu boleh (T-008 §1.5: "−"/hapus tetap aktif walau
+ * tayang + stok tidak HABIS (IG-02); mengurangi / menghapus selalu boleh (T-008 §1.5: "−"/hapus tetap aktif walau
  * stok habis). Tidak ada batas qty bisnis (F-06); hanya batas teknis kolom integer.
  */
 export function cekUbahBaris(m: {
@@ -160,7 +160,11 @@ export function cekUbahBaris(m: {
   }
   if (m.qtyBaru <= m.qtyLama) return;
   if (m.satuan === null) throw galatGrup("PRODUK_TIDAK_TAYANG");
-  if (m.satuan.statusStok !== "TERSEDIA") throw galatGrup("STOK_TIDAK_TERSEDIA");
+  // IG-02 (DIPUTUSKAN 2026-12-24 sementara): stok "sedang dicek" boleh masuk; penerbitan tagihan yang
+  // menahan (checkout `STOK_SEDANG_DICEK`). Status selain dua itu (habis / tak dikenal) ditolak.
+  if (m.satuan.statusStok !== "TERSEDIA" && m.satuan.statusStok !== "TIDAK_DIKETAHUI") {
+    throw galatGrup("STOK_TIDAK_TERSEDIA");
+  }
   if (m.qtyLama === 0 && m.jumlahBaris >= MAKS_BARIS_KERANJANG) throw galatGrup("KERANJANG_PENUH");
 }
 

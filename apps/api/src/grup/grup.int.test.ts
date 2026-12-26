@@ -839,8 +839,19 @@ describe.skipIf(!URL_ADMIN)("engine grup T-022a (PostgreSQL nyata)", () => {
     });
     expect(daftar[1]).toMatchObject({ peranSaya: "HOST", syarat: { akunBerbarang: 1 } });
     expect(Object.keys(daftar[0] ?? {}).sort()).toEqual(
-      ["kode", "pathLink", "peranSaya", "slot", "status", "syarat", "tagihanTerbit"].sort(),
+      [
+        "kode",
+        "pathLink",
+        "peranSaya",
+        "slot",
+        "status",
+        "syarat",
+        "tagihanTerbit",
+        "zonaKode",
+      ].sort(),
     );
+    // T-064: kode zona grup (bukan data pribadi) untuk penyaring tujuan "+" di web.
+    expect(typeof daftar[0]?.["zonaKode"]).toBe("string");
     for (const terlarang of [a, lain, asing, "Rina", "Budi", "samaran", "keranjang"]) {
       expect(r.teks).not.toContain(terlarang);
     }

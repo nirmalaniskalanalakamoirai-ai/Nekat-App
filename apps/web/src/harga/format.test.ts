@@ -5,6 +5,7 @@ import {
   labelSatuan,
   satuanPendek,
   tampilanDariKatalog,
+  tampilanSesiKatalog,
   teksHarga,
   teksHargaKatalog,
 } from "./format";
@@ -118,5 +119,39 @@ describe("teksHarga (T-008 §1.4, T-027)", () => {
       "PCS_1",
     );
     expect(t?.chipGrup).toBeNull();
+  });
+});
+
+describe("tampilanSesiKatalog (T-064, KP-01)", () => {
+  const dasar = { hargaSatuan: 2222, hargaBelanjaBareng: 1111 };
+  it("tanpa sesi / keterangan null → konteks KATALOG (harga satuan + chip Belanja Bareng)", () => {
+    expect(tampilanSesiKatalog(dasar)).toEqual(tampilanDariKatalog(dasar));
+    expect(
+      tampilanSesiKatalog({
+        ...dasar,
+        sesi: { hargaAktif: 2222, hargaCoret: null, keteranganHarga: null },
+      }),
+    ).toEqual(tampilanDariKatalog(dasar));
+  });
+  it("GRUP_BERLAKU → harga grup, coret harga satuan, label; tanpa chip", () => {
+    const t = tampilanSesiKatalog({
+      ...dasar,
+      sesi: { hargaAktif: 1111, hargaCoret: 2222, keteranganHarga: "GRUP_BERLAKU" },
+    });
+    const teks = teksHarga(t, "PCS_1");
+    expect(teks?.aktif).toBe("Rp1.111");
+    expect(teks?.coret).toBe("Rp2.222");
+    expect(teks?.labelGrup).toBe("Harga Belanja Bareng");
+    expect(teks?.chipGrup).toBeNull();
+  });
+  it("GROSIR_TIDAK_TERSEDIA (K-27) → harga satuan + catatan, tanpa coret", () => {
+    const t = tampilanSesiKatalog({
+      hargaSatuan: 2222,
+      hargaBelanjaBareng: null,
+      sesi: { hargaAktif: 2222, hargaCoret: 9999, keteranganHarga: "GROSIR_TIDAK_TERSEDIA" },
+    });
+    const teks = teksHarga(t, "DUS");
+    expect(teks?.coret).toBeNull();
+    expect(teks?.catatan).toBe("Tidak dapat Harga Belanja Bareng");
   });
 });

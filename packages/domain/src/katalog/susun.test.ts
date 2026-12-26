@@ -182,12 +182,12 @@ describe("K-20 stok habis", () => {
     expect(s.produk[0]?.stok.tersedia).toBe(false);
   });
 
-  it("data stok kedaluwarsa (mode gudang, P-10) → tidak bisa dibeli, tapi BUKAN stok habis", () => {
+  it("data stok kedaluwarsa (mode gudang, P-10) → BUKAN stok habis; IG-02: tetap bisa dibeli", () => {
     const m = masukan([dasar]);
     const s = susunKatalog({ ...m, sumber: "gudang", maksUmurDataMenit: 15 });
     const dataBasi = {
       status: "TIDAK_DIKETAHUI",
-      tersedia: false,
+      tersedia: true,
       label: LABEL_STOK_TIDAK_DIKETAHUI,
     };
     expect(s.produk[0]?.stok).toEqual(dataBasi);

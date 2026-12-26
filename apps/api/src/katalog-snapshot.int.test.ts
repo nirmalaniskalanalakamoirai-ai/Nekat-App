@@ -103,7 +103,7 @@ describe.skipIf(!URL_ADMIN)("katalog dari snapshot lokal (PostgreSQL nyata)", ()
     for (const p of s.produk) {
       expect(p.stok).toEqual({
         status: "TIDAK_DIKETAHUI",
-        tersedia: false,
+        tersedia: true, // IG-02: boleh masuk keranjang, tagihan ditahan
         label: LABEL_STOK_TIDAK_DIKETAHUI,
       });
     }

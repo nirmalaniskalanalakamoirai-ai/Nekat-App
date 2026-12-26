@@ -18,6 +18,8 @@ export interface BarisProdukKatalog {
   readonly id: string;
   readonly kategoriId: string;
   readonly nama: string;
+  /** T-064 (DP-01): slug URL unik (kolom `produk.slug`). Tidak ada (data lama/uji) → URL memakai id. */
+  readonly slug?: string | null;
   readonly deskripsi: string | null;
   readonly gambarUrl: string | null;
   readonly bebasPpn: boolean;
@@ -126,8 +128,8 @@ export interface StatusStokTampil {
    */
   readonly status: StatusStok;
   /**
-   * false = tombol beli nonaktif, tidak bisa masuk keranjang/grup. `true` hanya untuk `TERSEDIA`
-   * (K-20; DEFAULT SEMENTARA IG-02 untuk `TIDAK_DIKETAHUI`).
+   * false = tombol beli nonaktif, tidak bisa masuk keranjang/grup (`HABIS`)
+   * (K-20). `TIDAK_DIKETAHUI` = true (IG-02: boleh masuk keranjang, tagihan ditahan).
    */
   readonly tersedia: boolean;
   /** `LABEL_STOK_HABIS` / `LABEL_STOK_TIDAK_DIKETAHUI`; null bila tersedia. */
@@ -158,6 +160,8 @@ export interface RingkasKategori {
 
 export interface ProdukTampil {
   readonly id: string;
+  /** T-064 (DP-01): slug URL; null = belum punya slug (URL memakai id). */
+  readonly slug: string | null;
   readonly nama: string;
   readonly deskripsi: string | null;
   readonly gambarUrl: string | null;
@@ -210,6 +214,8 @@ export interface SnapshotKatalog {
   /** Urut tampil bawaan. */
   readonly produk: readonly ProdukTampil[];
   readonly produkPerId: ReadonlyMap<string, ProdukTampil>;
+  /** T-064 (DP-01): per slug (huruf kecil). Opsional agar snapshot buatan uji lama tetap sah. */
+  readonly produkPerSlug?: ReadonlyMap<string, ProdukTampil>;
   /** Per `idSatuanJual`, hanya satuan yang tayang (internal; lihat `InfoSatuanKatalog`). */
   readonly satuanPerId: ReadonlyMap<string, InfoSatuanKatalog>;
   readonly ditahan: readonly SatuanDitahan[];

@@ -436,7 +436,13 @@ describe.skipIf(!URL_ADMIN)("impor CSV produk (PostgreSQL nyata)", () => {
       .produk.find((x) => x.id === produkId);
     const d = detail.json<{ varian: { satuan: { id: string; harga: unknown }[] }[] }>();
     const hargaDetail = d.varian[0]?.satuan.find((s) => s.id === k?.satuan.id)?.harga;
-    expect(k?.satuan.harga).toEqual({ hargaSatuan: 1200, hargaBelanjaBareng: 1150 });
+    expect(k?.satuan.harga).toEqual({
+      hargaSatuan: 1200,
+      hargaBelanjaBareng: 1150,
+      hargaAktif: 1200,
+      hargaCoret: null,
+      keteranganHarga: null,
+    });
     expect(hargaDetail).toEqual(k?.satuan.harga);
 
     // P-11: baris hanya berat → harga & modal tetap.

@@ -228,13 +228,23 @@ describe("zona, akun, status grup", () => {
 
 describe("ubah baris (PUT qty absolut)", () => {
   const tersedia = { statusStok: "TERSEDIA" };
-  it("tambah baru butuh satuan tayang + stok TERSEDIA", () => {
+  it("tambah baru butuh satuan tayang + stok tidak HABIS (IG-02: sedang dicek boleh)", () => {
     expect(
       kodeGalat(() => {
         cekUbahBaris({ satuan: null, qtyLama: 0, qtyBaru: 1, jumlahBaris: 0 });
       }),
     ).toBe("PRODUK_TIDAK_TAYANG");
-    for (const statusStok of ["HABIS", "TIDAK_DIKETAHUI"]) {
+    expect(
+      kodeGalat(() => {
+        cekUbahBaris({
+          satuan: { statusStok: "TIDAK_DIKETAHUI" },
+          qtyLama: 0,
+          qtyBaru: 1,
+          jumlahBaris: 0,
+        });
+      }),
+    ).toBe("TIDAK_GAGAL");
+    for (const statusStok of ["HABIS", "TERBATAS_TAK_DIKENAL"]) {
       expect(
         kodeGalat(() => {
           cekUbahBaris({ satuan: { statusStok }, qtyLama: 0, qtyBaru: 1, jumlahBaris: 0 });

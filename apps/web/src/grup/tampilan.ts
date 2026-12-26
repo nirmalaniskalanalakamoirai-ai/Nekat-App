@@ -73,12 +73,13 @@ export function putuskanTampilan(m: MasukanTampilan): Tampilan {
   return { jenis: "BUKAN_ANGGOTA", bisaIkut: aktif && d.grup.bisaGabung, bisaAjak: aktif };
 }
 
-/** Teks status grup (T-007 §H-05). */
+/**
+ * Teks status grup (T-007 §H-05). U-08 (DIPUTUSKAN 2026-12-24 sementara): akun berbarang < minimum
+ * (`minAkun` server, F-15) → "Kurang {x} orang"; tercapai → "Grup terbuka".
+ */
 export function teksStatusGrup(status: string, tagihanTerbit: boolean, kurangAkun: number): string {
   if (masihMengumpulkan(status, tagihanTerbit)) {
-    return kurangAkun > 0
-      ? `Kurang ${String(kurangAkun)} orang lagi`
-      : "Grup terbuka · syarat jumlah orang tercapai";
+    return kurangAkun > 0 ? `Kurang ${String(kurangAkun)} orang` : "Grup terbuka";
   }
   if (tagihanTerbit || status === "TAGIHAN_TERBIT") return "Tagihan sudah terbit";
   if (status === "DITAHAN") return "Pesanan sedang kami periksa";
