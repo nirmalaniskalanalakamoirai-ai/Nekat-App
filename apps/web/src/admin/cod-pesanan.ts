@@ -47,9 +47,70 @@ export interface PesananCodWeb {
   konfirmasiMenunggu: KonfirmasiTunaiWeb | null;
 }
 
+// ---------- T-063 (keputusan.md §17 sementara): jadwal ulang, barang kembali, selisih tunai ----------
+
+export type JenisSelisihTunai = "PIUTANG" | "KERUGIAN";
+
+export interface SlotPascaKirimWeb {
+  id: string;
+  tanggal: string;
+  mulai: string;
+  selesai: string;
+  status: string;
+}
+
+export interface SelisihTunaiWeb {
+  id: string;
+  sisaBayarRp: number;
+  jumlahDiterimaRp: number;
+  selisihRp: number;
+  jenis: string;
+  nomorBukti: string;
+  status: string;
+  dicatatOlehNama: string | null;
+  /** true bila admin sesi ini yang mencatat (server tidak mengirim id pencatat). */
+  dicatatOlehSaya: boolean;
+  dicatatPada: string;
+  diputusOlehNama: string | null;
+  diputusPada: string | null;
+}
+
+export interface PascaKirimWeb {
+  jumlahJadwalUlang: number;
+  dibatalkanPada: string | null;
+  paket: {
+    id: string;
+    status: string;
+    caraKirim: string;
+    antarGagal: boolean;
+    kembaliPada: string | null;
+  } | null;
+  jadwalUlang: {
+    ke: number;
+    slotAsal: SlotPascaKirimWeb;
+    slotTujuan: SlotPascaKirimWeb;
+    adminNama: string | null;
+    alasan: string;
+    dibuatPada: string;
+  }[];
+  retur: {
+    sumberStok: string;
+    stokDikembalikan: boolean;
+    adminNama: string | null;
+    alasan: string;
+    dibuatPada: string;
+  } | null;
+  selisih: SelisihTunaiWeb[];
+  selisihMenunggu: SelisihTunaiWeb | null;
+  /** LOKAL = stok NEKAT ditambah saat retur; GUDANG = stok Gudang dikoreksi manual (tinjauan). */
+  sumberStokRetur: "LOKAL" | "GUDANG";
+}
+
 export interface DetailPesananCodWeb extends PesananCodWeb {
   konfirmasi: KonfirmasiTunaiWeb[];
   kejadian: KejadianAntarWeb[];
+  /** T-063; null bila server belum menyediakan. */
+  pascaKirim?: PascaKirimWeb | null;
   /** null = ambang kosong → SETIAP konfirmasi tunai butuh admin kedua (K-60). */
   ambangFourEyesRp: number | null;
   /** null = kosong → gagal antar tidak pernah membatalkan otomatis (§10.3). */
@@ -61,6 +122,12 @@ export interface ResponsDetailCod {
   bolehCatatTunai: boolean;
   bolehPutuskanTunai: boolean;
   bolehCatatAntar: boolean;
+  // T-063 (opsional: server lama tidak mengirim → tombol tidak tampil).
+  bolehJadwalUlang?: boolean;
+  calonSlotJadwalUlang?: SlotPascaKirimWeb[];
+  bolehRetur?: boolean;
+  bolehCatatSelisih?: boolean;
+  bolehPutuskanSelisih?: boolean;
 }
 
 export interface HasilTindakanCodWeb {
@@ -68,6 +135,10 @@ export interface HasilTindakanCodWeb {
   versi: string;
   statusKonfirmasi?: string;
   saldoBalikRp?: number;
+  // T-063
+  statusPaket?: string;
+  statusSelisih?: string;
+  stokDikembalikan?: boolean;
 }
 
 interface TindakanDasar {
@@ -92,7 +163,54 @@ export const apiCodPesanan = {
     minta<HasilTindakanCodWeb>("POST", `/cod/pesanan/${encodeURIComponent(id)}/tunai/putuskan`, d),
   catatAntar: (id: string, d: TindakanDasar & { jenis: JenisKejadianAntar }) =>
     minta<HasilTindakanCodWeb>("POST", `/cod/pesanan/${encodeURIComponent(id)}/antar`, d),
+  // T-063
+  perluRetur: () =>
+    minta<{
+      pesanan: {
+        invoiceId: string;
+        nomor: string;
+        metodeBayar: string;
+        statusPaket: string;
+        slot: SlotPascaKirimWeb;
+        dibatalkanPada: string | null;
+      }[];
+    }>("GET", "/cod/retur"),
+  jadwalUlang: (id: string, d: TindakanDasar & { slotTujuanId: string }) =>
+    minta<HasilTindakanCodWeb>("POST", `/cod/pesanan/${encodeURIComponent(id)}/jadwal-ulang`, d),
+  retur: (id: string, d: TindakanDasar) =>
+    minta<HasilTindakanCodWeb>("POST", `/cod/pesanan/${encodeURIComponent(id)}/retur`, d),
+  catatSelisih: (
+    id: string,
+    d: TindakanDasar & { jumlahDiterimaRp: number; jenis: JenisSelisihTunai; nomorBukti: string },
+  ) => minta<HasilTindakanCodWeb>("POST", `/cod/pesanan/${encodeURIComponent(id)}/selisih`, d),
+  putuskanSelisih: (id: string, d: TindakanDasar & { selisihId: string; setuju: boolean }) =>
+    minta<HasilTindakanCodWeb>(
+      "POST",
+      `/cod/pesanan/${encodeURIComponent(id)}/selisih/putuskan`,
+      d,
+    ),
 };
+
+export const LABEL_JENIS_SELISIH: Record<JenisSelisihTunai, string> = {
+  PIUTANG: "Piutang (ditagih ke petugas/kurir)",
+  KERUGIAN: "Kerugian (ditanggung operasional)",
+};
+
+export const LABEL_STATUS_PAKET_COD: Record<string, string> = {
+  DIKEMAS: "Dikemas",
+  DIKIRIM: "Sedang diantar",
+  SIAP_DIAMBIL: "Siap diambil",
+  DITERIMA: "Diterima",
+  TIDAK_DIAMBIL: "Tidak diambil",
+  KEMBALI: "Kembali ke gudang",
+};
+
+/** "Sab, 2 Jan 2030 · 09:00–12:00" sederhana tanpa Intl hari (tampilan saja). */
+export function labelSlotPasca(
+  s: Pick<SlotPascaKirimWeb, "tanggal" | "mulai" | "selesai">,
+): string {
+  return `${s.tanggal} · ${s.mulai}–${s.selesai}`;
+}
 
 // ---------- Label ----------
 
@@ -178,8 +296,54 @@ export interface ButirGarisWaktu {
 }
 
 /** Gabung konfirmasi tunai + kejadian antar, urut waktu naik (stabil untuk waktu sama). */
-export function garisWaktuCod(d: Pick<DetailPesananCodWeb, "konfirmasi" | "kejadian">) {
+export function garisWaktuCod(
+  d: Pick<DetailPesananCodWeb, "konfirmasi" | "kejadian"> & {
+    pascaKirim?: PascaKirimWeb | null | undefined;
+  },
+) {
   const butir: ButirGarisWaktu[] = [];
+  const rp = (n: number) => `Rp${new Intl.NumberFormat("id-ID").format(n)}`;
+  for (const j of d.pascaKirim?.jadwalUlang ?? []) {
+    butir.push({
+      kunci: `jadwal-${String(j.ke)}`,
+      waktu: j.dibuatPada,
+      judul: `Dijadwalkan ulang (ke-${String(j.ke)})`,
+      rincian: `${labelSlotPasca(j.slotAsal)} → ${labelSlotPasca(j.slotTujuan)} · ${j.alasan}`,
+      oleh: j.adminNama ?? "admin",
+      nada: "netral",
+    });
+  }
+  const r = d.pascaKirim?.retur;
+  if (r) {
+    butir.push({
+      kunci: "retur",
+      waktu: r.dibuatPada,
+      judul: "Barang kembali ke gudang",
+      rincian: `${r.stokDikembalikan ? "Stok dikembalikan" : r.sumberStok === "GUDANG" ? "Stok Gudang dikoreksi manual (tinjauan)" : "Stok dihitung ulang di menu Stok (tinjauan)"} · ${r.alasan}`,
+      oleh: r.adminNama ?? "admin",
+      nada: "netral",
+    });
+  }
+  for (const s of d.pascaKirim?.selisih ?? []) {
+    butir.push({
+      kunci: `selisih-${s.id}`,
+      waktu: s.dicatatPada,
+      judul: "Selisih tunai dicatat",
+      rincian: `Diterima ${rp(s.jumlahDiterimaRp)} dari ${rp(s.sisaBayarRp)} · selisih ${rp(s.selisihRp)} · ${labelDari(LABEL_JENIS_SELISIH, s.jenis)} · bukti ${s.nomorBukti}`,
+      oleh: s.dicatatOlehNama ?? "admin",
+      nada: s.status === "MENUNGGU_PERSETUJUAN" ? "menunggu" : "netral",
+    });
+    if (s.diputusPada && s.status !== "MENUNGGU_PERSETUJUAN") {
+      butir.push({
+        kunci: `selisih-putus-${s.id}`,
+        waktu: s.diputusPada,
+        judul: s.status === "DISETUJUI" ? "Selisih tunai disetujui owner" : "Selisih tunai ditolak",
+        rincian: s.status === "DISETUJUI" ? "Pesanan lunas" : "Tunai perlu dicatat ulang",
+        oleh: s.diputusOlehNama ?? "owner",
+        nada: s.status === "DISETUJUI" ? "sukses" : "bahaya",
+      });
+    }
+  }
   for (const k of d.kejadian) {
     butir.push({
       kunci: `antar-${String(k.percobaanKe)}`,
@@ -242,9 +406,24 @@ export interface IzinCod {
 export function pesanKeadaanCod(r: ResponsDetailCod, izin: IzinCod): string[] {
   const p = r.pesanan;
   if (p.status !== "DITERBITKAN") {
-    return [
-      `Pesanan ini sudah ${labelDari(LABEL_STATUS_INVOICE_COD, p.status).toLowerCase()}. Tidak ada tindakan lagi.`,
-    ];
+    const status = labelDari(LABEL_STATUS_INVOICE_COD, p.status).toLowerCase();
+    if (r.bolehRetur === true) {
+      return [
+        `Pesanan ini sudah ${status}, tetapi barangnya sudah dikemas/diantar. Catat barang kembali ke gudang setelah diterima petugas.`,
+      ];
+    }
+    return [`Pesanan ini sudah ${status}. Tidak ada tindakan lagi.`];
+  }
+  const s = p.pascaKirim?.selisihMenunggu ?? null;
+  if (s) {
+    if (s.dicatatOlehSaya) {
+      return [
+        "Selisih tunai menunggu persetujuan owner. Kamu yang mencatatnya, jadi keputusan harus diambil owner lain.",
+      ];
+    }
+    return r.bolehPutuskanSelisih === true
+      ? [`Selisih tunai dicatat oleh ${s.dicatatOlehNama ?? "admin lain"} menunggu keputusanmu.`]
+      : ["Selisih tunai menunggu persetujuan owner. Peranmu tidak punya izin memutusnya."];
   }
   const m = p.konfirmasiMenunggu;
   if (m) {
@@ -271,6 +450,20 @@ export function pesanKeadaanCod(r: ResponsDetailCod, izin: IzinCod): string[] {
 
 /** Pesan sukses setelah tindakan, dari balasan server. */
 export function pesanHasilCod(h: HasilTindakanCodWeb): string {
+  if (h.statusSelisih === "MENUNGGU_PERSETUJUAN") {
+    return "Selisih tunai tercatat. Menunggu persetujuan owner sebelum pesanan lunas.";
+  }
+  if (h.statusSelisih === "DITOLAK") {
+    return "Catatan selisih tunai ditolak. Pesanan tetap menunggu pembayaran tunai.";
+  }
+  if (h.statusPaket === "KEMBALI") {
+    return h.stokDikembalikan === true
+      ? "Barang tercatat kembali ke gudang dan stok sudah dikembalikan."
+      : "Barang tercatat kembali ke gudang. Stok tidak ditambah otomatis: hitung ulang stok lalu tutup antrean tinjauan.";
+  }
+  if (h.statusPaket === "DIKEMAS" && h.statusInvoice === "DITERBITKAN") {
+    return "Pesanan dijadwalkan ulang. Paket kembali ke tahap dikemas di slot baru dan pembeli mendapat WA.";
+  }
   if (h.statusKonfirmasi === "MENUNGGU_PERSETUJUAN") {
     return "Tunai tercatat. Menunggu persetujuan admin kedua sebelum pesanan lunas.";
   }

@@ -192,7 +192,7 @@ describe.skipIf(!URL_ADMIN)("T-019 Gudang ujung ke ujung (mock Gudang + PostgreS
   });
 
   it("outbox picking: terkirim sekali ke Gudang; gangguan → dijadwalkan ulang lalu terkirim", async () => {
-    const outbox = buatRepoOutboxPicking(db);
+    const outbox = buatRepoOutboxPicking(db, { sumberStok: "gudang" });
     const grupId = v("grup");
     const req = (versi: number) => ({
       grupId,

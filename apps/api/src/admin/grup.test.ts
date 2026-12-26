@@ -45,7 +45,12 @@ function repoPalsu(galat?: GalatRepoAdmin): RepoAdminGrup & { panggilan: string[
     daftarSlot: () => Promise.resolve({ isi: [], total: 0 }),
     batalkanSlot: (m) => {
       panggilan.push(`slot:${m.slotTujuanId}:${m.log.alasan}`);
-      return tolak({ slotDibatalkan: true, dipindah: [], perluSlotLain: [] });
+      return tolak({
+        slotDibatalkan: true,
+        dipindah: [],
+        perluSlotLain: [],
+        individu: { dibatalkan: 0, direfund: 0, danaKembaliRp: 0, danaDitahan: 0 },
+      });
     },
     daftarTinjauan: (f) => {
       panggilan.push(`tinjauan:${f.status ?? ""}`);

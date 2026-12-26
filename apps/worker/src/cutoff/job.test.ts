@@ -82,6 +82,7 @@ function repoPalsu(o: {
       return Promise.resolve(o.tutup ?? true);
     },
     klaimStokGrupLain: () => Promise.resolve(new Map()),
+    stokLokalDanKlaim: () => Promise.resolve(new Map()),
   };
   return { repo, terapkan, ditutup, percobaan, cursor, reset };
 }
@@ -310,6 +311,8 @@ describe("buatPortStokCutoff", () => {
       },
       repo: { klaimStokGrupLain: () => Promise.resolve(new Map([[SKU, 5]])) },
       maksUmurDataMenit: 15,
+      // Konfirmasi tiruan (bukan LocalInventory) → jalur CO-06 biasa.
+      sumberStok: "gudang",
     });
     expect(peta(await port(m(new Date(CUTOFF.getTime() + 3_600_000))))?.get(SKU)).toBe(2);
     expect(peta(await port(m(new Date(CUTOFF.getTime() + 7_200_000))))?.get(SKU)).toBe(2);
@@ -318,8 +321,55 @@ describe("buatPortStokCutoff", () => {
       inventory: { konfirmasiStok: () => ok(3) },
       repo: { klaimStokGrupLain: () => Promise.resolve(new Map([[SKU, 9]])) },
       maksUmurDataMenit: 15,
+      // Konfirmasi tiruan (bukan LocalInventory) → jalur CO-06 biasa.
+      sumberStok: "gudang",
     });
     expect(peta(await port2(m()))?.get(SKU)).toBe(0);
+  });
+
+  it("T-066 mode lokal: stok bebas = min(konfirmasi, tersedia snapshot) − klaim snapshot; wajib repo snapshot", async () => {
+    let klaimTerpisah = 0;
+    const port = buatPortStokCutoff({
+      // Konfirmasi dibaca SEBELUM picking grup lain commit (100); snapshot sesudahnya: tersedia 94, klaim 10.
+      inventory: { konfirmasiStok: () => ok(100) },
+      repo: {
+        klaimStokGrupLain: () => {
+          klaimTerpisah++;
+          return Promise.resolve(new Map<string, number>());
+        },
+        stokLokalDanKlaim: () => Promise.resolve(new Map([[SKU, { tersedia: 94, klaim: 10 }]])),
+      },
+      maksUmurDataMenit: 15,
+      sumberStok: "local",
+    });
+    expect(peta(await port(m()))?.get(SKU)).toBe(84);
+    expect(klaimTerpisah).toBe(0);
+    // Stok naik setelah konfirmasi → konfirmasi tetap batas atas; SKU tanpa baris stok → 0.
+    const naik = buatPortStokCutoff({
+      inventory: { konfirmasiStok: () => ok(50) },
+      repo: {
+        ...tanpaKlaim,
+        stokLokalDanKlaim: () => Promise.resolve(new Map([[SKU, { tersedia: 80, klaim: 5 }]])),
+      },
+      maksUmurDataMenit: 15,
+      sumberStok: "local",
+    });
+    expect(peta(await naik(m()))?.get(SKU)).toBe(45);
+    const kosong = buatPortStokCutoff({
+      inventory: { konfirmasiStok: () => ok(50) },
+      repo: { ...tanpaKlaim, stokLokalDanKlaim: () => Promise.resolve(new Map()) },
+      maksUmurDataMenit: 15,
+      sumberStok: "local",
+    });
+    expect(peta(await kosong(m()))?.get(SKU)).toBe(0);
+    expect(() =>
+      buatPortStokCutoff({
+        inventory: { konfirmasiStok: () => ok(1) },
+        repo: tanpaKlaim,
+        maksUmurDataMenit: 15,
+        sumberStok: "local",
+      }),
+    ).toThrow(/stokLokalDanKlaim/);
   });
 
   it("hasil konfirmasi lebih tua dari batas umur (replay basi) → SEMENTARA", async () => {
@@ -327,6 +377,8 @@ describe("buatPortStokCutoff", () => {
       inventory: { konfirmasiStok: () => ok(10, SKU, CUTOFF) },
       repo: tanpaKlaim,
       maksUmurDataMenit: 15,
+      // Konfirmasi tiruan (bukan LocalInventory) → jalur CO-06 biasa.
+      sumberStok: "gudang",
     });
     expect(await port(m(new Date(CUTOFF.getTime() + 16 * 60_000)))).toBe("SEMENTARA");
   });
@@ -336,6 +388,8 @@ describe("buatPortStokCutoff", () => {
       inventory: { konfirmasiStok: () => ok(10, SKU, new Date(T.getTime() + 5 * 60_000)) },
       repo: tanpaKlaim,
       maksUmurDataMenit: 15,
+      // Konfirmasi tiruan (bukan LocalInventory) → jalur CO-06 biasa.
+      sumberStok: "gudang",
     });
     expect(await port(m())).toBe("SEMENTARA");
   });
@@ -351,6 +405,8 @@ describe("buatPortStokCutoff", () => {
       },
       repo: tanpaKlaim,
       maksUmurDataMenit: 15,
+      // Konfirmasi tiruan (bukan LocalInventory) → jalur CO-06 biasa.
+      sumberStok: "gudang",
       percobaan: 5,
       tidur: () => Promise.resolve(),
     });
@@ -361,6 +417,8 @@ describe("buatPortStokCutoff", () => {
       },
       repo: tanpaKlaim,
       maksUmurDataMenit: 15,
+      // Konfirmasi tiruan (bukan LocalInventory) → jalur CO-06 biasa.
+      sumberStok: "gudang",
     });
     expect(await sementara(m())).toBe("SEMENTARA");
     let panggil = 0;
@@ -373,6 +431,8 @@ describe("buatPortStokCutoff", () => {
       },
       repo: tanpaKlaim,
       maksUmurDataMenit: 15,
+      // Konfirmasi tiruan (bukan LocalInventory) → jalur CO-06 biasa.
+      sumberStok: "gudang",
       percobaan: 5,
     });
     expect(await permanen(m())).toBeNull();
@@ -381,6 +441,8 @@ describe("buatPortStokCutoff", () => {
       inventory: { konfirmasiStok: () => ok(4, "0000000c-0000-4000-8000-000000000009") },
       repo: tanpaKlaim,
       maksUmurDataMenit: 15,
+      // Konfirmasi tiruan (bukan LocalInventory) → jalur CO-06 biasa.
+      sumberStok: "gudang",
     });
     expect(await salah(m())).toBeNull();
   });

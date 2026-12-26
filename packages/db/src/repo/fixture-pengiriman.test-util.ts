@@ -71,6 +71,14 @@ export async function grupTerkunciUji(
     `UPDATE peserta_grup SET status = 'TERKUNCI' WHERE grup_id = $1 AND status = 'LUNAS'`,
     [g.grupId],
   );
+  // Seperti cut-off (lepasReservasi): reservasi baris teralokasi → TERPAKAI.
+  await fx.q(
+    `UPDATE reservasi_stok r SET status = 'TERPAKAI', selesai_pada = now()
+       FROM baris_invoice b JOIN invoice i ON i.id = b.invoice_id
+      WHERE r.baris_invoice_id = b.id AND i.grup_id = $1 AND b.qty_teralokasi > 0
+        AND r.status = 'AKTIF'`,
+    [g.grupId],
+  );
   await fx.q(`UPDATE grup SET status = 'HARGA_TERKUNCI' WHERE id = $1`, [g.grupId]);
   const baris = await fx.q(
     `SELECT p.id AS anggota, p.cara_kirim, p.drop_point_id, b.qty_teralokasi AS qty
@@ -115,7 +123,7 @@ export async function terimaSemuaPicking(
   // +1 dtk: `now()` PG bermikrodetik, Date bermilidetik (entri baru harus sudah jatuh tempo).
   sekarang = new Date(Date.now() + 1_000),
 ): Promise<number> {
-  const repo = buatRepoOutboxPicking(db);
+  const repo = buatRepoOutboxPicking(db, { sumberStok: "local" });
   const entri = await repo.klaim(500, sekarang, 120_000);
   let n = 0;
   for (const e of entri) {

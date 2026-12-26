@@ -301,6 +301,8 @@ export async function siapkanFixtureSkenario(
           },
           repo,
           maksUmurDataMenit: 15,
+          // Konfirmasi tiruan (bukan LocalInventory) → jalur CO-06 biasa.
+          sumberStok: "gudang",
           tidur: () => Promise.resolve(),
         }),
         harga,

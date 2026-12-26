@@ -89,6 +89,10 @@ export interface PesananIndividu {
   readonly sisaBayarRp: number;
   readonly kedaluwarsaPada: string | null;
   readonly slot: SlotPesanan;
+  /** T-063 IND-04: berapa kali pengantaran dijadwalkan ulang. */
+  readonly jumlahJadwalUlang?: number;
+  /** T-063 IND-08: dibatalkan karena jadwal kirim dibatalkan NEKAT (Xendit LUNAS tetap LUNAS, dana ke saldo). */
+  readonly alasanBatal?: "SLOT_BATAL" | null;
 }
 
 export interface PesananIndividuRingkas extends PesananIndividu {
@@ -104,12 +108,15 @@ export interface PesananIndividuDetail extends PesananIndividuRingkas {
   readonly lunasPada: string | null;
   /** Paket individu (T-052c); null = belum dikemas. */
   readonly paket: {
-    readonly status: "DIKEMAS" | "DIKIRIM" | "SIAP_DIAMBIL" | "DITERIMA" | "TIDAK_DIAMBIL";
+    readonly status:
+      "DIKEMAS" | "DIKIRIM" | "SIAP_DIAMBIL" | "DITERIMA" | "TIDAK_DIAMBIL" | "KEMBALI";
     readonly dikemasPada: string;
     readonly dikirimPada: string | null;
     readonly siapDiambilPada: string | null;
     readonly diterimaPada: string | null;
     readonly tidakDiambilPada: string | null;
+    /** T-063 IND-05: barang kembali ke gudang. */
+    readonly kembaliPada?: string | null;
   } | null;
   readonly baris: readonly {
     readonly nama: string;

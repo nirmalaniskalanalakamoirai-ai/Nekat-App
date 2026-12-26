@@ -6,6 +6,7 @@ import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buatDb, jalankanMigrasi, tutupDb, type Db } from "./koneksi.js";
 import { jalankanSeed, KATA_TERLARANG, SEED_KATEGORI } from "./seed.js";
+import { JENIS_TINJAUAN } from "./skema/log.js";
 
 const URL_ADMIN = process.env["DATABASE_URL_TEST"];
 
@@ -58,6 +59,17 @@ describe.skipIf(!URL_ADMIN)("skema database T-013a (PostgreSQL nyata)", () => {
 
   it("migrasi idempoten (dijalankan dua kali tanpa error)", async () => {
     await jalankanMigrasi(db);
+  });
+
+  it("CHECK tinjauan_jenis di DB memuat SEMUA JENIS_TINJAUAN di kode (pagar migrasi paralel)", async () => {
+    // Dua migrasi yang dibuat paralel sama-sama menulis ulang CHECK ini (mis. T-062 + T-063): yang terakhir
+    // bisa diam-diam membuang jenis milik yang lain. Tes ini menangkapnya saat merge.
+    const r = await q(
+      "SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conname = 'tinjauan_jenis'",
+    );
+    const def = (r.rows[0] as { def: string }).def;
+    const diDb = [...def.matchAll(/'([A-Z_]+)'/g)].map((m) => m[1]).sort();
+    expect(diDb).toEqual([...JENIS_TINJAUAN].sort());
   });
 
   it("uuid_v7 menghasilkan UUID versi 7 yang urut waktu", async () => {

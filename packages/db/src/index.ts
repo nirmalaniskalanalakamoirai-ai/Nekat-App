@@ -73,7 +73,7 @@ export {
   buatRepoSinkronInventori,
   uuidDariTeks,
 } from "./repo/snapshot-inventori.js";
-export { buatRepoOutboxPicking } from "./repo/outbox-picking.js";
+export { buatRepoOutboxPicking, type OpsiRepoOutboxPicking } from "./repo/outbox-picking.js";
 export {
   buatRepoAdminPengiriman,
   buatRepoPengirimanWorker,
@@ -412,6 +412,20 @@ export {
   type PesananCodAdmin,
   type RepoPenyelesaianCod,
 } from "./repo/cod-penyelesaian.js";
+// T-063 pasca-terbit pesanan individu: jadwal ulang COD, barang kembali, selisih tunai, slot batal (IND-08).
+export {
+  batalkanPesananIndividuSlotDalamTx,
+  buatRepoPascaKirim,
+  type DetailPascaKirim,
+  type HasilBatalSlotIndividu,
+  type HasilPascaKirim,
+  type JadwalUlangAdmin,
+  type OpsiRepoPascaKirim,
+  type PerluReturAdmin,
+  type RepoPascaKirim,
+  type SelisihTunaiAdmin,
+  type SlotPascaKirim,
+} from "./repo/pasca-kirim.js";
 // T-052a alamat pembeli (daftar, tambah dalam zona, hapus lunak) untuk antar rumah / COD dari web.
 export {
   buatRepoAlamat,
