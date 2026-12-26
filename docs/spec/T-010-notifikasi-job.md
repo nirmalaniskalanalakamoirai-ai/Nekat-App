@@ -75,6 +75,7 @@ Kolom **Krit.** = kritis waktu (lihat §2.2: tidak kena jam tenang & batas globa
 | WA-08 | `grup_batal_dana_v1` | 1 nama grup, 2 alasan, 3 nominal | "Grup {{1}} batal karena {{2}}. Dana Rp{{3}} sudah masuk Poin NEKAT kamu." | Lihat saldo | Ya |
 | WA-08b | `grup_batal_v1` | 1 nama grup, 2 alasan | "Grup {{1}} batal karena {{2}}. Tidak ada dana yang perlu dikembalikan." | Buka aplikasi | Ya |
 | WA-16 | `slot_dipindah_v1` (F-21) | 1 nama grup, 2 jadwal baru | "Jadwal kirim grup {{1}} dipindah ke {{2}}. Harga tidak berubah. Pilih tetap kirim atau batalkan di aplikasi." | Pilih → `/p/{id}` | Ya |
+| WA-16b | `grup_slot_diubah_host_v1` (O-09, T-068; **menunggu persetujuan Meta**) | 1 nama grup, 2 jadwal baru | "Host grup {{1}} memindah jadwal kirim ke {{2}}. Cek keranjangmu lalu tekan Siap lagi sebelum tagihan terbit." | Buka grup | Ya |
 | WA-12 | `pesanan_diantar_v1` | 1 nama grup | "Pesanan grup {{1}} sedang diantar hari ini. Pastikan ada yang menerima di alamatmu." | Lihat pesanan | Ya |
 | WA-13 | `pesanan_siap_diambil_v1` | 1 nama grup, 2 nama drop point | "Pesanan grup {{1}} siap diambil di {{2}}. Tunjukkan kode ambil dari aplikasi saat mengambil." | Lihat kode → `/p/{id}` | Ya |
 | WA-13c | `pesanan_antar_gagal_v1` (O-11) | 1 nama grup, 2 nama drop point | "Pesanan grup {{1}} belum berhasil diantar. Paketmu bisa diambil di {{2}}, kode ambil ada di aplikasi." | Lihat pesanan | Ya |
@@ -146,6 +147,7 @@ Kunci outbox mengikuti ADR §3.3: `wa:{template}:{ref_jenis}:{ref_id}:{akun_id}[
 | DITAHAN (G6) | WA-09 | anggota lunas | 1 per grup per akun | ya | `wa:grup_ditahan:grup:{grup_id}:{akun_id}` | batas tahan | Status pesanan |
 | Grup BATAL (semua alasan) | WA-08 / WA-08b | anggota berbarang / pembayar dana | 1 per grup per akun | tidak | `wa:grup_batal:grup:{grup_id}:{akun_id}` | + 72 jam | Riwayat "batal" |
 | Slot dipindah (F-21, O-10) | WA-16 | anggota grup | 1 per grup per slot tujuan | tidak | `wa:slot_dipindah:grup:{grup_id}:{akun_id}:{slot_tujuan_id}` | awal slot tujuan | Status pesanan |
+| Host memindah slot sebelum tagihan terbit (O-09, T-068) | WA-16b | anggota grup selain host | 1 per grup per akun per slot tujuan | tidak | `wa:grup_slot_diubah_host:grup:{grup_id}:{akun_id}:{slot_tujuan_id}` | cut-off slot tujuan | Banner grup |
 | Admin: Diantar / Siap diambil / Gagal antar / Diterima (T-039) | WA-12 / 13 / 13c / 14 | penerima paket | 1 per paket per status | 12/13/13c tidak; 14 ya | `wa:{template}:paket:{paket_id}:{akun_id}` | 12: akhir slot; 13/13c/14: + 72 jam | Status pesanan |
 | J-11 COD aktif / dicabut KPI | WA-20 / WA-21 | akun | 1 per akun per minggu (satu kunci untuk 20/21: satu evaluasi hanya menghasilkan satu perubahan) | ya | `wa:cod_status:akun:{akun_id}:{akun_id}:{YYYY-Www}` — `akun_id` muncul dua kali karena referensinya akun itu sendiri (`ref_jenis=akun`, `ref_id=akun_id`) dan penerimanya akun yang sama; pola ADR dipertahankan agar parser kunci seragam | + 7 hari | Halaman akun |
 | Cabut COD manual | WA-22 | akun | 1 per pencabutan | ya | `wa:cod_dicabut_admin:status_cod:{id_log}:{akun_id}` | + 7 hari | Halaman akun |

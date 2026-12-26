@@ -219,9 +219,18 @@ export function teksTombolCheckout(peran: "HOST" | "ANGGOTA", tagihanTerbit: boo
   return peran === "HOST" ? "Checkout & terbitkan tagihan" : "Checkout & tandai Siap";
 }
 
-/** Kalimat setelah keluar (K-33). */
+/** O-09 (T-068): slot pilihan pindah jadwal = daftar slot buat grup selain slot grup sekarang. */
+export function pilihanPindahJadwal<T extends { readonly id: string }>(
+  slot: readonly T[],
+  slotSekarangId: string,
+): T[] {
+  return slot.filter((s) => s.id !== slotSekarangId);
+}
+
+/** Kalimat setelah keluar (K-33; GR-04: tanpa anggota AKTIF pengganti host → grup batal). */
 export function teksSetelahKeluar(h: { hostDipindah: boolean; grupBatal: boolean }): string {
-  if (h.grupBatal) return "Kamu keluar. Grup dibatalkan karena tidak ada anggota lain.";
+  if (h.grupBatal)
+    return "Kamu keluar. Grup dibatalkan karena tidak ada anggota lain yang bisa menjadi host.";
   if (h.hostDipindah) return "Kamu keluar dari grup. Peran host pindah ke anggota berikutnya.";
   return "Kamu keluar dari grup.";
 }

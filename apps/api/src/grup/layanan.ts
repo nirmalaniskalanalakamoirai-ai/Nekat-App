@@ -144,6 +144,25 @@ export class LayananGrup {
     return this.#konteks(k, s.satuan, s.konfig);
   }
 
+  /** O-09 (T-068): host memindah grup ke slot lain sebelum tagihan terbit. `null` = kode tidak ada (404). */
+  async pindahSlot(
+    akunId: string,
+    kode: string,
+    slotTujuanId: string,
+  ): Promise<KonteksGrup | null> {
+    const s = await this.#siapkan(kode);
+    if (!s) return null;
+    const k = await this.#o.repo.pindahSlot({
+      akunId,
+      kode,
+      slotTujuanId,
+      sekarang: this.#sekarang(),
+      konfig: s.konfig,
+      satuan: s.satuan,
+    });
+    return this.#konteks(k, s.satuan, s.konfig);
+  }
+
   async keluar(akunId: string, kode: string): Promise<HasilKeluar | null> {
     const s = await this.#siapkan(kode);
     if (!s) return null;

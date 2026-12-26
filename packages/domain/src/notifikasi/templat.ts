@@ -258,6 +258,16 @@ export const KATALOG_TEMPLATE_WA = {
     tombol: "pesanan",
     teks: "Jadwal kirim grup {{1}} dipindah ke {{2}}. Harga tidak berubah. Pilih tetap kirim atau batalkan di aplikasi.",
   }),
+  // T-068 (O-09, DIPUTUSKAN 2026-12-24 sementara): host memindah jadwal sebelum tagihan terbit. Template baru,
+  // MENUNGGU persetujuan Meta (N-01); sampai disetujui hanya mode log.
+  grup_slot_diubah_host: t({
+    kodeWa: "WA-16b",
+    nama: "grup_slot_diubah_host_v1",
+    kritis: true,
+    parameter: ["namaGrup", "jadwalBaru"],
+    tombol: "grup",
+    teks: "Host grup {{1}} memindah jadwal kirim ke {{2}}. Cek keranjangmu lalu tekan Siap lagi sebelum tagihan terbit.",
+  }),
   pesanan_diantar: t({
     kodeWa: "WA-12",
     nama: "pesanan_diantar_v1",

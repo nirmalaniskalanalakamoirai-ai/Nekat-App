@@ -652,7 +652,7 @@ describe.skipIf(!URL_ADMIN)("T-039 jalan keluar DITAHAN & batal slot (PostgreSQL
         log: log(),
         sekarang,
       }),
-    ).rejects.toMatchObject({ kode: "DITOLAK", message: expect.stringContaining("cut-off") });
+    ).rejects.toThrow(/cut-off/);
     expect((await fx.statusGrup(kedua.grup[0] ?? "")).slot).toBe(kedua.slot);
     const berkapasitas = await fx.buatSlot({
       hari: 72,

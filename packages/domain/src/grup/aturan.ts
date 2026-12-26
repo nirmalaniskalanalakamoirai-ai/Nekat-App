@@ -90,6 +90,25 @@ export function cekSlotBolehGabung(slot: SlotUntukGrup, sekarang: Date, k: Konfi
 }
 
 /**
+ * O-09 (DIPUTUSKAN 2026-12-24 sementara): host memindah grup ke slot lain SEBELUM tagihan terbit. Slot asal:
+ * grup masih boleh diubah (`cekBolehUbahKeranjang`). Slot tujuan: berbeda dari asal, zona grup, dan memenuhi
+ * aturan buat/gabung grup (DIBUKA, sebelum `batasGabung`) agar grup masih sempat menerbitkan tagihan di sana.
+ * Pemeriksaan di dalam kunci (repo); U-03 per anggota & kapasitas (CD-06) dicek repo.
+ */
+export function cekPindahSlotHost(m: {
+  readonly grup: GrupUntukAturan & { readonly zonaId: string };
+  readonly asal: SlotUntukGrup;
+  readonly tujuan: SlotUntukGrup;
+  readonly sekarang: Date;
+  readonly konfig: KonfigurasiGrup;
+}): void {
+  cekBolehUbahKeranjang(m.grup, m.asal, m.sekarang);
+  if (m.asal.id === m.tujuan.id) throw galatGrup("SLOT_SAMA");
+  if (m.tujuan.zonaId !== m.grup.zonaId) throw galatGrup("ZONA_BERBEDA");
+  cekSlotBolehGabung(m.tujuan, m.sekarang, m.konfig);
+}
+
+/**
  * Zona diturunkan server dari alamat milik akun / drop point aktif (group-order §8.1).
  * `null` = di luar semua zona (B-12.1). Zona lain = tidak bisa gabung (F-19, B-12.2).
  */

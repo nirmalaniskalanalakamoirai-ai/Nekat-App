@@ -134,8 +134,9 @@ function FormBatalSlot({ slot, onTutup }: { slot: SlotAdminWeb; onTutup: () => v
   });
   // BT-02: slot pengganti yang cut-off-nya sudah lewat ditolak server; tidak ditawarkan di sini (server tetap
   // memeriksa ulang di bawah kunci).
+  const [dibukaMs] = useState(() => Date.now());
   const pilihan = (pengganti.data?.slot ?? []).filter(
-    (s) => s.id !== slot.id && Date.parse(s.cutOffPada) > Date.now(),
+    (s) => s.id !== slot.id && Date.parse(s.cutOffPada) > dibukaMs,
   );
   const m = useMutation({
     mutationFn: (d: Parameters<typeof apiGrup.batalkanSlot>[1]) => apiGrup.batalkanSlot(slot.id, d),

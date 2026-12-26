@@ -98,7 +98,12 @@ export type KodeGalatGrup =
   | "QTY_TIDAK_VALID"
   | "KERANJANG_PENUH"
   | "KONFIGURASI_TIDAK_VALID"
-  | "KODE_GAGAL_DIBUAT";
+  | "KODE_GAGAL_DIBUAT"
+  // O-09 (T-068): host memindah slot sebelum tagihan terbit.
+  | "BUKAN_HOST"
+  | "SLOT_SAMA"
+  | "SLOT_PENUH"
+  | "ANGGOTA_PUNYA_GRUP_DI_SLOT";
 
 /** Galat use case grup. Pesan aman ditampilkan (Bahasa Indonesia, tanpa data internal). */
 export class GalatGrup extends Error {
@@ -130,6 +135,11 @@ export const PESAN_GALAT_GRUP: Readonly<Record<KodeGalatGrup, string>> = {
   KERANJANG_PENUH: "Keranjang grup sudah penuh. Hapus barang lain dulu.",
   KONFIGURASI_TIDAK_VALID: "Grup sedang tidak bisa dipakai. Coba lagi nanti.",
   KODE_GAGAL_DIBUAT: "Grup gagal dibuat. Coba lagi.",
+  BUKAN_HOST: "Hanya host yang bisa memindah jadwal kirim grup.",
+  SLOT_SAMA: "Grup sudah di jadwal ini. Pilih jadwal lain.",
+  SLOT_PENUH: "Jadwal kirim itu sudah penuh. Pilih jadwal lain.",
+  ANGGOTA_PUNYA_GRUP_DI_SLOT:
+    "Ada anggota yang sudah punya grup lain di jadwal itu. Pilih jadwal lain.",
 };
 
 export function galatGrup(kode: KodeGalatGrup): GalatGrup {

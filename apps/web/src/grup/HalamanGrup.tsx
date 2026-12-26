@@ -23,6 +23,7 @@ import {
 } from "./api";
 import { normalisasiKode, pathCheckout, pathGrup } from "./kode";
 import { PilihDropPoint } from "./PilihDropPoint";
+import { PindahJadwal } from "./PindahJadwal";
 import {
   barangAsalGagal,
   kodeTerpilih,
@@ -422,6 +423,23 @@ function IsiHalamanGrup({ kode }: { kode: string | null }) {
             />
           )}
           <AjakanPasang menempel={false} />
+          {tampilan.jenis === "ANGGOTA" &&
+            tampilan.bisaKeluar &&
+            anggota.grup.peranSaya === "HOST" &&
+            !anggota.grup.tagihanTerbit && (
+              <PindahJadwal
+                grup={anggota.grup}
+                online={online}
+                onBerhasil={(k) => {
+                  qc.setQueryData<BacaGrup>(kunci, { ...k, jenis: "ANGGOTA" });
+                  void segarkanGrupSaya(qc);
+                  setPesanAksi(null);
+                  setInfo(
+                    "Jadwal kirim dipindah. Anggota diberi tahu dan perlu menekan Siap lagi.",
+                  );
+                }}
+              />
+            )}
           {tampilan.jenis === "ANGGOTA" && tampilan.bisaKeluar && (
             <div className="l-stack l-stack--sm grup__keluar">
               {konfirmasiKeluar ? (

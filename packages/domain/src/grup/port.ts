@@ -117,6 +117,20 @@ export interface RepoGrup {
     readonly konfig: KonfigurasiGrup;
     readonly satuan: SatuanPerId;
   }): Promise<HasilKeluar>;
+  /**
+   * O-09 (DIPUTUSKAN 2026-12-24 sementara; T-068): host memindah grup ke slot lain (zona sama) SEBELUM
+   * tagihan terbit. Urutan kunci §3.5: grup FOR UPDATE → kedua slot FOR SHARE (urut id) → advisory
+   * (akun × slot tujuan, urut akun) untuk SEMUA anggota hidup (U-03) → kapasitas slot tujuan (CD-06) →
+   * peserta host FOR UPDATE → akun host FOR SHARE. Siap semua anggota dicabut; WA ke anggota lain.
+   */
+  pindahSlot(m: {
+    readonly akunId: string;
+    readonly kode: string;
+    readonly slotTujuanId: string;
+    readonly sekarang: Date;
+    readonly konfig: KonfigurasiGrup;
+    readonly satuan: SatuanPerId;
+  }): Promise<KeadaanAnggota>;
   /** Tanpa kunci. `null` = kode tidak ada. */
   baca(m: { readonly akunId: string; readonly kode: string }): Promise<KeadaanGrup | null>;
   /**

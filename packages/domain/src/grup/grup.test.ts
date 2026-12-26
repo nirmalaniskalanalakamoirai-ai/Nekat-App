@@ -16,6 +16,7 @@ import {
   cekAkunBolehIkut,
   cekBolehUbahKeranjang,
   cekGrupMasihMengumpulkan,
+  cekPindahSlotHost,
   cekSlotBolehGabung,
   cekUbahBaris,
   cekZona,
@@ -490,6 +491,46 @@ describe("host pengganti (K-33)", () => {
     });
     expect(pilihHostPengganti([p("a", 1, false), p("b", 9, true)])?.id).toBe("b");
     expect(pilihHostPengganti([p("b", 9, false), p("a", 1, false)])).toBeNull();
+  });
+});
+
+describe("host pindah slot sebelum tagihan terbit (O-09)", () => {
+  const konfig = { minAkun: 3, minTotalRp: null, ttlMenit: 60, minMenitGrupBaru: null };
+  const slot = (id: string, cutOffMenit: number, o: { status?: string; zonaId?: string } = {}) => ({
+    id,
+    zonaId: o.zonaId ?? "z1",
+    status: o.status ?? "DIBUKA",
+    cutOffPada: menit(cutOffMenit),
+  });
+  const grup = { status: "AKTIF", tagihanDiterbitkanPada: null, zonaId: "z1" };
+  const cek = (m: Partial<Parameters<typeof cekPindahSlotHost>[0]>) => () => {
+    cekPindahSlotHost({
+      grup,
+      asal: slot("a", 30),
+      tujuan: slot("b", 600),
+      sekarang: SEKARANG,
+      konfig,
+      ...m,
+    });
+  };
+  it("lolos: asal masih bisa diubah (walau lewat batas terbit), tujuan zona sama & sebelum batas grup baru", () => {
+    expect(cek({})).not.toThrow();
+  });
+  it("ditolak sesuai kode", () => {
+    expect(cek({ grup: { ...grup, tagihanDiterbitkanPada: SEKARANG } })).toThrow(
+      expect.objectContaining({ kode: "GRUP_TUTUP" }),
+    );
+    expect(cek({ asal: slot("a", -1) })).toThrow(expect.objectContaining({ kode: "SLOT_DITUTUP" }));
+    expect(cek({ tujuan: slot("a", 600) })).toThrow(expect.objectContaining({ kode: "SLOT_SAMA" }));
+    expect(cek({ tujuan: slot("b", 600, { zonaId: "z2" }) })).toThrow(
+      expect.objectContaining({ kode: "ZONA_BERBEDA" }),
+    );
+    expect(cek({ tujuan: slot("b", 600, { status: "DITUTUP" }) })).toThrow(
+      expect.objectContaining({ kode: "SLOT_DITUTUP" }),
+    );
+    expect(cek({ tujuan: slot("b", 59) })).toThrow(
+      expect.objectContaining({ kode: "SLOT_TERLALU_DEKAT_CUTOFF" }),
+    );
   });
 });
 
