@@ -132,7 +132,11 @@ function FormBatalSlot({ slot, onTutup }: { slot: SlotAdminWeb; onTutup: () => v
     queryKey: ["admin", "slot", "pengganti", slot.zona.id],
     queryFn: () => apiGrup.slot({ zonaId: slot.zona.id, status: "DIBUKA", halaman: 1 }),
   });
-  const pilihan = (pengganti.data?.slot ?? []).filter((s) => s.id !== slot.id);
+  // BT-02: slot pengganti yang cut-off-nya sudah lewat ditolak server; tidak ditawarkan di sini (server tetap
+  // memeriksa ulang di bawah kunci).
+  const pilihan = (pengganti.data?.slot ?? []).filter(
+    (s) => s.id !== slot.id && Date.parse(s.cutOffPada) > Date.now(),
+  );
   const m = useMutation({
     mutationFn: (d: Parameters<typeof apiGrup.batalkanSlot>[1]) => apiGrup.batalkanSlot(slot.id, d),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["admin"] }),
@@ -157,7 +161,7 @@ function FormBatalSlot({ slot, onTutup }: { slot: SlotAdminWeb; onTutup: () => v
         }}
       >
         <label className="adm-field">
-          <span>Slot pengganti (zona {slot.zona.nama}, dibuka)</span>
+          <span>Slot pengganti (zona {slot.zona.nama}, dibuka, cut-off belum lewat)</span>
           <select className="input" name="slotTujuanId" required>
             {pilihan.map((s) => (
               <option key={s.id} value={s.id}>

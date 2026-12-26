@@ -34,6 +34,7 @@ describe("T-039 aturan admin grup", () => {
       zonaId: "z",
       status: "DIBUKA",
       mulaiPada: new Date("2030-01-02T00:00:00Z"),
+      cutOffPada: new Date("2030-01-01T12:00:00Z"),
     };
     expect(cekSlotTujuan(asal, ok, kini)).toBeNull();
     expect(cekSlotTujuan(asal, { ...ok, id: "a" }, kini)).toBe("SLOT_TUJUAN_SAMA");
@@ -42,6 +43,23 @@ describe("T-039 aturan admin grup", () => {
       "SLOT_TUJUAN_TIDAK_DIBUKA",
     );
     expect(cekSlotTujuan(asal, { ...ok, mulaiPada: kini }, kini)).toBe("SLOT_TUJUAN_SUDAH_LEWAT");
+  });
+
+  it("BT-02: slot tujuan yang cut-off-nya sudah lewat (atau tidak diketahui) ditolak", () => {
+    const kini = new Date("2030-01-01T00:00:00Z");
+    const asal = { id: "a", zonaId: "z", status: "DITUTUP", mulaiPada: kini };
+    const ok = { id: "b", zonaId: "z", status: "DIBUKA", mulaiPada: new Date("2030-01-02T00:00:00Z") };
+    expect(cekSlotTujuan(asal, { ...ok, cutOffPada: kini }, kini)).toBe("SLOT_TUJUAN_LEWAT_CUTOFF");
+    expect(
+      cekSlotTujuan(asal, { ...ok, cutOffPada: new Date("2029-12-31T23:59:59Z") }, kini),
+    ).toBe("SLOT_TUJUAN_LEWAT_CUTOFF");
+    expect(cekSlotTujuan(asal, ok, kini)).toBe("SLOT_TUJUAN_LEWAT_CUTOFF");
+    expect(cekSlotTujuan(asal, { ...ok, cutOffPada: new Date(Number.NaN) }, kini)).toBe(
+      "SLOT_TUJUAN_LEWAT_CUTOFF",
+    );
+    expect(
+      cekSlotTujuan(asal, { ...ok, cutOffPada: new Date("2030-01-01T00:00:01Z") }, kini),
+    ).toBeNull();
   });
 
   it("awal slot WIB & batas tahan F-13 (menit siap picking kosong → awal slot)", () => {

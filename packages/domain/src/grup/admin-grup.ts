@@ -43,15 +43,24 @@ export interface SlotUntukPindah {
   readonly status: string;
   /** Awal slot (tanggal + mulai WIB) sebagai instan. */
   readonly mulaiPada: Date;
+  /**
+   * `slot_kirim.cut_off_pada` (BT-02). Wajib untuk slot TUJUAN; slot asal boleh tanpa (tidak diperiksa).
+   */
+  readonly cutOffPada?: Date;
 }
 
 export type HalanganSlotTujuan =
   | "SLOT_TUJUAN_SAMA"
   | "SLOT_TUJUAN_BEDA_ZONA"
   | "SLOT_TUJUAN_TIDAK_DIBUKA"
-  | "SLOT_TUJUAN_SUDAH_LEWAT";
+  | "SLOT_TUJUAN_SUDAH_LEWAT"
+  | "SLOT_TUJUAN_LEWAT_CUTOFF";
 
-/** ongkir-slot §5.4 langkah 1–2: slot pengganti di zona sama, DIBUKA, dan belum dimulai. */
+/**
+ * ongkir-slot §5.4 langkah 1–2: slot pengganti di zona sama, DIBUKA, dan belum dimulai.
+ * BT-02 (DIPUTUSKAN 2026-12-26 sementara): cut-off slot pengganti juga belum lewat, agar anggota masih
+ * punya jendela minta batal sebelum slot pengganti diproses. Cut-off tidak diketahui → ditolak (gagal tertutup).
+ */
 export function cekSlotTujuan(
   asal: SlotUntukPindah,
   tujuan: SlotUntukPindah,
@@ -61,6 +70,10 @@ export function cekSlotTujuan(
   if (asal.zonaId !== tujuan.zonaId) return "SLOT_TUJUAN_BEDA_ZONA";
   if (tujuan.status !== "DIBUKA") return "SLOT_TUJUAN_TIDAK_DIBUKA";
   if (tujuan.mulaiPada.getTime() <= sekarang.getTime()) return "SLOT_TUJUAN_SUDAH_LEWAT";
+  const cutOff = tujuan.cutOffPada?.getTime();
+  if (cutOff === undefined || !Number.isFinite(cutOff) || cutOff <= sekarang.getTime()) {
+    return "SLOT_TUJUAN_LEWAT_CUTOFF";
+  }
   return null;
 }
 

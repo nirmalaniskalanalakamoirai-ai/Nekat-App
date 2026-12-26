@@ -641,7 +641,24 @@ describe.skipIf(!URL_ADMIN)("T-039 jalan keluar DITAHAN & batal slot (PostgreSQL
       }),
     ).rejects.toMatchObject({ kode: "DITOLAK" });
     const kedua = await slotTerkunci(1);
-    const berkapasitas = await fx.buatSlot({ hari: 72, kapasitasGram: 1_000_000 });
+    // BT-02: slot pengganti yang cut-off-nya sudah lewat (cut-off bawaan fixture) ditolak.
+    const lewatCutoff = await fx.buatSlot({ hari: 73 });
+    await expect(
+      admin.batalkanSlot({
+        slotId: kedua.slot,
+        slotTujuanId: lewatCutoff,
+        versiSebelum: await versiSlot(kedua.slot),
+        abaikanKapasitas: false,
+        log: log(),
+        sekarang,
+      }),
+    ).rejects.toMatchObject({ kode: "DITOLAK", message: expect.stringContaining("cut-off") });
+    expect((await fx.statusGrup(kedua.grup[0] ?? "")).slot).toBe(kedua.slot);
+    const berkapasitas = await fx.buatSlot({
+      hari: 72,
+      kapasitasGram: 1_000_000,
+      cutOff: new Date("2030-03-01T00:00:00Z"),
+    });
     const h2 = await admin.batalkanSlot({
       slotId: kedua.slot,
       slotTujuanId: berkapasitas,
@@ -664,7 +681,7 @@ describe.skipIf(!URL_ADMIN)("T-039 jalan keluar DITAHAN & batal slot (PostgreSQL
 
   it("F-21 paralel ×4 → efek sekali (satu berhasil, sisanya KONFLIK), WA tidak ganda", async () => {
     const { slot, grup } = await slotTerkunci();
-    const tujuan = await fx.buatSlot({ hari: 80 });
+    const tujuan = await fx.buatSlot({ hari: 80, cutOff: new Date("2030-03-01T00:00:00Z") });
     const versi = await versiSlot(slot);
     const sekarang = waktuUji();
     const hasil = await Promise.allSettled(

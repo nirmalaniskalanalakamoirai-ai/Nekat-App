@@ -623,7 +623,7 @@ export function buatRepoAdminGrup(db: Db): RepoAdminGrup {
         // 2. Kedua slot FOR UPDATE, urut id naik (pemindahan berlawanan arah tidak deadlock).
         const slotR = await tx.execute(sql`
           SELECT s.id, s.zona_id, s.status, s.tanggal::text AS tanggal, to_char(s.mulai, 'HH24:MI') AS mulai,
-                 to_char(s.selesai, 'HH24:MI') AS selesai, s.kapasitas_gram,
+                 to_char(s.selesai, 'HH24:MI') AS selesai, s.kapasitas_gram, s.cut_off_pada,
                  ${VERSI(sql`s.diubah_pada`)} AS versi
             FROM slot_kirim s WHERE s.id IN (${m.slotId}, ${m.slotTujuanId})
            ORDER BY s.id FOR UPDATE`);
@@ -672,6 +672,8 @@ export function buatRepoAdminGrup(db: Db): RepoAdminGrup {
             zonaId: String(tujuan["zona_id"]),
             status: String(tujuan["status"]),
             mulaiPada: mulaiTujuan ?? new Date(0),
+            // BT-02: cut-off slot pengganti dibaca di bawah kunci slot (FOR UPDATE di atas).
+            cutOffPada: new Date(tujuan["cut_off_pada"] as string | Date),
           },
           sekarang,
         );
@@ -681,6 +683,8 @@ export function buatRepoAdminGrup(db: Db): RepoAdminGrup {
             SLOT_TUJUAN_BEDA_ZONA: "Slot pengganti harus di zona yang sama.",
             SLOT_TUJUAN_TIDAK_DIBUKA: "Slot pengganti harus berstatus DIBUKA.",
             SLOT_TUJUAN_SUDAH_LEWAT: "Slot pengganti sudah dimulai atau lewat.",
+            SLOT_TUJUAN_LEWAT_CUTOFF:
+              "Batas pesan (cut-off) slot pengganti sudah lewat. Pilih slot yang cut-off-nya belum lewat agar anggota masih bisa minta batal.",
           };
           throw new GalatRepoAdmin("DITOLAK", pesan[cek]);
         }
