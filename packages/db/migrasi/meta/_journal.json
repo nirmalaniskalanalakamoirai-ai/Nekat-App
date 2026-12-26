@@ -218,6 +218,13 @@
       "when": 1798400000000,
       "tag": "0030_siklus_grup_t068",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1798500000000,
+      "tag": "0031_terbit_otomatis_t069",
+      "breakpoints": true
     }
   ]
 }

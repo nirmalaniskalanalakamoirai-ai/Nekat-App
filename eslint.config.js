@@ -51,6 +51,7 @@ export default tseslint.config(
         { type: "domain", pattern: "packages/domain", partialMatch: false },
         { type: "db", pattern: "packages/db", partialMatch: false },
         { type: "adapters", pattern: "packages/adapters", partialMatch: false },
+        { type: "aplikasi", pattern: "packages/aplikasi", partialMatch: false },
         { type: "api", pattern: "apps/api", partialMatch: false },
         { type: "worker", pattern: "apps/worker", partialMatch: false },
         { type: "web", pattern: "apps/web", partialMatch: false },
@@ -96,11 +97,26 @@ export default tseslint.config(
                 { to: { module: { origin: ["external", "core"] } } },
               ],
             },
+            // aplikasi (T-069): use case bersama api & worker — domain + db + shared + npm + Node core.
+            // Tidak boleh adapters (gateway luar dirangkai app) atau app lain.
+            {
+              from: { element: { type: "aplikasi" } },
+              allow: [
+                { to: { element: { types: { anyOf: ["domain", "db", "shared"] } } } },
+                { to: { module: { origin: ["external", "core"] } } },
+              ],
+            },
             // api & worker: merangkai semuanya (bukan app lain).
             {
               from: { element: { types: { anyOf: ["api", "worker"] } } },
               allow: [
-                { to: { element: { types: { anyOf: ["shared", "domain", "db", "adapters"] } } } },
+                {
+                  to: {
+                    element: {
+                      types: { anyOf: ["shared", "domain", "db", "adapters", "aplikasi"] },
+                    },
+                  },
+                },
                 { to: { module: { origin: ["external", "core"] } } },
               ],
             },

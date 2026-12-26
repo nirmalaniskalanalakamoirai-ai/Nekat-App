@@ -15,8 +15,12 @@
 // (`RencanaBasi` → pemanggil mengulang dari awal).
 import { randomBytes } from "node:crypto";
 import {
+  alihkanKeDropPoint,
   bacaKonfigurasiGrup,
   cekBolehTerbit,
+  cekSebelumBatasTerbit,
+  kunciWaKirimDialihkan,
+  pesertaSetelahBatas,
   cekBolehUbahKeranjang,
   cekZona,
   GalatCheckout,
@@ -38,6 +42,7 @@ import {
   type KonfigArmada,
   type KonfigurasiGrup,
   type PesertaCheckout,
+  type RencanaBatasTerbit,
   type RencanaTagihan,
   type RincianPeserta,
   type TujuanKirim,
@@ -58,7 +63,19 @@ import {
   reservasiStok,
   STATUS_PESERTA_NONAKTIF,
 } from "../skema/index.js";
-import { cabutSiapSemua, KUNCI_KONFIG_GRUP, selesaikanTujuan } from "./grup.js";
+import {
+  bacaKonfigurasi as bacaKonfigurasiGrupTersimpan,
+  cabutSiapSemua,
+  KUNCI_KONFIG_GRUP,
+  selesaikanTujuan,
+} from "./grup.js";
+import {
+  batalkanGrupJ04,
+  rencanaBatasDalamKunci,
+  terapkanPengeluaranJ04,
+  type AlasanBatalJ04,
+  type HasilBatalJ04,
+} from "./terbit-otomatis.js";
 import { debitCheckout, kunciLedgerBatch, type Tx } from "./ledger-saldo.js";
 import { bacaModalEfektifTerkunci } from "./modal-efektif.js";
 import { bacaKonfigArmada } from "./ongkir.js";
@@ -210,6 +227,18 @@ export interface PerintahTerbit {
    */
   readonly totalDisetujuiHostRp: number | null;
   readonly sekarang: Date;
+  /**
+   * T-069 (J-04, K-39): penerbitan OTOMATIS oleh sistem pada batas terbit. Transaksi yang sama dengan tombol
+   * host, dengan perbedaan: aktor SISTEM; keputusan batas (pengeluaran belum Siap, host pengganti N-06, CK-12)
+   * dibaca ulang & diterapkan di dalam kunci (sidik wajib sama); cara bayar SENDIRI; saldo setiap peserta
+   * (termasuk host) hanya didebit sesuai persetujuan Siap-nya (CK-11); `kedaluwarsa_pada = cut_off` (N-07(b));
+   * pengalihan O-08 diterapkan. `akunId` = host (setelah pengganti) hanya untuk ringkasan hasil.
+   */
+  readonly otomatis?: {
+    readonly sidikBatas: string;
+    /** O-08: pesertaId → drop_point.id (peserta antar rumah yang dialihkan). */
+    readonly pengalihan: ReadonlyMap<string, string>;
+  };
 }
 
 export interface HasilTerbit {
@@ -231,8 +260,38 @@ export interface OpsiRepoCheckout {
   readonly lockTimeoutMs?: number;
 }
 
+/** T-069: data penerbitan otomatis (peserta SISA setelah keputusan batas, host pengganti sudah diterapkan). */
+export type DataTerbitOtomatis =
+  | {
+      readonly jenis: "SIAP";
+      readonly data: DataCheckout;
+      readonly rencana: RencanaBatasTerbit;
+      readonly sidikBatas: string;
+      readonly batas: Date;
+    }
+  | { readonly jenis: "DILEWATI"; readonly sebab: string };
+
+/** Drop point aktif zona grup (kandidat O-08). */
+export interface DropPointZonaGrup {
+  readonly id: string;
+  readonly kode: string;
+}
+
 export interface RepoCheckout {
   baca(kode: string, akunId: string): Promise<DataCheckout | null>;
+  /** T-069 J-04: baca grup pada batas terbit (tanpa kunci, snapshot repeatable read). */
+  bacaTerbitOtomatis(grupId: string, sekarang: Date): Promise<DataTerbitOtomatis>;
+  /** T-069 O-08: drop point aktif di zona grup. */
+  dropPointZona(grupId: string): Promise<DropPointZonaGrup[]>;
+  /** T-069 J-04: BATAL grup (syarat tidak terpenuhi / tanpa host AKTIF / terbit otomatis gagal). */
+  batalkanTerbitOtomatis(m: {
+    readonly grupId: string;
+    readonly slotId: string;
+    readonly alasan: AlasanBatalJ04;
+    readonly sidikBatas: string | null;
+    readonly kodeGalat: string | null;
+    readonly sekarang: Date;
+  }): Promise<HasilBatalJ04>;
   dataOngkir(grupId: string): Promise<DataOngkirGrup>;
   promo(akunIds: readonly string[]): Promise<DataPromoCheckout>;
   saldo(akunId: string): Promise<number>;
@@ -337,6 +396,13 @@ async function bacaGrup(tx: Pembaca, kode: string, kunci: boolean): Promise<Grup
     hostAkunId: g.host_akun_id,
     slot: { id: g.slot_id, status: slot.status, cutOffPada: waktu(slot.cut_off_pada) },
   };
+}
+
+async function kodeGrupDariId(tx: Pembaca, grupId: string): Promise<string | null> {
+  const r = await tx.execute<{ kode_link: string }>(
+    sql`SELECT kode_link FROM grup WHERE id = ${grupId}`,
+  );
+  return r.rows[0]?.kode_link ?? null;
 }
 
 interface BarisPesertaMentah extends Record<string, unknown> {
@@ -507,9 +573,12 @@ async function sisipkanTagihan(
     komponen: KomponenTagihan;
     ttlMenit: number;
     sekarang: Date;
+    /** T-069 (N-07(b)): terbit otomatis → kedaluwarsa = cut-off (tidak pernah lebih lama dari terbit + TTL). */
+    kedaluwarsaOtomatis?: Date;
   },
 ): Promise<{ id: string; kedaluwarsaPada: Date }> {
-  const kedaluwarsaPada = new Date(m.sekarang.getTime() + m.ttlMenit * 60_000);
+  const kedaluwarsaPada =
+    m.kedaluwarsaOtomatis ?? new Date(m.sekarang.getTime() + m.ttlMenit * 60_000);
   const [b] = await tx
     .insert(invoice)
     .values({
@@ -521,6 +590,7 @@ async function sisipkanTagihan(
       diterbitkanPada: m.sekarang,
       ttlMenit: m.ttlMenit,
       kedaluwarsaPada,
+      terbitOtomatis: m.kedaluwarsaOtomatis !== undefined,
       menggantikanInvoiceIds: [...m.menggantikan],
       subtotalBarangRp: m.komponen.subtotalBarangRp,
       potonganRp: m.komponen.potonganRp,
@@ -722,13 +792,15 @@ async function reservasiSemua(tx: Tx, xs: readonly ReservasiPromoPerlu[]): Promi
 async function tulisOutboxWa(
   tx: Tx,
   o: {
-    template: "tagihan_terbit" | "tagihan_dibayar_host";
+    template: "tagihan_terbit" | "tagihan_dibayar_host" | "tagihan_kirim_dialihkan";
     kunci: string;
     grupId: string;
     invoiceId: string;
     akunId: string;
     sekarang: Date;
     kedaluwarsaPada: Date;
+    /** O-08 (WA-04c): drop point tujuan pengalihan (nama diambil pengirim). */
+    dropPointId?: string;
   },
 ): Promise<void> {
   // Payload hanya id (T-010 §1.0). Nama grup & jam diambil pengirim tepat sebelum kirim.
@@ -741,11 +813,16 @@ async function tulisOutboxWa(
       payload: {
         template: o.template,
         versi: 1,
-        peristiwa: "TAGIHAN_TERBIT",
+        peristiwa:
+          o.template === "tagihan_kirim_dialihkan" ? "TAGIHAN_KIRIM_DIALIHKAN" : "TAGIHAN_TERBIT",
         kritis: true,
         akunId: o.akunId,
         ref: { jenis: "invoice", id: o.invoiceId },
-        parameter: { grupId: o.grupId, invoiceId: o.invoiceId },
+        parameter: {
+          grupId: o.grupId,
+          invoiceId: o.invoiceId,
+          ...(o.dropPointId === undefined ? {} : { dropPointId: o.dropPointId }),
+        },
       },
       kirimSetelah: o.sekarang,
       kedaluwarsaPesan: o.kedaluwarsaPada,
@@ -787,6 +864,42 @@ async function ulangTerbit(tx: Tx, g: GrupCheckout, m: PerintahTerbit): Promise<
   };
 }
 
+/** T-069: grup sudah bertagihan saat J-04 sampai (terbit manual / run lain) → tanpa efek. */
+async function ulangOtomatis(tx: Tx, g: GrupCheckout): Promise<HasilTerbit> {
+  const semua = await tx
+    .select({ id: invoice.id })
+    .from(invoice)
+    .where(and(eq(invoice.grupId, g.id), notInArray(invoice.status, ["DIGANTI"])));
+  return {
+    jenis: "ULANG",
+    grupId: g.id,
+    caraBayar: g.caraBayar === "HOST" ? "HOST" : "SENDIRI",
+    tagihanSaya: [],
+    jumlahTagihan: semua.length,
+  };
+}
+
+/**
+ * T-069 (J-04): syarat waktu & status terbit OTOMATIS. Hanya pada `batas ≤ sekarang < cut_off` (A-04 tidak pernah
+ * dilonggarkan: tagihan kedaluwarsa tepat di cut-off). Siap dicek lewat keputusan batas (yang belum Siap sudah
+ * dikeluarkan; yang dilindungi CK-12 ikut ditagih tanpa saldo), bukan `ANGGOTA_BELUM_SIAP`.
+ */
+function cekBolehTerbitOtomatis(m: {
+  statusGrup: string;
+  statusSlot: string;
+  cutOffPada: Date;
+  batas: Date;
+  sekarang: Date;
+}): void {
+  if (m.statusGrup !== "DIBUKA" && m.statusGrup !== "AKTIF") throw new GalatCheckout("GRUP_TUTUP");
+  if (m.statusSlot !== "DIBUKA") throw new GalatCheckout("SLOT_DITUTUP");
+  if (m.sekarang.getTime() >= m.cutOffPada.getTime()) {
+    throw new GalatCheckout("MELEWATI_BATAS_TERBIT");
+  }
+  // Sebelum batas tidak pernah terbit otomatis (pemanggil membaca ulang; tanpa efek).
+  if (m.sekarang.getTime() < m.batas.getTime()) throw new RencanaBasi();
+}
+
 async function terbitkanDalam(tx: Tx, m: PerintahTerbit, o: OpsiRepoCheckout) {
   const lockMs = Math.trunc(o.lockTimeoutMs ?? 5_000);
   await tx.execute(sql.raw(`SET LOCAL lock_timeout = ${String(lockMs)}`));
@@ -795,25 +908,64 @@ async function terbitkanDalam(tx: Tx, m: PerintahTerbit, o: OpsiRepoCheckout) {
   const g = await bacaGrup(tx, m.kode, true);
   if (!g) return null;
   // Idempoten (K-22: satu penerbitan per grup): grup sudah bertagihan → kembalikan hasil lama.
-  if (g.tagihanDiterbitkanPada !== null) return ulangTerbit(tx, g, m);
+  if (g.tagihanDiterbitkanPada !== null) {
+    return m.otomatis ? ulangOtomatis(tx, g) : ulangTerbit(tx, g, m);
+  }
 
   // Data grup dibaca ulang di dalam kunci; wajib sama dengan yang dipakai menyusun rencana.
-  const { peserta } = await bacaPeserta(tx, g.id);
-  if (!peserta.some((p) => p.akunId === m.akunId)) return null;
-  cekBolehTerbit({
-    akunSesiId: m.akunId,
-    hostAkunId: g.hostAkunId,
-    statusGrup: g.status,
-    statusSlot: g.slot.status,
-    cutOffPada: g.slot.cutOffPada,
-    ttlMenit: m.ttlMenit,
-    sekarang: m.sekarang,
-    peserta,
-  });
+  let { peserta } = await bacaPeserta(tx, g.id);
+  let hostAkunId = g.hostAkunId;
+  let batasOtomatis: Awaited<ReturnType<typeof rencanaBatasDalamKunci>> = null;
+  if (m.otomatis) {
+    // T-069 (J-04): keputusan batas (K-39 + N-06 + CK-12) dihitung ulang di dalam kunci grup. Semua penulis
+    // peserta/keranjang grup pengumpulan memegang kunci grup lebih dulu, jadi bacaan ini stabil sampai commit.
+    batasOtomatis = await rencanaBatasDalamKunci(tx, g.id, g.slot.cutOffPada);
+    if (batasOtomatis?.sidik !== m.otomatis.sidikBatas) throw new RencanaBasi();
+    const r = batasOtomatis.rencana;
+    if (r.jenis !== "LANJUT") throw new RencanaBasi();
+    cekBolehTerbitOtomatis({
+      statusGrup: g.status,
+      statusSlot: g.slot.status,
+      cutOffPada: g.slot.cutOffPada,
+      batas: batasOtomatis.batas,
+      sekarang: m.sekarang,
+    });
+    peserta = pesertaSetelahBatas(peserta, r);
+    hostAkunId = r.hostBaru?.akunId ?? g.hostAkunId;
+  } else {
+    if (!peserta.some((p) => p.akunId === m.akunId)) return null;
+    cekBolehTerbit({
+      akunSesiId: m.akunId,
+      hostAkunId: g.hostAkunId,
+      statusGrup: g.status,
+      statusSlot: g.slot.status,
+      cutOffPada: g.slot.cutOffPada,
+      ttlMenit: m.ttlMenit,
+      sekarang: m.sekarang,
+      peserta,
+    });
+  }
   const rencana = m.rencana;
   if (rencana === null || sidikCheckout(peserta) !== m.sidik) throw new RencanaBasi();
+  const pengalihan = m.otomatis?.pengalihan ?? new Map<string, string>();
+  if (pengalihan.size > 0) {
+    // O-08: hanya peserta sisa yang memang antar rumah; drop point aktif di zona grup.
+    for (const id of pengalihan.keys()) {
+      if (peserta.find((p) => p.pesertaId === id)?.caraKirim !== "ANTAR_RUMAH") {
+        throw new RencanaBasi();
+      }
+    }
+    const dpIds = [...new Set(pengalihan.values())];
+    const dp = await tx.execute<{ id: string }>(sql`
+      SELECT id FROM drop_point WHERE id IN (${sql.join(
+        dpIds.map((x) => sql`${x}::uuid`),
+        sql`, `,
+      )}) AND aktif AND zona_id = ${g.zonaId}`);
+    if (dp.rows.length !== dpIds.length) throw new RencanaBasi();
+    peserta = alihkanKeDropPoint(peserta, pengalihan);
+  }
   // Probe R4: persetujuan host atas nominal yang dibayarnya, dibandingkan dengan rencana di dalam kunci.
-  if (m.caraBayar === "HOST" || m.pakaiSaldo) {
+  if (!m.otomatis && (m.caraBayar === "HOST" || m.pakaiSaldo)) {
     const totalHost =
       m.caraBayar === "HOST"
         ? rencana.gabungan.totalRp
@@ -856,6 +1008,37 @@ async function terbitkanDalam(tx: Tx, m: PerintahTerbit, o: OpsiRepoCheckout) {
     .orderBy(pesertaGrup.id)
     .for("update");
 
+  if (m.otomatis && batasOtomatis) {
+    // 4b. K-39/N-06: keluarkan yang belum Siap (WA-06d) + host pengganti, lalu O-08 pengalihan cara kirim.
+    await terapkanPengeluaranJ04(tx, {
+      grupId: g.id,
+      rencana: batasOtomatis.rencana,
+      batas: batasOtomatis.batas,
+      cutOffPada: g.slot.cutOffPada,
+      sekarang: m.sekarang,
+    });
+    for (const [pesertaId, dropPointId] of pengalihan) {
+      const u = await tx
+        .update(pesertaGrup)
+        .set({
+          caraKirim: "DROP_POINT",
+          alamatId: null,
+          dropPointId,
+          kirimDialihkanPada: m.sekarang,
+          diubahPada: m.sekarang,
+        })
+        .where(
+          and(
+            eq(pesertaGrup.id, pesertaId),
+            eq(pesertaGrup.status, "AKTIF"),
+            eq(pesertaGrup.caraKirim, "ANTAR_RUMAH"),
+          ),
+        )
+        .returning({ id: pesertaGrup.id });
+      if (u.length !== 1) throw new RencanaBasi();
+    }
+  }
+
   const ppn = (rs: readonly RincianPeserta[]) => ppnTagihan(rs);
   const tagihanBaru: {
     id: string;
@@ -864,6 +1047,7 @@ async function terbitkanDalam(tx: Tx, m: PerintahTerbit, o: OpsiRepoCheckout) {
     pakaiSaldo: boolean;
   }[] = [];
 
+  if (m.otomatis && m.caraBayar !== "SENDIRI") throw new GalatCheckout("KONFIGURASI_BELUM_SIAP");
   if (m.caraBayar === "SENDIRI") {
     // 5. Satu tagihan per akun berbarang (pembayar = akun itu sendiri).
     const perPeserta = new Map<string, string>();
@@ -877,6 +1061,7 @@ async function terbitkanDalam(tx: Tx, m: PerintahTerbit, o: OpsiRepoCheckout) {
         komponen: { ...r, ppnRp: ppn([r]) },
         ttlMenit: m.ttlMenit,
         sekarang: m.sekarang,
+        ...(m.otomatis ? { kedaluwarsaOtomatis: g.slot.cutOffPada } : {}),
       });
       perPeserta.set(r.pesertaId, t.id);
       await tx
@@ -895,8 +1080,9 @@ async function terbitkanDalam(tx: Tx, m: PerintahTerbit, o: OpsiRepoCheckout) {
         kedaluwarsaPada: t.kedaluwarsaPada,
         // Host memilih lewat tombol Terbitkan; anggota lewat Siap (CK-03), dan hanya bila total saat ini
         // ≤ total yang ia setujui (CK-11, probe P11). Selain itu tagihan terbit tanpa saldo.
+        // T-069: terbit otomatis — tidak ada persetujuan host di tombol, jadi host pun hanya lewat Siap-nya.
         pakaiSaldo:
-          r.akunId === g.hostAkunId
+          r.akunId === g.hostAkunId && !m.otomatis
             ? m.pakaiSaldo
             : bolehDebitSaldoSiap(pesertaPerId.get(r.pesertaId), r.totalRp),
       });
@@ -1066,15 +1252,39 @@ async function terbitkanDalam(tx: Tx, m: PerintahTerbit, o: OpsiRepoCheckout) {
       kedaluwarsaPada: t.kedaluwarsaPada,
     });
   }
+  // 10b. O-08 (WA-04c): peserta yang cara kirimnya dialihkan, per tagihan yang memuatnya (SENDIRI: satu per akun).
+  for (const r of rencana.peserta) {
+    const dp = pengalihan.get(r.pesertaId);
+    const t = tagihanBaru.find((x) => x.pembayar === r.akunId);
+    if (dp === undefined || !t) continue;
+    await tulisOutboxWa(tx, {
+      template: "tagihan_kirim_dialihkan",
+      kunci: kunciWaKirimDialihkan(t.id, r.akunId),
+      grupId: g.id,
+      invoiceId: t.id,
+      akunId: r.akunId,
+      sekarang: m.sekarang,
+      kedaluwarsaPada: t.kedaluwarsaPada,
+      dropPointId: dp,
+    });
+  }
 
   // 11. Audit (append-only) + kunci idempotensi. Tanpa modal/margin/PII.
   await tx.insert(logAudit).values({
     jenis: JENIS_AUDIT_TERBIT,
-    aktor: "PENGGUNA",
+    aktor: m.otomatis ? "SISTEM" : "PENGGUNA",
     refJenis: "grup",
     refId: g.id,
     data: {
-      akunId: m.akunId,
+      akunId: m.otomatis ? null : m.akunId,
+      ...(m.otomatis
+        ? {
+            otomatis: true,
+            hostAkunId,
+            dikeluarkan: batasOtomatis?.rencana.dikeluarkan.length ?? 0,
+            dialihkanO08: [...pengalihan.keys()].sort(),
+          }
+        : {}),
       kunci: m.kunci,
       caraBayar: m.caraBayar,
       jenisHargaGrup: rencana.jenisHargaGrup,
@@ -1083,7 +1293,9 @@ async function terbitkanDalam(tx: Tx, m: PerintahTerbit, o: OpsiRepoCheckout) {
       saldoTidakDipakai:
         m.caraBayar === "SENDIRI"
           ? peserta
-              .filter((p) => p.akunId !== g.hostAkunId && p.pakaiSaldo)
+              .filter(
+                (p) => (m.otomatis !== undefined || p.akunId !== g.hostAkunId) && p.pakaiSaldo,
+              )
               .filter((p) => {
                 const r = rencana.peserta.find((x) => x.pesertaId === p.pesertaId);
                 return r !== undefined && !bolehDebitSaldoAnggota(p, r.totalRp);
@@ -1221,6 +1433,12 @@ async function kunciPesertaSaya(tx: Tx, kode: string, akunId: string, sekarang: 
     g.slot,
     sekarang,
   );
+  // T-069 (K-39/J-04): tujuan & Siap terkunci setelah batas terbit (cut-off − TTL).
+  cekSebelumBatasTerbit(
+    g.slot.cutOffPada,
+    (await bacaKonfigurasiGrupTersimpan(tx)).ttlMenit,
+    sekarang,
+  );
   return { g, p };
 }
 
@@ -1352,8 +1570,8 @@ export function buatRepoCheckout(db: Db, o: OpsiRepoCheckout): RepoCheckout {
           .update(pesertaGrup)
           .set({ ...t.kolom, diubahPada: m.sekarang })
           .where(eq(pesertaGrup.id, p.id));
-        // CK-11: tujuan mengubah ongkir grup & pembagiannya → Siap semua anggota dicabut.
-        await cabutSiapSemua(tx, g.id, m.sekarang);
+        // CK-11: tujuan mengubah ongkir grup & pembagiannya → Siap semua anggota dicabut (CK-12: oleh akun ini).
+        await cabutSiapSemua(tx, g.id, m.sekarang, m.akunId);
       }),
 
     ubahSiap: (m) =>
@@ -1371,12 +1589,72 @@ export function buatRepoCheckout(db: Db, o: OpsiRepoCheckout): RepoCheckout {
             siapPada: m.siap ? m.sekarang : null,
             pakaiSaldo: m.siap && m.pakaiSaldo,
             siapTotalRp: m.siap ? m.totalDisetujuiRp : null,
+            // CK-12 (T-069): Siap ditekan → jejak pencabutan hapus; batal Siap sendiri → dicabut OLEH akun
+            // ini (tidak dilindungi). Batal saat memang belum Siap tidak menghapus jejak pencabutan orang lain.
+            siapDicabutPada: m.siap
+              ? null
+              : sql`CASE WHEN ${keranjang.siapPada} IS NOT NULL THEN ${m.sekarang}::timestamptz ELSE ${keranjang.siapDicabutPada} END`,
+            siapDicabutOlehAkunId: m.siap
+              ? null
+              : sql`CASE WHEN ${keranjang.siapPada} IS NOT NULL THEN ${m.akunId}::uuid ELSE ${keranjang.siapDicabutOlehAkunId} END`,
             diubahPada: m.sekarang,
           })
           .where(eq(keranjang.id, p.keranjangId));
       }),
 
     terbitkan: (m) => db.transaction((tx) => terbitkanDalam(tx, m, o)),
+
+    bacaTerbitOtomatis: (grupId, sekarang) =>
+      db.transaction(
+        async (tx): Promise<DataTerbitOtomatis> => {
+          const kode = await kodeGrupDariId(tx, grupId);
+          const g = kode === null ? null : await bacaGrup(tx, kode, false);
+          if (!g) return { jenis: "DILEWATI", sebab: "GRUP_TIDAK_ADA" };
+          if (g.tagihanDiterbitkanPada !== null)
+            return { jenis: "DILEWATI", sebab: "SUDAH_TERBIT" };
+          if (g.status !== "DIBUKA" && g.status !== "AKTIF") {
+            return { jenis: "DILEWATI", sebab: "BUKAN_PENGUMPULAN" };
+          }
+          if (g.slot.status !== "DIBUKA" || sekarang.getTime() >= g.slot.cutOffPada.getTime()) {
+            return { jenis: "DILEWATI", sebab: "LEWAT_CUTOFF" };
+          }
+          const b = await rencanaBatasDalamKunci(tx, g.id, g.slot.cutOffPada);
+          if (!b) return { jenis: "DILEWATI", sebab: "TTL_KOSONG" };
+          if (sekarang.getTime() < b.batas.getTime()) {
+            return { jenis: "DILEWATI", sebab: "BELUM_BATAS" };
+          }
+          const [{ peserta, samaran }, konfig] = [
+            await bacaPeserta(tx, g.id),
+            await bacaKonfig(tx),
+          ];
+          const r = b.rencana;
+          const sisa = r.jenis === "LANJUT" ? pesertaSetelahBatas(peserta, r) : [];
+          const hostAkunId = (r.jenis === "LANJUT" ? r.hostBaru?.akunId : null) ?? g.hostAkunId;
+          return {
+            jenis: "SIAP",
+            data: {
+              grup: { ...g, hostAkunId },
+              peserta: sisa,
+              samaran,
+              tujuanSaya: null,
+              konfig,
+            },
+            rencana: r,
+            sidikBatas: b.sidik,
+            batas: b.batas,
+          };
+        },
+        { isolationLevel: "repeatable read", accessMode: "read only" },
+      ),
+
+    async dropPointZona(grupId) {
+      const r = await db.execute<{ id: string; kode: string }>(sql`
+        SELECT d.id, d.kode_konfig AS kode FROM drop_point d JOIN grup g ON g.zona_id = d.zona_id
+         WHERE g.id = ${grupId} AND d.aktif ORDER BY d.kode_konfig`);
+      return r.rows.map((x) => ({ id: x.id, kode: x.kode }));
+    },
+
+    batalkanTerbitOtomatis: (m) => batalkanGrupJ04(db, m),
 
     tagihanSaya: (grupId, akunId) => bacaTagihanSaya(db, grupId, akunId),
   };

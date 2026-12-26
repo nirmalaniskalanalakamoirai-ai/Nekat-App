@@ -203,3 +203,19 @@ export async function daftarkanJobCutoff(
     await kerja();
   });
 }
+
+/**
+ * J-04 batas terbit tagihan (K-39, T-069) tiap menit, antrean `singleton`. Worker lebih dari satu tetap aman:
+ * lease `job_run(terbit-otomatis:{grup}:{slot})` + kunci grup FOR UPDATE + status grup sebagai checkpoint.
+ */
+export async function daftarkanJobBatasTerbit(
+  boss: BossJob,
+  kerja: () => Promise<unknown>,
+): Promise<void> {
+  const nama = "grup-batas-terbit";
+  if ((await boss.getQueue(nama)) === null) await boss.createQueue(nama, { policy: "singleton" });
+  await boss.schedule(nama, "* * * * *");
+  await boss.work(nama, async () => {
+    await kerja();
+  });
+}

@@ -37,7 +37,10 @@ test("E2E-26: slot terlalu dekat cut-off tidak tampil di Buat grup; buat & gabun
     slot.id,
   ]);
   const gabung = await tamu.api.mentah("POST", `/api/grup/${g.grup.kode}/gabung`, { tujuan });
-  expect(gabung).toMatchObject({ status: 409, json: { kode: "SLOT_TERLALU_DEKAT_CUTOFF" } });
+  // T-069: cut-off < TTL berarti batas terbit (cut-off − TTL) sudah lewat, jadi J-04 (cron tiap menit) boleh
+  // membatalkan grup ini kapan saja (K-39, grup kurang akun → GRUP_TUTUP). Keduanya = gabung ditolak 409.
+  expect(gabung.status).toBe(409);
+  expect(["SLOT_TERLALU_DEKAT_CUTOFF", "GRUP_TUTUP"]).toContain(gabung.json["kode"]);
   await tamu.page.goto(`/g/${g.grup.kode}`);
   await expect(tamu.page.getByRole("heading", { name: "Belanja Bareng", level: 1 })).toBeVisible();
   await expect(tamu.page.getByRole("button", { name: "Ikut grup" })).toHaveCount(0);

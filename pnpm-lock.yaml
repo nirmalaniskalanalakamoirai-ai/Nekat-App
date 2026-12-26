@@ -53,6 +53,9 @@ importers:
       '@nekat/adapters':
         specifier: workspace:*
         version: link:../../packages/adapters
+      '@nekat/aplikasi':
+        specifier: workspace:*
+        version: link:../../packages/aplikasi
       '@nekat/db':
         specifier: workspace:*
         version: link:../../packages/db
@@ -129,6 +132,9 @@ importers:
       '@nekat/adapters':
         specifier: workspace:*
         version: link:../../packages/adapters
+      '@nekat/aplikasi':
+        specifier: workspace:*
+        version: link:../../packages/aplikasi
       '@nekat/db':
         specifier: workspace:*
         version: link:../../packages/db
@@ -156,6 +162,18 @@ importers:
       zod:
         specifier: 4.6.7
         version: 4.6.7
+
+  packages/aplikasi:
+    dependencies:
+      '@nekat/db':
+        specifier: workspace:*
+        version: link:../db
+      '@nekat/domain':
+        specifier: workspace:*
+        version: link:../domain
+      '@nekat/shared':
+        specifier: workspace:*
+        version: link:../shared
 
   packages/db:
     dependencies:

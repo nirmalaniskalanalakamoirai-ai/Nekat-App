@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@nekat/adapters": "workspace:*",
+    "@nekat/aplikasi": "workspace:*",
     "@nekat/db": "workspace:*",
     "@nekat/domain": "workspace:*",
     "@nekat/shared": "workspace:*",

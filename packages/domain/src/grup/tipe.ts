@@ -105,7 +105,9 @@ export type KodeGalatGrup =
   | "SLOT_TUJUAN_TIDAK_VALID"
   | "BATAS_PINDAH_SLOT"
   | "SLOT_PENUH"
-  | "ANGGOTA_PUNYA_GRUP_DI_SLOT";
+  | "ANGGOTA_PUNYA_GRUP_DI_SLOT"
+  // T-069 (K-39/J-04): perubahan keranjang/tujuan/Siap setelah batas terbit tagihan (cut-off − TTL).
+  | "MELEWATI_BATAS_TERBIT";
 
 /** Galat use case grup. Pesan aman ditampilkan (Bahasa Indonesia, tanpa data internal). */
 export class GalatGrup extends Error {
@@ -122,6 +124,8 @@ export const PESAN_GALAT_GRUP: Readonly<Record<KodeGalatGrup, string>> = {
   GRUP_TIDAK_DITEMUKAN: "Link grup tidak ditemukan.",
   SLOT_TIDAK_DITEMUKAN: "Jadwal kirim tidak ditemukan.",
   SLOT_DITUTUP: "Jadwal kirim ini sudah ditutup. Pilih jadwal lain.",
+  MELEWATI_BATAS_TERBIT:
+    "Batas waktu mengubah pesanan grup ini sudah lewat. Tagihan grup sedang diterbitkan otomatis.",
   SLOT_TERLALU_DEKAT_CUTOFF: "Jadwal kirim ini sudah terlalu dekat waktu tutup. Pilih jadwal lain.",
   TUJUAN_TIDAK_VALID: "Alamat atau drop point tidak valid.",
   LUAR_ZONA: "Maaf, NEKAT belum melayani lokasimu.",

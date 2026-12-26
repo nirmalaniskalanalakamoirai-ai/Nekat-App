@@ -1,6 +1,8 @@
 // Entry proses worker (dijalankan terpisah dari API, ADR-0001 §3.1). Tidak diimpor oleh tes.
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { hostname } from "node:os";
+import { LayananCheckout, LayananKatalog } from "@nekat/aplikasi";
 import {
   buatInventorySource,
   buatPaymentGateway,
@@ -32,16 +34,21 @@ import {
   buatRepoPengingatWa,
   buatRepoLaporanHarian,
   buatRepoKpiCod,
+  buatRepoCheckout,
+  buatRepoJobTerbitOtomatis,
 } from "@nekat/db";
 import {
   alertCutoffTertahan,
+  batasUsiaModalP10,
   kirimBatchWa,
+  sumberJarakGarisLurus,
   KONFIGURASI_HARGA_BAWAAN,
   LayananKonfirmasi,
   LayananTtl,
   type InventorySource,
   type PaymentGateway,
 } from "@nekat/domain";
+import { bacaKonfigLokasi } from "@nekat/shared";
 import { bacaKonfigurasi } from "./config.js";
 import { buatPortHargaCutoff } from "./cutoff/harga.js";
 import { buatPortStokCutoff, jalankanCutoff } from "./cutoff/job.js";
@@ -59,12 +66,14 @@ import { daftarkanJobLaporan, jalankanLaporanHarian } from "./laporan/jobs.js";
 import { daftarkanJobKpiCod, jalankanEvaluasiKpiCod } from "./cod/jobs.js";
 import { rekonsiliasiPembayaran } from "./pembayaran/rekonsiliasi.js";
 import { daftarkanJobAlertTertahan, daftarkanJobTtl, pengirimTtl } from "./ttl/jobs.js";
+import { jalankanBatasTerbit } from "./terbit-otomatis/job.js";
 import { daftarkanJobWa } from "./wa/jobs.js";
 import { catatPengirimWa } from "./wa/log.js";
 import { jalankanPengingatBayar, jalankanPengingatGrup } from "./wa/pengingat.js";
 import {
   buatWorker,
   perluBuatSkemaPgBoss,
+  daftarkanJobBatasTerbit,
   daftarkanJobCutoff,
   daftarkanJobInventori,
   daftarkanJobPengiriman,
@@ -209,6 +218,76 @@ await daftarkanJobCutoff(boss, async () => {
   });
   if (h.slotDiproses > 0) console.info(`[worker] cut-off: ${JSON.stringify(h)}`);
 });
+
+// T-069: J-04 batas terbit tagihan (K-39). Penerbitan memakai use case checkout yang SAMA dengan API
+// (`@nekat/aplikasi`): katalog segar tanpa cache, repo checkout, engine harga & batas modal P-10 dari sumber yang
+// sama dengan API/J-05. Butuh VERSI_HARGA_KUNCI (sama dengan API) + config lokasi; salah satu kosong → J-04 tidak
+// didaftarkan (error di log: grup tanpa tagihan akan dibatalkan cut-off G9, tanpa peringatan/terbit otomatis).
+const batasModalJ04 = batasUsiaModalP10(
+  konfigurasi.inventory.sumber,
+  konfigurasi.inventory.maksUmurDataMenit,
+);
+let lokasiJ04 = null;
+try {
+  lokasiJ04 = bacaKonfigLokasi(
+    JSON.parse(await readFile(konfigurasi.lokasiConfig, "utf8")) as unknown,
+  );
+} catch (e) {
+  // Pesan hanya nama galat (isi config bukan rahasia, tetapi tidak perlu dicetak).
+  console.error(
+    `[worker] config lokasi tidak bisa dibaca (${(e as Error).name}): J-04 tidak aktif`,
+  );
+}
+if (konfigurasi.versiHargaKunci !== null && lokasiJ04 !== null && batasModalJ04 !== undefined) {
+  const checkoutJ04 = new LayananCheckout({
+    repo: buatRepoCheckout(db, {
+      sumberStok: konfigurasi.inventory.sumber,
+      maksUmurDataMenit: konfigurasi.inventory.maksUmurDataMenit,
+    }),
+    katalog: new LayananKatalog({
+      repo: buatRepoKatalog(db),
+      snapshot: buatPembacaSnapshotInventori(db),
+      sumber: konfigurasi.inventory.sumber,
+      konfigurasiHarga: KONFIGURASI_HARGA_BAWAAN,
+      maksUmurDataMenit: konfigurasi.inventory.maksUmurDataMenit,
+      cacheMs: 0,
+    }),
+    konfigurasiHarga: KONFIGURASI_HARGA_BAWAAN,
+    lokasi: lokasiJ04,
+    jarak: sumberJarakGarisLurus,
+    kunciVersiHarga: konfigurasi.versiHargaKunci,
+    batasUsiaModalMenit: batasModalJ04,
+  });
+  const repoJ04 = buatRepoJobTerbitOtomatis(db);
+  const pemegangJ04 = `j04:${hostname()}:${String(process.pid)}:${randomBytes(4).toString("hex")}`;
+  const pencatatAlertJ04 = buatPencatatAlert(db);
+  const alertJ04 = async (a: Parameters<typeof pencatatAlertJ04>[0]) => {
+    const baru = await pencatatAlertJ04(a);
+    if (baru)
+      console.error(JSON.stringify({ alert: true, kode: a.kode, ref: a.ref, sumber: "j04" }));
+    return baru;
+  };
+  await daftarkanJobBatasTerbit(boss, async () => {
+    const h = await jalankanBatasTerbit({
+      repo: repoJ04,
+      checkout: checkoutJ04,
+      pemegang: pemegangJ04,
+      alert: alertJ04,
+      // Hanya kode & ID (tanpa PII/nominal).
+      catat: (p) => {
+        if (p.kode === "J04_GALAT" || p.kode === "J04_TTL_KOSONG") {
+          console.error(JSON.stringify({ job: "grup-batas-terbit", ...p }));
+        } else console.info(JSON.stringify({ job: "grup-batas-terbit", ...p }));
+      },
+    });
+    if (h.grup > 0) console.info(JSON.stringify({ job: "grup-batas-terbit", ...h }));
+  });
+  console.info("[worker] J-04 terbit otomatis aktif");
+} else {
+  console.error(
+    "[worker] J-04 terbit otomatis TIDAK aktif (VERSI_HARGA_KUNCI / config lokasi / batas modal P-10 belum sah)",
+  );
+}
 
 // T-039: jalan keluar grup DITAHAN — G7 lepas tahanan (permintaan admin, port stok & harga SAMA dengan
 // J-05) dan J-10 batas tahan F-13 (BATAL + refund ke saldo pembayar). Hanya kode & ID di log.

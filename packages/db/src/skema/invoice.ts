@@ -105,6 +105,9 @@ export const invoice = pgTable(
     saldoDipakaiRp: rupiah("saldo_dipakai_rp").notNull().default(0), // G-03
     sisaBayarRp: rupiah("sisa_bayar_rp").notNull(),
     lunasPada: ts("lunas_pada"), // paid_at Xendit atau waktu debit saldo (F-11)
+    // T-069 (K-39, N-07(b), migrasi 0031): terbit otomatis J-04 → kedaluwarsa = cut-off slot (A-04 didahulukan;
+    // TTL efektif berkurang beberapa detik), bukan terbit + TTL.
+    terbitOtomatis: boolean("terbit_otomatis").notNull().default(false),
     ...kolomAudit,
   },
   (t) => [
@@ -115,9 +118,10 @@ export const invoice = pgTable(
     check("invoice_ttl_positif", sql`ttl_menit > 0`),
     check("invoice_kedaluwarsa_setelah_terbit", sql`kedaluwarsa_pada > diterbitkan_pada`),
     // Invoice biasa: kedaluwarsa = terbit + TTL (K-07). Gabungan: ikut tagihan tertua (K-37, dicek domain).
+    // Terbit otomatis (T-069, N-07(b)): kedaluwarsa = cut-off ≤ terbit + TTL (tidak pernah lebih panjang).
     check(
       "invoice_kedaluwarsa_ttl",
-      sql`gabungan OR kedaluwarsa_pada = diterbitkan_pada + make_interval(mins => ttl_menit)`,
+      sql`gabungan OR kedaluwarsa_pada = diterbitkan_pada + make_interval(mins => ttl_menit) OR (terbit_otomatis AND kedaluwarsa_pada <= diterbitkan_pada + make_interval(mins => ttl_menit))`,
     ),
     check(
       "invoice_menggantikan_hanya_gabungan",

@@ -40,6 +40,13 @@ export const keranjang = pgTable(
     pakaiSaldo: boolean("pakai_saldo").notNull().default(false),
     // T-033b putaran 1 (0014, CK-11): total perkiraan yang disetujui saat menekan Siap.
     siapTotalRp: rupiah("siap_total_rp"),
+    // T-069 (CK-12, migrasi 0031): jejak pencabutan Siap terakhir. `siap_dicabut_oleh_akun_id` = akun yang
+    // perubahannya mencabut Siap (sama dengan pemilik = batal/ubah sendiri; lain/NULL = orang lain/sistem →
+    // dilindungi dari pengeluaran otomatis K-39). Dikosongkan lagi saat Siap ditekan ulang.
+    siapDicabutPada: ts("siap_dicabut_pada"),
+    siapDicabutOlehAkunId: uuid("siap_dicabut_oleh_akun_id").references(() => akun.id, {
+      onDelete: "restrict",
+    }),
     ...kolomAudit,
   },
   (t) => [
@@ -157,6 +164,10 @@ export const grup = pgTable(
     ),
     index("grup_slot_status_idx").on(t.slotKirimId, t.status),
     index("grup_host_idx").on(t.hostAkunId),
+    // T-069 (0031): sapuan J-04 tiap menit.
+    index("grup_pengumpulan_slot_idx")
+      .on(t.slotKirimId)
+      .where(sql`status IN ('DIBUKA', 'AKTIF') AND tagihan_diterbitkan_pada IS NULL`),
     index("grup_ditahan_idx")
       .on(t.status)
       .where(sql`status = 'DITAHAN'`),
@@ -214,6 +225,9 @@ export const pesertaGrup = pgTable(
     bergabungPada: ts("bergabung_pada").notNull().defaultNow(),
     diperingatkanPada: ts("diperingatkan_pada"), // K-39: peringatan 5 menit sebelum dikeluarkan
     dikeluarkanPada: ts("dikeluarkan_pada"),
+    // T-069 (O-08, migrasi 0031): cara kirim antar rumah dialihkan ke drop point saat terbit otomatis K-39
+    // karena ongkir tidak bisa dihitung (keterangan di tagihan + WA-04c).
+    kirimDialihkanPada: ts("kirim_dialihkan_pada"),
     refPengundangAkunId: uuid("ref_pengundang_akun_id").references(() => akun.id, {
       onDelete: "restrict",
     }), // menunggu F-22

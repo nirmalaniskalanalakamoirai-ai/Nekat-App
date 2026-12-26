@@ -252,7 +252,10 @@ export type KodeAlertTtl =
   | "KPI_COD_GAGAL"
   | "KPI_COD_GAGAL_BERULANG"
   // T-059 (audit T-046 #7): timpaan modal aktif di bawah modal Gudang terkini — laporan harian, tanpa perubahan.
-  | "TIMPAAN_DI_BAWAH_MODAL_GUDANG";
+  | "TIMPAAN_DI_BAWAH_MODAL_GUDANG"
+  // T-069 (J-04, N-07): terbit otomatis K-39 gagal → grup BATAL; J-04 terlambat dari batas.
+  | "TERBIT_OTOMATIS_GAGAL"
+  | "JOB_TERLAMBAT";
 
 export interface PermintaanAlert {
   readonly kode: KodeAlertTtl;

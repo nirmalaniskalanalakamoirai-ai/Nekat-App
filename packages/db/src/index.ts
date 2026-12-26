@@ -258,6 +258,8 @@ export {
   RencanaBasi,
   UlangiTanpaPromo,
   type DataCheckout,
+  type DataTerbitOtomatis,
+  type DropPointZonaGrup,
   type DataOngkirGrup,
   type DataPromoCheckout,
   type GrupCheckout,
@@ -269,6 +271,17 @@ export {
   type RepoCheckout,
   type TagihanRingkas,
 } from "./repo/checkout.js";
+// T-069: J-04 batas terbit tagihan (K-39): sapuan, peringatan WA-06c, BATAL J-04, lease job_run.
+export {
+  batalkanGrupJ04,
+  buatRepoJobTerbitOtomatis,
+  MAKS_GRUP_PER_SAPUAN_J04,
+  type AlasanBatalJ04,
+  type GrupJatuhTempoJ04,
+  type HasilBatalJ04,
+  type KonteksBatasTerbit,
+  type RepoJobTerbitOtomatis,
+} from "./repo/terbit-otomatis.js";
 // T-039: admin grup & pesanan (bacaan tersamar, batal slot F-21, tinjauan) + jalan keluar DITAHAN (G7/G8, J-10).
 export {
   buatRepoAdminGrup,

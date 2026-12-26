@@ -17,6 +17,8 @@ export const ANTREAN = {
   daftarAntar: "pengiriman-daftar-antar",
   /** T-052c: pesanan individu (COD terbit / lunas) → outbox picking (ANTREAN_PENGIRIMAN). */
   individuSiap: "pengiriman-individu-siap",
+  /** T-069 J-04 batas terbit tagihan K-39 (apps/worker/src/terbit-otomatis/job.ts). */
+  batasTerbit: "grup-batas-terbit",
 } as const;
 
 export async function picuJob(nama: (typeof ANTREAN)[keyof typeof ANTREAN]): Promise<void> {

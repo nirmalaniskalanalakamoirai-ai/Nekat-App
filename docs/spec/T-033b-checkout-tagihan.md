@@ -145,7 +145,7 @@ Sesuai kontrak T-032 §5a.1/3f (UK satu promo per tagihan):
 | I6 pindah ke bayar semua setelah terbit | CK-08 | cara bayar dipilih sekali saat terbit |
 | Job `tagihan-ttl` dengan `startAfter` saat terbit | API tanpa pg-boss (CK-05) | sapuan J-01 tiap menit (±1 menit + tenggang) |
 | `kuotasi_ongkir`/`kuotasi_invoice`/`penanggungan_ongkir` | T-040, ONG-06 (CK-09) | rincian ongkir di `log_audit` |
-| Terbit otomatis K-39 + O-08 | J-04 | — |
+| Terbit otomatis K-39 + O-08 | J-04 | Dibangun T-069 (T-010 §4.3 J-04 "Catatan implementasi T-069") |
 | Pencatatan `pemakaian_promo TIDAK_MEMENUHI` (P-27) dan antrean `PROMO_DIBATASI` | T-041 | peringatan di `log_audit` |
 | Rincian PPN kena PPN | konsultan pajak (CK-06) | NULL + status `MENUNGGU_KONSULTAN` |
 | Web: tombol "Ikut grup" & UI checkout | T-033c | API sudah menerima `dropPointKode` (LG-01) |

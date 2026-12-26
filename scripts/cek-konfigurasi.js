@@ -204,8 +204,10 @@ else if (tokenDev === "")
     "DEV_OTP_TOKEN kosong: siapa pun yang punya alamat bisa membaca kode OTP (jalankan ulang skrip mulai)",
   );
 else salah("DEV_OTP_TOKEN tidak sah (24–512 karakter A-Z a-z 0-9 _ + / = . -)");
-if ((env["VERSI_HARGA_KUNCI"] ?? "").length >= 32) ok("VERSI_HARGA_KUNCI terisi (checkout aktif)");
-else salah("VERSI_HARGA_KUNCI kosong / < 32 karakter (checkout 503)");
+if ((env["VERSI_HARGA_KUNCI"] ?? "").length >= 32)
+  ok("VERSI_HARGA_KUNCI terisi (checkout & terbit otomatis J-04 aktif)");
+else
+  salah("VERSI_HARGA_KUNCI kosong / < 32 karakter (checkout 503, J-04 terbit otomatis nonaktif)");
 
 // ---- Proses berjalan (opsional) ---------------------------------------------
 judul("Proses berjalan");

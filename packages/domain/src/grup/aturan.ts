@@ -157,6 +157,24 @@ export function cekBolehUbahKeranjang(
   }
 }
 
+/**
+ * T-069 (T-010 §4.3 J-04 "Terlambat"; K-39): setelah batas terbit tagihan (`cut_off − TTL`, A-04) isi keranjang,
+ * tujuan, keluar, dan Siap tidak bisa diubah lagi — anggota yang belum Siap dikeluarkan dan tagihan terbit
+ * otomatis pada batas itu. Tanpa guard ini perubahan beruntun setelah batas bisa membuat penerbitan otomatis
+ * selalu basi (DoS) atau menyelipkan anggota tanpa Siap. TTL kosong → batas tidak diketahui → tanpa guard
+ * (penerbitan juga tidak mungkin; grup ditangani cut-off).
+ */
+export function cekSebelumBatasTerbit(
+  cutOffPada: Date,
+  ttlMenit: number | null,
+  sekarang: Date,
+): void {
+  if (ttlMenit === null) return;
+  if (sekarang.getTime() >= cutOffPada.getTime() - ttlMenit * MENIT_MS) {
+    throw galatGrup("MELEWATI_BATAS_TERBIT");
+  }
+}
+
 /** Info satuan jual yang relevan untuk aturan ubah baris (dari snapshot katalog tayang). */
 export interface SatuanUntukAturan {
   /** `HABIS` tidak boleh masuk/ditambah (K-20); `TIDAK_DIKETAHUI` boleh (IG-02, tagihan ditahan). */

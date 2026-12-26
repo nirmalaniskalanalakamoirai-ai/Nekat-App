@@ -159,8 +159,10 @@ try {
 } catch (e) {
   salah(`Inventori: ${pesanGalat(e)}`);
 }
-if ((env["VERSI_HARGA_KUNCI"] ?? "").length >= 32) ok("VERSI_HARGA_KUNCI terisi (checkout aktif)");
-else salah("VERSI_HARGA_KUNCI kosong / < 32 karakter (checkout 503)");
+if ((env["VERSI_HARGA_KUNCI"] ?? "").length >= 32)
+  ok("VERSI_HARGA_KUNCI terisi (checkout & terbit otomatis J-04 aktif)");
+else
+  salah("VERSI_HARGA_KUNCI kosong / < 32 karakter (checkout 503, J-04 terbit otomatis nonaktif)");
 
 async function status(url, init) {
   try {

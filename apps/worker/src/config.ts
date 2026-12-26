@@ -40,6 +40,17 @@ const skemaKonfigurasi = z.object({
     .pipe(z.string().regex(/^\d{1,5}$/))
     .transform(Number)
     .pipe(z.number().int().min(100).max(60_000)),
+  // T-069 (J-04 terbit otomatis K-39): kunci HMAC `baris_invoice.versi_harga` — WAJIB sama dengan API (rahasia,
+  // env saja). Kosong → J-04 tidak didaftarkan (gagal tertutup; grup tanpa tagihan ditangani cut-off G9).
+  VERSI_HARGA_KUNCI: z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z.string().min(32).max(512).optional(),
+  ),
+  // T-069: config zona (koordinat gudang & drop point) untuk ongkir antar & pengalihan O-08. Sama dengan API.
+  LOKASI_CONFIG: z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z.string().min(1).default("config/lokasi.json"),
+  ),
   // T-035: laju kirim WA per proses (pesan/detik, 1–80). DEFAULT 20 (T-010 §3.2, di bawah batas Meta).
   WA_KIRIM_PER_DETIK: z
     .string()
@@ -109,6 +120,10 @@ export interface KonfigurasiWorker {
   /** Kunci HMAC nomor HP per versi (daftar izin sandbox). */
   readonly kunciHp: ReadonlyMap<number, Buffer>;
   readonly waKirimPerDetik: number;
+  /** T-069: kunci versi harga (null = J-04 tidak didaftarkan). Nilai rahasia: jangan dicetak. */
+  readonly versiHargaKunci: string | null;
+  /** T-069: path config lokasi (zona, gudang, drop point). */
+  readonly lokasiConfig: string;
 }
 
 /**
@@ -159,5 +174,7 @@ export function bacaKonfigurasi(env: NodeJS.ProcessEnv): KonfigurasiWorker {
     whatsapp,
     kunciHp,
     waKirimPerDetik: hasil.data.WA_KIRIM_PER_DETIK,
+    versiHargaKunci: hasil.data.VERSI_HARGA_KUNCI ?? null,
+    lokasiConfig: hasil.data.LOKASI_CONFIG,
   };
 }
