@@ -88,6 +88,7 @@ export const INVENTARIS_RUTE: Readonly<Record<string, KelasRute>> = {
   "PUT /api/grup/:kode/keranjang/:satuanJualId": { jenis: "PEMBELI_ID", sumber: "GRUP" },
   "DELETE /api/grup/:kode/keranjang/:satuanJualId": { jenis: "PEMBELI_ID", sumber: "GRUP" },
   "POST /api/grup/:kode/keluar": { jenis: "PEMBELI_ID", sumber: "GRUP" },
+  "POST /api/grup/:kode/pindah-slot": { jenis: "PEMBELI_ID", sumber: "GRUP" },
   "GET /api/grup/:kode/checkout": { jenis: "PEMBELI_ID", sumber: "GRUP" },
   "PUT /api/grup/:kode/tujuan": { jenis: "PEMBELI_ID", sumber: "GRUP" },
   "PUT /api/grup/:kode/siap": { jenis: "PEMBELI_ID", sumber: "GRUP" },

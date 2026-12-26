@@ -1005,7 +1005,13 @@ describe.skipIf(!URL_ADMIN)("engine grup T-022a (PostgreSQL nyata)", () => {
     expect(await kodeGalat(h, await slotBaru({ zona: "zona2" }))).toBe("ZONA_BERBEDA");
     expect(await kodeGalat(h, v("slotTutup"))).toBe("SLOT_DITUTUP");
     expect(await kodeGalat(h, v("slotDekat"))).toBe("SLOT_TERLALU_DEKAT_CUTOFF");
-    expect((await pindah(h, kode, "00000000-0000-7000-8000-000000000000")).status).toBe(404);
+    expect((await pindah(h, kode, "00000000-0000-7000-8000-000000000000")).status).toBe(422);
+    // Non-anggota tidak mengetahui apa pun tentang slot/status grup: 404 identik dengan kode tidak ada.
+    const luar = await buatAkun();
+    const r1 = await pindah(luar, kode, "00000000-0000-7000-8000-000000000000");
+    const r2 = await pindah(luar, "ZZZZZZ", tujuan);
+    expect([r1.status, r2.status]).toEqual([404, 404]);
+    expect(r1.json).toEqual(r2.json);
     expect(await slotGrup(kode)).toBe(asal);
     // Tidak ada efek samping: Siap tetap, tanpa WA.
     expect(

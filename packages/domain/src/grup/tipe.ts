@@ -102,6 +102,7 @@ export type KodeGalatGrup =
   // O-09 (T-068): host memindah slot sebelum tagihan terbit.
   | "BUKAN_HOST"
   | "SLOT_SAMA"
+  | "SLOT_TUJUAN_TIDAK_VALID"
   | "SLOT_PENUH"
   | "ANGGOTA_PUNYA_GRUP_DI_SLOT";
 
@@ -137,6 +138,7 @@ export const PESAN_GALAT_GRUP: Readonly<Record<KodeGalatGrup, string>> = {
   KODE_GAGAL_DIBUAT: "Grup gagal dibuat. Coba lagi.",
   BUKAN_HOST: "Hanya host yang bisa memindah jadwal kirim grup.",
   SLOT_SAMA: "Grup sudah di jadwal ini. Pilih jadwal lain.",
+  SLOT_TUJUAN_TIDAK_VALID: "Jadwal kirim tujuan tidak ditemukan. Pilih jadwal lain.",
   SLOT_PENUH: "Jadwal kirim itu sudah penuh. Pilih jadwal lain.",
   ANGGOTA_PUNYA_GRUP_DI_SLOT:
     "Ada anggota yang sudah punya grup lain di jadwal itu. Pilih jadwal lain.",

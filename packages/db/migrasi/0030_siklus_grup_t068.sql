@@ -11,7 +11,9 @@
 --      sama dengan cut-off setelah now(). Status slot dibaca FOR SHARE (pemindah sudah memegang kedua slot
 --      FOR SHARE urut id; tidak menambah antrean baru).
 CREATE OR REPLACE FUNCTION cek_grup_pindah_slot() RETURNS trigger
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public, pg_temp
+AS $$
 DECLARE
   asal record;
   tujuan record;
@@ -19,8 +21,8 @@ BEGIN
   IF NEW.slot_kirim_id IS NOT DISTINCT FROM OLD.slot_kirim_id THEN
     RETURN NEW;
   END IF;
-  SELECT status, zona_id INTO asal FROM slot_kirim WHERE id = OLD.slot_kirim_id FOR SHARE;
-  SELECT status, zona_id, cut_off_pada INTO tujuan FROM slot_kirim WHERE id = NEW.slot_kirim_id FOR SHARE;
+  SELECT status, zona_id INTO asal FROM public.slot_kirim WHERE id = OLD.slot_kirim_id FOR SHARE;
+  SELECT status, zona_id, cut_off_pada INTO tujuan FROM public.slot_kirim WHERE id = NEW.slot_kirim_id FOR SHARE;
   IF tujuan.status IS DISTINCT FROM 'DIBUKA' OR tujuan.zona_id IS DISTINCT FROM asal.zona_id
      OR NEW.zona_id IS DISTINCT FROM tujuan.zona_id THEN
     RAISE EXCEPTION 'grup_pindah_slot: slot tujuan wajib DIBUKA di zona yang sama'

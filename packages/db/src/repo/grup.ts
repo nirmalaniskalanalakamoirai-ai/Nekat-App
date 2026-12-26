@@ -668,11 +668,21 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
 
     pindahSlot: (m) =>
       db.transaction(async (tx) => {
-        // 1. grup FOR UPDATE.
+        // 1. grup FOR UPDATE. Keanggotaan dicek PALING AWAL (peserta dibaca tanpa kunci; posisi kunci peserta
+        //    tetap sesudah slot/advisory) agar non-anggota hanya mendapat 404 yang sama dengan kode tidak ada,
+        //    tanpa membocorkan status grup/slot (CWE-639). Peran diperiksa ulang di bawah kunci peserta.
         const g = await kunciGrup(tx, m.kode);
+        const hidup = await tx
+          .select({ akunId: pesertaGrup.akunId, peran: pesertaGrup.peran })
+          .from(pesertaGrup)
+          .where(and(eq(pesertaGrup.grupId, g.id), pesertaHidup))
+          .orderBy(asc(pesertaGrup.akunId));
+        const saya = hidup.find((x) => x.akunId === m.akunId);
+        if (!saya) throw galatGrup("GRUP_TIDAK_DITEMUKAN");
+        if (saya.peran !== "HOST") throw galatGrup("BUKAN_HOST");
         cekGrupMasihMengumpulkan(g);
-        // 2. Kedua slot FOR SHARE, urut id naik (pembaca slot lain juga FOR SHARE/UPDATE urut id; tanpa siklus
-        //    dengan F-21 yang mengunci grup slot asalnya lebih dulu lalu kedua slot urut id).
+        // 2. Kedua slot FOR SHARE, urut id naik (tanpa siklus dengan F-21 yang mengunci grup slot asalnya lebih
+        //    dulu lalu kedua slot urut id).
         const slotR = await tx
           .select(kolomSlot)
           .from(slotKirim)
@@ -681,18 +691,9 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
           .for("share");
         const asal = slotR.find((x) => x.id === g.slotKirimId);
         const tujuan = slotR.find((x) => x.id === m.slotTujuanId);
-        if (!asal || !tujuan) throw galatGrup("SLOT_TIDAK_DITEMUKAN");
+        if (!asal) throw galatGrup("SLOT_TIDAK_DITEMUKAN");
+        if (!tujuan) throw galatGrup("SLOT_TUJUAN_TIDAK_VALID");
         cekPindahSlotHost({ grup: g, asal, tujuan, sekarang: m.sekarang, konfig: m.konfig });
-        // Peran dibaca tanpa kunci untuk menolak bukan-host lebih awal (diperiksa ulang di bawah kunci peserta).
-        const hidup = await tx
-          .select({ akunId: pesertaGrup.akunId, peran: pesertaGrup.peran })
-          .from(pesertaGrup)
-          .where(and(eq(pesertaGrup.grupId, g.id), pesertaHidup))
-          .orderBy(asc(pesertaGrup.akunId));
-        const saya = hidup.find((x) => x.akunId === m.akunId);
-        // Bukan anggota → 404 (tidak membedakan grup ada/tidak, CWE-639).
-        if (!saya) throw galatGrup("GRUP_TIDAK_DITEMUKAN");
-        if (saya.peran !== "HOST") throw galatGrup("BUKAN_HOST");
         // 3. U-03: maks 1 grup per akun per slot — SEMUA anggota hidup (advisory akun × slot tujuan, urut akun).
         for (const x of hidup) {
           await kunciAkunSlot(tx, x.akunId, tujuan.id);
