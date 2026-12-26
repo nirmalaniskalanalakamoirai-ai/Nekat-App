@@ -70,6 +70,7 @@ buat_env_file() {
     echo "OTP_KODE_KUNCI_VERSI='1'"
     echo "SESI_PEMBELI_KUNCI='$(acak_base64 32)'"
     echo "VERSI_HARGA_KUNCI='$(acak_base64 48)'"
+    echo "KODE_AMBIL_KUNCI='$(acak_base64 32)'"
     echo "# Token endpoint kode OTP dev: tanpa header ini /api/dev/otp-terakhir menjawab 404 (port Public)."
     echo "DEV_OTP_TOKEN='$(acak_base64 32)'"
   } >"${NEKAT_ENV_FILE}.baru"
@@ -84,6 +85,11 @@ lengkapi_env_file() {
   if ! grep -q '^DEV_OTP_TOKEN=' "$NEKAT_ENV_FILE"; then
     echo "DEV_OTP_TOKEN='$(acak_base64 32)'" >>"$NEKAT_ENV_FILE"
     echo "✓ DEV_OTP_TOKEN ditambahkan ke .env.codespace (tidak dicetak)."
+  fi
+  # T-062: kode ambil drop point (file lama belum punya kunci ini).
+  if ! grep -q '^KODE_AMBIL_KUNCI=' "$NEKAT_ENV_FILE"; then
+    echo "KODE_AMBIL_KUNCI='$(acak_base64 32)'" >>"$NEKAT_ENV_FILE"
+    echo "✓ KODE_AMBIL_KUNCI ditambahkan ke .env.codespace (tidak dicetak)."
   fi
   # T-057: cek-konfigurasi menolak TRUST_PROXY kosong; API di loopback di belakang proxy Vite.
   if ! grep -q '^HOST=' "$NEKAT_ENV_FILE"; then

@@ -21,6 +21,7 @@ import { keZonaLayanan, type KonfigLokasi } from "./lokasi.js";
 import { ruteMasuk, type OpsiRuteMasuk } from "./masuk/rute.js";
 import { ruteOngkir, type OpsiRuteOngkir } from "./ongkir/rute.js";
 import { rutePesanan, type OpsiRutePesanan } from "./pesanan/rute.js";
+import { ruteKodeAmbil, type OpsiRuteKodeAmbil } from "./kode-ambil/rute.js";
 import { ruteTagihan, type OpsiRuteTagihan } from "./tagihan/rute.js";
 import { ruteWebhookXendit, type OpsiRuteWebhookXendit } from "./webhook/xendit.js";
 
@@ -147,6 +148,11 @@ export interface OpsiApp {
   readonly tagihan?: OpsiRuteTagihan | null;
   /** T-035 status pesanan pembeli (H-11). Tanpa `autentikasi` → 401 (gagal tertutup). */
   readonly pesanan?: OpsiRutePesanan | null;
+  /**
+   * T-062 (PK-11) kode ambil drop point untuk pemilik paket. Tanpa `autentikasi` → 401; tanpa repo
+   * (KODE_AMBIL_KUNCI / DB kosong) → 503 KODE_AMBIL_NONAKTIF.
+   */
+  readonly kodeAmbil?: OpsiRuteKodeAmbil | null;
   /**
    * Saldo pengguna (T-021). Tanpa `autentikasi` (hook login pembeli T-016) rute selalu menjawab 401.
    * Tanpa repo: 503 setelah lolos autentikasi.
@@ -379,6 +385,8 @@ export function buatApp(opsi: OpsiApp = {}) {
   void app.register(ruteTagihan, opsi.tagihan ?? { layanan: null, repoBaca: null });
   // T-035 status pesanan: GET /api/pesanan, GET /api/pesanan/:id. Ditolak 401 sampai login pembeli.
   void app.register(rutePesanan, opsi.pesanan ?? { repo: null });
+  // T-062 kode ambil drop point: GET /api/pesanan/:id/kode-ambil, GET /api/pesanan-individu/:id/kode-ambil.
+  void app.register(ruteKodeAmbil, opsi.kodeAmbil ?? { repo: null });
   // T-021 saldo pengguna: GET /api/saldo (saldo + riwayat). Ditolak 401 sampai login pembeli (T-016).
   void app.register(ruteSaldo, opsi.saldo ?? { repo: null });
   // T-034 status COD akun sesi: GET /api/cod/saya. Ditolak 401 sampai login pembeli (T-016).

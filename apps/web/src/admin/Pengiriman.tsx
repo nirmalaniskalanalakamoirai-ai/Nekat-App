@@ -18,12 +18,18 @@ import {
 import { jadwalSlot, pesanGalat, waktu } from "./GrupUmum";
 import { Paginasi } from "./Paginasi";
 import {
+  bisaSerahKode,
   formatBerat,
+  kodeAmbilSah,
+  keteranganKodeAmbil,
   labelPemilikPicking,
   namaBerkas,
   peringatanSlot,
   ringkasHitungan,
+  normalisasiKodeAmbil,
+  pesanSerahKode,
   selBayarTunai,
+  statusButuhTotp,
 } from "./pengiriman";
 
 const LABEL_PICKING: Record<string, string> = {
@@ -462,7 +468,10 @@ interface StopLike {
 
 function BagianPaket({ d }: { d: DetailPengirimanWeb }) {
   const [dipilih, setDipilih] = useState<string | null>(null);
+  const [serah, setSerah] = useState<string | null>(null);
   const paket = d.paket.find((p) => p.id === dipilih) ?? null;
+  const paketSerah = d.paket.find((p) => p.id === serah) ?? null;
+  const adaTindakan = d.bolehUbahStatus || d.bolehSerahKode;
   return (
     <section className="card l-stack adm-kartu" aria-labelledby="judul-paket">
       <h2 id="judul-paket">Status kirim paket</h2>
@@ -477,7 +486,7 @@ function BagianPaket({ d }: { d: DetailPengirimanWeb }) {
               <th scope="col">Berat</th>
               <th scope="col">Status</th>
               <th scope="col">Tagihan tunai</th>
-              {d.bolehUbahStatus && <th scope="col">Tindakan</th>}
+              {adaTindakan && <th scope="col">Tindakan</th>}
             </tr>
           </thead>
           <tbody>
@@ -506,25 +515,57 @@ function BagianPaket({ d }: { d: DetailPengirimanWeb }) {
                     "—"
                   )}
                 </td>
-                {d.bolehUbahStatus && (
+                {adaTindakan && (
                   <td data-label="Tindakan">
-                    {p.statusBerikut.length > 0 && (
-                      <button
-                        type="button"
-                        className="btn btn--secondary"
-                        onClick={() => {
-                          setDipilih(p.id);
-                        }}
-                      >
-                        Ubah status
-                      </button>
+                    {bisaSerahKode(p) && (
+                      <p className="adm-catatan">
+                        {d.bolehSerahKode
+                          ? keteranganKodeAmbil(p)
+                          : "Kode ambil nonaktif — serah dengan TOTP."}
+                      </p>
                     )}
+                    <div className="l-cluster">
+                      {d.bolehSerahKode && bisaSerahKode(p) && !p.kodeAmbil?.diblokir && (
+                        <button
+                          type="button"
+                          className="btn btn--primary"
+                          onClick={() => {
+                            setDipilih(null);
+                            setSerah(p.id);
+                          }}
+                        >
+                          Serah dengan kode
+                        </button>
+                      )}
+                      {d.bolehUbahStatus && p.statusBerikut.length > 0 && (
+                        <button
+                          type="button"
+                          className="btn btn--secondary"
+                          onClick={() => {
+                            setSerah(null);
+                            setDipilih(p.id);
+                          }}
+                        >
+                          Ubah status
+                        </button>
+                      )}
+                    </div>
                   </td>
                 )}
               </tr>
             ))}
           </tbody>
         </table>
+      )}
+      {paketSerah && d.bolehSerahKode && (
+        <FormSerahKode
+          key={`${paketSerah.id}:${paketSerah.versi}`}
+          slotId={d.slot.id}
+          paket={paketSerah}
+          onTutup={() => {
+            setSerah(null);
+          }}
+        />
       )}
       {paket && d.bolehUbahStatus && (
         <FormStatus
@@ -544,6 +585,8 @@ const PENJELASAN_KE: Record<string, string> = {
   DIKIRIM: 'Paket dibawa kurir. Penerima mendapat WA "sedang diantar".',
   SIAP_DIAMBIL: 'Paket ada di drop point. Penerima mendapat WA "siap diambil".',
   DITERIMA: "Paket sudah diterima penerima. Tidak bisa dibatalkan.",
+  DITERIMA_TANPA_KODE:
+    'Serah di drop point TANPA kode ambil (HP pembeli mati, kode terkunci): cocokkan identitas penerima, tulis alasannya, dan isi kode authenticator. Bila pembeli menunjukkan kode, pakai "Serah dengan kode".',
   TIDAK_DIAMBIL:
     "Paket tidak diambil di drop point. Sesuai F-28 pesanan dianggap diterima: tanpa refund, tanpa WA ke pembeli. Status akhir, tidak bisa dibatalkan — butuh kode authenticator.",
 };
@@ -559,13 +602,14 @@ function FormStatus({
 }) {
   const qc = useQueryClient();
   const [ke, setKe] = useState(paket.statusBerikut[0] ?? "");
+  const totp = statusButuhTotp(paket, ke);
   const m = useMutation({
     mutationFn: (f: { alasan: string; kodeTotp: string }) =>
       apiPengiriman.ubahStatus(slotId, paket.id, {
         ke,
         versiSebelum: paket.versi,
         alasan: f.alasan,
-        ...(ke === "TIDAK_DIAMBIL" ? { kodeTotp: f.kodeTotp } : {}),
+        ...(totp ? { kodeTotp: f.kodeTotp } : {}),
       }),
     onSuccess: async () => {
       await qc.invalidateQueries({ queryKey: ["admin", "pengiriman"] });
@@ -606,7 +650,9 @@ function FormStatus({
       <p className="adm-catatan">
         {antarGagal
           ? "Penerima tidak bisa dihubungi: paket dibawa ke drop point zona, penerima mendapat WA tempat ambil. Tanpa ongkir tambahan."
-          : PENJELASAN_KE[ke]}
+          : paket.status === "SIAP_DIAMBIL" && ke === "DITERIMA"
+            ? PENJELASAN_KE["DITERIMA_TANPA_KODE"]
+            : PENJELASAN_KE[ke]}
         {paket.jenis === "INDIVIDU"
           ? " Pesanan individu: WA status kirim belum dikirim; tunai COD tetap dikonfirmasi di menu COD."
           : ""}
@@ -621,7 +667,7 @@ function FormStatus({
           maxLength={500}
         />
       </label>
-      {ke === "TIDAK_DIAMBIL" && (
+      {totp && (
         <label className="adm-field">
           <span>Kode authenticator (6 digit, kode baru)</span>
           <input
@@ -643,6 +689,85 @@ function FormStatus({
       <div className="l-cluster">
         <button className="btn btn--primary" disabled={m.isPending || ke === ""}>
           {m.isPending ? "Menyimpan…" : "Simpan status"}
+        </button>
+        <button type="button" className="btn btn--ghost" onClick={onTutup}>
+          Batal
+        </button>
+      </div>
+    </form>
+  );
+}
+
+/**
+ * T-062 (PK-11): serah di drop point dengan kode ambil dari layar pembeli. Kode tidak disimpan di state setelah
+ * dikirim dan tidak pernah ditampilkan panel. Salah berulang → server mengunci sementara + antrean tinjauan.
+ */
+function FormSerahKode({
+  slotId,
+  paket,
+  onTutup,
+}: {
+  slotId: string;
+  paket: PaketWeb;
+  onTutup: () => void;
+}) {
+  const qc = useQueryClient();
+  const [kode, setKode] = useState("");
+  const m = useMutation({
+    mutationFn: (k: string) =>
+      apiPengiriman.serahKode(slotId, paket.id, { kode: k, versiSebelum: paket.versi }),
+    onSuccess: async () => {
+      await qc.invalidateQueries({ queryKey: ["admin", "pengiriman"] });
+      onTutup();
+    },
+    // 422 salah / 423 terkunci / 409 basi: keadaan kode & versi paket berubah → muat ulang daftar.
+    onError: async () => {
+      await qc.invalidateQueries({ queryKey: ["admin", "pengiriman"] });
+    },
+    onSettled: () => {
+      setKode("");
+    },
+  });
+  const sah = kodeAmbilSah(kode);
+  return (
+    <form
+      className="card l-stack adm-kartu"
+      aria-labelledby="judul-serah-kode"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (sah) m.mutate(normalisasiKodeAmbil(kode));
+      }}
+    >
+      <h3 id="judul-serah-kode">Serah paket {paket.kode} dengan kode ambil</h3>
+      <p className="adm-catatan">
+        Minta penerima membuka halaman pesanan di aplikasi NEKAT, lalu ketik kode ambil 6
+        huruf/angka yang tampil di layarnya. Kode cocok → paket berstatus Diterima.{" "}
+        {keteranganKodeAmbil(paket)}
+      </p>
+      <label className="adm-field">
+        <span>Kode ambil (6 huruf/angka)</span>
+        <input
+          className="input adm-angka"
+          name="kodeAmbil"
+          value={kode}
+          onChange={(e) => {
+            setKode(e.target.value.toUpperCase());
+          }}
+          autoComplete="off"
+          autoCapitalize="characters"
+          spellCheck={false}
+          maxLength={9}
+          required
+        />
+      </label>
+      {m.error && (
+        <p className="adm-galat" role="alert">
+          {pesanSerahKode(m.error)}
+        </p>
+      )}
+      <div className="l-cluster">
+        <button className="btn btn--primary" disabled={m.isPending || !sah}>
+          {m.isPending ? "Mencocokkan…" : "Cocokkan & serahkan"}
         </button>
         <button type="button" className="btn btn--ghost" onClick={onTutup}>
           Batal

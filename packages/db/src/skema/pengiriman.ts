@@ -18,7 +18,7 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import { admin } from "./akun.js";
-import { dalam, idUuid, kolomAudit, kolomDibuat, ts } from "./_umum.js";
+import { bytea, dalam, idUuid, kolomAudit, kolomDibuat, ts } from "./_umum.js";
 import { grup, pesertaGrup } from "./grup.js";
 import { invoice } from "./invoice.js";
 import { dropPoint, slotKirim } from "./lokasi.js";
@@ -115,5 +115,35 @@ export const daftarAntarStop = pgTable(
   (t) => [
     primaryKey({ name: "daftar_antar_stop_pk", columns: [t.daftarAntarId, t.paketId] }),
     index("daftar_antar_stop_paket_idx").on(t.paketId),
+  ],
+);
+
+/**
+ * T-062 (PK-11, migrasi 0027): kode ambil drop point per paket. `kodeSandi` = AES-256-GCM
+ * (iv‖tag‖ct, AAD paket_id), `kodeHmac` = HMAC-SHA256 terikat paket_id; kunci dari env KODE_AMBIL_KUNCI.
+ * Trigger: INSERT hanya untuk paket SIAP_DIAMBIL ber-drop point; isi tetap; dipakai sekali; tanpa DELETE.
+ */
+export const kodeAmbilPaket = pgTable(
+  "kode_ambil_paket",
+  {
+    paketId: uuid("paket_id")
+      .primaryKey()
+      .references(() => paket.id, { onDelete: "restrict" }),
+    kodeSandi: bytea("kode_sandi").notNull(),
+    kodeHmac: bytea("kode_hmac").notNull(),
+    versiKunci: smallint("versi_kunci").notNull().default(1),
+    percobaanGagal: smallint("percobaan_gagal").notNull().default(0),
+    gagalTotal: integer("gagal_total").notNull().default(0),
+    terkunciSampai: ts("terkunci_sampai"),
+    dipakaiPada: ts("dipakai_pada"),
+    dipakaiAdminId: uuid("dipakai_admin_id").references(() => admin.id, { onDelete: "restrict" }),
+    ...kolomAudit,
+  },
+  () => [
+    check("kode_ambil_hmac_panjang", sql`octet_length(kode_hmac) = 32`),
+    check("kode_ambil_sandi_panjang", sql`octet_length(kode_sandi) BETWEEN 29 AND 64`),
+    check("kode_ambil_versi", sql`versi_kunci > 0`),
+    check("kode_ambil_hitungan", sql`percobaan_gagal >= 0 AND gagal_total >= percobaan_gagal`),
+    check("kode_ambil_dipakai_lengkap", sql`(dipakai_pada IS NULL) = (dipakai_admin_id IS NULL)`),
   ],
 );

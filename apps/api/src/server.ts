@@ -32,6 +32,7 @@ import {
   buatRepoPenyelesaianCod,
   buatRepoPesananIndividu,
   buatRepoStatusPesanan,
+  buatRepoKodeAmbil,
   buatRepoGrup,
   buatRepoKatalog,
   buatRepoKonfirmasi,
@@ -76,6 +77,8 @@ import { cekKonfigJaringan, hostBawaan } from "./konfig-jaringan.js";
 import { muatKonfigLokasi } from "./lokasi.js";
 import { buatAutentikasiPembeli } from "./masuk/autentikasi.js";
 import { bacaKonfigMasuk, type KonfigMasuk } from "./masuk/konfig.js";
+import { buatPenyandiKodeAmbil } from "./kode-ambil/kripto.js";
+import { bacaKonfigKodeAmbil, type KonfigKodeAmbil } from "./kode-ambil/konfig.js";
 import { hmacHp } from "./masuk/kripto.js";
 import { LayananMasukPembeli, type PeristiwaMasuk } from "./masuk/layanan.js";
 import { bolehEndpointDev, type OpsiRuteMasuk } from "./masuk/rute.js";
@@ -204,6 +207,19 @@ try {
 }
 
 // Gateway pembayaran (T-029): pagar mode test/live dari NODE_ENV + prefiks kunci (FP-02). Salah → gagal start.
+// T-062 kode ambil drop point (PK-11): KODE_AMBIL_KUNCI kosong → fitur nonaktif (gagal tertutup); terisi
+// tetapi tidak sah / sama dengan kunci lain → gagal start. Nilai kunci tidak pernah dicetak.
+let konfigKodeAmbil: KonfigKodeAmbil | null;
+try {
+  konfigKodeAmbil = bacaKonfigKodeAmbil(process.env);
+} catch (err) {
+  console.error((err as Error).message);
+  process.exit(1);
+}
+const penyandiKodeAmbil = konfigKodeAmbil
+  ? buatPenyandiKodeAmbil(konfigKodeAmbil.kunci, konfigKodeAmbil.versi)
+  : null;
+
 let konfigPembayaran: KonfigPembayaran;
 // Login OTP pembeli (T-016): aktif bila DATABASE_URL + HP_HMAC_KUNCI + OTP_KODE_KUNCI + SESI_PEMBELI_KUNCI.
 let konfigMasuk: KonfigMasuk | null;
@@ -293,7 +309,9 @@ if (db && konfigAdmin) {
     grup: buatRepoAdminGrup(db),
     aksiGrup: buatAksiGrupAdmin(db),
     // T-040: picking & daftar antar per slot + status kirim (izin pengiriman.*, kontak: pii.lihat).
-    pengiriman: buatRepoAdminPengiriman(db),
+    pengiriman: buatRepoAdminPengiriman(db, { kodeAmbil: penyandiKodeAmbil }),
+    // T-062: serah drop point dengan kode ambil (izin pengiriman.serah_kode); tanpa kunci → 503.
+    kodeAmbilAktif: penyandiKodeAmbil !== null,
     // T-041: laporan harian (izin laporan.lihat; nominal: laporan.keuangan + TOTP ulang).
     laporan: buatRepoAdminLaporan(db),
     // T-034: COD (izin cod.lihat; cabut manual cod.cabut & nilai KPI cod.ambang_ubah + TOTP ulang).
@@ -570,6 +588,11 @@ const app = buatApp({
   cod: { repo: db ? buatRepoCodPembeli(db) : null, ...autentikasiPembeli },
   tagihan,
   pesanan: { repo: db ? buatRepoStatusPesanan(db) : null, ...autentikasiPembeli },
+  // T-062 kode ambil drop point (H-11): butuh DB + KODE_AMBIL_KUNCI; kosong → 503 KODE_AMBIL_NONAKTIF.
+  kodeAmbil: {
+    repo: db && penyandiKodeAmbil ? buatRepoKodeAmbil(db, penyandiKodeAmbil) : null,
+    ...autentikasiPembeli,
+  },
   legal,
   webhookXendit,
   grup,
@@ -589,6 +612,11 @@ if (galatLegal)
   app.log.error({ legal: galatLegal }, "legal: manifes/berkas tidak bisa dibaca: rute legal 503");
 else if (!legal) app.log.warn("DATABASE_URL belum diisi: rute legal & persetujuan menjawab 503");
 if (!lokasi) app.log.warn("config/lokasi.json belum ada: rute zona menjawab 503");
+if (!penyandiKodeAmbil) {
+  app.log.warn(
+    "KODE_AMBIL_KUNCI belum diisi: kode ambil drop point nonaktif (pembeli 503, serah hanya tanpa kode + TOTP)",
+  );
+}
 if (!katalog) app.log.warn("DATABASE_URL belum diisi: rute katalog menjawab 503");
 if (!checkout.layanan) {
   app.log.warn(
