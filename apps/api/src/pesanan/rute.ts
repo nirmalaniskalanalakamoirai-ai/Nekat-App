@@ -53,6 +53,10 @@ const GALAT = {
   TIDAK_DITEMUKAN: { kode: "PESANAN_TIDAK_DITEMUKAN", pesan: "Pesanan tidak ditemukan." },
   BELUM_SIAP: { kode: "PESANAN_BELUM_SIAP", pesan: "Layanan sedang gangguan. Coba lagi nanti." },
   INTERNAL: { kode: "INTERNAL", pesan: "Terjadi kesalahan. Coba lagi nanti." },
+  PERLU_CS: {
+    kode: "BATAL_PERLU_CS",
+    pesan: "Pembatalan belum bisa diproses otomatis. Hubungi CS NEKAT dan sebutkan pesanan ini.",
+  },
   PEMBAYAR_TIDAK_AKTIF: {
     kode: "PEMBAYAR_TIDAK_AKTIF",
     pesan: "Akun pembayar tagihan ini sedang tidak aktif. Hubungi CS NEKAT untuk pembatalan.",
@@ -263,6 +267,10 @@ export const rutePesanan: FastifyPluginCallbackZod<OpsiRutePesanan> = (r, opsi, 
       });
       if (!h.ok) {
         if (h.kode === "TIDAK_DITEMUKAN") return reply.code(404).send(GALAT.TIDAK_DITEMUKAN);
+        // Pembayar tidak aktif: status akun pembayar lain tidak dibuka ke anggota (pesan umum CS).
+        if (h.kode === "PEMBAYAR_TIDAK_AKTIF" && h.sayaPembayar !== true) {
+          return reply.code(409).send(GALAT.PERLU_CS);
+        }
         return reply.code(409).send(galatMintaBatal(h.kode));
       }
       // Log hanya kode & id (tanpa nominal/PII).

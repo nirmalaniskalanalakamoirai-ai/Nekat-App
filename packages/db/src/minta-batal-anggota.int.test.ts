@@ -10,6 +10,9 @@
 //   hasil konsisten.
 // Jalan bila DATABASE_URL_TEST diisi. SEMUA DATA FIKTIF (rupiah = data uji, bukan harga/keputusan).
 import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { sql } from "drizzle-orm";
 import { kunciJobCutoff } from "@nekat/domain";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buatDb, jalankanMigrasi, tutupDb, type Db } from "./koneksi.js";
@@ -21,6 +24,7 @@ import {
   type SpekAnggotaUji,
 } from "./repo/fixture-grup-admin.test-util.js";
 import { grupTerkunciUji, terimaSemuaPicking } from "./repo/fixture-pengiriman.test-util.js";
+import { buatFixturPesanan, type FixturPesanan } from "./repo/fixture-pesanan.test-util.js";
 import { kredit } from "./repo/ledger-saldo.js";
 import { bacaInfoSlotDipindah, mintaBatalAnggota } from "./repo/minta-batal-anggota.js";
 import { buatRepoAdminPengiriman } from "./repo/pengiriman.js";
@@ -253,6 +257,15 @@ describe.skipIf(!URL_ADMIN)(
 
       // Daftar picking admin tidak memuat baris anggota yang batal; picking diterima → paket hanya 2 anggota,
       // stok lokal hanya dikurangi unit 2 anggota (reservasi peserta batal DILEPAS).
+      // N1: picking belum pernah diklaim → baris peserta dibuang dari payload di transaksi yang sama.
+      const payload = (
+        await q(`SELECT payload FROM outbox WHERE kunci_idempotensi = $1`, [g.kunciPicking])
+      )[0]?.["payload"] as { baris: { anggotaId: string }[] };
+      expect(payload.baris.map((x) => x.anggotaId)).not.toContain(b.pesertaId);
+      expect(payload.baris).toHaveLength(2);
+      expect(audit[0]).toMatchObject({
+        data: { pickingDisesuaikan: true, pickingPerluPeriksa: false },
+      });
       const pengiriman = buatRepoAdminPengiriman(db);
       const ds = await pengiriman.detailSlot(g.tujuan);
       const rincian = (ds?.daftarPicking ?? []).flatMap((x) => x.rincian);
@@ -344,6 +357,36 @@ describe.skipIf(!URL_ADMIN)(
           ),
         ),
       ).toMatch(/batal_peserta_slot/);
+      // Probe P1: pemilik & syarat benar, tetapi nominal 0 tanpa ledger padahal dana peserta > 0 → ditolak.
+      expect(
+        await pesanGalat(
+          q(
+            `INSERT INTO batal_peserta_slot (peserta_id, grup_id, akun_id, slot_batal_id, slot_tujuan_id, invoice_id,
+                                           pembayar_akun_id, jumlah_rp, ledger_id)
+           VALUES ($1, $2, $3, $4, $5, $6, $3, 0, NULL)`,
+            [c.pesertaId, g.grupId, c.akunId, g.asal, g.tujuan, c.invoiceId],
+          ),
+        ),
+      ).toMatch(/nominal wajib sama dengan dana peserta/);
+      // REFUND SLOT_BATAL peserta lewat kredit() langsung tanpa catatan batal → ditolak saat commit (deferred).
+      expect(
+        await pesanGalat(
+          db.transaction((tx) =>
+            kredit(tx, {
+              akunId: c.akunId,
+              jumlahRp: 1,
+              sumber: {
+                jenis: "REFUND",
+                alasan: "SLOT_BATAL",
+                invoiceId: c.invoiceId ?? "",
+                pesertaId: c.pesertaId,
+                slotId: g.asal,
+              },
+            }),
+          ),
+        ),
+      ).toMatch(/ledger_slot_batal_peserta/);
+      expect(await ledgerPeserta(c.pesertaId)).toHaveLength(0);
       expect(
         await pesanGalat(
           q(`UPDATE peserta_grup SET status = 'DIREFUND' WHERE id = $1`, [c.pesertaId]),
@@ -354,6 +397,77 @@ describe.skipIf(!URL_ADMIN)(
           q(`UPDATE batal_peserta_slot SET jumlah_rp = 0 WHERE peserta_id = $1`, [b.pesertaId]),
         ),
       ).toMatch(/append/i);
+    });
+
+    it("N1: picking sudah pernah dicoba kirim → payload tidak diubah, log pickingPerluPeriksa", async () => {
+      const g = await grupDipindah();
+      const b = g.anggota[0];
+      if (!b) throw new Error("fixture");
+      await q(`UPDATE outbox SET percobaan = 1 WHERE kunci_idempotensi = $1`, [g.kunciPicking]);
+      expect(await minta(b.akunId, b.pesertaId)).toMatchObject({ ok: true });
+      const payload = (
+        await q(`SELECT payload FROM outbox WHERE kunci_idempotensi = $1`, [g.kunciPicking])
+      )[0]?.["payload"] as { baris: { anggotaId: string }[] };
+      expect(payload.baris.map((x) => x.anggotaId)).toContain(b.pesertaId);
+      const audit = await q(
+        `SELECT data FROM log_audit WHERE jenis = 'ANGGOTA_MINTA_BATAL' AND ref_id = $1`,
+        [g.grupId],
+      );
+      expect(audit[0]).toMatchObject({
+        data: { pickingDisesuaikan: false, pickingPerluPeriksa: true },
+      });
+    });
+
+    it("isi balik pindah_slot_grup dari log_audit: grup dipindah dua kali, slot sumber wajib DIBATALKAN", async () => {
+      const a1 = await fx.buatSlot({ hari: hariSlot++ });
+      const t1 = await slotTujuan();
+      const t2 = await slotTujuan();
+      const palsu = await slotTujuan();
+      const g = await grupTerkunciUji(fx, a1, SPEK);
+      // Pindah lama (sebelum migrasi 0028): hanya log_audit, tanpa pindah_slot_grup.
+      await q(`UPDATE slot_kirim SET status = 'DIBATALKAN' WHERE id = $1`, [a1]);
+      await q(`UPDATE grup SET slot_kirim_id = $2 WHERE id = $1`, [g.grupId, t1]);
+      await q(`UPDATE slot_kirim SET status = 'DIBATALKAN' WHERE id = $1`, [t1]);
+      await q(`UPDATE grup SET slot_kirim_id = $2 WHERE id = $1`, [g.grupId, t2]);
+      const log = (asal: string, tujuan: string, waktu: string) =>
+        q(
+          `INSERT INTO log_audit (jenis, aktor, ref_jenis, ref_id, data, waktu)
+           VALUES ('SLOT_DIBATALKAN', 'ADMIN', 'slot_kirim', $1, $2, $3)`,
+          [asal, JSON.stringify({ slotTujuanId: tujuan, dipindah: [g.grupId] }), waktu],
+        );
+      await log(a1, t1, "2029-12-01T00:00:00Z");
+      await log(t1, t2, "2029-12-02T00:00:00Z");
+      // Slot sumber tidak DIBATALKAN (data log rusak) → dilewati.
+      await log(palsu, t2, "2029-12-03T00:00:00Z");
+      const mig = readFileSync(
+        fileURLToPath(new URL("../migrasi/0028_minta_batal_anggota_t067.sql", import.meta.url)),
+        "utf8",
+      );
+      const awal = mig.indexOf('INSERT INTO "pindah_slot_grup"');
+      const akhir = mig.indexOf("ON CONFLICT DO NOTHING;", awal);
+      const isiBalik = mig.slice(awal, akhir + "ON CONFLICT DO NOTHING".length);
+      expect(isiBalik).toMatch(/s\.status = 'DIBATALKAN'/);
+      // Di migrasi, isi balik berjalan SEBELUM trigger penjaga dibuat; di sini trigger dimatikan sementara.
+      await db.transaction(async (tx) => {
+        await tx.execute(sql.raw(`SET LOCAL session_replication_role = replica`));
+        await tx.execute(sql.raw(isiBalik));
+      });
+      const r = await q(
+        `SELECT slot_asal_id, slot_tujuan_id FROM pindah_slot_grup WHERE grup_id = $1
+          ORDER BY dipindah_pada, id`,
+        [g.grupId],
+      );
+      expect(r).toEqual([
+        { slot_asal_id: a1, slot_tujuan_id: t1 },
+        { slot_asal_id: t1, slot_tujuan_id: t2 },
+      ]);
+      // Minta batal memakai pindah TERAKHIR: kunci ledger = slot t1.
+      const b = g.anggota[0];
+      if (!b) throw new Error("fixture");
+      expect(await minta(b.akunId, b.pesertaId)).toMatchObject({ ok: true, jumlahRp: b.totalRp });
+      expect(await ledgerPeserta(b.pesertaId)).toEqual([
+        expect.objectContaining({ kunci_idempotensi: `refund:${b.pesertaId}:SLOT_BATAL:${t1}` }),
+      ]);
     });
 
     it("halangan: tidak dipindah, lewat batas cut-off slot baru, akun lain, tagihan tidak lunas", async () => {
@@ -522,6 +636,119 @@ describe.skipIf(!URL_ADMIN)(
           }
         }
       }
+    });
+  },
+);
+
+describe.skipIf(!URL_ADMIN)(
+  "T-067 mode HOST, banyak anggota satu tagihan (PostgreSQL nyata)",
+  () => {
+    let f: FixturPesanan;
+    const T0 = new Date("2031-06-01T03:00:00Z");
+    const MENIT = 60_000;
+
+    beforeAll(async () => {
+      f = await buatFixturPesanan(URL_ADMIN ?? "", "t067host");
+    });
+    afterAll(async () => {
+      await f.tutup();
+    });
+
+    it("anggota-anggota batal paralel → dana per peserta ke saldo host, Σ ≤ total; host terakhir → grup BATAL", async () => {
+      const host = await f.akun();
+      const a1 = await f.akun();
+      const a2 = await f.akun();
+      const a3 = await f.akun();
+      const g = await f.grup({
+        cutOff: new Date(T0.getTime() - 24 * 60 * MENIT),
+        peserta: [
+          { akun: host, peran: "HOST", status: "TERKUNCI" },
+          { akun: a1, status: "TERKUNCI" },
+          { akun: a2, status: "TERKUNCI" },
+          { akun: a3, status: "TERKUNCI" },
+        ],
+        status: "HARGA_TERKUNCI",
+        caraBayar: "HOST",
+      });
+      // Satu tagihan gabungan LUNAS dibayar host: 4 peserta × 20.000 (data uji).
+      const inv = await f.invoice({
+        grupId: g.grupId,
+        pembayar: host.id,
+        peserta: g.peserta.map((p) => p.pesertaId),
+        terbit: new Date(T0.getTime() - 26 * 60 * MENIT),
+        kedaluwarsa: new Date(T0.getTime() - 25 * 60 * MENIT),
+        totalRp: 80_000,
+        status: "LUNAS",
+      });
+      const tujuan = await f.slot(new Date(T0.getTime() + 3 * 24 * 60 * MENIT));
+      await f.q(`UPDATE slot_kirim SET status = 'DIBATALKAN' WHERE id = $1`, [g.slotId]);
+      await f.q(`UPDATE grup SET slot_kirim_id = $2 WHERE id = $1`, [g.grupId, tujuan]);
+      await f.q(
+        `INSERT INTO pindah_slot_grup (grup_id, slot_asal_id, slot_tujuan_id) VALUES ($1, $2, $3)`,
+        [g.grupId, g.slotId, tujuan],
+      );
+      const [ph, p1, p2, p3] = g.peserta;
+      if (!ph || !p1 || !p2 || !p3) throw new Error("fixture");
+      // Kredit sebelumnya khusus peserta a1 (selisih harga) → dana a1 berkurang, peserta lain tetap.
+      await f.db.transaction((tx) =>
+        kredit(tx, {
+          akunId: host.id,
+          jumlahRp: 1_500,
+          sumber: {
+            jenis: "SELISIH_HARGA",
+            invoiceId: inv,
+            grupId: g.grupId,
+            pesertaId: p1.pesertaId,
+          },
+        }),
+      );
+      const saldoHost = async () =>
+        Number(
+          (
+            await f.q(
+              `SELECT COALESCE((SELECT saldo_rp FROM akun_saldo WHERE akun_id = $1), 0)::bigint AS v`,
+              [host.id],
+            )
+          )[0]?.["v"],
+        );
+      const awal = await saldoHost();
+      const hasil = await Promise.all([
+        mintaBatalAnggota(f.db, { akunId: a1.id, pesertaId: p1.pesertaId, sekarang: T0 }),
+        mintaBatalAnggota(f.db, { akunId: a2.id, pesertaId: p2.pesertaId, sekarang: T0 }),
+        mintaBatalAnggota(f.db, { akunId: a2.id, pesertaId: p2.pesertaId, sekarang: T0 }),
+        mintaBatalAnggota(f.db, { akunId: a3.id, pesertaId: p3.pesertaId, sekarang: T0 }),
+      ]);
+      expect(hasil.map((h) => h.ok && h.jumlahRp)).toEqual([18_500, 20_000, 20_000, 20_000]);
+      for (const h of hasil) expect(h).toMatchObject({ ok: true, keSaldoPembayarLain: true });
+      expect(await saldoHost()).toBe(awal + 58_500);
+      const led = await f.q(
+        `SELECT referensi_id, jumlah_rp::bigint AS j, akun_id FROM ledger_saldo
+        WHERE invoice_id = $1 AND kunci_idempotensi LIKE 'refund:%:SLOT_BATAL:%' ORDER BY referensi_id`,
+        [inv],
+      );
+      expect(led).toHaveLength(3);
+      for (const l of led) expect(l["akun_id"]).toBe(host.id);
+      expect(await f.q(`SELECT status FROM grup WHERE id = $1`, [g.grupId])).toEqual([
+        { status: "HARGA_TERKUNCI" },
+      ]);
+      // Host juga batal → tidak ada peserta TERKUNCI tersisa → grup BATAL; Σ kembali = total tagihan.
+      const h = await mintaBatalAnggota(f.db, {
+        akunId: host.id,
+        pesertaId: ph.pesertaId,
+        sekarang: T0,
+      });
+      expect(h).toMatchObject({
+        ok: true,
+        jumlahRp: 20_000,
+        keSaldoPembayarLain: false,
+        grupBatal: true,
+      });
+      const total = await f.q(
+        `SELECT COALESCE(SUM(jumlah_rp), 0)::bigint AS v FROM ledger_saldo
+        WHERE invoice_id = $1 AND jenis IN ('REFUND', 'REFUND_ONGKIR', 'SELISIH_HARGA')`,
+        [inv],
+      );
+      expect(Number(total[0]?.["v"])).toBe(80_000);
     });
   },
 );

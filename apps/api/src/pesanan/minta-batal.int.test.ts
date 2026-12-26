@@ -188,6 +188,29 @@ describe.skipIf(!URL_ADMIN)("T-067 API minta batal anggota (PostgreSQL nyata)", 
     expect(d.ringkasan.status).toBe("BATAL");
   });
 
+  it("pembayar (host) dibekukan → anggota mendapat 409 umum BATAL_PERLU_CS tanpa status akun host; tanpa efek", async () => {
+    await f.q(
+      `UPDATE akun SET status = 'DIBEKUKAN', dibekukan_alasan = 'uji T-067' WHERE id = $1`,
+      [host.id],
+    );
+    try {
+      const id = g.peserta[2]?.pesertaId ?? "";
+      const r = await panggil("POST", anggota2.id, `/api/pesanan/${id}/minta-batal`);
+      expect(r.statusCode).toBe(409);
+      expect(r.json()).toEqual({
+        kode: "BATAL_PERLU_CS",
+        pesan:
+          "Pembatalan belum bisa diproses otomatis. Hubungi CS NEKAT dan sebutkan pesanan ini.",
+      });
+      expect(r.body).not.toMatch(/beku|pembayar/i);
+      expect(await saldo(host.id)).toBe(20_000);
+    } finally {
+      await f.q(`UPDATE akun SET status = 'AKTIF', dibekukan_alasan = NULL WHERE id = $1`, [
+        host.id,
+      ]);
+    }
+  });
+
   it("setelah cut-off slot pengganti → 409 BATAL_LEWAT_BATAS (teks Indonesia), detail menampilkan alasan", async () => {
     jam = cutOffBaru;
     try {

@@ -12,6 +12,8 @@
 --      di slot tujuan pindah TERAKHIR, tagihan aktif LUNAS milik pembayar, entri ledger cocok dengan kunci.
 --   3. peserta_grup TERKUNCI → DIREFUND hanya bila baris `batal_peserta_slot` peserta itu ada (jalan lain dari
 --      TERKUNCI ke DIREFUND tidak ada; G4/G8 berangkat dari LUNAS).
+--   4. ledger_saldo: REFUND SLOT_BATAL ber-referensi PESERTA_GRUP wajib dirujuk `batal_peserta_slot` saat commit
+--      (constraint trigger DEFERRED). Nominal baris batal wajib = dana peserta tersisa (trigger INSERT).
 -- Semua fungsi baru: `SET search_path = pg_catalog, public, pg_temp` (CWE-426); tabel baru menolak TRUNCATE (T-056).
 -- NOMOR: 0028 di stack T-063/T-066 (0027 = T-063 → 0030 saat merge); saat merge berkas ini DIGANTI NAMA mengikuti
 -- urutan main. `when` 1798200000000 > 0027 (1798100000000).
@@ -44,7 +46,7 @@ SELECT DISTINCT ON (d.grup_id, la.ref_id) d.grup_id::uuid, la.ref_id::uuid, (la.
    AND (la.data->>'slotTujuanId') ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
    AND la.ref_id <> la.data->>'slotTujuanId'
    AND EXISTS (SELECT 1 FROM "grup" g WHERE g.id = d.grup_id::uuid)
-   AND EXISTS (SELECT 1 FROM "slot_kirim" s WHERE s.id = la.ref_id::uuid)
+   AND EXISTS (SELECT 1 FROM "slot_kirim" s WHERE s.id = la.ref_id::uuid AND s.status = 'DIBATALKAN')
    AND EXISTS (SELECT 1 FROM "slot_kirim" s WHERE s.id = (la.data->>'slotTujuanId')::uuid)
  ORDER BY d.grup_id, la.ref_id, la.waktu, la.id
 ON CONFLICT DO NOTHING;
@@ -119,6 +121,7 @@ DECLARE
   p record;
   pd record;
   l record;
+  dana numeric;
   kunci text := 'refund:' || NEW.peserta_id::text || ':SLOT_BATAL:' || NEW.slot_batal_id::text;
 BEGIN
   SELECT ps.status, ps.akun_id, ps.grup_id, g.status AS grup_status, g.slot_kirim_id
@@ -143,6 +146,24 @@ BEGIN
                   WHERE ip.invoice_id = NEW.invoice_id AND ip.peserta_id = NEW.peserta_id AND ip.aktif
                     AND i.status = 'LUNAS' AND i.pembayar_akun_id = NEW.pembayar_akun_id) THEN
     RAISE EXCEPTION 'batal_peserta_slot: tagihan aktif peserta wajib LUNAS milik pembayar'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- Nominal WAJIB = dana peserta tersisa: Σ nilai SEMUA baris peserta di tagihan itu − Σ kredit REFUND /
+  -- REFUND_ONGKIR / SELISIH_HARGA yang beratribusi ke peserta (referensi barisnya atau peserta_grup = dia), tidak
+  -- termasuk entri SLOT_BATAL milik baris ini sendiri.
+  SELECT COALESCE((SELECT SUM(b.nilai_rp) FROM public.baris_invoice b
+                    WHERE b.invoice_id = NEW.invoice_id AND b.peserta_id = NEW.peserta_id), 0)::numeric
+         - COALESCE((SELECT SUM(x.jumlah_rp) FROM public.ledger_saldo x
+                      WHERE x.invoice_id = NEW.invoice_id
+                        AND x.jenis IN ('REFUND', 'REFUND_ONGKIR', 'SELISIH_HARGA')
+                        AND x.id IS DISTINCT FROM NEW.ledger_id
+                        AND ((x.referensi_jenis = 'BARIS_INVOICE' AND x.referensi_id IN (
+                               SELECT b.id FROM public.baris_invoice b
+                                WHERE b.invoice_id = NEW.invoice_id AND b.peserta_id = NEW.peserta_id))
+                             OR (x.referensi_jenis = 'PESERTA_GRUP' AND x.referensi_id = NEW.peserta_id))), 0)::numeric
+    INTO dana;
+  IF dana IS DISTINCT FROM NEW.jumlah_rp::numeric THEN
+    RAISE EXCEPTION 'batal_peserta_slot: nominal wajib sama dengan dana peserta tersisa'
       USING ERRCODE = 'check_violation';
   END IF;
   IF NEW.ledger_id IS NULL THEN
@@ -183,3 +204,27 @@ END $$;
 --> statement-breakpoint
 CREATE TRIGGER "peserta_grup_batal_slot" BEFORE UPDATE OF status ON "peserta_grup"
   FOR EACH ROW EXECUTE FUNCTION cek_peserta_batal_slot();
+--> statement-breakpoint
+
+-- 4. ledger_saldo: entri REFUND SLOT_BATAL per PESERTA (jalur T-067, referensi PESERTA_GRUP) wajib dirujuk baris
+--    `batal_peserta_slot` saat commit (constraint trigger DEFERRED: repo menulis ledger lebih dulu, lalu baris batal
+--    di transaksi yang sama). Entri SLOT_BATAL pesanan individu T-063 (`refund:{invoice}:SLOT_BATAL:{slot}`,
+--    referensi INVOICE) tidak tersentuh.
+CREATE OR REPLACE FUNCTION cek_ledger_slot_batal_peserta() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+BEGIN
+  IF NEW.jenis = 'REFUND' AND NEW.referensi_jenis = 'PESERTA_GRUP'
+     AND NEW.kunci_idempotensi LIKE 'refund:%:SLOT_BATAL:%'
+     AND NOT EXISTS (SELECT 1 FROM public.batal_peserta_slot b
+                      WHERE b.ledger_id = NEW.id AND b.peserta_id = NEW.referensi_id) THEN
+    RAISE EXCEPTION 'ledger_slot_batal_peserta: REFUND SLOT_BATAL peserta wajib punya catatan batal_peserta_slot'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NULL;
+END $$;
+--> statement-breakpoint
+CREATE CONSTRAINT TRIGGER "ledger_saldo_slot_batal_peserta" AFTER INSERT ON "ledger_saldo"
+  DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW EXECUTE FUNCTION cek_ledger_slot_batal_peserta();

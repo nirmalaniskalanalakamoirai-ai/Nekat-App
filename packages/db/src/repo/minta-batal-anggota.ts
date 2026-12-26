@@ -5,14 +5,15 @@
 // tutup slot / batal slot F-21 / picking diterima, yang semuanya mengunci grup LEBIH DULU):
 //   grup FOR UPDATE → slot_kirim (slot grup sekarang) FOR SHARE → reservasi_stok baris peserta FOR UPDATE (posisi
 //   "stok SKU", urut id) → peserta_grup FOR UPDATE → kunciLedgerBatch: invoice FOR UPDATE → akun pembayar FOR SHARE
-//   → akun_saldo FOR UPDATE. Data uang (baris & kredit) dibaca SETELAH kunci invoice: semua penulis kredit
+//   → akun_saldo FOR UPDATE → outbox PICKING terakhir grup FOR UPDATE. Data uang (baris & kredit) dibaca SETELAH kunci invoice: semua penulis kredit
 //   mengunci invoice lebih dulu, jadi nominal yang dihitung final untuk transaksi ini.
 // Idempotensi berlapis: (1) baris `batal_peserta_slot` UNIK per peserta (permintaan ulang / ketuk dua kali →
 // hasil yang sama tanpa efek); (2) kunci ledger `refund:{peserta}:SLOT_BATAL:{slot}`; (3) pagar ledger per
 // peserta di `kredit()` (satu SLOT_BATAL per peserta, Σ kredit ≤ Σ nilai baris); (4) trigger 0028.
 // Efek: REFUND dana peserta tersisa ke saldo PEMBAYAR (mode HOST → host, G-06b), peserta TERKUNCI → DIREFUND
 // (tidak dibuatkan paket / daftar antar), reservasi baris peserta → DILEPAS (mode lokal: tidak ikut dikurangi
-// saat picking), daftar picking admin tidak memuat barisnya. Tidak ada peserta TERKUNCI tersisa → grup BATAL +
+// saat picking), daftar picking admin tidak memuat barisnya, payload picking yang belum pernah dikirim dibuang
+// barisnya (yang sudah dicoba kirim → log `pickingPerluPeriksa`). Tidak ada peserta TERKUNCI tersisa → grup BATAL +
 // permintaan picking yang belum terkirim KEDALUWARSA. Sisa grup tetap jalan walau < 3 (ongkir-slot §5.4 langkah 4).
 import {
   danaPesertaTagihan,
@@ -21,6 +22,7 @@ import {
   type DataMintaBatal,
   type HalanganMintaBatal,
 } from "@nekat/domain";
+import { permintaanPickingSchema } from "@nekat/shared";
 import { sql } from "drizzle-orm";
 import type { Db } from "../koneksi.js";
 import { logAudit } from "../skema/index.js";
@@ -41,7 +43,12 @@ export type HasilMintaBatal =
       readonly grupBatal: boolean;
       readonly dibatalkanPada: Date;
     }
-  | { readonly ok: false; readonly kode: KodeTolakMintaBatal };
+  | {
+      readonly ok: false;
+      readonly kode: KodeTolakMintaBatal;
+      /** Hanya PEMBAYAR_TIDAK_AKTIF: pemohon = pembayar (selain itu pesan umum "hubungi CS", K-32). */
+      readonly sayaPembayar?: boolean;
+    };
 
 /** Info untuk halaman pesanan (dibaca tanpa kunci; keputusan selalu diulang di dalam kunci). */
 export interface InfoSlotDipindah {
@@ -62,7 +69,10 @@ export interface InfoSlotDipindah {
 }
 
 class GalatMintaBatal extends Error {
-  constructor(readonly kode: KodeTolakMintaBatal) {
+  constructor(
+    readonly kode: KodeTolakMintaBatal,
+    readonly sayaPembayar?: boolean,
+  ) {
     super(kode);
     this.name = "GalatMintaBatal";
   }
@@ -336,7 +346,9 @@ export async function mintaBatalAnggota(
           },
         });
         // Pembayar beku/dihapus: tidak ada yang ditulis; pembeli diarahkan ke CS (tanpa DANA_DITAHAN baru).
-        if (!k.ok) throw new GalatMintaBatal("PEMBAYAR_TIDAK_AKTIF");
+        if (!k.ok) {
+          throw new GalatMintaBatal("PEMBAYAR_TIDAK_AKTIF", e.pembayarAkunId === m.akunId);
+        }
         ledgerId = k.idEntri;
       }
 
@@ -375,10 +387,40 @@ export async function mintaBatalAnggota(
            WHERE grup_id = ${grupId} AND jenis = 'PICKING' AND status = 'MENUNGGU'`);
         pickingDihentikan = o.rowCount ?? 0;
       }
-      const picking = await tx.execute<{ status: string; percobaan: number }>(sql`
-        SELECT status, percobaan FROM outbox WHERE grup_id = ${grupId} AND jenis = 'PICKING'
-         ORDER BY dibuat_pada DESC, id DESC LIMIT 1`);
-      const pk = picking.rows[0];
+      // 9. Picking (N1). Permintaan terakhir yang BELUM PERNAH diklaim (MENUNGGU, percobaan 0) → baris peserta
+      //    dibuang dari payload di transaksi ini (outbox FOR UPDATE: klaim memakai SKIP LOCKED dan menaikkan
+      //    percobaan, jadi percobaan 0 yang terbaca di bawah kunci = belum pernah dikirim ke Gudang). Selain itu
+      //    (sudah dicoba / GAGAL) → `pickingPerluPeriksa`: Gudang mungkin sudah menerima baris peserta ini
+      //    (picking v2 = AG-05/PK-12 belum ada).
+      let pickingDisesuaikan = false;
+      let pickingPerluPeriksa = false;
+      if (!grupBatal) {
+        const pr = await tx.execute<{
+          id: string;
+          status: string;
+          percobaan: number;
+          payload: unknown;
+        }>(sql`
+          SELECT id, status, percobaan, payload FROM outbox WHERE grup_id = ${grupId} AND jenis = 'PICKING'
+           ORDER BY dibuat_pada DESC, id DESC LIMIT 1 FOR UPDATE`);
+        const pk = pr.rows[0];
+        if (pk?.status === "MENUNGGU" && pk.percobaan === 0) {
+          const p = permintaanPickingSchema.parse(pk.payload);
+          const baris = p.baris.filter((b) => b.anggotaId.toLowerCase() !== m.pesertaId);
+          if (baris.length === 0) {
+            await tx.execute(sql`
+              UPDATE outbox SET status = 'KEDALUWARSA', galat_terakhir = 'TANPA_BARIS' WHERE id = ${pk.id}`);
+            pickingDisesuaikan = true;
+          } else if (baris.length !== p.baris.length) {
+            const baru = permintaanPickingSchema.parse({ ...p, baris });
+            await tx.execute(sql`
+              UPDATE outbox SET payload = ${JSON.stringify(baru)}::jsonb WHERE id = ${pk.id}`);
+            pickingDisesuaikan = true;
+          }
+        } else if (pk !== undefined && pk.status !== "KEDALUWARSA" && pk.status !== "TERKIRIM") {
+          pickingPerluPeriksa = true;
+        }
+      }
 
       // 9. Log (tanpa PII) untuk panel admin.
       await tx.insert(logAudit).values({
@@ -396,9 +438,8 @@ export async function mintaBatalAnggota(
           reservasiDilepas: lepas.rowCount ?? 0,
           grupBatal,
           pickingDihentikan,
-          // Permintaan picking lama yang SUDAH pernah dicoba kirim masih memuat baris peserta ini (AG-05/PK-12:
-          // picking v2 belum dibangun) → admin/gudang perlu mengecualikannya.
-          pickingPerluPeriksa: pk !== undefined && pk.status !== "KEDALUWARSA" && pk.percobaan > 0,
+          pickingDisesuaikan,
+          pickingPerluPeriksa,
         },
       });
       return {
@@ -411,7 +452,11 @@ export async function mintaBatalAnggota(
       };
     });
   } catch (err) {
-    if (err instanceof GalatMintaBatal) return { ok: false, kode: err.kode };
+    if (err instanceof GalatMintaBatal) {
+      return err.sayaPembayar === undefined
+        ? { ok: false, kode: err.kode }
+        : { ok: false, kode: err.kode, sayaPembayar: err.sayaPembayar };
+    }
     throw err;
   }
 }

@@ -419,8 +419,9 @@ export function DetailGrup() {
             </tbody>
           </table>
           <p className="adm-catatan">
-            Peserta ini tidak dibuatkan paket. Bila permintaan picking ke gudang sudah terkirim
-            sebelum pembatalan, barangnya perlu dikeluarkan dari picking secara manual.
+            Peserta ini tidak dibuatkan paket. Permintaan picking yang belum pernah dikirim sudah
+            disesuaikan; bila sudah pernah dicoba kirim ke gudang sebelum pembatalan (lihat log),
+            barangnya perlu dikeluarkan dari picking secara manual.
           </p>
         </>
       )}
