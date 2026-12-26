@@ -23,6 +23,7 @@ import {
 } from "./api";
 import { normalisasiKode, pathCheckout, pathGrup } from "./kode";
 import { PilihDropPoint } from "./PilihDropPoint";
+import { PindahJadwal } from "./PindahJadwal";
 import {
   barangAsalGagal,
   kodeTerpilih,
@@ -38,6 +39,7 @@ import {
   pesanGalatAksi,
   putuskanTampilan,
   ringkasanSyarat,
+  TEKS_HARGA_BELUM_FINAL,
   teksProgresAkun,
   teksSetelahKeluar,
   teksStatusGrup,
@@ -422,6 +424,23 @@ function IsiHalamanGrup({ kode }: { kode: string | null }) {
             />
           )}
           <AjakanPasang menempel={false} />
+          {tampilan.jenis === "ANGGOTA" &&
+            tampilan.bisaKeluar &&
+            anggota.grup.peranSaya === "HOST" &&
+            !anggota.grup.tagihanTerbit && (
+              <PindahJadwal
+                grup={anggota.grup}
+                online={online}
+                onBerhasil={(k) => {
+                  qc.setQueryData<BacaGrup>(kunci, { ...k, jenis: "ANGGOTA" });
+                  void segarkanGrupSaya(qc);
+                  setPesanAksi(null);
+                  setInfo(
+                    "Jadwal kirim dipindah. Anggota diberi tahu dan perlu menekan Siap lagi.",
+                  );
+                }}
+              />
+            )}
           {tampilan.jenis === "ANGGOTA" && tampilan.bisaKeluar && (
             <div className="l-stack l-stack--sm grup__keluar">
               {konfirmasiKeluar ? (
@@ -605,6 +624,8 @@ function KeranjangSaya({ k }: { k: GrupAnggota }) {
               Hemat {rupiah(k.keranjang.perbandingan.hemat)} dibanding beli sendiri.
             </p>
           )}
+          {/* GR-02 (DIPUTUSKAN 2026-12-24 sementara): syarat & harga dihitung ulang saat tagihan terbit. */}
+          {!k.grup.tagihanTerbit && <p className="grup__catatan">{TEKS_HARGA_BELUM_FINAL}</p>}
         </>
       )}
     </div>

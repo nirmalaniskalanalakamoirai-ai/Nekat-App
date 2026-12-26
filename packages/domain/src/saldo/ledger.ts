@@ -60,6 +60,17 @@ export type SumberKredit =
       readonly pesertaId: string;
       readonly slotId: string;
     }
+  | {
+      /**
+       * CO-04 (DIPUTUSKAN 2026-12-24 sementara): A8 (semua barang peserta tidak teralokasi saat cut-off) →
+       * biaya admin peserta ikut kembali. Satu entri per (peserta, grup).
+       */
+      readonly jenis: "REFUND";
+      readonly alasan: "BIAYA_ADMIN_A8";
+      readonly invoiceId: string;
+      readonly pesertaId: string;
+      readonly grupId: string;
+    }
   | { readonly jenis: "REFUND"; readonly alasan: "STOK_HABIS"; readonly barisInvoiceId: string }
   | {
       readonly jenis: "REFUND";
@@ -177,6 +188,15 @@ function identitasRefund(s: SumberRefund): IdentitasEntri {
       return {
         jenis: "REFUND",
         kunciIdempotensi: `refund:${p}:SLOT_BATAL:${uuidKanonik(s.slotId)}`,
+        referensiJenis: "PESERTA_GRUP",
+        referensiId: p,
+      };
+    }
+    case "BIAYA_ADMIN_A8": {
+      const p = uuidKanonik(s.pesertaId);
+      return {
+        jenis: "REFUND",
+        kunciIdempotensi: `refund:${p}:BIAYA_ADMIN_A8:${uuidKanonik(s.grupId)}`,
         referensiJenis: "PESERTA_GRUP",
         referensiId: p,
       };

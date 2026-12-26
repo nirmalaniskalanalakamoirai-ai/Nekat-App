@@ -596,7 +596,8 @@ async function ikatSumber(tx: Tx, s: SumberKredit): Promise<SumberTerikat> {
   switch (s.jenis) {
     case "REFUND":
       switch (s.alasan) {
-        case "GRUP_BATAL": {
+        case "GRUP_BATAL":
+        case "BIAYA_ADMIN_A8": {
           const i = uuidKanonik(s.invoiceId);
           await wajibPesertaDiInvoice(tx, i, uuidKanonik(s.pesertaId), uuidKanonik(s.grupId));
           return { invoiceId: i };
@@ -684,6 +685,35 @@ async function wajibAlokasiPertama(tx: Tx, barisId: string, kunci: string): Prom
  * menutup kombinasi refund penuh baris + selisih. SELISIH untuk peserta tanpa baris BARANG ditolak (R2).
  * Baris yang dirujuk refund ikut dihitung walau sudah `dibatalkan` (urutan K-29: tandai batal → refund).
  */
+/**
+ * CO-04 (T-068): pagar refund biaya admin A8 per peserta — Σ entri `refund:{peserta}:BIAYA_ADMIN_A8:*` (+ jumlah
+ * baru) ≤ Σ baris BIAYA_ADMIN + BIAYA_ADMIN_PAGAR peserta itu di invoice sumber (baris belum dibatalkan).
+ * Dihitung BigInt di SQL di bawah kunci invoice; lapis kedua setelah domain cut-off.
+ */
+async function wajibDalamBiayaAdminPeserta(
+  tx: Tx,
+  invoiceId: string,
+  pesertaId: string,
+  jumlah: number,
+): Promise<void> {
+  const r = await tx.execute<{ lolos: boolean | null }>(sql`
+    SELECT (COALESCE((SELECT SUM(l.jumlah_rp) FROM ledger_saldo l
+                       WHERE l.jenis = 'REFUND' AND l.referensi_jenis = 'PESERTA_GRUP'
+                         AND l.referensi_id = ${pesertaId}::uuid
+                         AND l.kunci_idempotensi LIKE 'refund:%:BIAYA_ADMIN_A8:%'), 0)
+            + ${jumlah}::bigint)
+           <= COALESCE((SELECT SUM(b.nilai_rp) FROM baris_invoice b
+                         WHERE b.invoice_id = ${invoiceId} AND b.peserta_id = ${pesertaId}::uuid
+                           AND b.jenis IN ('BIAYA_ADMIN', 'BIAYA_ADMIN_PAGAR') AND NOT b.dibatalkan), 0)
+           AS lolos`);
+  if (r.rows[0]?.lolos !== true) {
+    throw new GalatSaldo(
+      "MELEBIHI_DIBAYAR",
+      "Refund biaya admin melebihi biaya admin peserta di invoice sumber",
+    );
+  }
+}
+
 async function wajibDalamNilaiBarangPeserta(
   tx: Tx,
   invoiceId: string,
@@ -802,6 +832,8 @@ export async function kredit(tx: Tx, m: MasukanKredit): Promise<HasilKredit> {
       await wajibDalamNilaiBarangPeserta(tx, inv.id, { barisId: id.referensiId }, jumlah);
     } else if (m.sumber.jenis === "SELISIH_HARGA") {
       await wajibDalamNilaiBarangPeserta(tx, inv.id, { pesertaId: id.referensiId }, jumlah);
+    } else if (m.sumber.jenis === "REFUND" && m.sumber.alasan === "BIAYA_ADMIN_A8") {
+      await wajibDalamBiayaAdminPeserta(tx, inv.id, id.referensiId, jumlah);
     }
   }
 

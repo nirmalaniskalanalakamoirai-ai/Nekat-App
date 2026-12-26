@@ -17,8 +17,10 @@ import {
   cekAkunBolehIkut,
   cekBolehUbahKeranjang,
   cekGrupMasihMengumpulkan,
+  cekPindahSlotHost,
   cekSlotBolehGabung,
   cekUbahBaris,
+  GalatCheckout,
   cekZona,
   galatGrup,
   hitungSyaratGrup,
@@ -47,6 +49,9 @@ import type { Db } from "../koneksi.js";
 // Keputusan §3 + F-23: SATU aturan persetujuan S&K/Kebijakan Privasi untuk gerbang grup dan layar
 // persetujuan (T-017, docs/spec/T-017-persetujuan-sk.md §2, §6).
 import { sudahSetujuSk } from "./persetujuan-legal.js";
+// O-09 (T-068): kapasitas slot tujuan memakai pemeriksaan CD-06 yang SAMA dengan penerbitan tagihan.
+// (Siklus impor checkout.ts ↔ grup.ts aman: hanya fungsi yang dipakai saat dipanggil, bukan saat modul dimuat.)
+import { kunciDanCekKapasitasSlot } from "./checkout.js";
 import {
   akun,
   alamat,
@@ -55,6 +60,8 @@ import {
   itemKeranjang,
   keranjang,
   konfigurasi,
+  logAudit,
+  outbox,
   pesertaGrup,
   slotKirim,
   STATUS_PESERTA_NONAKTIF,
@@ -71,6 +78,12 @@ export const KUNCI_KONFIG_GRUP = {
   ttlMenit: "invoice.ttl_menit",
   minMenitGrupBaru: "slot.min_menit_grup_baru",
 } as const;
+
+/**
+ * O-09 (T-068): batas TEKNIS pemindahan slot oleh host per grup per 24 jam (anti spam WA & pencabutan Siap
+ * berulang). Bukan angka bisnis.
+ */
+export const MAKS_PINDAH_SLOT_PER_GRUP_PER_HARI = 3;
 
 /** Percobaan membuat kode unik sebelum menyerah (ruang 32^6; tabrakan sangat jarang, M-10). */
 const PERCOBAAN_KODE = 8;
@@ -616,11 +629,47 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
           sisa.map((x) => ({ ...x, akunAktif: x.statusAkun === "AKTIF" })),
         );
         if (!baru) {
+          // GR-04 (DIPUTUSKAN 2026-12-24 sementara): masih ada peserta tetapi tidak satu pun akun AKTIF
+          // (semua dibekukan) → grup BATAL; peserta sisa ikut BATAL (belum ada tagihan → tanpa dana). Akun
+          // beku tidak menerima WA (T-010 §2.1), jadi tidak ada outbox.
+          if (sisa.length > 0) {
+            const dibatalkan = await tx
+              .update(pesertaGrup)
+              .set({ status: "BATAL", diubahPada: m.sekarang })
+              .where(
+                and(
+                  inArray(
+                    pesertaGrup.id,
+                    sisa.map((x) => x.id),
+                  ),
+                  eq(pesertaGrup.status, "AKTIF"),
+                ),
+              )
+              .returning({ keranjangId: pesertaGrup.keranjangId });
+            // Keranjang peserta sisa ikut ditinggalkan (sama dengan keluar sukarela).
+            if (dibatalkan.length > 0) {
+              await tx
+                .update(keranjang)
+                .set({
+                  status: "DITINGGALKAN",
+                  siapPada: null,
+                  pakaiSaldo: false,
+                  siapTotalRp: null,
+                  diubahPada: m.sekarang,
+                })
+                .where(
+                  inArray(
+                    keranjang.id,
+                    dibatalkan.map((x) => x.keranjangId),
+                  ),
+                );
+            }
+          }
           await tx
             .update(grup)
             .set({
               status: "BATAL",
-              alasanStatus: "HOST_KELUAR_TANPA_ANGGOTA",
+              alasanStatus: sisa.length > 0 ? "TIDAK_ADA_HOST_AKTIF" : "HOST_KELUAR_TANPA_ANGGOTA",
               dibatalkanPada: m.sekarang,
               akunMenambahBarang: 0,
               totalBelanjaRp: 0,
@@ -640,6 +689,134 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
           .where(eq(grup.id, g.id));
         await perbaruiSyarat(tx, g, m.satuan, m.konfig, m.sekarang);
         return { hostDipindah: true, grupBatal: false };
+      }),
+
+    pindahSlot: (m) =>
+      db.transaction(async (tx) => {
+        // 1. grup FOR UPDATE. Keanggotaan dicek PALING AWAL (peserta dibaca tanpa kunci; posisi kunci peserta
+        //    tetap sesudah slot/advisory) agar non-anggota hanya mendapat 404 yang sama dengan kode tidak ada,
+        //    tanpa membocorkan status grup/slot (CWE-639). Peran diperiksa ulang di bawah kunci peserta.
+        const g = await kunciGrup(tx, m.kode);
+        const hidup = await tx
+          .select({ akunId: pesertaGrup.akunId, peran: pesertaGrup.peran })
+          .from(pesertaGrup)
+          .where(and(eq(pesertaGrup.grupId, g.id), pesertaHidup))
+          .orderBy(asc(pesertaGrup.akunId));
+        const saya = hidup.find((x) => x.akunId === m.akunId);
+        if (!saya) throw galatGrup("GRUP_TIDAK_DITEMUKAN");
+        if (saya.peran !== "HOST") throw galatGrup("BUKAN_HOST");
+        cekGrupMasihMengumpulkan(g);
+        // Batas teknis per grup (anti spam WA/pencabutan Siap berulang), dihitung di bawah kunci grup.
+        const [jml] = await tx
+          .select({ n: count() })
+          .from(logAudit)
+          .where(
+            and(
+              eq(logAudit.jenis, "GRUP_PINDAH_SLOT_HOST"),
+              eq(logAudit.refJenis, "grup"),
+              eq(logAudit.refId, g.id),
+              gt(logAudit.waktu, new Date(m.sekarang.getTime() - 24 * 3_600_000)),
+            ),
+          );
+        if ((jml?.n ?? 0) >= MAKS_PINDAH_SLOT_PER_GRUP_PER_HARI) {
+          throw galatGrup("BATAS_PINDAH_SLOT");
+        }
+        // 2. Kedua slot FOR SHARE, urut id naik (tanpa siklus dengan F-21 yang mengunci grup slot asalnya lebih
+        //    dulu lalu kedua slot urut id).
+        const slotR = await tx
+          .select(kolomSlot)
+          .from(slotKirim)
+          .where(inArray(slotKirim.id, [g.slotKirimId, m.slotTujuanId]))
+          .orderBy(asc(slotKirim.id))
+          .for("share");
+        const asal = slotR.find((x) => x.id === g.slotKirimId);
+        const tujuan = slotR.find((x) => x.id === m.slotTujuanId);
+        if (!asal) throw galatGrup("SLOT_TIDAK_DITEMUKAN");
+        if (!tujuan) throw galatGrup("SLOT_TUJUAN_TIDAK_VALID");
+        cekPindahSlotHost({ grup: g, asal, tujuan, sekarang: m.sekarang, konfig: m.konfig });
+        // 3. U-03: maks 1 grup per akun per slot — SEMUA anggota hidup (advisory akun × slot tujuan, urut akun).
+        for (const x of hidup) {
+          await kunciAkunSlot(tx, x.akunId, tujuan.id);
+          if (await punyaGrupDiSlot(tx, x.akunId, tujuan.id)) {
+            throw galatGrup(
+              x.akunId === m.akunId ? "SUDAH_PUNYA_GRUP_DI_SLOT" : "ANGGOTA_PUNYA_GRUP_DI_SLOT",
+            );
+          }
+        }
+        // 4. CD-06: kapasitas slot tujuan untuk isi keranjang akun AKTIF (yang akan ditagih). Grup belum
+        //    menerbitkan tagihan sehingga belum memakai kapasitas; slot yang tidak muat ditolak sekarang.
+        try {
+          await kunciDanCekKapasitasSlot(
+            tx,
+            tujuan.id,
+            (await barisSemua(tx, g.id)).map((b) => ({ satuanJualId: b.satuanJualId, qty: b.qty })),
+          );
+        } catch (e) {
+          if (e instanceof GalatCheckout && e.kode === "SLOT_PENUH") throw galatGrup("SLOT_PENUH");
+          throw e;
+        }
+        // 5. Peserta host FOR UPDATE (peran diperiksa ulang) → akun host FOR SHARE (AKTIF).
+        const p = await kunciPesertaSaya(tx, g.id, m.akunId);
+        if (!p) throw galatGrup("GRUP_TIDAK_DITEMUKAN");
+        if (p.peran !== "HOST") throw galatGrup("BUKAN_HOST");
+        if ((await statusAkun(tx, m.akunId)) !== "AKTIF") throw galatGrup("AKUN_DIBEKUKAN");
+
+        // 6. Pindah (trigger `grup_pindah_slot` 0030 memeriksa ulang: sebelum terbit, tujuan DIBUKA zona sama,
+        //    cut-off tujuan di masa depan).
+        const u = await tx
+          .update(grup)
+          .set({ slotKirimId: tujuan.id, diubahPada: m.sekarang })
+          .where(
+            and(
+              eq(grup.id, g.id),
+              eq(grup.slotKirimId, asal.id),
+              inArray(grup.status, [...STATUS_PENGUMPULAN]),
+              isNull(grup.tagihanDiterbitkanPada),
+            ),
+          )
+          .returning({ id: grup.id });
+        if (u.length !== 1) throw galatGrup("GRUP_TUTUP");
+        // Jadwal berubah → total/ongkir yang disetujui tidak lagi pasti sama (K-22/CK-11).
+        await cabutSiapSemua(tx, g.id, m.sekarang);
+        const { status } = await perbaruiSyarat(tx, g, m.satuan, m.konfig, m.sekarang);
+        // 7. Audit lebih dulu: id-nya masuk kunci WA, sehingga A→B→A→B tetap memberi tahu tiap pemindahan.
+        const [jejak] = await tx
+          .insert(logAudit)
+          .values({
+            jenis: "GRUP_PINDAH_SLOT_HOST",
+            aktor: "PENGGUNA",
+            refJenis: "grup",
+            refId: g.id,
+            data: { akunId: m.akunId, slotAsalId: asal.id, slotTujuanId: tujuan.id },
+          })
+          .returning({ id: logAudit.id });
+        if (!jejak) throw new Error("audit pindah slot gagal ditulis");
+        // WA ke anggota lain (template baru WA-16b menunggu persetujuan Meta).
+        for (const x of hidup) {
+          if (x.akunId === m.akunId) continue;
+          await tx
+            .insert(outbox)
+            .values({
+              grupId: g.id,
+              jenis: "WA",
+              kunciIdempotensi: `wa:grup_slot_diubah_host:grup:${g.id}:${x.akunId}:${String(jejak.id)}`,
+              payload: {
+                template: "grup_slot_diubah_host",
+                versi: 1,
+                peristiwa: "GRUP_SLOT_DIUBAH_HOST",
+                kritis: true,
+                akunId: x.akunId,
+                ref: { jenis: "grup", id: g.id },
+                parameter: { grupId: g.id, slotTujuanId: tujuan.id },
+              },
+              kirimSetelah: m.sekarang,
+              kedaluwarsaPesan: tujuan.cutOffPada,
+            })
+            .onConflictDoNothing({ target: outbox.kunciIdempotensi });
+        }
+        return wajibAnggota(
+          await bacaKeadaan(tx, { ...g, status, slotKirimId: tujuan.id }, m.akunId),
+        );
       }),
 
     async daftarKodeGrupSaya(m) {

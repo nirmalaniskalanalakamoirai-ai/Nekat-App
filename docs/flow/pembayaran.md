@@ -277,6 +277,7 @@ Peringatan sebelum TTL habis: WA pengingat (F-17, jadwal di T-010). **K-39** (pe
 | Grup batal setelah lunas (lunas < 3, admin, DITAHAN dibatalkan F-13) | `REFUND` (+) | `refund:{peserta_id}:GRUP_BATAL:{grup_id}` | pembayar | transisi grup → BATAL |
 | Slot dibatalkan operasional, anggota minta batal (F-21) | `REFUND` (+) | `refund:{peserta_id}:SLOT_BATAL:{slot_id}` | pembayar | pembatalan peserta atas slot |
 | Stok habis setelah tagihan terbit, baris saja (K-29) | `REFUND` (+) | `refund:{baris_invoice_id}:STOK_HABIS` | pembayar | pembatalan baris (lihat K-49 untuk invoice belum lunas; COD: §10.3) |
+| A8 saat cut-off: semua barang peserta tidak teralokasi → biaya admin ikut kembali (CO-04, DIPUTUSKAN 24 Des 2026 sementara; T-068) | `REFUND` (+) | `refund:{peserta_id}:BIAYA_ADMIN_A8:{grup_id}` | pembayar | job cut-off / lepas tahanan G7 |
 | Alokasi parsial/0 saat cut-off (F-09) | `REFUND` (+) atau bagian kredit cut-off | `refund:{baris_invoice_id}:ALOKASI:{job_cutoff_id}` | pembayar | job cut-off |
 | Keluhan barang disetujui (F-24, ikut rekomendasi) | `REFUND` (+) | `keluhan:{keluhan_id}` | pembayar | penyelesaian keluhan oleh admin (alur rinci di spec keluhan — **belum ada**, lihat §15 T-8) |
 | Tier lebih murah tercapai saat cut-off | `SELISIH_HARGA` (+), dibatasi pagar modal (P-23) | `selisih:{grup_id}:{peserta_id}` | pembayar | job cut-off |

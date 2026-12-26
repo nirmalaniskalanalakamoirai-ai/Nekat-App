@@ -211,6 +211,13 @@
       "when": 1797900000000,
       "tag": "0029_operasi_pembayaran_t065",
       "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1798400000000,
+      "tag": "0030_siklus_grup_t068",
+      "breakpoints": true
     }
   ]
 }

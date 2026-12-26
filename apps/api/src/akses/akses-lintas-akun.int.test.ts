@@ -218,6 +218,14 @@ const IDOR: Readonly<Record<string, SpekIdor>> = {
     kontrolA: null,
     kontrolSekali: { urutan: 5, status: 200 },
   },
+  "POST /api/grup/:kode/pindah-slot": {
+    // O-09 (T-068). Kontrol A: slot tujuan yang tidak ada → 422 (A host, grup ada); B → 404 identik.
+    minta: (c) => ({
+      url: `/api/grup/${c.kodeTerbuka}/pindah-slot`,
+      payload: { slotKirimId: "0190f1a2-0000-7000-8000-00000000a0af" },
+    }),
+    kontrolA: 422,
+  },
   "GET /api/grup/:kode/checkout": {
     minta: (c) => ({ url: `/api/grup/${c.kodeTerbuka}/checkout` }),
     kontrolA: 200,

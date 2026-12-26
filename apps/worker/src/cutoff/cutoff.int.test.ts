@@ -553,13 +553,16 @@ describe.skipIf(!URL_ADMIN)("T-023 cut-off grup J-05 (PostgreSQL nyata)", () => 
     expect(await jumlahLedger(kunci(tengah))).toBe(1);
     expect(await jumlahLedger(kunci(akhir))).toBe(1);
     expect(await saldo(tengah.akunId)).toBe(2_000);
-    // A8: barang 2 000 + ongkir 400 kembali; biaya admin tidak otomatis (CO-04, tercatat audit).
-    expect(await saldo(akhir.akunId)).toBe(2_400);
+    // A8: barang 2 000 + ongkir 400 + biaya admin 300 kembali (CO-04, DIPUTUSKAN 24 Des sementara).
+    expect(await saldo(akhir.akunId)).toBe(2_700);
     expect(await jumlahLedger(`refund_ongkir:${akhir.invoiceId ?? ""}:${akhir.pesertaId}`)).toBe(1);
+    expect(await jumlahLedger(`refund:${akhir.pesertaId}:BIAYA_ADMIN_A8:${grupId}`)).toBe(1);
+    // Peserta yang teralokasi (sebagian) tidak mendapat biaya admin kembali.
+    expect(await jumlahLedger(`refund:${tengah.pesertaId}:BIAYA_ADMIN_A8:${grupId}`)).toBe(0);
     expect(
       (await q(`SELECT status FROM peserta_grup WHERE id = $1`, [akhir.pesertaId]))[0]?.["status"],
     ).toBe("DIREFUND");
-    expect(await ledgerGrup(grupId)).toBe(4_400);
+    expect(await ledgerGrup(grupId)).toBe(4_700);
     const [log] = await q(
       `SELECT data FROM log_audit WHERE jenis = 'CUTOFF_HARGA_TERKUNCI' AND ref_id = $1`,
       [grupId],
