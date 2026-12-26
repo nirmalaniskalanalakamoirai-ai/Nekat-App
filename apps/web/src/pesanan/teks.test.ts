@@ -1,7 +1,7 @@
 // Teks H-11 (T-035): status per kode mengikuti T-007, tanggal/jam slot WIB, label garis waktu.
 import { KODE_STATUS_PESANAN } from "@nekat/shared";
 import { describe, expect, it } from "vitest";
-import { jamSlot, labelLangkah, nadaStatus, tanggalSlot, teksStatus } from "./teks";
+import { jamSlot, labelLangkah, nadaStatus, T, tanggalSlot, teksStatus } from "./teks";
 
 const K = { kedaluwarsaPada: "2031-03-03T03:50:00Z", cutOffPada: "2031-03-03T05:00:00Z" };
 
@@ -23,5 +23,14 @@ describe("teks pesanan", () => {
     expect(jamSlot("09:00", "12:00")).toBe("09.00–12.00");
     expect(labelLangkah("BERHENTI", "DIKELUARKAN")).toBe("Dikeluarkan dari grup");
     expect(nadaStatus("MENUNGGU_BAYAR")).toBe("warning");
+  });
+});
+
+describe("T-069 O-08 keterangan pengalihan", () => {
+  it("menyebut drop point & alasan ongkir; tanpa nama → generik", () => {
+    expect(T.kirimDialihkan("Toko A")).toContain(
+      "ambil sendiri di Toko A karena ongkir antar belum bisa",
+    );
+    expect(T.kirimDialihkan(null)).toContain("ambil sendiri di drop point");
   });
 });

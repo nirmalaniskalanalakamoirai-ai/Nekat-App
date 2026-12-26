@@ -141,6 +141,11 @@ export const T = {
   tagihanHost: "Tagihan grup ini dibayar host. Kamu tidak perlu membayar.",
   ambilDi: (dp: string) => `Ambil sendiri di ${dp}`,
   antarRumah: "Diantar ke alamatmu",
+  // T-069 (O-08, ongkir-slot CG-02): pengalihan saat tagihan terbit otomatis.
+  kirimDialihkan: (dp: string | null) =>
+    dp
+      ? `Cara kirim diubah ke ambil sendiri di ${dp} karena ongkir antar belum bisa dihitung saat tagihan terbit otomatis. Ongkir tidak ditagih.`
+      : "Cara kirim diubah ke ambil sendiri di drop point karena ongkir antar belum bisa dihitung saat tagihan terbit otomatis. Ongkir tidak ditagih.",
   jadwal: "Jadwal kirim",
   waktuTidakTercatat: "",
   statusTagihan: {

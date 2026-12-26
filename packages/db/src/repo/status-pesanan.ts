@@ -36,6 +36,8 @@ export interface BarisPesananMentah {
 
 export interface DetailPesananMentah extends BarisPesananMentah {
   readonly namaDropPoint: string | null;
+  /** T-069 (O-08): `peserta_grup.kirim_dialihkan_pada` terisi. */
+  readonly kirimDialihkan: boolean;
   readonly statusPembayaran: string | null;
   readonly barang: readonly {
     readonly nama: string;
@@ -126,7 +128,8 @@ export function buatRepoStatusPesanan(db: Db): RepoStatusPesanan {
 
     async detail(akunId, pesertaId) {
       const r = await db.execute<Mentah>(sql`
-        SELECT ${KOLOM}, dp.nama AS nama_drop_point ${DARI}
+        SELECT ${KOLOM}, dp.nama AS nama_drop_point,
+               (p.kirim_dialihkan_pada IS NOT NULL) AS kirim_dialihkan ${DARI}
           LEFT JOIN drop_point dp ON dp.id = p.drop_point_id
          WHERE p.id = ${pesertaId} AND p.akun_id = ${akunId}`);
       const b = r.rows[0];
@@ -172,6 +175,7 @@ export function buatRepoStatusPesanan(db: Db): RepoStatusPesanan {
       return {
         ...dasar,
         namaDropPoint: (b["nama_drop_point"] as string | null) ?? null,
+        kirimDialihkan: b["kirim_dialihkan"] === true,
         statusPembayaran: bayar.rows[0]?.status ?? null,
         barang: barang.rows.map((x) => ({
           nama: x.nama_snapshot,

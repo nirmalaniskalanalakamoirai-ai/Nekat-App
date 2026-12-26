@@ -12,6 +12,7 @@ import {
   buatRepoCutoff,
   buatRepoJobTerbitOtomatis,
   buatRepoKatalog,
+  buatRepoStatusPesanan,
   cariSelisihSaldo,
   jalankanMigrasi,
   jalankanSeed,
@@ -641,6 +642,10 @@ describe.skipIf(!URL_ADMIN)("T-069 J-04 terbit otomatis K-39 (PostgreSQL nyata)"
       expect(
         (wa?.["payload"] as { parameter: { dropPointId: string } }).parameter.dropPointId,
       ).toBe(v("dpB"));
+      // Keterangan di halaman pesanan (WA-04c membuka /pesanan/{peserta}).
+      const det = await buatRepoStatusPesanan(db).detail(g.akun[1] ?? "", g.peserta[1] ?? "");
+      expect(det).toMatchObject({ kirimDialihkan: true, caraKirim: "DROP_POINT" });
+      expect(det?.namaDropPoint).toBe("Drop Point dp-j04-b");
     } finally {
       await q(`UPDATE armada SET aktif = true WHERE kode = 'MOTOR'`);
     }

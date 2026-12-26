@@ -33,14 +33,20 @@ test("E2E-26: slot terlalu dekat cut-off tidak tampil di Buat grup; buat & gabun
   const g = (await host.api.kirim("POST", "/api/grup", { slotKirimId: slot.id, tujuan })) as {
     grup: { kode: string };
   };
+  // T-069: cut-off < TTL berarti batas terbit (cut-off − TTL) sudah lewat, sehingga J-04 (cron tiap menit) akan
+  // membatalkan grup kurang akun ini (K-39). Tes ini hanya menguji penolakan gabung, jadi J-04 dinonaktifkan untuk
+  // grup ini lewat data: lease `job_run(terbit-otomatis:{grup}:{slot})` sudah SELESAI → J-04 melewatinya.
+  await q(
+    `INSERT INTO job_run (kunci, status, mulai_pada, selesai_pada)
+     SELECT 'terbit-otomatis:' || g.id || ':' || g.slot_kirim_id, 'SELESAI', now(), now()
+       FROM grup g WHERE g.kode_link = $1`,
+    [g.grup.kode],
+  );
   await q(`UPDATE slot_kirim SET cut_off_pada = now() + interval '30 minutes' WHERE id = $1`, [
     slot.id,
   ]);
   const gabung = await tamu.api.mentah("POST", `/api/grup/${g.grup.kode}/gabung`, { tujuan });
-  // T-069: cut-off < TTL berarti batas terbit (cut-off − TTL) sudah lewat, jadi J-04 (cron tiap menit) boleh
-  // membatalkan grup ini kapan saja (K-39, grup kurang akun → GRUP_TUTUP). Keduanya = gabung ditolak 409.
-  expect(gabung.status).toBe(409);
-  expect(["SLOT_TERLALU_DEKAT_CUTOFF", "GRUP_TUTUP"]).toContain(gabung.json["kode"]);
+  expect(gabung).toMatchObject({ status: 409, json: { kode: "SLOT_TERLALU_DEKAT_CUTOFF" } });
   await tamu.page.goto(`/g/${g.grup.kode}`);
   await expect(tamu.page.getByRole("heading", { name: "Belanja Bareng", level: 1 })).toBeVisible();
   await expect(tamu.page.getByRole("button", { name: "Ikut grup" })).toHaveCount(0);

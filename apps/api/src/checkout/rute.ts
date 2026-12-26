@@ -9,6 +9,7 @@
 // → 400. Respons `Cache-Control: no-store`, tanpa modal/margin/versi harga/alamat/HP anggota lain (K-32,
 // DS-11b: potongan hanya total). Tidak ada log body.
 import {
+  batasTerbit as batasTerbitTagihan,
   CARA_BAYAR,
   GalatCheckout,
   GalatGrup,
@@ -162,6 +163,11 @@ const skemaPratinjau = z.object({
     tagihanTerbit: z.boolean(),
     peranSaya: z.enum(["HOST", "ANGGOTA"]),
     cutOffPada: z.string(),
+    /**
+     * T-069 (K-39, A-04): batas terbit tagihan = cut-off − TTL. Sampai jam ini host menerbitkan; pada jam ini
+     * anggota (termasuk host, N-06) yang belum Siap dikeluarkan dan tagihan terbit otomatis. null = TTL kosong.
+     */
+    batasTerbitPada: z.string().nullable(),
   }),
   tujuanSaya: z.object({
     caraKirim: z.enum(["ANTAR_RUMAH", "DROP_POINT"]).nullable(),
@@ -441,6 +447,10 @@ export const ruteCheckout: FastifyPluginCallbackZod<OpsiRuteCheckout> = (r, opsi
           tagihanTerbit: terbit,
           peranSaya: host ? ("HOST" as const) : ("ANGGOTA" as const),
           cutOffPada: data.grup.slot.cutOffPada.toISOString(),
+          batasTerbitPada:
+            data.konfig.ttlMenit === null
+              ? null
+              : batasTerbitTagihan(data.grup.slot.cutOffPada, data.konfig.ttlMenit).toISOString(),
         },
         tujuanSaya: data.tujuanSaya,
         siap: {

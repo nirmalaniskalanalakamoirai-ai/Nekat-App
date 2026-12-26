@@ -27,8 +27,19 @@ test("E2E J-04: host diam sampai batas → belum Siap dikeluarkan, tagihan terbi
     satuanJualId: produk.satuan[0]?.id ?? "",
     qty: 3,
   });
-  // Host juga menandai Siap (N-06: host yang belum Siap ikut dikeluarkan). Cici tidak pernah Siap.
-  for (const a of [host, ani, budi]) {
+  // Host menandai Siap lewat kartu "Pesananmu sendiri" di checkout (N-06: host yang belum Siap ikut
+  // dikeluarkan). Cici tidak pernah Siap.
+  await host.page.goto(`/checkout/${kode}`);
+  await expect(host.page.getByText(/tetap ikut bila tagihan terbit otomatis pukul/)).toBeVisible();
+  const siapHost = host.page.waitForResponse(
+    (x) => x.url().endsWith(`/api/grup/${kode}/siap`) && x.request().method() === "PUT",
+  );
+  await host.page.getByRole("button", { name: "Tandai Siap · Rp3.300" }).click();
+  expect((await siapHost).status()).toBe(204);
+  await expect(
+    host.page.getByText(/Terbitkan tagihan sebelum .* WIB\. Bila belum, tagihan terbit otomatis/),
+  ).toBeVisible();
+  for (const a of [ani, budi]) {
     const total = (await pratinjau(a, kode)).tagihanSaya?.totalRp;
     await a.api.kirim("PUT", `/api/grup/${kode}/siap`, {
       siap: true,

@@ -115,6 +115,44 @@ describe("HalamanCheckout (render statis)", () => {
     expect(html).not.toContain("Siap · Rp");
   });
 
+  it("T-069: anggota sudah Siap melihat batas terbit otomatis (WA-06b)", () => {
+    const html = render(
+      pratinjauContoh({
+        siap: { saya: true, pakaiSaldo: false, belumSiap: 0, totalDisetujuiRp: 21_111 },
+      }),
+    );
+    expect(html).toMatch(
+      /Bila belum terbit sampai .*19\.00 WIB, tagihan terbit otomatis pada jam itu\./,
+    );
+  });
+
+  it("T-069 (N-06): host belum Siap → kartu pesanan sendiri + tombol Tandai Siap dengan batas", () => {
+    const html = render(sebagaiHost(pratinjauContoh()));
+    expect(html).toContain("Pesananmu sendiri");
+    expect(html).toContain("Tandai Siap · Rp21.111");
+    expect(html).toMatch(
+      /tetap ikut bila tagihan terbit otomatis pukul .*19\.00 WIB\. Bila sampai jam itu kamu belum Siap/,
+    );
+    // Tombol terbitkan tetap ada (host masih bisa menerbitkan sendiri).
+    expect(html).toContain("Terbitkan tagihan");
+  });
+
+  it("T-069: host sudah Siap → status Siap + teks batas WA-06b + Batal Siap", () => {
+    const html = render(
+      sebagaiHost(
+        pratinjauContoh({
+          siap: { saya: true, pakaiSaldo: false, belumSiap: 0, totalDisetujuiRp: 21_111 },
+        }),
+      ),
+    );
+    expect(html).toContain("Kamu sudah Siap");
+    expect(html).toMatch(
+      /Terbitkan tagihan sebelum .*19\.00 WIB\. Bila belum, tagihan terbit otomatis/,
+    );
+    expect(html).toContain("Batal Siap");
+    expect(html).not.toContain("Tandai Siap");
+  });
+
   it("masalah server tampil + ke grup; tanpa tagihan → tanpa CTA Siap", () => {
     const html = render(
       pratinjauContoh({

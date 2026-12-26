@@ -89,6 +89,7 @@ export function keDetailPesanan(d: DetailPesananMentah, sekarang: Date): DetailP
     caraBayar: d.caraBayar,
     caraKirim: d.caraKirim === "ANTAR_RUMAH" || d.caraKirim === "DROP_POINT" ? d.caraKirim : null,
     namaDropPoint: d.caraKirim === "DROP_POINT" ? d.namaDropPoint : null,
+    kirimDialihkan: d.kirimDialihkan,
     kodeGrup: status === "MENGUMPULKAN" ? d.kodeGrup : null,
     tagihan: inv
       ? {

@@ -71,12 +71,26 @@ export const T = {
   sudahSiapTotal: (rp: number) => `Total yang kamu setujui: ${rupiah(rp)}`,
   batalSiap: "Batal Siap",
   menungguHost: "Menunggu host menerbitkan tagihan.",
+  // T-069 (K-39, WA-06b): batas terbit tagihan (cut-off − TTL).
+  menungguHostBatas: (jam: string) =>
+    `Menunggu host menerbitkan tagihan. Bila belum terbit sampai ${jam} WIB, tagihan terbit otomatis pada jam itu.`,
   tanpaBarang: "Kamu belum menambah barang di grup ini.",
   pilihTujuanDulu: "Pilih tempat ambil barang dulu.",
   keGrup: "Lihat grup",
 
   // Host
   hanyaHost: "Hanya host yang bisa menerbitkan tagihan.",
+  // T-069 (N-06, WA-06b/WA-06c): host juga menandai Siap untuk pesanannya sendiri.
+  siapHostJudul: "Pesananmu sendiri",
+  siapHostBelum: (jam: string | null) =>
+    jam === null
+      ? "Tandai Siap supaya pesananmu tetap ikut bila tagihan terbit otomatis. Bila kamu belum Siap dan belum menerbitkan tagihan sampai batas waktu, pesananmu dikeluarkan dari grup."
+      : `Tandai Siap supaya pesananmu tetap ikut bila tagihan terbit otomatis pukul ${jam} WIB. Bila sampai jam itu kamu belum Siap dan belum menerbitkan tagihan, pesananmu dikeluarkan dari grup.`,
+  siapHostSudah: (jam: string | null) =>
+    jam === null
+      ? "Kamu sudah Siap. Bila tagihan belum kamu terbitkan sampai batas waktu, tagihan terbit otomatis."
+      : `Kamu sudah Siap. Terbitkan tagihan sebelum ${jam} WIB. Bila belum, tagihan terbit otomatis pada jam itu.`,
+  tombolSiapHost: (rp: number) => `Tandai Siap · ${rupiah(rp)}`,
   siapaBayar: "Siapa yang bayar?",
   bayarSendiri: "Tiap orang bayar sendiri",
   bayarSemua: (n: number) => `Saya bayar untuk semua (${String(n)} orang)`,

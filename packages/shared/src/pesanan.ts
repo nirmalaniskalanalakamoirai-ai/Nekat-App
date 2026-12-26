@@ -120,6 +120,11 @@ export const detailPesananSchema = z.strictObject({
   caraKirim: z.enum(["ANTAR_RUMAH", "DROP_POINT"]).nullable(),
   /** Nama drop point (tempat umum) bila ambil sendiri. Alamat rumah tidak dikirim di sini. */
   namaDropPoint: z.string().nullable(),
+  /**
+   * T-069 (O-08): cara kirim antar rumah dialihkan ke ambil di drop point saat tagihan terbit otomatis karena
+   * ongkir belum bisa dihitung (keterangan pesanan/tagihan; WA-04c).
+   */
+  kirimDialihkan: z.boolean(),
   /** Kode link grup — hanya selama grup masih mengumpulkan (untuk "Lihat grup"). */
   kodeGrup: z.string().nullable(),
   tagihan: tagihanPesananSchema.nullable(),

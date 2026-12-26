@@ -108,6 +108,11 @@ function Detail({ d, online }: { d: DetailPesanan; online: boolean }) {
               ? T.antarRumah
               : ""}
         </p>
+        {d.kirimDialihkan && (
+          <p className="pesanan__info" role="note">
+            {T.kirimDialihkan(d.namaDropPoint)}
+          </p>
+        )}
       </div>
 
       {/* T-062: kode ambil drop point (hanya pemilik paket; server yang memutuskan) */}

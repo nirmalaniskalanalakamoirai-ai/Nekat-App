@@ -389,6 +389,7 @@ function IsiCheckout({ kode }: { kode: string | null }) {
   };
   // Data ada pada tahap ini, jadi waktu respons selalu terisi (jam HP hanya untuk "hari ini/besok").
   const sekarang = q.dataUpdatedAt;
+  const jamBatas = teksJamBatas(d.grup.batasTerbitPada, sekarang);
 
   return (
     <section className="checkout l-stack" aria-labelledby="judul-halaman">
@@ -516,12 +517,24 @@ function IsiCheckout({ kode }: { kode: string | null }) {
 
       {host ? (
         <>
+          <BagianSiapHost
+            aksi={aksi}
+            jamBatas={jamBatas}
+            sibuk={sibuk || berubah !== null}
+            online={online}
+            tujuanBelumDisimpan={mTujuan.belumDisimpan}
+            onSiap={kirimSiap}
+            onBatalSiap={() => {
+              siapM.mutate({ siap: false, pakaiSaldo: false });
+            }}
+          />
           <p className="checkout__catatan">{T.peringatanTerbit}</p>
         </>
       ) : (
         <BagianAnggota
           aksi={aksi}
           kode={d.grup.kode}
+          jamBatas={jamBatas}
           sibuk={sibuk}
           online={online}
           onBatalSiap={() => {
@@ -912,15 +925,85 @@ function BagianHost({
   );
 }
 
+/** T-069: "hari ini 12.00" dst. dari batas terbit tagihan; null bila server tidak mengirimnya. */
+function teksJamBatas(iso: string | null, sekarang: number): string | null {
+  if (iso === null) return null;
+  const ms = Date.parse(iso);
+  if (Number.isNaN(ms)) return null;
+  return `${hariRelatif(tanggalWib(ms), sekarang)} ${jamWibDariIso(iso)}`;
+}
+
+/**
+ * T-069 (N-06): host juga menandai Siap untuk pesanannya sendiri. Host yang tidak menerbitkan tagihan dan belum
+ * Siap sampai batas terbit dikeluarkan saat tagihan terbit otomatis (K-39); yang Siap ikut ditagih (WA-06b).
+ */
+function BagianSiapHost({
+  aksi,
+  jamBatas,
+  sibuk,
+  online,
+  tujuanBelumDisimpan,
+  onSiap,
+  onBatalSiap,
+}: {
+  aksi: ReturnType<typeof aksiAnggota>;
+  jamBatas: string | null;
+  sibuk: boolean;
+  online: boolean;
+  tujuanBelumDisimpan: boolean;
+  onSiap: (totalRp: number) => void;
+  onBatalSiap: () => void;
+}) {
+  if (aksi.jenis === "SUDAH_SIAP") {
+    return (
+      <div className="card l-stack l-stack--sm checkout__siap" role="status">
+        <h2>{T.siapHostJudul}</h2>
+        <p className="checkout__tebal">✓ {T.sudahSiap}</p>
+        {aksi.totalDisetujuiRp !== null && (
+          <p className="num">{T.sudahSiapTotal(aksi.totalDisetujuiRp)}</p>
+        )}
+        <p className="checkout__catatan">{T.siapHostSudah(jamBatas)}</p>
+        <button
+          type="button"
+          className="btn btn--secondary btn--block"
+          onClick={onBatalSiap}
+          disabled={sibuk || !online}
+        >
+          {T.batalSiap}
+        </button>
+      </div>
+    );
+  }
+  if (aksi.jenis !== "BISA_SIAP") return null; // tanpa barang / belum pilih tujuan: ditangani bagian lain
+  return (
+    <div className="card l-stack l-stack--sm">
+      <h2>{T.siapHostJudul}</h2>
+      <p className="checkout__catatan">{T.siapHostBelum(jamBatas)}</p>
+      <button
+        type="button"
+        className="btn btn--secondary btn--block"
+        onClick={() => {
+          onSiap(aksi.totalRp);
+        }}
+        disabled={sibuk || !online || tujuanBelumDisimpan}
+      >
+        {T.tombolSiapHost(aksi.totalRp)}
+      </button>
+    </div>
+  );
+}
+
 function BagianAnggota({
   aksi,
   kode,
+  jamBatas,
   sibuk,
   online,
   onBatalSiap,
 }: {
   aksi: ReturnType<typeof aksiAnggota>;
   kode: string;
+  jamBatas: string | null;
   sibuk: boolean;
   online: boolean;
   onBatalSiap: () => void;
@@ -935,7 +1018,9 @@ function BagianAnggota({
           {aksi.totalDisetujuiRp !== null && (
             <p className="num">{T.sudahSiapTotal(aksi.totalDisetujuiRp)}</p>
           )}
-          <p className="checkout__catatan">{T.menungguHost}</p>
+          <p className="checkout__catatan">
+            {jamBatas === null ? T.menungguHost : T.menungguHostBatas(jamBatas)}
+          </p>
           <button
             type="button"
             className="btn btn--secondary btn--block"

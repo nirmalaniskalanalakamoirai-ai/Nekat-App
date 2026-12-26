@@ -81,6 +81,8 @@ export interface Pratinjau {
     readonly tagihanTerbit: boolean;
     readonly peranSaya: "HOST" | "ANGGOTA";
     readonly cutOffPada: string;
+    /** T-069 (K-39): batas terbit tagihan (cut-off − TTL); null = belum dikonfigurasi. */
+    readonly batasTerbitPada: string | null;
   };
   readonly tujuanSaya: {
     readonly caraKirim: CaraKirim | null;
@@ -220,6 +222,7 @@ export function kePratinjau(x: unknown): Pratinjau {
     !isBool(g["tagihanTerbit"]) ||
     (g["peranSaya"] !== "HOST" && g["peranSaya"] !== "ANGGOTA") ||
     !isStr(g["cutOffPada"]) ||
+    !(g["batasTerbitPada"] === null || isStr(g["batasTerbitPada"])) ||
     !isObj(t) ||
     !isObj(s) ||
     !isBool(s["saya"]) ||
