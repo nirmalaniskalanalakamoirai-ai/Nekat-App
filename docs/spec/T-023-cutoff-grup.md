@@ -85,7 +85,7 @@ ditahan  = T' − T                             // "biaya admin (penyesuaian pag
 
 Invarian yang dites (unit properti & PG): `refund + selisih + T' = D·q − P`; `Mc < F ≤ D` (P-19, PG-7); `T' ≥ Mc·a + S_a` saat `a > 0`; kredit ≥ 0. Σ kredit per invoice + yang sudah kembali ≤ `total_rp`; domain memeriksa ini lebih dulu, lalu ledger T-021 menegakkannya lagi.
 
-**A8** (semua baris barang peserta `a = 0`): selain refund alokasi, ongkir bersih peserta (`ONGKIR + SUBSIDI_ONGKIR`) dikembalikan lewat `refund_ongkir:{invoice}:{peserta}`. Biaya admin **tidak** otomatis kembali (K-26 hanya untuk grup batal), tetapi dicatat di `log_audit.data.biayaAdminA8` (CO-04).
+**A8** (semua baris barang peserta `a = 0`): selain refund alokasi, ongkir bersih peserta (`ONGKIR + SUBSIDI_ONGKIR`) dikembalikan lewat `refund_ongkir:{invoice}:{peserta}`. Biaya admin (`BIAYA_ADMIN` + `BIAYA_ADMIN_PAGAR`) **ikut kembali** (CO-04, DIPUTUSKAN 24 Des 2026 sementara; T-068) lewat `refund:{peserta}:BIAYA_ADMIN_A8:{grup}`, termasuk dalam pagar Σ kredit per invoice; rinciannya tetap dicatat di `log_audit.data.biayaAdminA8`.
 
 **WA tepat satu per akun** (kunci bersama `wa:grup_dikunci:grup:{g}:{akun}`): pembayar dengan unit tak teralokasi → WA-11 `alokasi_parsial`; pembayar dengan kredit > 0 → WA-07b `grup_dikunci_poin`; selain itu (termasuk anggota non-pembayar mode HOST) → WA-07 `grup_dikunci`. Kredit selalu masuk ke **akun pembayar invoice** (G-06b).
 

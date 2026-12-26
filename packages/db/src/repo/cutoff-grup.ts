@@ -544,6 +544,23 @@ export async function terapkanKunciHarga(
       );
       if (!r.duplikat) refundRp += r.jumlahRp;
     }
+    // CO-04 (DIPUTUSKAN 2026-12-24 sementara): A8 → biaya admin peserta ikut kembali.
+    if (p.refundBiayaAdminRp > 0) {
+      const r = await wajibOk(
+        kredit(tx, {
+          akunId: p.pembayarAkunId,
+          jumlahRp: p.refundBiayaAdminRp,
+          sumber: {
+            jenis: "REFUND",
+            alasan: "BIAYA_ADMIN_A8",
+            invoiceId: p.invoiceId,
+            pesertaId: p.id,
+            grupId: g.id,
+          },
+        }),
+      );
+      if (!r.duplikat) refundRp += r.jumlahRp;
+    }
   }
   const pembayarPeserta = new Map(h.peserta.map((p) => [p.id, p.pembayarAkunId]));
   for (const b of h.baris) {
@@ -609,7 +626,7 @@ export async function terapkanKunciHarga(
   }
   await sisipkanWa(tx, g.id, h.pesan, "HARGA_TERKUNCI", sekarang);
 
-  const adminTertahan = h.peserta.filter((p) => p.biayaAdminTertahanRp > 0);
+  const adminA8 = h.peserta.filter((p) => p.refundBiayaAdminRp > 0);
   await audit(tx, "CUTOFF_HARGA_TERKUNCI", g.id, {
     akunLunas: h.akunLunas,
     baris: h.baris.length,
@@ -618,10 +635,10 @@ export async function terapkanKunciHarga(
     refundRp,
     ditahanPagarRp: h.baris.reduce((s, b) => s + b.ditahanPagarRp, 0),
     hargaCutoffTidakValid: h.baris.filter((b) => b.hargaCutoffTidakValid).map((b) => b.id),
-    // CO-04: biaya admin peserta A8 tidak otomatis kembali; dicatat untuk keuangan/admin.
+    // CO-04: biaya admin peserta A8 ikut kembali (sudah termasuk `refundRp`); rincian untuk keuangan.
     biayaAdminA8: {
-      peserta: adminTertahan.length,
-      totalRp: adminTertahan.reduce((s, p) => s + p.biayaAdminTertahanRp, 0),
+      peserta: adminA8.length,
+      totalRp: adminA8.reduce((s, p) => s + p.refundBiayaAdminRp, 0),
     },
   });
   return { jenis: "HARGA_TERKUNCI", selisihRp, refundRp, picking };

@@ -596,7 +596,8 @@ async function ikatSumber(tx: Tx, s: SumberKredit): Promise<SumberTerikat> {
   switch (s.jenis) {
     case "REFUND":
       switch (s.alasan) {
-        case "GRUP_BATAL": {
+        case "GRUP_BATAL":
+        case "BIAYA_ADMIN_A8": {
           const i = uuidKanonik(s.invoiceId);
           await wajibPesertaDiInvoice(tx, i, uuidKanonik(s.pesertaId), uuidKanonik(s.grupId));
           return { invoiceId: i };
