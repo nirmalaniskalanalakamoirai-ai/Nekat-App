@@ -676,3 +676,12 @@ Catatan 24 Des 2026 (instruksi pemilik proyek di chat: "jika bisa dilakukan tanp
 | BS-03 | Kembalikan-ke-saldo (tutup tagihan) dan bayar pakai saldo tanpa WA (template belum ada) | Joseph | **DIPUTUSKAN 2026-12-25 (sementara): tanpa WA sampai template disetujui Meta** |
 | BS-04 | Berat untuk kapasitas slot dibaca dari berat satuan saat ini (tanpa snapshot); SKU tanpa berat dihitung 0 g | Joseph | **DIPUTUSKAN 2026-12-25 (sementara): snapshot berat + tolak SKU tanpa berat di slot berkapasitas (task lanjutan)** |
 | BS-05 | Rotasi `KODE_AMBIL_KUNCI`: kode lama tidak bisa dipakai → serah dengan TOTP; rotasi hanya saat tidak ada paket "Siap diambil" | Joseph | **DIPUTUSKAN 2026-12-25 (sementara): sesuai rekomendasi** |
+
+## Dari T-063/T-066/T-067 — 26 Des (sementara, rekomendasi agen atas persetujuan pemilik proyek)
+
+| # | Keputusan | Pemilik | Status |
+|---|---|---|---|
+| BT-01 | Batas waktu "minta batal" anggota setelah slot dipindah (AG-09): hanya selama grup HARGA_TERKUNCI (picking belum diterima), slot baru DIBUKA, dan sebelum cut-off slot baru; setelah picking diterima tidak bisa batal | Randy | **DIPUTUSKAN 2026-12-26 (sementara): sesuai rekomendasi (dapat diubah)** |
+| BT-02 | F-21 menolak slot tujuan yang cut-off-nya sudah lewat (agar anggota tetap punya jendela batal) | Randy | **DIPUTUSKAN 2026-12-26 (sementara): ya — dibangun di task lanjutan** |
+| BT-03 | F-21 menerbitkan permintaan picking baru untuk slot baru (AG-05/PK-12) | Joseph | **DIPUTUSKAN 2026-12-26 (sementara): ditunda ke picking v2** |
+| ST-01 | Mode inventori lokal: stok dikurangi saat picking diterima; barang kembali tidak menambah stok otomatis (admin hitung ulang lewat panel, entri tinjauan RETUR_STOK) | Joseph | **DIPUTUSKAN 2026-12-26 (sementara): sesuai rekomendasi (T-063/T-066)** |

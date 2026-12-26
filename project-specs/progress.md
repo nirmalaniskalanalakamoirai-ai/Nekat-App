@@ -1,5 +1,10 @@
 # Progress
 
+**Update 26 Des WIB (sore):**
+- Manusia: #89 (kode ambil), #90 (UX katalog & grup), #91 (operasi pembayaran) di-merge.
+- PR terbuka berurutan (tumpuk): **#92 T-063** (migrasi 0030) → **#93 T-066** → **#94 T-067** minta batal anggota (migrasi 0031). Semua Reviewer + Auditor LULUS; image-deploy #93 sempat gagal karena port 443 runner terpakai (di-re-run, hijau).
+- Keputusan sementara baru: BT-01..03, ST-01.
+
 **Update 26 Des WIB:**
 - Manusia: #84–#88 di-merge.
 - #89 (T-062) dinomori ulang ke migrasi 0027 setelah #87 masuk; #90 → 0028 dan #91 → 0029 dikerjakan setelah masing-masing pendahulunya masuk (jurnal migrasi wajib berurutan).
