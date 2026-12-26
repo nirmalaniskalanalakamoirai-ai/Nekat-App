@@ -606,6 +606,21 @@ async function ikatSumber(tx: Tx, s: SumberKredit): Promise<SumberTerikat> {
           await wajibPesertaDiInvoice(tx, i, uuidKanonik(s.pesertaId));
           return { invoiceId: i };
         }
+        case "SLOT_BATAL_INDIVIDU": {
+          // T-063 IND-08: invoice wajib pesanan individu yang (masih) di slot yang dibatalkan itu.
+          const i = uuidKanonik(s.invoiceId);
+          const r = await tx.execute<{ ok: boolean }>(sql`
+            SELECT EXISTS (SELECT 1 FROM pesanan_individu p JOIN invoice v ON v.id = p.invoice_id
+                            WHERE p.invoice_id = ${i} AND v.jenis_pesanan = 'INDIVIDU'
+                              AND p.slot_kirim_id = ${uuidKanonik(s.slotId)}) AS ok`);
+          if (r.rows[0]?.ok !== true) {
+            throw new GalatSaldo(
+              "SUMBER_TIDAK_SESUAI",
+              "Invoice bukan pesanan individu di slot itu",
+            );
+          }
+          return { invoiceId: i };
+        }
         case "STOK_HABIS":
         case "ALOKASI": {
           const [b] = await tx
@@ -726,6 +741,52 @@ async function wajibDalamNilaiBarangPeserta(
   }
 }
 
+/** T-067: REFUND SLOT_BATAL maksimal satu entri per peserta, apa pun slot yang dibatalkan. */
+async function wajibSlotBatalPertama(tx: Tx, pesertaId: string, kunci: string): Promise<void> {
+  const r = await tx.execute<{ ada: boolean }>(sql`
+    SELECT EXISTS (SELECT 1 FROM ledger_saldo l
+                    WHERE l.jenis = 'REFUND' AND l.referensi_jenis = 'PESERTA_GRUP'
+                      AND l.referensi_id = ${pesertaId}
+                      AND l.kunci_idempotensi LIKE ${`refund:${pesertaId}:SLOT_BATAL:%`}
+                      AND l.kunci_idempotensi <> ${kunci}) AS ada`);
+  if (r.rows[0]?.ada === true) {
+    throw new GalatSaldo("MELEBIHI_DIBAYAR", "Refund batal slot peserta sudah ada (slot lain)");
+  }
+}
+
+/**
+ * T-067 (AG-09, "dijaga pagar ledger per peserta"): Σ kredit REFUND/REFUND_ONGKIR/SELISIH_HARGA yang
+ * diatribusikan ke peserta di invoice ini (referensi baris miliknya atau peserta_grup = dia) + jumlah ≤ Σ nilai
+ * SEMUA baris peserta di invoice itu (barang + biaya admin + ongkir − subsidi − diskon; baris K-29 yang sudah
+ * dibatalkan ikut dihitung karena total tagihan tidak berubah). Dihitung di SQL (numeric), di bawah kunci invoice.
+ */
+async function wajibDalamDanaPeserta(
+  tx: Tx,
+  invoiceId: string,
+  pesertaId: string,
+  jumlah: number,
+): Promise<void> {
+  const r = await tx.execute<{ ada: boolean; lolos: boolean | null }>(sql`
+    WITH baris AS (
+      SELECT b.id, b.nilai_rp FROM baris_invoice b
+       WHERE b.invoice_id = ${invoiceId} AND b.peserta_id = ${pesertaId}::uuid)
+    SELECT EXISTS (SELECT 1 FROM baris) AS ada,
+           (COALESCE((SELECT SUM(l.jumlah_rp) FROM ledger_saldo l
+                       WHERE l.invoice_id = ${invoiceId}
+                         AND l.jenis IN ('REFUND', 'REFUND_ONGKIR', 'SELISIH_HARGA')
+                         AND ((l.referensi_jenis = 'BARIS_INVOICE' AND l.referensi_id IN (SELECT id FROM baris))
+                              OR (l.referensi_jenis = 'PESERTA_GRUP' AND l.referensi_id = ${pesertaId}::uuid))),
+                     0)::numeric
+            + ${jumlah}::numeric) <= COALESCE((SELECT SUM(nilai_rp) FROM baris), 0)::numeric AS lolos`);
+  const b = r.rows[0];
+  if (b?.ada !== true) {
+    throw new GalatSaldo("SUMBER_TIDAK_SESUAI", "Peserta tidak punya baris di invoice ini");
+  }
+  if (b.lolos !== true) {
+    throw new GalatSaldo("MELEBIHI_DIBAYAR", "Total pengembalian melebihi dana peserta");
+  }
+}
+
 /**
  * SAL.kredit (§8, §12.1): REFUND / REFUND_ONGKIR / SELISIH_HARGA / BAYAR_TERLAMBAT ke akun pembayar.
  * Nominal dihitung pemanggil (engine-harga §5); kunci & referensi diturunkan dari `sumber`; akun & invoice
@@ -802,6 +863,11 @@ export async function kredit(tx: Tx, m: MasukanKredit): Promise<HasilKredit> {
       await wajibDalamNilaiBarangPeserta(tx, inv.id, { barisId: id.referensiId }, jumlah);
     } else if (m.sumber.jenis === "SELISIH_HARGA") {
       await wajibDalamNilaiBarangPeserta(tx, inv.id, { pesertaId: id.referensiId }, jumlah);
+    } else if (m.sumber.jenis === "REFUND" && m.sumber.alasan === "SLOT_BATAL") {
+      // T-067 (AG-09): pagar ledger per peserta — satu SLOT_BATAL per peserta (slot mana pun) dan Σ kredit
+      // peserta + jumlah ≤ Σ nilai seluruh barisnya di invoice ini.
+      await wajibSlotBatalPertama(tx, id.referensiId, id.kunciIdempotensi);
+      await wajibDalamDanaPeserta(tx, inv.id, id.referensiId, jumlah);
     }
   }
 

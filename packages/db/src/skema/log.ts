@@ -72,6 +72,8 @@ export const JENIS_TINJAUAN = [
   "NOMINAL_TIDAK_COCOK",
   "PICKING_GAGAL",
   "KONFLIK_IDEMPOTENSI",
+  // T-063 IND-05: barang kembali ke gudang; admin menghitung ulang stok (panel stok / sistem Gudang).
+  "RETUR_STOK",
   // T-062 (PK-11): kode ambil drop point salah berulang → paket dikunci sementara.
   "KODE_AMBIL_TERKUNCI",
 ] as const;

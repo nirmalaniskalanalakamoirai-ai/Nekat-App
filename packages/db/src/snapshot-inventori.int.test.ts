@@ -475,7 +475,7 @@ describe.skipIf(!URL_ADMIN)("snapshot inventori & outbox picking (PostgreSQL nya
     });
 
     it("antrekan idempoten; payload tanpa data pribadi ditolak skema bila ada field tambahan", async () => {
-      const o = buatRepoOutboxPicking(db);
+      const o = buatRepoOutboxPicking(db, { sumberStok: "gudang" });
       expect(await o.antrekan(permintaan())).toEqual({ baru: true });
       expect(await o.antrekan(permintaan())).toEqual({ baru: false });
       const kotor = { ...permintaan(), kunciIdempotensi: `picking:${grupId}:v2`, alamat: "Jl. X" };
@@ -483,7 +483,7 @@ describe.skipIf(!URL_ADMIN)("snapshot inventori & outbox picking (PostgreSQL nya
     });
 
     it("klaim memakai lease: entri yang diklaim tidak bisa diklaim lagi sampai lease habis", async () => {
-      const o = buatRepoOutboxPicking(db);
+      const o = buatRepoOutboxPicking(db, { sumberStok: "gudang" });
       const kini = new Date(Date.now() + 1_000);
       const [e] = await o.klaim(10, kini, 120_000);
       expect(e).toMatchObject({ kunciIdempotensi: `picking:${grupId}:v1`, percobaan: 1 });
@@ -502,7 +502,7 @@ describe.skipIf(!URL_ADMIN)("snapshot inventori & outbox picking (PostgreSQL nya
     });
 
     it("lease habis → worker lain mengambil alih; worker lama tidak bisa menandai (pemilik klaim)", async () => {
-      const o = buatRepoOutboxPicking(db);
+      const o = buatRepoOutboxPicking(db, { sumberStok: "gudang" });
       const [row] = await q(
         `SELECT extract(epoch FROM kirim_setelah)::float8 * 1000 AS ms FROM outbox WHERE grup_id = '${grupId}'`,
       );
@@ -532,7 +532,7 @@ describe.skipIf(!URL_ADMIN)("snapshot inventori & outbox picking (PostgreSQL nya
     });
 
     it("tandaiGagal → GAGAL + antrean tinjauan admin; galat bebas disaring", async () => {
-      const o = buatRepoOutboxPicking(db);
+      const o = buatRepoOutboxPicking(db, { sumberStok: "gudang" });
       await o.antrekan({ ...permintaan(), kunciIdempotensi: `picking:${grupId}:v2` });
       const [k] = await o.klaim(10, new Date(Date.now() + 1_000), 120_000);
       expect(k?.kunciIdempotensi).toBe(`picking:${grupId}:v2`);

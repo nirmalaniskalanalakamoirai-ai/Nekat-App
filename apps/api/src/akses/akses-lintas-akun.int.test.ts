@@ -29,6 +29,7 @@ import {
   buatRepoCheckout,
   buatRepoCodPembeli,
   buatRepoGrup,
+  buatRepoPascaKirim,
   buatRepoPenyelesaianCod,
   buatRepoPesananIndividu,
   buatRepoImporProduk,
@@ -40,6 +41,7 @@ import {
   buatRepoPratinjauOngkir,
   buatRepoPromoKatalog,
   buatRepoSaldo,
+  buatRepoMintaBatalAnggota,
   buatRepoStatusPesanan,
   hashIsiLegal,
   jalankanMigrasi,
@@ -189,6 +191,12 @@ const IDOR: Readonly<Record<string, SpekIdor>> = {
     kontrolA: 409,
   },
   "GET /api/pesanan/:id": { minta: (c) => ({ url: `/api/pesanan/${c.pesertaId}` }), kontrolA: 200 },
+  // T-067: grup A tidak dipindah slot → A sendiri 409 BATAL_TIDAK_DIPINDAH_SLOT (lolos lapis akses, ditolak
+  // aturan domain, tanpa efek).
+  "POST /api/pesanan/:id/minta-batal": {
+    minta: (c) => ({ url: `/api/pesanan/${c.pesertaId}/minta-batal`, payload: {} }),
+    kontrolA: 409,
+  },
   "GET /api/pesanan-individu/:id": {
     minta: (c) => ({ url: `/api/pesanan-individu/${c.pesananIndividuId}` }),
     kontrolA: 200,
@@ -557,7 +565,11 @@ describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQ
       legal: new LayananLegalPg({ repo: buatRepoPersetujuanLegal(db), berkas }),
       saldo: { repo: buatRepoSaldo(db), ...auth },
       cod: { repo: buatRepoCodPembeli(db), ...auth },
-      pesanan: { repo: buatRepoStatusPesanan(db), ...auth },
+      pesanan: {
+        repo: buatRepoStatusPesanan(db),
+        mintaBatal: buatRepoMintaBatalAnggota(db),
+        ...auth,
+      },
       kodeAmbil: {
         repo: buatRepoKodeAmbil(db, buatPenyandiKodeAmbil(randomBytes(32))),
         ...auth,
@@ -644,6 +656,7 @@ describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQ
         laporan: buatRepoAdminLaporan(db),
         cod: buatRepoAdminCod(db),
         codPesanan: buatRepoPenyelesaianCod(db),
+        pascaKirim: buatRepoPascaKirim(db, { sumberInventori: "local" }),
         imporProduk: buatRepoImporProduk(db),
         harga: buatRepoAdminHarga(db),
         konfigurasiHarga: KONFIGURASI_HARGA_BAWAAN,

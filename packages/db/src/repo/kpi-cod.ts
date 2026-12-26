@@ -164,13 +164,17 @@ export const SUMBER_KPI_COD_INDIVIDU: SumberKpiCod = {
                                 AND pk.tidak_diambil_pada < ${r.akhir})::int AS tidak_diambil,
              count(*) FILTER (WHERE e.jenis = 'DITOLAK')::int AS penolakan,
              count(*) FILTER (WHERE e.jenis = 'GAGAL_ANTAR'
-                                AND (pk.dikirim_pada IS NULL OR pk.dikirim_pada > e.dibuat_pada))::int
+                                AND (kirim.pertama IS NULL OR kirim.pertama > e.dibuat_pada))::int
                AS gagal_tanpa_kirim,
              count(*) FILTER (WHERE e.jenis = 'GAGAL_ANTAR'
-                                AND pk.dikirim_pada <= e.dibuat_pada)::int AS batal_setelah_kirim
+                                AND kirim.pertama <= e.dibuat_pada)::int AS batal_setelah_kirim
         FROM pesanan_individu pi
         JOIN invoice i ON i.id = pi.invoice_id
         LEFT JOIN paket pk ON pk.invoice_id = i.id
+        -- T-063 IND-04: jadwal ulang mengosongkan dikirim_pada paket; keberangkatan pertama dari riwayatnya.
+        LEFT JOIN LATERAL (
+          SELECT LEAST(pk.dikirim_pada, (SELECT min(j.dikirim_pada_lama) FROM jadwal_ulang_antar j
+                                          WHERE j.invoice_id = i.id)) AS pertama) kirim ON true
         LEFT JOIN kejadian_antar_cod e
           ON e.invoice_id = i.id AND e.membatalkan
          AND e.dibuat_pada >= ${r.mulai} AND e.dibuat_pada < ${r.akhir}

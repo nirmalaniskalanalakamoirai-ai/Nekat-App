@@ -80,6 +80,8 @@ export const INVENTARIS_RUTE: Readonly<Record<string, KelasRute>> = {
   "GET /api/tagihan/:id/pembayaran": { jenis: "PEMBELI_ID", sumber: "TAGIHAN" },
   "POST /api/tagihan/:id/bayar-saldo": { jenis: "PEMBELI_ID", sumber: "TAGIHAN" },
   "GET /api/pesanan/:id": { jenis: "PEMBELI_ID", sumber: "PESANAN" },
+  // T-067 (AG-09): anggota minta batal setelah jadwal grup dipindah F-21.
+  "POST /api/pesanan/:id/minta-batal": { jenis: "PEMBELI_ID", sumber: "PESANAN" },
   "GET /api/pesanan-individu/:id": { jenis: "PEMBELI_ID", sumber: "PESANAN" },
   // T-062 kode ambil drop point: hanya pemilik paket; akun lain → 404 identik.
   "GET /api/pesanan/:id/kode-ambil": { jenis: "PEMBELI_ID", sumber: "PESANAN" },
@@ -185,6 +187,12 @@ export const INVENTARIS_RUTE: Readonly<Record<string, KelasRute>> = {
   "POST /api/admin/cod/pesanan/:id/tunai": izin("cod.tunai_catat"),
   "POST /api/admin/cod/pesanan/:id/tunai/putuskan": izin("cod.tunai_setujui"),
   "POST /api/admin/cod/pesanan/:id/antar": izin("cod.antar_catat"),
+  // T-063 (keputusan.md §17 sementara): jadwal ulang, barang kembali, selisih tunai (owner four-eyes).
+  "GET /api/admin/cod/retur": izin("cod.lihat"),
+  "POST /api/admin/cod/pesanan/:id/jadwal-ulang": izin("cod.jadwal_ulang"),
+  "POST /api/admin/cod/pesanan/:id/retur": izin("pengiriman.retur"),
+  "POST /api/admin/cod/pesanan/:id/selisih": izin("cod.selisih_catat"),
+  "POST /api/admin/cod/pesanan/:id/selisih/putuskan": izin("cod.selisih_setujui"),
 };
 
 /**

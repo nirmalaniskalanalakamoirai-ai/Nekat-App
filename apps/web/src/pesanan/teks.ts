@@ -1,5 +1,5 @@
 // Teks H-11 Status pesanan (T-007 §5 H-11 "Teks status"). Nominal & jam dari server, hanya diformat.
-import type { KodeStatusPesanan, LangkahPesanan } from "@nekat/shared";
+import type { KodeStatusPesanan, LangkahPesanan, SlotDipindahPesanan } from "@nekat/shared";
 import { jamWib, rupiah } from "../tagihan/format";
 
 const HARI = ["Min", "Sen", "Sel", "Rab", "Kam", "Jum", "Sab"];
@@ -151,4 +151,61 @@ export const T = {
     DIGANTI: "Diganti",
   } as const,
   bantuan: "Butuh bantuan? Hubungi CS NEKAT lewat menu Akun.",
+} as const;
+
+/**
+ * T-067 (AG-09, WA-16 "Pilih tetap kirim atau batalkan di aplikasi"): teks kartu "Jadwal kirim dipindah".
+ * Nominal & batas dari server, hanya diformat. Mode HOST: nominal tidak ditampilkan (K-32), dana ke saldo host.
+ */
+export function teksSlotDipindah(s: SlotDipindahPesanan): {
+  readonly judul: string;
+  readonly isi: string;
+  readonly dana: string | null;
+} {
+  const dana =
+    s.danaKembaliRp !== null
+      ? `${rupiah(s.danaKembaliRp)} kembali ke Poin NEKAT kamu`
+      : s.keSaldoHost
+        ? "Dana bagianmu kembali ke saldo host grup"
+        : null;
+  if (s.dibatalkanPada) {
+    return {
+      judul: TS.judulDibatalkan,
+      isi: `Kamu membatalkan pesanan ini pada ${waktuSingkat(s.dibatalkanPada)} WIB. Barang tidak dikirim.`,
+      dana:
+        s.danaKembaliRp !== null
+          ? `${rupiah(s.danaKembaliRp)} sudah masuk Poin NEKAT kamu.`
+          : s.keSaldoHost
+            ? "Dana bagianmu sudah kembali ke saldo host grup."
+            : null,
+    };
+  }
+  if (s.bisaBatal) {
+    return {
+      judul: TS.judul,
+      isi: `Jadwal kirim sebelumnya dibatalkan NEKAT. Harga tidak berubah. Pilih tetap kirim di jadwal baru, atau batalkan pesanan sebelum ${waktuSingkat(s.batasBatalPada)} WIB.`,
+      dana: dana ? `Bila dibatalkan: ${dana}.` : null,
+    };
+  }
+  return {
+    judul: TS.judul,
+    isi: `Jadwal kirim sebelumnya dibatalkan NEKAT. Harga tidak berubah. ${s.alasanTidakBisa ?? ""}`.trim(),
+    dana: null,
+  };
+}
+
+/** Teks kartu & dialog minta batal (T-067). */
+export const TS = {
+  judul: "Jadwal kirim dipindah",
+  judulDibatalkan: "Pesanan kamu dibatalkan",
+  tetapKirim: "Tetap kirim",
+  tetapKirimInfo: "Pesananmu tetap dikirim di jadwal baru. Tidak perlu melakukan apa-apa.",
+  batalkan: "Batalkan pesanan",
+  konfirmasiJudul: "Batalkan pesanan ini?",
+  konfirmasiIsi: "Pembatalan tidak bisa diurungkan. Barangmu tidak akan dikirim.",
+  yaBatalkan: "Ya, batalkan",
+  kembali: "Jangan batalkan",
+  memproses: "Membatalkan…",
+  berhasil: "Pesanan dibatalkan.",
+  statusBatal: "Pesanan dibatalkan",
 } as const;

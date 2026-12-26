@@ -632,7 +632,29 @@ export async function kunciDanCekStokBaris(
     SELECT sku_id, tersedia::text AS tersedia, data_pada FROM stok_lokasi
      WHERE gudang_id = ${gudangId} AND sku_id IN (${daftar})
      ORDER BY sku_id FOR UPDATE`);
-  const res = await tx.execute<{ sku_id: string; n: string }>(sql`
+  // T-066 (mode lokal): `tersedia` = stok rak yang belum dipicking, jadi unit teralokasi grup HARGA_TERKUNCI
+  // (reservasi TERPAKAI sejak cut-off, belum dipicking) ikut dikurangkan — rumus yang sama dengan klaim
+  // CO-06 cut-off. Saat picking diterima grup → DIPROSES dan unit itu pindah menjadi pengurangan `tersedia`
+  // (repo pengiriman) di bawah kunci stok yang sama, jadi stok bebas tidak melonjak di antaranya.
+  // Mode Gudang: tetap Σ reservasi AKTIF (semantik `tersedia` milik Gudang).
+  const res =
+    o.sumberStok === "local"
+      ? await tx.execute<{ sku_id: string; n: string }>(sql`
+    SELECT sku_id, SUM(n)::text AS n FROM (
+      SELECT sku_id, qty_satuan_dasar::bigint AS n FROM reservasi_stok
+       WHERE gudang_id = ${gudangId} AND sku_id IN (${daftar}) AND status = 'AKTIF'
+      UNION ALL
+      -- Dari sisi grup (sedikit & sementara) agar tidak memindai riwayat reservasi TERPAKAI.
+      SELECT r.sku_id, COALESCE(b.qty_teralokasi, 0)::bigint * sj.isi_satuan_dasar AS n
+        FROM grup g
+        JOIN invoice i ON i.grup_id = g.id
+        JOIN baris_invoice b ON b.invoice_id = i.id
+        JOIN reservasi_stok r ON r.baris_invoice_id = b.id
+        JOIN satuan_jual sj ON sj.id = b.satuan_jual_id
+       WHERE g.status = 'HARGA_TERKUNCI' AND r.status = 'TERPAKAI'
+         AND r.gudang_id = ${gudangId} AND r.sku_id IN (${daftar})
+    ) x GROUP BY sku_id`)
+      : await tx.execute<{ sku_id: string; n: string }>(sql`
     SELECT sku_id, sum(qty_satuan_dasar)::text AS n FROM reservasi_stok
      WHERE gudang_id = ${gudangId} AND sku_id IN (${daftar}) AND status = 'AKTIF'
      GROUP BY sku_id`);
@@ -1182,7 +1204,7 @@ export async function kunciDanCekKapasitasSlot(
         JOIN invoice i ON i.id = p.invoice_id
         JOIN baris_invoice b ON b.invoice_id = i.id
         JOIN satuan_jual sj ON sj.id = b.satuan_jual_id
-       WHERE p.slot_kirim_id = ${slotId}
+       WHERE p.slot_kirim_id = ${slotId} AND p.dibatalkan_pada IS NULL
          AND i.status IN ('DITERBITKAN', 'LUNAS') AND b.jenis = 'BARANG' AND NOT b.dibatalkan
     ) x`);
   const terpakai = Number(t.rows[0]?.gram ?? "0");

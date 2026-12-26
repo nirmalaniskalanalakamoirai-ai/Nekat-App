@@ -143,7 +143,7 @@ function FormBatalSlot({ slot, onTutup }: { slot: SlotAdminWeb; onTutup: () => v
         id="batal-slot"
         judul={`Batalkan slot ${jadwalSlot(slot)}`}
         bahaya
-        penjelasan="Slot ditandai dibatalkan; grup yang harganya sudah terkunci dipindah ke slot pengganti. Harga & tagihan tidak berubah, anggota mendapat WA jadwal baru. Grup ditahan atau belum cut-off menghalangi pembatalan."
+        penjelasan="Slot ditandai dibatalkan; grup yang harganya sudah terkunci dipindah ke slot pengganti. Harga & tagihan tidak berubah, anggota mendapat WA jadwal baru. Pesanan Beli sendiri di slot ini dibatalkan dan dananya kembali ke Poin NEKAT pembeli (IND-08). Grup ditahan, belum cut-off, atau pesanan Beli sendiri yang sudah dikemas menghalangi pembatalan."
         labelTombol="Batalkan slot & pindahkan grup"
         sibuk={m.isPending}
         galat={m.error ? pesanGalat(m.error, "Gagal membatalkan slot.") : null}
@@ -180,6 +180,7 @@ function FormBatalSlot({ slot, onTutup }: { slot: SlotAdminWeb; onTutup: () => v
           {m.data.dipindah.length} grup dipindah.
           {m.data.perluSlotLain.length > 0 &&
             ` ${String(m.data.perluSlotLain.length)} grup belum dipindah (slot pengganti berkapasitas): pilih slot lain atau abaikan kapasitas.`}
+          {m.data.individu && ` ${teksHasilIndividu(m.data.individu)}`}
         </p>
       )}
       <button type="button" className="btn btn--ghost" onClick={onTutup}>
@@ -187,4 +188,24 @@ function FormBatalSlot({ slot, onTutup }: { slot: SlotAdminWeb; onTutup: () => v
       </button>
     </div>
   );
+}
+
+/** T-063 IND-08: ringkasan pesanan Beli sendiri yang ikut dibatalkan (tanpa nominal per pembeli). */
+export function teksHasilIndividu(h: {
+  dibatalkan: number;
+  direfund: number;
+  danaKembaliRp: number;
+  danaDitahan: number;
+}): string {
+  const n = h.dibatalkan + h.direfund;
+  if (n === 0) return "Tidak ada pesanan Beli sendiri di slot ini.";
+  const dana =
+    h.danaKembaliRp > 0
+      ? ` Dana Rp${new Intl.NumberFormat("id-ID").format(h.danaKembaliRp)} kembali ke Poin NEKAT pembeli.`
+      : "";
+  const tahan =
+    h.danaDitahan > 0
+      ? ` ${String(h.danaDitahan)} dana ditahan (akun tidak aktif) → antrean tinjauan.`
+      : "";
+  return `${String(n)} pesanan Beli sendiri dibatalkan.${dana}${tahan}`;
 }

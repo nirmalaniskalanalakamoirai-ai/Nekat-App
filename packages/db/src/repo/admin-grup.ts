@@ -6,7 +6,9 @@
 //   SEMUA grup slot asal FOR UPDATE (urut id) → kedua slot_kirim (asal & tujuan) FOR UPDATE urut id naik
 //   → baca ulang grup slot asal (grup baru yang lolos sebelum kunci slot = konflik, transaksi dibatalkan)
 //   → tandai asal DIBATALKAN → pindahkan grup HARGA_TERKUNCI (trigger 0016 `grup_pindah_slot`) → WA-16.
-//   Harga & ongkir tagihan tetap (F-21, P-19): tidak ada baris tagihan / ledger yang disentuh.
+//   Harga & ongkir tagihan tetap (F-21, P-19): tidak ada baris tagihan / ledger GRUP yang disentuh.
+//   T-063 IND-08: pesanan individu di slot asal (setelah kunci slot) → batal + SALDO_BALIK / REFUND ke saldo
+//   pembayar + WA (`batalkanPesananIndividuSlotDalamTx`, urutan kunci di pasca-kirim.ts).
 import {
   awalSlotWib,
   batasTahanGrup,
@@ -23,6 +25,8 @@ import type { Db } from "../koneksi.js";
 import { logAdmin, logAudit, outbox } from "../skema/index.js";
 import { GalatRepoAdmin, type Halaman, type KonteksLog } from "./admin-katalog.js";
 import type { Tx } from "./ledger-saldo.js";
+import { daftarBatalAnggotaGrup } from "./minta-batal-anggota.js";
+import { batalkanPesananIndividuSlotDalamTx, type HasilBatalSlotIndividu } from "./pasca-kirim.js";
 
 const VERSI = (kolom: SQL) => sql`(extract(epoch from ${kolom}) * 1000000)::bigint::text`;
 
@@ -166,6 +170,17 @@ export interface DetailGrupAdmin extends GrupRingkasAdmin {
   readonly ledger: readonly LedgerAdmin[];
   readonly tinjauan: readonly TinjauanAdmin[];
   readonly permintaanLepasTahan: readonly PermintaanLepasTahanAdmin[];
+  /** T-067 (AG-09): anggota yang minta batal setelah slot dipindah F-21 (label tanpa PII). */
+  readonly batalAnggota: readonly BatalAnggotaAdmin[];
+}
+
+export interface BatalAnggotaAdmin {
+  readonly peserta: string;
+  /** Penerima dana (label akun pembayar; mode HOST = host). */
+  readonly penerimaDana: string;
+  readonly jumlahRp: number;
+  readonly slotBatalId: string;
+  readonly dibuatPada: Date;
 }
 
 export interface SlotAdmin extends SlotRingkas {
@@ -221,6 +236,8 @@ export interface HasilBatalSlot {
   readonly dipindah: readonly string[];
   /** Grup HARGA_TERKUNCI yang tidak dipindah (kapasitas slot tujuan belum bisa dihitung, AG-04). */
   readonly perluSlotLain: readonly string[];
+  /** T-063 IND-08: pesanan individu di slot ini yang dibatalkan / dananya dikembalikan. */
+  readonly individu: HasilBatalSlotIndividu;
 }
 
 export interface RepoAdminGrup {
@@ -462,7 +479,7 @@ export function buatRepoAdminGrup(db: Db): RepoAdminGrup {
       const menit = (b["menit_siap_picking"] as number | null) ?? null;
       const mulai = awalSlotWib(ringkas.slot.tanggal, ringkas.slot.mulai);
 
-      const [ps, inv, bayar, led, tj, pm] = await Promise.all([
+      const [ps, inv, bayar, led, tj, pm, batal] = await Promise.all([
         db.execute(sql`
           SELECT p.id, p.akun_id, p.peran, p.status, p.cara_kirim, p.dana_ditahan, p.bergabung_pada,
                  dp.nama AS drop_point, a.status AS akun_status,
@@ -497,6 +514,7 @@ export function buatRepoAdminGrup(db: Db): RepoAdminGrup {
         db.execute(sql`
           SELECT id, status, hasil, percobaan, dibuat_pada, selesai_pada
             FROM permintaan_lepas_tahan WHERE grup_id = ${id} ORDER BY dibuat_pada DESC LIMIT 20`),
+        daftarBatalAnggotaGrup(db, id),
       ]);
 
       // Label stabil per akun (urut bergabung): pembayar & ledger memakai label yang sama, tanpa PII.
@@ -524,6 +542,7 @@ export function buatRepoAdminGrup(db: Db): RepoAdminGrup {
         };
       });
       const akunLabel = (akunId: unknown) => labelAkun.get(String(akunId)) ?? "Akun lain";
+      const labelPesertaId = new Map(peserta.map((p) => [p.id, p.label]));
 
       return {
         ...ringkas,
@@ -577,6 +596,13 @@ export function buatRepoAdminGrup(db: Db): RepoAdminGrup {
           percobaan: Number(x["percobaan"]),
           dibuatPada: tgl(x["dibuat_pada"]) ?? new Date(0),
           selesaiPada: tgl(x["selesai_pada"]),
+        })),
+        batalAnggota: batal.map((b) => ({
+          peserta: labelPesertaId.get(b.pesertaId) ?? "Peserta lain",
+          penerimaDana: akunLabel(b.pembayarAkunId),
+          jumlahRp: b.jumlahRp,
+          slotBatalId: b.slotBatalId,
+          dibuatPada: b.dibuatPada,
         })),
       };
     },
@@ -688,7 +714,13 @@ export function buatRepoAdminGrup(db: Db): RepoAdminGrup {
         const pindahkan = grupR.rows
           .filter((g) => STATUS_GRUP_PINDAH_SLOT.includes(g.status))
           .map((g) => g.id);
-        if (statusAsal === "DIBATALKAN" && pindahkan.length === 0) {
+        // T-063 IND-08: pesanan individu di slot ini → batal + dana kembali (halangan → seluruh batal slot ditolak).
+        const individu = await batalkanPesananIndividuSlotDalamTx(tx, {
+          slotId: m.slotId,
+          sekarang,
+        });
+        const adaIndividu = individu.dibatalkan + individu.direfund > 0;
+        if (statusAsal === "DIBATALKAN" && pindahkan.length === 0 && !adaIndividu) {
           throw new GalatRepoAdmin(
             "KONFLIK",
             "Slot sudah dibatalkan dan tidak ada grup yang perlu dipindah.",
@@ -723,6 +755,10 @@ export function buatRepoAdminGrup(db: Db): RepoAdminGrup {
             UPDATE grup SET slot_kirim_id = ${m.slotTujuanId}
              WHERE id = ${grupId} AND slot_kirim_id = ${m.slotId} AND status = 'HARGA_TERKUNCI'`);
           if (u.rowCount !== 1) throw new Error("pindah grup tidak berlaku di dalam kunci");
+          // T-067 (AG-09): catatan pindah slot = dasar "anggota minta batal" (kunci ledger memakai slot asal).
+          await tx.execute(sql`
+            INSERT INTO pindah_slot_grup (grup_id, slot_asal_id, slot_tujuan_id)
+            VALUES (${grupId}, ${m.slotId}, ${m.slotTujuanId})`);
           const akun = await tx.execute<{ akun_id: string }>(sql`
             SELECT DISTINCT akun_id FROM peserta_grup
              WHERE grup_id = ${grupId} AND status = 'TERKUNCI' ORDER BY akun_id`);
@@ -761,6 +797,7 @@ export function buatRepoAdminGrup(db: Db): RepoAdminGrup {
             dipindah: dipindah.length,
             perluSlotLain: perluSlotLain.length,
             kapasitasDiabaikan: berkapasitas && m.abaikanKapasitas,
+            individu,
           },
         );
         await tx.insert(logAudit).values({
@@ -776,9 +813,10 @@ export function buatRepoAdminGrup(db: Db): RepoAdminGrup {
             kapasitasDiabaikan: berkapasitas && m.abaikanKapasitas,
             // AG-05: permintaan picking lama memuat jadwal slot asal; T-040 wajib menerbitkan ulang.
             pickingPerluUlang: dipindah.length,
+            individu,
           },
         });
-        return { slotDibatalkan, dipindah, perluSlotLain };
+        return { slotDibatalkan, dipindah, perluSlotLain, individu };
       }),
 
     async daftarTinjauan(f, halaman, perHalaman) {
