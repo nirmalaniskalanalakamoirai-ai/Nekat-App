@@ -27,6 +27,7 @@ const satuan: SatuanKartu = {
 };
 const data: KartuProdukApi = {
   id: "p-1",
+  slug: null,
   nama: "Minyak Contoh 1 L",
   gambarUrl: null,
   kategori: { kode: "sembako", nama: "Sembako" },
@@ -216,10 +217,19 @@ describe("PG-6: harga kartu = harga detail (respons API yang sama)", () => {
     statusStok: "TERSEDIA",
     labelStok: null,
   });
+  /** T-064 (KP-01): konteks harga per sesi dari server (sama di daftar & detail). */
+  const sesi = (
+    x: ReturnType<typeof satuanApi>,
+    hargaAktif: number,
+    hargaCoret: number | null,
+    keteranganHarga: string,
+  ) => ({ ...x, harga: { ...x.harga, hargaAktif, hargaCoret, keteranganHarga } });
   const kasus = [
     satuanApi("sj-a", "PCS_1", 2222, 1111),
     satuanApi("sj-b", "DUS", 9999999, null),
     satuanApi("sj-c", "PCS_3", 7777, 7000),
+    sesi(satuanApi("sj-d", "PCS_1", 2222, 1111), 1111, 2222, "GRUP_BERLAKU"),
+    sesi(satuanApi("sj-e", "DUS", 9999, null), 9999, null, "GROSIR_TIDAK_TERSEDIA"),
   ];
 
   it.each(kasus)("satuan $kode: kalimat sr & teks terlihat identik", (s) => {

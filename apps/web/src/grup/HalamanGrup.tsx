@@ -23,7 +23,13 @@ import {
 } from "./api";
 import { normalisasiKode, pathCheckout, pathGrup } from "./kode";
 import { PilihDropPoint } from "./PilihDropPoint";
-import { kodeTerpilih, opsiDropPoint, produkAsal, tujuanDropPoint } from "./tujuan";
+import {
+  barangAsalGagal,
+  kodeTerpilih,
+  opsiDropPoint,
+  produkAsal,
+  tujuanDropPoint,
+} from "./tujuan";
 import { hariRelatif, jamSlot, jamWibDariIso, linkGrup, tanggalWib } from "./link";
 import {
   langkahIkut,
@@ -101,7 +107,9 @@ function IsiHalamanGrup({ kode }: { kode: string | null }) {
   const [pesanAksi, setPesanAksi] = useState<PesanGalatAksi | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   // T-033c: baru membuat grup dari detail produk → petunjuk kembali ke produk (DP-04: barang belum ikut).
-  const dariProduk = produkAsal(useLocation().state);
+  const stateLokasi: unknown = useLocation().state;
+  const dariProduk = produkAsal(stateLokasi);
+  const barangGagal = barangAsalGagal(stateLokasi);
   const [konfirmasiKeluar, setKonfirmasiKeluar] = useState(false);
   const sekarang = useMenit();
 
@@ -328,8 +336,9 @@ function IsiHalamanGrup({ kode }: { kode: string | null }) {
       {dariProduk && anggota?.keranjang.baris.length === 0 && (
         <div className="grup__info l-stack l-stack--sm" role="status">
           <p>
-            Grup sudah dibuat. Barang yang kamu lihat tadi belum masuk grup. Tambahkan produk dari
-            halaman produk.
+            {barangGagal
+              ? "Grup sudah dibuat, tetapi barang yang kamu pilih tadi gagal dimasukkan ke grup. Coba tambahkan lagi dari halaman produk."
+              : "Grup sudah dibuat. Barang yang kamu lihat tadi belum masuk grup. Tambahkan produk dari halaman produk."}
           </p>
           <Link to={dariProduk} className="btn btn--secondary btn--block">
             Kembali ke produk

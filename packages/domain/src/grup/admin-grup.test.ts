@@ -91,10 +91,20 @@ describe("T-039 aturan admin grup", () => {
       "TUTUP_CATATAN",
     ]);
     expect(tindakanTinjauan("GRUP_DITAHAN", "SELESAI", "DITAHAN").tindakan).toEqual([]);
-    for (const j of ["PEMBAYARAN_YATIM", "NOMINAL_TIDAK_COCOK", "DANA_DITAHAN", "MODAL_PECAHAN"]) {
+    for (const j of ["PEMBAYARAN_YATIM", "MODAL_PECAHAN"]) {
       const t = tindakanTinjauan(j, "TERBUKA", null);
       expect(t.tindakan).toEqual([]);
       expect(t.menunggu).not.toBeNull();
     }
+    // T-065 (TT-04/AG-02/AG-03): tindakan uang four-eyes.
+    expect(tindakanTinjauan("NOMINAL_TIDAK_COCOK", "TERBUKA", null)).toEqual({
+      tindakan: ["TUTUP_TAGIHAN"],
+      menunggu: null,
+    });
+    expect(tindakanTinjauan("DANA_DITAHAN", "TERBUKA", null)).toEqual({
+      tindakan: ["LEPAS_DANA"],
+      menunggu: null,
+    });
+    expect(tindakanTinjauan("DANA_DITAHAN", "SELESAI", null).tindakan).toEqual([]);
   });
 });

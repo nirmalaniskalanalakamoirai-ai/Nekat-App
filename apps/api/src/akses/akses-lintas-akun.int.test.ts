@@ -23,6 +23,7 @@ import {
   buatRepoAdminLaporan,
   buatRepoAdminOngkir,
   buatRepoAdminPengiriman,
+  buatRepoKodeAmbil,
   buatRepoAdminPromo,
   buatRepoAuthAdmin,
   buatRepoCheckout,
@@ -34,6 +35,7 @@ import {
   buatRepoImporProduk,
   buatRepoKatalog,
   buatRepoMasukPembeli,
+  buatRepoBayarSaldo,
   buatRepoPembayaran,
   buatRepoPersetujuanLegal,
   buatRepoPratinjauOngkir,
@@ -70,6 +72,7 @@ import { buatAutentikasiPembeli, COOKIE_SESI_PEMBELI } from "../masuk/autentikas
 import type { KonfigMasuk } from "../masuk/konfig.js";
 import { LayananMasukPembeli } from "../masuk/layanan.js";
 import { LayananOngkir } from "../ongkir/layanan.js";
+import { buatPenyandiKodeAmbil } from "../kode-ambil/kripto.js";
 import { LayananPesananIndividu } from "../pesanan-individu/layanan.js";
 import { INVENTARIS_RUTE, type KelasRute } from "./inventaris-rute.test-util.js";
 
@@ -178,9 +181,26 @@ const IDOR: Readonly<Record<string, SpekIdor>> = {
     minta: (c) => ({ url: `/api/tagihan/${c.tagihanId}/pembayaran` }),
     kontrolA: 200,
   },
+  // T-065: pemilik tanpa pembayaran LUNAS_TERLAMBAT → 409 BAYAR_SALDO_TIDAK_TERSEDIA; akun lain → 404.
+  "POST /api/tagihan/:id/bayar-saldo": {
+    minta: (c) => ({
+      url: `/api/tagihan/${c.tagihanId}/bayar-saldo`,
+      payload: { jumlahDisetujuiRp: 1 },
+    }),
+    kontrolA: 409,
+  },
   "GET /api/pesanan/:id": { minta: (c) => ({ url: `/api/pesanan/${c.pesertaId}` }), kontrolA: 200 },
   "GET /api/pesanan-individu/:id": {
     minta: (c) => ({ url: `/api/pesanan-individu/${c.pesananIndividuId}` }),
+    kontrolA: 200,
+  },
+  // T-062: kode ambil hanya untuk pemilik paket (paket belum ada → 200 tanpa kode untuk A).
+  "GET /api/pesanan/:id/kode-ambil": {
+    minta: (c) => ({ url: `/api/pesanan/${c.pesertaId}/kode-ambil` }),
+    kontrolA: 200,
+  },
+  "GET /api/pesanan-individu/:id/kode-ambil": {
+    minta: (c) => ({ url: `/api/pesanan-individu/${c.pesananIndividuId}/kode-ambil` }),
     kontrolA: 200,
   },
   "PUT /api/grup/:kode/keranjang/:satuanJualId": {
@@ -539,8 +559,14 @@ describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQ
       saldo: { repo: buatRepoSaldo(db), ...auth },
       cod: { repo: buatRepoCodPembeli(db), ...auth },
       pesanan: { repo: buatRepoStatusPesanan(db), ...auth },
+      kodeAmbil: {
+        repo: buatRepoKodeAmbil(db, buatPenyandiKodeAmbil(randomBytes(32))),
+        ...auth,
+        batasPerAkunPerMenit: 10_000,
+      },
       tagihan: {
         repoBaca: repoBayar,
+        repoBayarSaldo: buatRepoBayarSaldo(db),
         layanan: new LayananBayar({
           repo: repoBayar,
           gateway: new GatewayPalsu({ kanalVa: ["BNI"] }),

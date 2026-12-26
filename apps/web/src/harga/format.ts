@@ -58,18 +58,30 @@ export function satuanPendek(kode: KodeSatuan): string {
   }
 }
 
+/**
+ * Keterangan harga per satuan, turunan SERVER (T-008 §1.3, §7 butir 6). Katalog (T-064, KP-01) mengirimnya
+ * per sesi: null = konteks KATALOG; rute grup (T-022a) mengirim per baris.
+ */
+export type KeteranganHarga = "GRUP_BERLAKU" | "GROSIR_TIDAK_TERSEDIA" | null;
+
 export interface HargaKatalog {
   /** Harga Satuan (termasuk PPN) dari server. */
   readonly hargaSatuan: number;
   /** K-38 "Harga Belanja Bareng"; null = tidak berlaku untuk satuan ini (K-27). */
   readonly hargaBelanjaBareng: number | null;
+  /**
+   * T-064 (KP-01): konteks harga SESI dari server (kartu = detail). Tidak ada / tidak sah → konteks
+   * KATALOG. `keteranganHarga` null = KATALOG.
+   */
+  readonly sesi?: HargaSesi | null;
 }
 
-/**
- * Keterangan harga per satuan, turunan SERVER (T-008 §1.3, §7 butir 6). Katalog publik (T-025) belum
- * mengirimnya → selalu null di katalog; rute grup (T-022a) sudah mengirim per baris.
- */
-export type KeteranganHarga = "GRUP_BERLAKU" | "GROSIR_TIDAK_TERSEDIA" | null;
+/** T-064 (KP-01): harga per sesi dari server (sudah divalidasi klien katalog). */
+export interface HargaSesi {
+  readonly hargaAktif: number;
+  readonly hargaCoret: number | null;
+  readonly keteranganHarga: KeteranganHarga;
+}
 
 /**
  * Masukan blok `Harga` (bagian tampilan dari `TampilanHarga` engine-harga §7). SEMUA angka dari server;
@@ -161,6 +173,22 @@ export function teksHarga(t: TampilanHargaKartu, kode: KodeSatuan): TeksHarga | 
     nominalGrup,
     catatan,
     kalimat: `${bagian.join(", ")}.`,
+  };
+}
+
+/**
+ * T-064 (KP-01): tampilan harga konteks SESI (kartu & detail). `GRUP_BERLAKU` → harga grup + coret harga
+ * satuan; `GROSIR_TIDAK_TERSEDIA` → harga satuan + catatan K-27. Selain itu = konteks KATALOG. Klien
+ * tidak menghitung: angka dipakai apa adanya dari server (sudah divalidasi di `keSatuan`).
+ */
+export function tampilanSesiKatalog(h: HargaKatalog): TampilanHargaKartu {
+  const x = h.sesi;
+  if (!x?.keteranganHarga) return tampilanDariKatalog(h);
+  return {
+    hargaAktif: x.hargaAktif,
+    hargaCoret: x.keteranganHarga === "GRUP_BERLAKU" ? x.hargaCoret : null,
+    hargaGrup: null,
+    keterangan: x.keteranganHarga,
   };
 }
 

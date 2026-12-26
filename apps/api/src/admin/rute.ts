@@ -19,6 +19,7 @@ import {
   type RepoAdminPengiriman,
   type RepoAdminLaporan,
   type RepoAdminPromo,
+  type RepoOperasiPembayaran,
   type SesiAdminAktif,
 } from "@nekat/db";
 import {
@@ -55,6 +56,7 @@ import { daftarRuteCodAdmin } from "./rute-cod.js";
 import { daftarRuteCodPesananAdmin } from "./rute-cod-pesanan.js";
 import { daftarRuteGrupAdmin, type AksiGrupAdmin } from "./rute-grup.js";
 import { daftarRuteOngkirAdmin } from "./rute-ongkir.js";
+import { daftarRuteOperasiPembayaranAdmin } from "./rute-operasi-pembayaran.js";
 import { daftarRutePengirimanAdmin } from "./rute-pengiriman.js";
 import { daftarRuteLaporanAdmin } from "./rute-laporan.js";
 import { daftarRutePromoAdmin, type SatuanDampakBernama } from "./rute-promo.js";
@@ -86,6 +88,12 @@ export interface OpsiRuteAdmin {
   readonly aksiGrup?: AksiGrupAdmin | null;
   /** Picking & daftar antar per slot, status kirim paket (T-040); null/undefined = rute menjawab 503. */
   readonly pengiriman?: RepoAdminPengiriman | null;
+  /**
+   * T-062: KODE_AMBIL_KUNCI terpasang dan repo pengiriman dibuat dengan penyandi (`buatRepoAdminPengiriman(db,
+   * { kodeAmbil })`). false/kosong → POST serah-kode 503 (serah tanpa kode tetap TOTP).
+   */
+  readonly kodeAmbilAktif?: boolean;
+  readonly batasSerahKodePerMenit?: number;
   /** Laporan harian owner (T-041); null/undefined = rute /laporan menjawab 503. */
   readonly laporan?: RepoAdminLaporan | null;
   /** COD: status akun, cabut manual, nilai KPI (T-034); null/undefined = rute /cod menjawab 503. */
@@ -94,6 +102,8 @@ export interface OpsiRuteAdmin {
   readonly codPesanan?: RepoPenyelesaianCod | null;
   /** T-063: jadwal ulang COD, barang kembali, selisih tunai; null/undefined = rute tindakan itu 503. */
   readonly pascaKirim?: RepoPascaKirim | null;
+  /** Operasi pembayaran four-eyes (T-065): tutup tagihan & lepas dana ditahan; null/undefined = 503. */
+  readonly operasiPembayaran?: RepoOperasiPembayaran | null;
   /** Satuan tayang untuk pratinjau dampak promo (T-032); null = aktivasi diskon 503. */
   readonly dampakPromo?: (() => Promise<readonly SatuanDampakBernama[]>) | null;
   readonly sumberInventori: NamaSumberInventory;
@@ -866,6 +876,11 @@ export const ruteAdmin: FastifyPluginCallbackZod<OpsiRuteAdmin> = (r, opsi, sele
       const a = wajib(auth);
       return a.verifikasiTotpTindakan(sesiDari(req).adminId, kode, a.ipHmac(req.ip));
     },
+    adminId: (req) => sesiDari(req).adminId,
+    kodeAmbilAktif: opsi.kodeAmbilAktif ?? false,
+    ...(opsi.batasSerahKodePerMenit !== undefined
+      ? { batasSerahKodePerMenit: opsi.batasSerahKodePerMenit }
+      : {}),
   });
 
   // ---------- Laporan harian (T-041) ----------
@@ -906,6 +921,19 @@ export const ruteAdmin: FastifyPluginCallbackZod<OpsiRuteAdmin> = (r, opsi, sele
     },
   });
 
+  // ---------- Operasi pembayaran (T-065) ----------
+
+  daftarRuteOperasiPembayaranAdmin(r, {
+    repo: opsi.operasiPembayaran ?? null,
+    konteks,
+    izinSesi: (req) => new Set(sesiDari(req).izin),
+    adminSesi: (req) => sesiDari(req).adminId,
+    verifikasiTotp: (req, kode) => {
+      const a = wajib(auth);
+      return a.verifikasiTotpTindakan(sesiDari(req).adminId, kode, a.ipHmac(req.ip));
+    },
+  });
+
   // ---------- Log perubahan ----------
   // Semua admin bersesi penuh boleh membaca (izin baca khusus menunggu keputusan, lihat laporan).
 
@@ -931,6 +959,7 @@ export const ruteAdmin: FastifyPluginCallbackZod<OpsiRuteAdmin> = (r, opsi, sele
               "ambang_kpi_cod",
               "konfirmasi_tunai_cod",
               "invoice",
+              "pengajuan_tinjauan",
             ])
             .optional(),
           entitasId: z.string().max(80).optional(),

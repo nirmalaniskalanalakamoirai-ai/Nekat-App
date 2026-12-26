@@ -88,6 +88,9 @@ const kolomGrup = {
   minAkun: grup.minAkun,
   gudangId: grup.gudangId,
   zonaId: grup.zonaId,
+  // T-064: kode zona untuk penyaring tujuan tombol tambah di web (subkueri skalar; kunci FOR UPDATE tetap
+  // hanya pada tabel di FROM).
+  zonaKode: sql<string | null>`(SELECT z.kode_konfig FROM zona z WHERE z.id = ${grup.zonaId})`,
   slotKirimId: grup.slotKirimId,
   hostAkunId: grup.hostAkunId,
 };
@@ -116,6 +119,7 @@ function keGrup(b: BarisGrup): GrupTersimpan {
     minAkun: b.minAkun,
     gudangId: b.gudangId,
     zonaId: b.zonaId,
+    zonaKode: b.zonaKode ?? null,
   };
 }
 

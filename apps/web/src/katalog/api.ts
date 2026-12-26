@@ -1,7 +1,7 @@
 // Klien API katalog pembeli (apps/api/src/katalog/rute.ts, T-025). Tipe di sini mengikuti skema
-// respons NYATA API; tidak ada field karangan. Field yang diusulkan T-008 tetapi belum ada di API
-// (slug, foto.alt, keteranganHarga, hargaCoret, teksStatus, promoPerProduk, stok TERBATAS/sisa,
-// KonteksBelanja) sengaja TIDAK dipakai; tampilan aman tanpa field itu.
+// respons NYATA API; tidak ada field karangan. T-064: `slug` (DP-01) dan harga per sesi
+// `hargaAktif`/`hargaCoret`/`keteranganHarga` (KP-01) sudah dikirim API. Field T-008 lain yang belum ada
+// (foto.alt, teksStatus, promoPerProduk, stok TERBATAS/sisa) sengaja TIDAK dipakai.
 //
 // T-027/T-028: `promo` di API main masih selalu `null`; PR #52 (T-032) mengirim bentuk promo
 // engine-harga §7 TANPA nominal (`{ label, berlakuSampai }`, U-09 DEFAULT "label saja"). Kartu dan
@@ -14,7 +14,9 @@ import { minta } from "../api/klien";
 import {
   isKodeSatuan,
   tampilanDariKatalog,
+  tampilanSesiKatalog,
   type HargaKatalog,
+  type HargaSesi,
   type KodeSatuan,
   type TampilanHargaKartu,
 } from "../harga/format";
@@ -34,7 +36,7 @@ export interface SatuanKartu {
   readonly kode: KodeSatuan;
   readonly isi: number;
   readonly harga: HargaKatalog;
-  /** K-20 / IG-02: false = tombol beli nonaktif. */
+  /** K-20: false = tombol beli nonaktif (HABIS). IG-02: "sedang dicek" tetap true (tagihan ditahan). */
   readonly tersedia: boolean;
   readonly statusStok: StatusStok;
   readonly labelStok: string | null;
@@ -52,6 +54,8 @@ export const PANJANG_LABEL_PROMO_MAKS = 60;
 
 export interface KartuProdukApi {
   readonly id: string;
+  /** T-064 (DP-01): slug URL; null = pakai id. */
+  readonly slug: string | null;
   readonly nama: string;
   readonly gambarUrl: string | null;
   readonly kategori: RingkasKategori;
@@ -82,6 +86,8 @@ export interface KategoriApi {
 
 export interface DetailProdukApi {
   readonly id: string;
+  /** T-064 (DP-01): slug URL kanonis; null = pakai id. */
+  readonly slug: string | null;
   readonly nama: string;
   readonly gambarUrl: string | null;
   readonly tersedia: boolean;
@@ -128,11 +134,46 @@ export function kePromo(x: unknown): PromoKartu | null {
 }
 
 /**
- * PG-6: satu-satunya jalan dari satuan katalog ke tampilan harga (kartu, detail T-028, keranjang).
- * Kartu dan detail memanggil fungsi ini dengan satuan yang sama → teks harga identik.
+ * PG-6: satu-satunya jalan dari satuan katalog ke tampilan harga kartu & detail (T-028). Kartu dan detail
+ * memanggil fungsi ini dengan satuan yang sama → teks harga identik. T-064 (KP-01): memakai konteks harga
+ * SESI dari server (harga grup bila tepat satu grup berjalan yang syaratnya terpenuhi).
  */
 export function tampilanSatuan(s: SatuanKartu): TampilanHargaKartu {
+  return tampilanSesiKatalog(s.harga);
+}
+
+/**
+ * Konteks KATALOG apa adanya (harga satuan + chip Belanja Bareng), untuk keranjang biasa (H-04, beli
+ * sendiri): barang di sana dibayar harga satuan, bukan harga grup.
+ */
+export function tampilanSatuanKatalog(s: SatuanKartu): TampilanHargaKartu {
   return tampilanDariKatalog(s.harga);
+}
+
+const SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+const keSlug = (x: unknown): string | null =>
+  typeof x === "string" && x.length <= 100 && SLUG.test(x) ? x : null;
+
+const KETERANGAN = ["GRUP_BERLAKU", "GROSIR_TIDAK_TERSEDIA"] as const;
+
+/**
+ * Harga sesi (KP-01) dari respons. Tidak sah (angka bukan rupiah, harga aktif > harga satuan, coret ≤
+ * aktif, keterangan tak dikenal) → null = konteks KATALOG (tidak pernah menampilkan angka yang ragu).
+ */
+function keHargaSesi(h: Obj): HargaSesi | null {
+  const k = h["keteranganHarga"];
+  if (k === undefined || k === null) return null;
+  if (!(KETERANGAN as readonly unknown[]).includes(k)) return null;
+  const aktif = h["hargaAktif"];
+  const coret = h["hargaCoret"] ?? null;
+  const satuan = h["hargaSatuan"];
+  if (!isRupiah(aktif) || !isRupiah(satuan) || aktif > satuan) return null;
+  if (coret !== null && !(isRupiah(coret) && coret > aktif)) return null;
+  return {
+    hargaAktif: aktif,
+    hargaCoret: coret,
+    keteranganHarga: k as (typeof KETERANGAN)[number],
+  };
 }
 
 function keRingkas(x: unknown): RingkasKategori | null {
@@ -166,8 +207,9 @@ export function keSatuan(x: unknown): SatuanKartu | null {
     laporBuang("satuan tidak valid", x["id"]);
     return null;
   }
-  // Pertahanan: hanya TERSEDIA yang boleh dibeli, apa pun nilai `tersedia` (K-20, IG-02).
-  const tersedia = x["tersedia"] && x["statusStok"] === "TERSEDIA";
+  // Pertahanan: HABIS tidak pernah bisa dibeli, apa pun nilai `tersedia` (K-20). IG-02: "sedang dicek"
+  // boleh masuk keranjang (tagihan ditahan sampai stok terkonfirmasi).
+  const tersedia = x["tersedia"] && x["statusStok"] !== "HABIS";
   return {
     id: x["id"],
     kode: x["kode"],
@@ -175,6 +217,7 @@ export function keSatuan(x: unknown): SatuanKartu | null {
     harga: {
       hargaSatuan: harga["hargaSatuan"],
       hargaBelanjaBareng: harga["hargaBelanjaBareng"],
+      sesi: keHargaSesi(harga),
     },
     tersedia,
     statusStok: x["statusStok"],
@@ -204,13 +247,14 @@ export function keKartu(x: unknown): KartuProdukApi | null {
   }
   return {
     id: x["id"],
+    slug: keSlug(x["slug"]),
     nama: x["nama"],
     gambarUrl: x["gambarUrl"],
     kategori,
     subkategori: sub,
     satuan,
     jumlahPilihanSatuan: x["jumlahPilihanSatuan"],
-    tersedia: x["tersedia"] && x["statusStok"] === "TERSEDIA",
+    tersedia: x["tersedia"] && x["statusStok"] !== "HABIS",
     statusStok: x["statusStok"],
     labelStok: x["labelStok"],
     promo: kePromo(x["promo"]),
@@ -282,9 +326,10 @@ export function keDetail(x: unknown): DetailProdukApi {
   const deskripsi = isStr(x["deskripsi"]) && x["deskripsi"].trim() !== "" ? x["deskripsi"] : null;
   return {
     id: x["id"],
+    slug: keSlug(x["slug"]),
     nama: x["nama"],
     gambarUrl: isStr(x["gambarUrl"]) ? x["gambarUrl"] : null,
-    tersedia: x["tersedia"] === true && x["statusStok"] === "TERSEDIA",
+    tersedia: x["tersedia"] === true && x["statusStok"] !== "HABIS",
     statusStok: x["statusStok"],
     labelStok: isStr(x["labelStok"]) ? x["labelStok"] : null,
     satuan,
@@ -328,10 +373,16 @@ export async function ambilProduk(s: SaringanProduk, halaman: number, signal?: A
   return keHalaman(await minta<unknown>(url, signal ? { signal } : undefined));
 }
 
-/** Kunci cache detail produk; SAMA dengan keranjang (H-04) agar data tidak diambil dua kali. */
+/**
+ * Kunci cache detail produk; SAMA dengan keranjang (H-04) agar data tidak diambil dua kali. `id` = id
+ * produk ATAU slug (T-064 DP-01; API menerima keduanya).
+ */
 export function kunciDetail(id: string, zona: string | undefined) {
   return ["katalog", "detail", id, zona ?? null] as const;
 }
+
+/** Awalan semua query katalog (harga per sesi KP-01 → disegarkan saat sesi/grup berubah). */
+export const KUNCI_KATALOG = ["katalog"] as const;
 
 export async function ambilDetail(id: string, zona: string | undefined, signal?: AbortSignal) {
   const url = `/api/katalog/produk/${encodeURIComponent(id)}${qs({ zona })}`;

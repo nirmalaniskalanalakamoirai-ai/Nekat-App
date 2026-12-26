@@ -6,7 +6,7 @@ import type { MetodeBayarApi, TagihanBayar } from "@nekat/shared";
 import { useEffect, useId, useState, useSyncExternalStore } from "react";
 import { Link, Navigate, useLocation, useNavigate, useParams } from "react-router";
 import { tujuanBilaBelumMasuk } from "../masuk/tujuan";
-import { ambilStatus, GalatTagihan, mulaiBayar, type DataTagihan } from "./api";
+import { ambilStatus, bayarSaldo, GalatTagihan, mulaiBayar, type DataTagihan } from "./api";
 import {
   jamWib,
   kelompokDigit,
@@ -19,6 +19,13 @@ import {
   sisaDetik,
   tingkatHitungMundur,
 } from "./format";
+import {
+  keadaanDari,
+  kodeTolakBayar,
+  tandaStatus,
+  type Keadaan,
+  type KodeTolakBayar,
+} from "./keadaan";
 import { GambarQr, simpanQrPng } from "./Qr";
 import { T } from "./teks";
 import "./tagihan.css";
@@ -47,40 +54,6 @@ function useDetik(): number {
   return sekarang;
 }
 
-type Keadaan =
-  | "PILIH_METODE"
-  | "MENYIAPKAN"
-  | "MENUNGGU_BAYAR"
-  | "MEMERIKSA"
-  | "LUNAS"
-  | "TERLAMBAT"
-  | "DIPERIKSA"
-  | "WAKTU_HABIS"
-  | "KEDALUWARSA"
-  | "DIBATALKAN"
-  | "DIGANTI";
-
-/** Tanda keadaan server; "sedang diperiksa" lokal berlaku sampai tanda ini berubah. */
-function tandaStatus(d: TagihanBayar): string {
-  return `${d.tagihan.status}|${d.pembayaran?.id ?? "-"}|${d.pembayaran?.status ?? "-"}`;
-}
-
-function keadaanDari(d: TagihanBayar, sisa: number, diperiksaLokal: boolean): Keadaan {
-  const t = d.tagihan.status;
-  const p = d.pembayaran;
-  if (t === "LUNAS") return "LUNAS";
-  if (p?.status === "LUNAS_TERLAMBAT") return "TERLAMBAT";
-  if (t === "KEDALUWARSA") return "KEDALUWARSA";
-  if (t === "DIBATALKAN") return "DIBATALKAN";
-  if (t === "DIGANTI") return "DIGANTI";
-  if (p?.status === "NOMINAL_TIDAK_COCOK") return "DIPERIKSA";
-  if (p?.status === "LUNAS" || d.hasil === "SEDANG_DIPERIKSA" || diperiksaLokal) return "MEMERIKSA";
-  // Waktu habis menurut jam server, tetapi server belum menutup: jangan anggap batal (§4.5).
-  if (sisa <= 0) return "WAKTU_HABIS";
-  if (p?.status === "MENUNGGU") return p.tahap === "SIAP" ? "MENUNGGU_BAYAR" : "MENYIAPKAN";
-  return "PILIH_METODE";
-}
-
 export function HalamanTagihan() {
   const { id = "" } = useParams();
   const qc = useQueryClient();
@@ -100,6 +73,9 @@ export function HalamanTagihan() {
   // POST menjawab SEDANG_DIPERIKSA (pembayaran lama ternyata sudah dibayar): pertahankan "memeriksa" di
   // polling GET berikutnya (hasil = null) sampai status dari server berubah.
   const [diperiksaPada, setDiperiksaPada] = useState<string | null>(null);
+  // T-065: tolakan final POST bayar (409 WH-05/K-47) berlaku sampai keadaan server berubah — tanpa "Coba lagi".
+  const [tolak, setTolak] = useState<{ kode: KodeTolakBayar; tanda: string } | null>(null);
+  const [galatSaldo, setGalatSaldo] = useState<string | null>(null);
 
   const kunci = ["tagihan", id] as const;
   const status = useQuery({
@@ -139,7 +115,35 @@ export function HalamanTagihan() {
         void navigasi(tujuan, { replace: true });
         return;
       }
-      setPesan(e instanceof GalatTagihan ? e.message : T.gangguan);
+      const k = e instanceof GalatTagihan && e.status === 409 ? kodeTolakBayar(e.kode) : null;
+      const kini = qc.getQueryData<DataTagihan>(kunci);
+      if (k && kini) {
+        setTolak({ kode: k, tanda: tandaStatus(kini.data) });
+        setGantiMetode(false);
+        setPesan(k === "TAGIHAN_TIDAK_AKTIF" && e instanceof Error ? e.message : null);
+      } else {
+        setPesan(e instanceof GalatTagihan ? e.message : T.gangguan);
+      }
+      void qc.invalidateQueries({ queryKey: kunci });
+    },
+  });
+
+  // T-065: lunasi dengan Poin NEKAT (nominal yang dilihat dikirim; server menolak bila berubah).
+  const saldo = useMutation({
+    mutationFn: (jumlahDisetujuiRp: number) => bayarSaldo(id, jumlahDisetujuiRp),
+    onSuccess: (h: DataTagihan) => {
+      qc.setQueryData(kunci, h);
+      setTolak(null);
+      setGalatSaldo(null);
+      setPesan(null);
+    },
+    onError: (e) => {
+      const tujuan = keMasuk(e);
+      if (tujuan) {
+        void navigasi(tujuan, { replace: true });
+        return;
+      }
+      setGalatSaldo(e instanceof GalatTagihan ? e.message : T.gangguan);
       void qc.invalidateQueries({ queryKey: kunci });
     },
   });
@@ -180,12 +184,24 @@ export function HalamanTagihan() {
   const { data: d, diterimaMs } = status.data;
   const selisih = selisihJamMs(d.waktuServer, diterimaMs);
   const sisa = sisaDetik(d.tagihan.kedaluwarsaPada, sekarang, selisih);
-  const keadaan = keadaanDari(d, sisa, diperiksaPada !== null && diperiksaPada === tandaStatus(d));
+  const tolakBerlaku = tolak !== null && tolak.tanda === tandaStatus(d) ? tolak.kode : null;
+  const keadaan = keadaanDari(
+    d,
+    sisa,
+    diperiksaPada !== null && diperiksaPada === tandaStatus(d),
+    tolakBerlaku,
+  );
   const p = d.pembayaran;
-  const bolehPilih = keadaan === "PILIH_METODE" || (gantiMetode && keadaan === "MENUNGGU_BAYAR");
+  // C16-01: akun DIBEKUKAN hanya melihat status — tanpa tombol bayar, coba lagi, atau pesan "gangguan".
+  const beku = d.hanyaBaca === true;
+  const bolehPilih =
+    !beku && (keadaan === "PILIH_METODE" || (gantiMetode && keadaan === "MENUNGGU_BAYAR"));
   // Sedang dikonfirmasi/diperiksa: jangan tampilkan ajakan bayar (nominal, hitung mundur, QR/VA).
   const sedangDicek =
-    keadaan === "MEMERIKSA" || keadaan === "DIPERIKSA" || keadaan === "WAKTU_HABIS";
+    keadaan === "MEMERIKSA" ||
+    keadaan === "DIPERIKSA" ||
+    keadaan === "WAKTU_HABIS" ||
+    keadaan === "TIDAK_AKTIF";
 
   return (
     <section className="tagihan l-stack" aria-labelledby="judul-halaman">
@@ -228,7 +244,13 @@ export function HalamanTagihan() {
         </div>
       )}
 
-      {pesan && (
+      {beku && (
+        <p className="tagihan__peringatan" role="alert">
+          {T.akunDibekukan}
+        </p>
+      )}
+
+      {pesan && !beku && (
         <p className="tagihan__peringatan" role="alert">
           {pesan}
         </p>
@@ -236,7 +258,7 @@ export function HalamanTagihan() {
 
       <StatusAkhir keadaan={keadaan} d={d} />
 
-      {keadaan === "MENYIAPKAN" && p && (
+      {!beku && keadaan === "MENYIAPKAN" && p && (
         <div className="card l-stack">
           <p role="status">{T.menyiapkan}</p>
           <button
@@ -249,6 +271,28 @@ export function HalamanTagihan() {
           >
             {T.cobaLagi}
           </button>
+        </div>
+      )}
+
+      {!beku && keadaan === "BAYAR_SALDO" && (
+        <div className="card l-stack">
+          {galatSaldo === null ? (
+            <button
+              type="button"
+              className="btn btn--primary btn--block"
+              disabled={saldo.isPending}
+              onClick={() => {
+                saldo.mutate(d.tagihan.sisaBayarRp);
+              }}
+            >
+              {saldo.isPending ? T.memproses : T.bayarPakaiSaldo(rupiah(d.tagihan.sisaBayarRp))}
+            </button>
+          ) : (
+            <p className="tagihan__peringatan" role="alert">
+              {galatSaldo}
+            </p>
+          )}
+          <p className="tagihan__catatan">{T.catatanBayarSaldo}</p>
         </div>
       )}
 
@@ -277,7 +321,7 @@ export function HalamanTagihan() {
         </p>
       )}
 
-      {keadaan === "MENUNGGU_BAYAR" && !gantiMetode && (
+      {!beku && keadaan === "MENUNGGU_BAYAR" && !gantiMetode && (
         <button
           type="button"
           className="btn btn--ghost btn--block"
@@ -321,6 +365,8 @@ function StatusAkhir({ keadaan, d }: { keadaan: Keadaan; d: TagihanBayar }) {
     WAKTU_HABIS: { judul: T.waktuHabis, jenis: "info" },
     DIPERIKSA: { judul: T.diperiksa, jenis: "info" },
     TERLAMBAT: { judul: T.terlambat(rupiah(d.pembayaran?.jumlahRp ?? 0)), jenis: "info" },
+    BAYAR_SALDO: { judul: T.terlambatMasihAktif, jenis: "info" },
+    TIDAK_AKTIF: { judul: T.tidakAktif, jenis: "bahaya" },
     KEDALUWARSA: { judul: T.kedaluwarsa, jenis: "bahaya" },
     DIBATALKAN: { judul: T.dibatalkan, jenis: "bahaya" },
     DIGANTI: { judul: T.diganti, jenis: "info" },

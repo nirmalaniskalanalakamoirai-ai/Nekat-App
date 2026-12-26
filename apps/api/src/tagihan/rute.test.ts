@@ -1,5 +1,6 @@
 // Rute tagihan tanpa DB (T-016c): 401 tanpa login, 403 CSRF / akun dibekukan / dihapus, dan X-06 batas
 // laju POST bayar per akun (429 + Retry-After). Layanan null → 503 setelah lolos autentikasi & batas.
+import type { LayananBayar } from "@nekat/domain";
 import type { FastifyRequest } from "fastify";
 import { describe, expect, it } from "vitest";
 import { buatApp } from "../app.js";
@@ -130,5 +131,147 @@ describe("rute tagihan: X-06 batas POST bayar per akun", () => {
     }
     expect(kode.slice(0, 10).every((k) => k === 503)).toBe(true);
     expect(kode[10]).toBe(429);
+  });
+});
+
+describe("rute tagihan: C16-01 & bayar-saldo (T-065)", () => {
+  const URL_SALDO = `/api/tagihan/${TAGIHAN}/bayar-saldo`;
+
+  it("akun DIBEKUKAN (penolakan membawa akunId): GET status lolos autentikasi; POST bayar & bayar-saldo 403", async () => {
+    const app = buatApp({
+      logger: false,
+      tagihan: {
+        layanan: null,
+        repoBaca: null,
+        repoBayarSaldo: null,
+        autentikasi: () => Promise.resolve({ tolak: "AKUN_DIBEKUKAN", akunId: AKUN_A }),
+      },
+    });
+    // Lolos autentikasi → repo null → 503 (bukan 403).
+    expect((await app.inject({ method: "GET", url: URL_STATUS })).statusCode).toBe(503);
+    for (const [url, payload] of [
+      [URL_BAYAR, { metode: "QRIS" }],
+      [URL_SALDO, { jumlahDisetujuiRp: 1000 }],
+    ] as const) {
+      const r = await app.inject({ method: "POST", url, payload });
+      expect(r.statusCode).toBe(403);
+      expect(r.json()).toMatchObject({ kode: "AKUN_DIBEKUKAN" });
+    }
+  });
+
+  it("bayar-saldo: body divalidasi (nominal bulat positif, tanpa isian lain), repo null → 503, galat domain → status", async () => {
+    const app = buatApp({
+      logger: false,
+      tagihan: { layanan: null, repoBaca: null, autentikasi: authUji },
+    });
+    const h = { "x-uji-akun": AKUN_A };
+    for (const payload of [
+      {},
+      { jumlahDisetujuiRp: 0 },
+      { jumlahDisetujuiRp: 1.5 },
+      { jumlahDisetujuiRp: 1, akunId: AKUN_B },
+    ]) {
+      const r = await app.inject({ method: "POST", url: URL_SALDO, headers: h, payload });
+      expect(r.statusCode).toBe(400);
+    }
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: URL_SALDO,
+          headers: h,
+          payload: { jumlahDisetujuiRp: 5 },
+        })
+      ).statusCode,
+    ).toBe(503);
+    const { GalatBayar } = await import("@nekat/domain");
+    const kode = [
+      "SALDO_KURANG",
+      "TOTAL_BERUBAH",
+      "BAYAR_SALDO_TIDAK_TERSEDIA",
+      "TAGIHAN_TIDAK_DITEMUKAN",
+    ] as const;
+    for (const k of kode) {
+      const appG = buatApp({
+        logger: false,
+        tagihan: {
+          layanan: null,
+          repoBaca: null,
+          autentikasi: authUji,
+          repoBayarSaldo: { bayar: () => Promise.reject(new GalatBayar(k, "uji")) },
+        },
+      });
+      const r = await appG.inject({
+        method: "POST",
+        url: URL_SALDO,
+        headers: h,
+        payload: { jumlahDisetujuiRp: 5 },
+      });
+      expect(r.statusCode).toBe(k === "TAGIHAN_TIDAK_DITEMUKAN" ? 404 : 409);
+      expect(r.json()).toEqual({ kode: k, pesan: "uji" });
+    }
+  });
+});
+
+describe("rute tagihan: audit O-3 akun dibekukan membaca tanpa instruksi bayar", () => {
+  it("GET status oleh akun DIBEKUKAN: pembayaran MENUNGGU tanpa instruksi, metodeTersedia kosong; akun aktif tetap melihatnya", async () => {
+    const { keRupiah } = await import("@nekat/shared");
+    const repoBaca = {
+      baca: () =>
+        Promise.resolve({
+          tagihan: {
+            id: TAGIHAN,
+            nomor: "INV-UJI",
+            status: "DITERBITKAN" as const,
+            totalRp: keRupiah(10_000),
+            saldoDipakaiRp: keRupiah(0),
+            sisaBayarRp: keRupiah(10_000),
+            kedaluwarsaPada: new Date(Date.now() + 3_600_000),
+            gabungan: false,
+            jenis: "GRUP" as const,
+          },
+          pembayaran: {
+            id: "0190f1a2-0000-7000-8000-0000000000dd",
+            invoiceId: TAGIHAN,
+            metode: "QRIS" as const,
+            kanal: null,
+            jumlahRp: keRupiah(10_000),
+            status: "MENUNGGU" as const,
+            xenditRef: "qr-uji",
+            instruksi: { jenis: "QRIS" as const, qrString: "000201uji" },
+            kedaluwarsaPada: new Date(Date.now() + 3_600_000),
+            kunciIdempotensi: `bayar:${TAGIHAN}:1`,
+            alasanGagal: null,
+          },
+        }),
+    };
+    const layanan = { gateway: { kanalVa: ["BNI"] } } as unknown as LayananBayar;
+    const rakit = (beku: boolean) =>
+      buatApp({
+        logger: false,
+        tagihan: {
+          layanan,
+          repoBaca,
+          autentikasi: () =>
+            Promise.resolve(
+              beku ? { tolak: "AKUN_DIBEKUKAN", akunId: AKUN_A } : { akunId: AKUN_A },
+            ),
+        },
+      });
+    const beku = await rakit(true).inject({ method: "GET", url: URL_STATUS });
+    expect(beku.statusCode).toBe(200);
+    expect(beku.json()).toMatchObject({
+      metodeTersedia: [],
+      pembayaran: { instruksi: null },
+      hanyaBaca: true,
+    });
+    const aktif = await rakit(false).inject({ method: "GET", url: URL_STATUS });
+    expect(
+      aktif.json<{ metodeTersedia: unknown[]; pembayaran: { instruksi: unknown } }>().pembayaran
+        .instruksi,
+    ).not.toBeNull();
+    expect(aktif.json<{ metodeTersedia: unknown[] }>().metodeTersedia).toHaveLength(2);
+    // Akun aktif: penanda hanya-baca tidak dikirim (FE menampilkan jalan bayar seperti biasa).
+    expect(aktif.json<{ hanyaBaca?: boolean }>().hanyaBaca).toBeUndefined();
   });
 });

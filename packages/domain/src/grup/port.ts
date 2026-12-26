@@ -26,6 +26,8 @@ export interface GrupTersimpan {
   readonly minAkun: number;
   readonly gudangId: string;
   readonly zonaId: string;
+  /** T-064: `zona.kode_konfig` (zona katalog web); tidak ada di repo palsu lama → null. */
+  readonly zonaKode?: string | null;
 }
 
 export interface SlotTersimpan {
