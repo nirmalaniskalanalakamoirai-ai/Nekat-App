@@ -134,6 +134,12 @@ export const SEED_IZIN: readonly (readonly [
     false,
   ],
   ["pengiriman.ubah_status", "Ubah status kirim paket (alasan wajib, tercatat)", false],
+  // T-062 (migrasi kode ambil): serah di drop point dengan kode ambil pembeli (salah berulang dikunci).
+  [
+    "pengiriman.serah_kode",
+    "Serah paket di drop point dengan mencocokkan kode ambil pembeli (salah berulang dikunci)",
+    false,
+  ],
   // T-041 (migrasi 0020): laporan harian (hitungan). Nominal uang tetap butuh `laporan.keuangan` + TOTP.
   ["laporan.lihat", "Lihat laporan harian (hitungan) & unduh CSV tanpa nominal uang", false],
   // T-034 (migrasi 0021): COD — izin terpisah per tindakan (cabut manual & ubah nilai KPI: TOTP ulang + alasan).
@@ -168,6 +174,28 @@ export const SEED_IZIN: readonly (readonly [
   [
     "cod.selisih_setujui",
     "Setujui/tolak catatan selisih tunai COD admin lain (owner, four-eyes, TOTP)",
+    true,
+  ],
+  // T-065 (migrasi 0026→0029, AG-01/AG-02/AG-03): operasi pembayaran four-eyes. Pemutus hanya owner (setara
+  // saldo.setujui) dan wajib admin LAIN dari pengaju (CHECK DB).
+  [
+    "tagihan.tutup_ajukan",
+    "Ajukan tutup tagihan untuk tinjauan nominal tidak cocok (alasan, TOTP, tercatat)",
+    false,
+  ],
+  [
+    "dana.lepas_ajukan",
+    "Ajukan pelepasan dana ditahan setelah akun aktif (alasan, TOTP, tercatat)",
+    false,
+  ],
+  [
+    "tagihan.tutup_setujui",
+    "Setujui/tolak pengajuan tutup tagihan admin lain (four-eyes, TOTP)",
+    true,
+  ],
+  [
+    "dana.lepas_setujui",
+    "Setujui/tolak pengajuan pelepasan dana ditahan admin lain (four-eyes, TOTP)",
     true,
   ],
   ["admin.kelola", "Kelola admin", true],

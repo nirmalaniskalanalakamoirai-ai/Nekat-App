@@ -159,8 +159,9 @@ describe("putuskanTampilan", () => {
 
 describe("teks status & progres", () => {
   it("status", () => {
-    expect(teksStatusGrup("DIBUKA", false, 2)).toBe("Kurang 2 orang lagi");
-    expect(teksStatusGrup("AKTIF", false, 0)).toMatch(/^Grup terbuka/);
+    // U-08: "Kurang {x} orang" / "Grup terbuka" persis.
+    expect(teksStatusGrup("DIBUKA", false, 2)).toBe("Kurang 2 orang");
+    expect(teksStatusGrup("AKTIF", false, 0)).toBe("Grup terbuka");
     expect(teksStatusGrup("TAGIHAN_TERBIT", true, 0)).toBe("Tagihan sudah terbit");
     expect(teksStatusGrup("DITAHAN", false, 0)).toBe("Pesanan sedang kami periksa");
     expect(teksStatusGrup("BATAL", false, 0)).toBe("Grup batal");

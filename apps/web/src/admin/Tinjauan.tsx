@@ -1,11 +1,13 @@
 // Antrean tinjauan (T-039): daftar per jenis/status + tindakan yang DIIZINKAN dokumen saja.
 // GRUP_DITAHAN → buka detail grup (lepas tahanan / batalkan); grup sudah tidak ditahan → tutup catatan.
-// Jenis lain (pembayaran yatim, nominal tidak cocok, dana ditahan, …) hanya dilihat: menunggu keputusan.
+// T-065: nominal tidak cocok → tutup tagihan, dana ditahan → lepas dana (four-eyes, panel operasi pembayaran).
+// Jenis lain (pembayaran yatim, …) hanya dilihat: menunggu keputusan.
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link } from "react-router";
 import { apiGrup, LABEL_JENIS_TINJAUAN, nilaiForm, type TinjauanAdmin } from "./api";
 import { ChipStatusGrup } from "./Grup";
+import { PanelOperasiPembayaran } from "./OperasiPembayaran";
 import { pesanGalat, waktu } from "./GrupUmum";
 import { Paginasi } from "./Paginasi";
 
@@ -79,6 +81,8 @@ export function HalamanTinjauan({ bolehTutup }: { bolehTutup: boolean }) {
 
 function KartuTinjauan({ t, bolehTutup }: { t: TinjauanAdmin; bolehTutup: boolean }) {
   const qc = useQueryClient();
+  const [bukaOperasi, setBukaOperasi] = useState(false);
+  const adaOperasi = t.tindakan.includes("TUTUP_TAGIHAN") || t.tindakan.includes("LEPAS_DANA");
   const tutup = useMutation({
     mutationFn: (alasan: string) => apiGrup.tutupTinjauan(t.id, alasan),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["admin", "tinjauan"] }),
@@ -107,6 +111,25 @@ function KartuTinjauan({ t, bolehTutup }: { t: TinjauanAdmin; bolehTutup: boolea
           </Link>
         </p>
       )}
+      {adaOperasi && (
+        <p>
+          <button
+            type="button"
+            className="btn btn--primary"
+            aria-expanded={bukaOperasi}
+            onClick={() => {
+              setBukaOperasi((v) => !v);
+            }}
+          >
+            {bukaOperasi
+              ? "Tutup panel"
+              : t.tindakan.includes("LEPAS_DANA")
+                ? "Periksa & lepas dana (four-eyes)"
+                : "Periksa & tutup tagihan (four-eyes)"}
+          </button>
+        </p>
+      )}
+      {adaOperasi && bukaOperasi && <PanelOperasiPembayaran tinjauanId={t.id} />}
       {t.tindakan.includes("TUTUP_CATATAN") && bolehTutup && (
         <form
           className="l-cluster"

@@ -1,5 +1,12 @@
 # Progress
 
+**Update 26 Des WIB:**
+- Manusia: #84–#88 di-merge.
+- #89 (T-062) dinomori ulang ke migrasi 0027 setelah #87 masuk; #90 → 0028 dan #91 → 0029 dikerjakan setelah masing-masing pendahulunya masuk (jurnal migrasi wajib berurutan).
+- PR baru: **#92 T-063** (jadwal ulang COD, barang kembali tanpa stok fiktif, slot batal individu, selisih tunai empat mata; deadlock batal slot vs picking ditemukan & diperbaiki) dan **#93 T-066** (stok lokal dikurangi saat picking, cut-off satu snapshot; ditumpuk di atas #92). Reviewer (+ Auditor) LULUS.
+- Urutan merge: #89 → #90 → #91 → #92 → #93.
+- Task baru T-067 (AG-09).
+
 **Update 25 Des WIB:**
 - Pemilik proyek: butir terbuka Randy & Joseph dijalankan dengan rekomendasi agen (sementara, bisa diubah) → 134 butir DIPUTUSKAN sementara (4e29aad), ringkasan §17 → PR #84.
 - PR baru (semua Reviewer LULUS; Auditor LULUS bila uang/harga/PII):

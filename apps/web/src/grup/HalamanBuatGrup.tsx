@@ -1,7 +1,10 @@
 // Layar Buat Grup — /grup/baru (T-033c, T-007 H-04 "Layar Buat Grup"). Slot dari
 // GET /api/grup/slot-kirim?zona= (hanya slot yang masih boleh dipakai), tempat ambil = drop point zona
 // (bawaan pusat zona, CK-01) lewat `dropPointKode` (LG-01). Setelah dibuat → H-05 untuk mengajak tetangga.
-// Ditunda: nama grup (LG-04), barang ikut dari detail (DP-04/U-03), antar ke rumah (API alamat).
+// T-064 (CU-07 / U-03): satuan terpilih di detail produk ikut masuk ke grup baru (PUT qty 1) setelah dibuat;
+// gagal menambah tidak membatalkan grup; H-05 menampilkan catatan "barang tadi gagal dimasukkan" (state
+// `barangGagal`) dengan tautan kembali ke produk.
+// Ditunda: nama grup (LG-04, Fase 1 tanpa nama), antar ke rumah (API alamat).
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
@@ -11,8 +14,8 @@ import { linkPersetujuan } from "../legal/tujuan";
 import { linkMasuk } from "../masuk/tujuan";
 import { ambilDaftarZona } from "../zona/api";
 import { useZonaTerpilih } from "../zona/simpanan";
-import { apiGrup, GalatGrup, type BacaGrup } from "./api";
-import { PATH_BUAT_GRUP, pathGrup } from "./kode";
+import { apiGrup, GalatGrup, mintaGrup, type BacaGrup } from "./api";
+import { PATH_BUAT_GRUP, pathApiGrup, pathGrup } from "./kode";
 import { hariRelatif, jamSlot, jamWibDariIso, tanggalWib } from "./link";
 import { PilihDropPoint } from "./PilihDropPoint";
 import { KUNCI_GRUP_SAYA, segarkanGrupSaya } from "./sesi";
@@ -26,6 +29,7 @@ import {
   kodeTerpilih,
   opsiDropPoint,
   produkAsal,
+  satuanAsal,
   slotTerpilih,
   tandaiSlot,
   tujuanDropPoint,
@@ -46,7 +50,9 @@ function teksTutup(iso: string, sekarang: number): string {
 export function HalamanBuatGrup() {
   const qc = useQueryClient();
   const navigate = useNavigate();
-  const dariProduk = produkAsal(useLocation().state);
+  const lokasi = useLocation();
+  const dariProduk = produkAsal(lokasi.state);
+  const satuanIkut = satuanAsal(lokasi.state);
   const online = useOnline();
   const zona = useZonaTerpilih();
   const [pilihSlot, setPilihSlot] = useState<string | null>(null);
@@ -71,18 +77,38 @@ export function HalamanBuatGrup() {
   });
 
   const buat = useMutation({
-    mutationFn: (v: { slotId: string; kodeDp: string }) => {
+    mutationFn: async (v: { slotId: string; kodeDp: string }) => {
       const t = tujuanDropPoint(v.kodeDp);
       if (!t) throw new GalatGrup(422, "TUJUAN_TIDAK_VALID", "Pilih tempat ambil dulu.");
-      return apiGrup.buat(v.slotId, t);
+      const k = await apiGrup.buat(v.slotId, t);
+      if (satuanIkut !== null) {
+        try {
+          await mintaGrup<unknown>(
+            "PUT",
+            pathApiGrup(k.grup.kode, `/keranjang/${encodeURIComponent(satuanIkut)}`),
+            { qty: 1 },
+          );
+          // Keranjang grup di cache berubah: H-05 memuat ulang dari server.
+          return { k, barangIkut: true };
+        } catch {
+          return { k, barangIkut: false };
+        }
+      }
+      return { k, barangIkut: false };
     },
     onMutate: () => {
       setPesan(null);
     },
-    onSuccess: (k) => {
-      qc.setQueryData<BacaGrup>(["grup", k.grup.kode], { ...k, jenis: "ANGGOTA" });
+    onSuccess: ({ k, barangIkut }) => {
+      if (barangIkut) void qc.invalidateQueries({ queryKey: ["grup", k.grup.kode] });
+      else qc.setQueryData<BacaGrup>(["grup", k.grup.kode], { ...k, jenis: "ANGGOTA" });
       void segarkanGrupSaya(qc);
-      void navigate(pathGrup(k.grup.kode), dariProduk ? { state: { dariProduk } } : undefined);
+      // Barang dari detail gagal masuk → H-05 menampilkan catatan khusus (bukan diam).
+      const barangGagal = satuanIkut !== null && !barangIkut;
+      void navigate(
+        pathGrup(k.grup.kode),
+        dariProduk ? { state: { dariProduk, barangGagal } } : undefined,
+      );
     },
     onError: (e) => {
       const g =

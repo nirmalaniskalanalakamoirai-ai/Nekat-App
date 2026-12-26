@@ -265,6 +265,7 @@ async function nyalakanTumpukan() {
     OTP_KODE_KUNCI_VERSI: "1",
     SESI_PEMBELI_KUNCI: acak(32),
     VERSI_HARGA_KUNCI: acak(48),
+    KODE_AMBIL_KUNCI: acak(32),
   };
   // Suite opsional @sandbox: gateway Xendit mode test, kunci HANYA dari env runner (tidak ditulis/dicetak).
   const xendit =

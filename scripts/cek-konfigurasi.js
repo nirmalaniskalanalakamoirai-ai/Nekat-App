@@ -101,6 +101,7 @@ if (/^postgres(ql)?:\/\//.test(db)) {
 
 const konfigAdmin = await muat("apps/api/dist/admin/konfig.js");
 const konfigMasuk = await muat("apps/api/dist/masuk/konfig.js");
+const konfigKodeAmbil = await muat("apps/api/dist/kode-ambil/konfig.js");
 const jaringan = await muat("apps/api/dist/konfig-jaringan.js");
 const host = env["HOST"] || (jaringan ? jaringan.hostBawaan(env["NODE_ENV"] ?? "") : "");
 const loopback = jaringan
@@ -168,6 +169,15 @@ if (konfigAdmin) {
     else salah("Panel admin nonaktif (ADMIN_TOTP_KUNCI/ADMIN_HMAC_KUNCI kosong)");
   } catch (e) {
     salah(`Panel admin: ${pesanGalat(e)}`);
+  }
+}
+if (konfigKodeAmbil) {
+  try {
+    if (konfigKodeAmbil.bacaKonfigKodeAmbil(env))
+      ok("Kode ambil drop point aktif (kunci lokal acak)");
+    else salah("Kode ambil drop point nonaktif (KODE_AMBIL_KUNCI kosong)");
+  } catch (e) {
+    salah(`Kode ambil: ${pesanGalat(e)}`);
   }
 }
 try {

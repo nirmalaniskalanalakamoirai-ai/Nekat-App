@@ -2,8 +2,9 @@
 // Satu komponen untuk ketiga rute (dipasang di route layout tanpa path, main.tsx) agar kolom cari
 // tidak kehilangan fokus/isi saat URL berpindah `/` ↔ `/cari`.
 //
-// Harga HANYA dari server (GET /api/katalog/produk). "+" cepat memasukkan 1 × satuan kartu ke
-// keranjang SEMENTARA per zona (keranjang server/grup menyusul T-022).
+// Harga HANYA dari server (GET /api/katalog/produk). "+" cepat (T-064, U-03): tanpa grup berjalan → 1 ×
+// satuan kartu ke keranjang biasa (sementara per zona); 1 grup → langsung ke keranjang grup itu; > 1 grup
+// → lembar "Masukkan ke mana?".
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
@@ -11,6 +12,7 @@ import { GalatApi } from "../api/klien";
 import { apiGrup } from "../grup/api";
 import { KUNCI_GRUP_SAYA } from "../grup/sesi";
 import { chipKartu, grupBerjalan } from "../grup/progres";
+import { grupDiZona } from "../grup/tambah";
 import { satuanPendek } from "../harga/format";
 import { ID_PITA_OFFLINE, useOnline } from "../jaringan/online";
 import {
@@ -35,6 +37,7 @@ import { hapus, keranjangPenuh, qtyDi, tambah, ubahQty, urungkan } from "../kera
 import { useKeranjang } from "../keranjang/simpanan";
 import { DeretTab, idTab } from "../komponen/DeretTab/DeretTab";
 import { KartuProduk } from "../komponen/KartuProduk/KartuProduk";
+import { useTambahBarang } from "../komponen/LembarTujuan/useTambahBarang";
 import { PitaGrup } from "../komponen/ProgresGrup/ProgresGrup";
 import { Snackbar, useSnackbar } from "../komponen/Snackbar/Snackbar";
 import { Ikon } from "../layout/Ikon";
@@ -216,7 +219,21 @@ export function Katalog() {
   // ---- Keranjang sementara ----
   const alasanHalaman = zonaKode === undefined ? idCatatanZona : null;
 
+  // U-03: tujuan "+" hanya grup berjalan di zona katalog aktif (grup zona lain tetap tampil di pita).
+  const grupTujuan = grupDiZona(grupSaya, zonaKode);
+  const tb = useTambahBarang(grupTujuan, sekarangMs, snack);
+  // Dengan grup tujuan, "+" kartu menuju grup → kartu tidak menampilkan stepper keranjang biasa.
+  const keGrup = grupTujuan.length > 0;
+  const tujuanTambah =
+    grupTujuan.length === 0 ? "KERANJANG" : grupTujuan.length === 1 ? "GRUP" : "PILIH";
+
   const onTambah = (p: KartuProdukApi) => {
+    tb.tambah({ satuanJualId: p.satuan.id, nama: p.nama }, () => {
+      onTambahKeranjang(p);
+    });
+  };
+
+  const onTambahKeranjang = (p: KartuProdukApi) => {
     const baru = ubahKeranjang((k) =>
       tambah(k, {
         idSatuanJual: p.satuan.id,
@@ -241,7 +258,7 @@ export function Katalog() {
       p.jumlahPilihanSatuan > 1
         ? {
             pesan: TEKS.ditambahkan(satuanPendek(p.satuan.kode)),
-            aksi: { label: TEKS.gantiSatuan, ke: pathDetail(p.id) },
+            aksi: { label: TEKS.gantiSatuan, ke: pathDetail(p) },
           }
         : { pesan: TEKS.ditambahkanKeranjang },
     );
@@ -368,7 +385,9 @@ export function Katalog() {
             <KartuProduk
               key={p.id}
               data={p}
-              qty={qtyDi(keranjang, p.satuan.id)}
+              qty={keGrup ? 0 : qtyDi(keranjang, p.satuan.id)}
+              sedangMenambah={tb.sibuk === p.satuan.id}
+              tujuanTambah={tujuanTambah}
               online={online}
               alasanHalaman={alasanHalaman}
               onTambah={onTambah}
@@ -377,7 +396,8 @@ export function Katalog() {
               chipProgres={chipKartu({
                 grup: grupSaya,
                 adaHargaGrup: p.satuan.harga.hargaBelanjaBareng !== null,
-                bisaDibeli: p.satuan.tersedia,
+                // KP-02: chip progres tidak tampil untuk stok habis / sedang dicek.
+                bisaDibeli: p.satuan.statusStok === "TERSEDIA",
                 online,
               })}
             />
@@ -515,6 +535,7 @@ export function Katalog() {
         {isi}
       </div>
 
+      {tb.lembar}
       <Snackbar isi={snack.isi} umum={snack.umum} tutup={snack.tutup} setJeda={snack.setJeda} />
     </section>
   );

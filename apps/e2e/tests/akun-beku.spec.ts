@@ -43,7 +43,8 @@ test("E2E-25: akun dibekukan setelah gabung → progres turun, checkout & tagiha
   await bekukan(budi.id);
   await host.page.reload();
   await expect(host.page.getByText("2 akun · syarat 3 akun")).toBeVisible();
-  await expect(host.page.getByText("Kurang 1 orang lagi")).toBeVisible();
+  // U-08 (T-064): status grup < minimum akun = "Kurang {x} orang".
+  await expect(host.page.getByText("Kurang 1 orang", { exact: true })).toBeVisible();
   await expect(host.page.getByRole("paragraph").filter({ hasText: "Total kamu" })).toHaveText(
     /^Total kamu\s*Rp3\.600$/,
   );
@@ -78,8 +79,12 @@ test("E2E-25: akun dibekukan setelah gabung → progres turun, checkout & tagiha
   );
   await bekukan(budi.id);
   await budi.page.goto(`/tagihan/${tagihanBudi}`);
+  // C16-01: akun beku boleh MELIHAT status tagihan, tetapi tanpa jalan bayar dan tanpa "coba lagi".
   await expect(budi.page.getByRole("alert")).toContainText("dibekukan");
+  await expect(budi.page.getByText("Pembayaran sedang gangguan")).toHaveCount(0);
   await expect(budi.page.getByRole("button", { name: "Coba lagi" })).toHaveCount(0);
   await expect(budi.page.getByRole("button", { name: "Tampilkan cara bayar" })).toHaveCount(0);
-  await expect(budi.page.getByText("Rp3.300")).toHaveCount(0);
+  await expect(budi.page.getByRole("button", { name: /QRIS|Virtual account|Bayar/i })).toHaveCount(
+    0,
+  );
 });

@@ -133,7 +133,13 @@ export const KOLOM_EKSPOR_PESANAN = [
 /** Batas baris ekspor sekali unduh (teknis, bukan angka bisnis). */
 export const MAKS_BARIS_EKSPOR = 5_000;
 
-export type TindakanTinjauan = "LEPAS_TAHAN" | "BATALKAN_GRUP" | "TUTUP_CATATAN";
+export type TindakanTinjauan =
+  | "LEPAS_TAHAN"
+  | "BATALKAN_GRUP"
+  | "TUTUP_CATATAN"
+  // T-065 (TT-04/AG-02/AG-03, DIPUTUSKAN 2026-12-24 sementara): tindakan uang four-eyes.
+  | "TUTUP_TAGIHAN"
+  | "LEPAS_DANA";
 
 /**
  * Tindakan admin yang DIIZINKAN dokumen per jenis tinjauan (T-039 §4). Jenis lain hanya bisa dilihat;
@@ -152,10 +158,13 @@ export function tindakanTinjauan(
         ? { tindakan: ["LEPAS_TAHAN", "BATALKAN_GRUP"], menunggu: null }
         : { tindakan: ["TUTUP_CATATAN"], menunggu: null };
     case "PEMBAYARAN_YATIM":
+      // Pemilik dana harus dicari dulu dari bukti Xendit (K-58); belum ada tindakan panel.
+      return { tindakan: [], menunggu: "K-58 (pembayaran yatim: pemilik dicari manual)" };
     case "NOMINAL_TIDAK_COCOK":
-      return { tindakan: [], menunggu: "K-58, TT-04, WH-05 (AG-02)" };
+      // T-065: entitas pembayaran → tutup tagihan four-eyes. Entitas lain (data lama) hanya dilihat.
+      return { tindakan: ["TUTUP_TAGIHAN"], menunggu: null };
     case "DANA_DITAHAN":
-      return { tindakan: [], menunggu: "F-10 pelepasan dana, L-01 (AG-03)" };
+      return { tindakan: ["LEPAS_DANA"], menunggu: null };
     case "INVOICE_FINAL_BELUM_LUNAS":
       return { tindakan: [], menunggu: "TT-08 (AG-02)" };
     default:

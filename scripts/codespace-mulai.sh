@@ -103,7 +103,7 @@ hentikan() {
 # Variabel rahasia yang tidak boleh sampai ke build web / server web.
 TANPA_RAHASIA=(env -u XENDIT_SECRET_KEY -u XENDIT_CALLBACK_TOKEN -u DEV_OTP_TOKEN
   -u ADMIN_TOTP_KUNCI -u ADMIN_HMAC_KUNCI -u HP_HMAC_KUNCI -u OTP_KODE_KUNCI
-  -u SESI_PEMBELI_KUNCI -u VERSI_HARGA_KUNCI -u DATABASE_URL)
+  -u SESI_PEMBELI_KUNCI -u VERSI_HARGA_KUNCI -u KODE_AMBIL_KUNCI -u DATABASE_URL)
 tanpa_rahasia() {
   "${TANPA_RAHASIA[@]}" "$@"
 }

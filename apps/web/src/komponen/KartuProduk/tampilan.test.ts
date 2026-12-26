@@ -6,6 +6,7 @@ import { putuskanKartu, teksPromo } from "./tampilan";
 
 const data: KartuProdukApi = {
   id: "p-1",
+  slug: null,
   nama: "Produk Fiktif",
   gambarUrl: null,
   kategori: { kode: "k", nama: "K" },

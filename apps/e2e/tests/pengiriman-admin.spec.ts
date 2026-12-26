@@ -1,5 +1,6 @@
 // Panel admin pasca cut-off (T-058): E2E-14 picking & daftar antar (masuk kata sandi + TOTP lewat form, unduh
-// kontak hanya dengan TOTP ulang), E2E-15 status paket maju & pembeli melihat "Diterima", E2E-16 tidak diambil
+// kontak hanya dengan TOTP ulang), E2E-15 status paket maju (drop point diserahkan dengan kode ambil T-062) &
+// pembeli melihat "Diterima", E2E-16 tidak diambil
 // (F-28: TOTP, peserta diterima, tanpa WA & tanpa uang), E2E-13 WA mode log sesuai transisi + garis waktu H-11.
 //
 // Setup lewat API/fixture: grup 3 akun lunas dengan saldo (alur UI-nya di alur-grup.spec.ts), cut-off slot tes
@@ -51,6 +52,31 @@ async function ubahStatus(
   expect((await simpan).status()).toBe(200);
   await expect(form).toHaveCount(0);
   await expect(baris.getByRole("cell").nth(3)).toHaveText(statusBaru);
+}
+
+/** T-062: operator mengetik kode ambil dari layar pembeli lewat form "Serah dengan kode". */
+async function serahDenganKode(
+  page: Page,
+  kodePaket: string,
+  kodeAmbil: string,
+  statusHarap: 200 | 422,
+): Promise<void> {
+  const tabel = page.getByRole("region", { name: "Status kirim paket" });
+  const baris = tabel.getByRole("row").filter({ hasText: kodePaket });
+  const form = page.getByRole("form", { name: `Serah paket ${kodePaket} dengan kode ambil` });
+  if ((await form.count()) === 0) {
+    await baris.getByRole("button", { name: "Serah dengan kode" }).click();
+  }
+  await form.getByRole("textbox", { name: "Kode ambil (6 huruf/angka)" }).fill(kodeAmbil);
+  const kirim = page.waitForResponse((r) =>
+    /\/api\/admin\/pengiriman\/slot\/[^/]+\/paket\/[^/]+\/serah-kode$/.test(r.url()),
+  );
+  await form.getByRole("button", { name: "Cocokkan & serahkan" }).click();
+  expect((await kirim).status()).toBe(statusHarap);
+  if (statusHarap === 200) {
+    await expect(form).toHaveCount(0);
+    await expect(baris.getByRole("cell").nth(3)).toHaveText("Diterima");
+  }
 }
 
 /** Pembeli membuka detail pesanan Belanja Bareng dari /pesanan (tab Berjalan atau Selesai). */
@@ -180,7 +206,28 @@ test("E2E-13–16: picking & daftar antar, status paket maju, tidak diambil, WA 
     // --- E2E-15: status paket maju; mundur ditolak; pembeli melihat "Diterima"; WA-12/13/14 -----------------
     // Nomor paket = urutan bergabung: 1 Hana (drop point), 2 Ani (antar rumah), 3 Budi (drop point).
     await ubahStatus(page, `${kode}-1`, "Siap diambil");
-    await ubahStatus(page, `${kode}-1`, "Diterima");
+    // T-062 (PK-11): serah di drop point dengan kode ambil. Pembeli membuka halaman pesanan → kode tampil;
+    // operator mengetik kode itu di panel. Salah dulu sekali (sisa percobaan), lalu benar → Diterima.
+    await hana.page.goto(urlPesananHana);
+    const kartuKode = hana.page.getByRole("region", { name: "Kode ambil" });
+    await expect(kartuKode).toContainText("Tunjukkan kode ini ke petugas");
+    const teksKode = (await hana.page.locator(".kode-ambil__kode").textContent()) ?? "";
+    expect(teksKode).toMatch(
+      /^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{3}-[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{3}$/,
+    );
+    // Pembeli lain tidak melihat kode Hana (404 identik), dan halaman admin tidak pernah memuat kode.
+    const idPesananHana = new URL(urlPesananHana).pathname.split("/").pop() ?? "";
+    const intip = await budi.page.request.get(`/api/pesanan/${idPesananHana}/kode-ambil`);
+    expect(intip.status()).toBe(404);
+    await serahDenganKode(
+      page,
+      `${kode}-1`,
+      teksKode.startsWith("2") ? "3" + teksKode.slice(1) : "2" + teksKode.slice(1),
+      422,
+    );
+    await expect(page.getByRole("alert")).toContainText("Sisa 4 percobaan");
+    await serahDenganKode(page, `${kode}-1`, teksKode.toLowerCase(), 200);
+    await expect(page.getByRole("main")).not.toContainText(teksKode);
     await ubahStatus(page, `${kode}-2`, "Diantar");
     await ubahStatus(page, `${kode}-2`, "Diterima");
     const detail = await apiAdmin(ctxAdmin.request).get(`/api/admin/pengiriman/slot/${slot.id}`);
@@ -236,7 +283,9 @@ test("E2E-13–16: picking & daftar antar, status paket maju, tidak diambil, WA 
       "pesanan_diantar",
       "pesanan_diterima",
     ]);
-    expect(await jumlahLogAdmin(admin.id, "pengiriman.ubah_status")).toBe(6);
+    expect(await jumlahLogAdmin(admin.id, "pengiriman.ubah_status")).toBe(5);
+    // Serah dengan kode: satu percobaan salah + satu serah (log tanpa kode).
+    expect(await jumlahLogAdmin(admin.id, "pengiriman.serah_kode")).toBe(2);
   } finally {
     await ctxAdmin.close();
   }

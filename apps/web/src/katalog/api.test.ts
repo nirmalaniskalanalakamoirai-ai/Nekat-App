@@ -34,7 +34,8 @@ afterEach(() => {
 describe("keKartu", () => {
   it("menerima bentuk respons API apa adanya", () => {
     const k = keKartu(kartu);
-    expect(k?.satuan.harga).toEqual({ hargaSatuan: 2222, hargaBelanjaBareng: 1111 });
+    expect(k?.satuan.harga).toEqual({ hargaSatuan: 2222, hargaBelanjaBareng: 1111, sesi: null });
+    expect(k?.slug).toBeNull();
     expect(k?.satuan.tersedia).toBe(true);
     expect(k?.subkategori?.kode).toBe("minyak-goreng");
   });
@@ -62,17 +63,63 @@ describe("keKartu", () => {
     expect(keKartu({ ...kartu, satuan: { ...satuan, kode: "KARTON" } })).toBeNull();
   });
 
-  it("statusStok bukan TERSEDIA tidak pernah bisa dibeli walau `tersedia` true (K-20, IG-02)", () => {
-    for (const statusStok of ["HABIS", "TIDAK_DIKETAHUI"]) {
-      const k = keKartu({
-        ...kartu,
-        statusStok,
-        satuan: { ...satuan, statusStok, tersedia: true },
-        tersedia: true,
-      });
-      expect(k?.satuan.tersedia).toBe(false);
-      expect(k?.tersedia).toBe(false);
+  it("HABIS tidak pernah bisa dibeli walau `tersedia` true (K-20)", () => {
+    const k = keKartu({
+      ...kartu,
+      statusStok: "HABIS",
+      satuan: { ...satuan, statusStok: "HABIS", tersedia: true },
+      tersedia: true,
+    });
+    expect(k?.satuan.tersedia).toBe(false);
+    expect(k?.tersedia).toBe(false);
+  });
+
+  it("IG-02: stok sedang dicek boleh dibeli (tagihan ditahan server); `tersedia` false dihormati", () => {
+    const dicek = { ...kartu, statusStok: "TIDAK_DIKETAHUI", tersedia: true };
+    const k = keKartu({ ...dicek, satuan: { ...satuan, statusStok: "TIDAK_DIKETAHUI" } });
+    expect(k?.satuan.tersedia).toBe(true);
+    expect(k?.tersedia).toBe(true);
+    const tolak = keKartu({
+      ...dicek,
+      satuan: { ...satuan, statusStok: "TIDAK_DIKETAHUI", tersedia: false },
+    });
+    expect(tolak?.satuan.tersedia).toBe(false);
+  });
+
+  it("slug (DP-01): bentuk sah dipakai, selain itu null", () => {
+    expect(keKartu({ ...kartu, slug: "minyak-contoh-1-l" })?.slug).toBe("minyak-contoh-1-l");
+    for (const slug of ["Minyak", "a--b", "../x", 5, "x".repeat(101)]) {
+      expect(keKartu({ ...kartu, slug })?.slug).toBeNull();
     }
+  });
+
+  it("harga sesi (KP-01): GRUP_BERLAKU dipakai; angka ragu → konteks KATALOG", () => {
+    const grup = {
+      hargaSatuan: 2222,
+      hargaBelanjaBareng: 1111,
+      hargaAktif: 1111,
+      hargaCoret: 2222,
+      keteranganHarga: "GRUP_BERLAKU",
+    };
+    expect(keKartu({ ...kartu, satuan: { ...satuan, harga: grup } })?.satuan.harga.sesi).toEqual({
+      hargaAktif: 1111,
+      hargaCoret: 2222,
+      keteranganHarga: "GRUP_BERLAKU",
+    });
+    for (const rusak of [
+      { ...grup, hargaAktif: 3000 },
+      { ...grup, hargaCoret: 1000 },
+      { ...grup, hargaAktif: 11.5 },
+      { ...grup, keteranganHarga: "LAIN" },
+    ]) {
+      expect(
+        keKartu({ ...kartu, satuan: { ...satuan, harga: rusak } })?.satuan.harga.sesi,
+      ).toBeNull();
+    }
+    const katalog = { ...grup, hargaAktif: 2222, hargaCoret: null, keteranganHarga: null };
+    expect(
+      keKartu({ ...kartu, satuan: { ...satuan, harga: katalog } })?.satuan.harga.sesi,
+    ).toBeNull();
   });
 
   it("status stok tak dikenal → dibuang", () => {

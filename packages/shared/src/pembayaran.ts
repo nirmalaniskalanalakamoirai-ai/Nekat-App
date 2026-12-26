@@ -92,5 +92,10 @@ export const tagihanBayarSchema = z.strictObject({
   hasil: z
     .enum(["OK", "MENYIAPKAN", "GANTI_METODE_GAGAL", "SEDANG_DIPERIKSA", "METODE_GAGAL"])
     .nullable(),
+  /**
+   * C16-01: `true` = akun pembaca sedang DIBEKUKAN — status boleh dibaca, tetapi tidak ada jalan bayar.
+   * Tidak ada (atau false) untuk akun aktif.
+   */
+  hanyaBaca: z.boolean().optional(),
 });
 export type TagihanBayar = z.infer<typeof tagihanBayarSchema>;
