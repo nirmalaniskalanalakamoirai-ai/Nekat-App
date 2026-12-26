@@ -39,6 +39,7 @@ import {
   pesanGalatAksi,
   putuskanTampilan,
   ringkasanSyarat,
+  TEKS_HARGA_BELUM_FINAL,
   teksProgresAkun,
   teksSetelahKeluar,
   teksStatusGrup,
@@ -623,6 +624,8 @@ function KeranjangSaya({ k }: { k: GrupAnggota }) {
               Hemat {rupiah(k.keranjang.perbandingan.hemat)} dibanding beli sendiri.
             </p>
           )}
+          {/* GR-02 (DIPUTUSKAN 2026-12-24 sementara): syarat & harga dihitung ulang saat tagihan terbit. */}
+          {!k.grup.tagihanTerbit && <p className="grup__catatan">{TEKS_HARGA_BELUM_FINAL}</p>}
         </>
       )}
     </div>

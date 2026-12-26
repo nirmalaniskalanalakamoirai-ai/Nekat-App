@@ -219,6 +219,13 @@ export function teksTombolCheckout(peran: "HOST" | "ANGGOTA", tagihanTerbit: boo
   return peran === "HOST" ? "Checkout & terbitkan tagihan" : "Checkout & tandai Siap";
 }
 
+/**
+ * GR-02 (DIPUTUSKAN 2026-12-24 sementara): harga & syarat grup dihitung ulang saat tagihan terbit dari akun
+ * yang siap bayar, jadi angka sebelum terbit hanya perkiraan.
+ */
+export const TEKS_HARGA_BELUM_FINAL =
+  "Harga belum final sampai tagihan terbit; syarat grup dihitung ulang dari anggota yang siap bayar.";
+
 /** O-09 (T-068): slot pilihan pindah jadwal = daftar slot buat grup selain slot grup sekarang. */
 export function pilihanPindahJadwal<T extends { readonly id: string }>(
   slot: readonly T[],
