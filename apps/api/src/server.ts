@@ -37,6 +37,8 @@ import {
   buatRepoKatalog,
   buatRepoKonfirmasi,
   buatRepoMasukPembeli,
+  buatRepoBayarSaldo,
+  buatRepoOperasiPembayaran,
   buatRepoPembayaran,
   buatRepoPersetujuanLegal,
   buatRepoPratinjauOngkir,
@@ -319,6 +321,8 @@ if (db && konfigAdmin) {
     cod: buatRepoAdminCod(db),
     // T-051: penyelesaian pesanan COD (tunai four-eyes K-60, gagal antar/penolakan; izin cod.* + TOTP ulang).
     codPesanan: buatRepoPenyelesaianCod(db),
+    // T-065: operasi pembayaran four-eyes (tutup tagihan TT-04/AG-02, lepas dana ditahan AG-03).
+    operasiPembayaran: buatRepoOperasiPembayaran(db),
     sumberInventori: konfigInventory.sumber,
     originDiizinkan: konfigAdmin.originDiizinkan,
     batasMasukGlobalPerMenit: konfigAdmin.masukGlobalPerMenit,
@@ -427,6 +431,8 @@ if (db) {
   tagihan = {
     ...tagihan,
     repoBaca: repoPembayaran,
+    // T-065: lunasi dengan saldo (tidak memanggil gateway → aktif walau gateway belum dikonfigurasi).
+    repoBayarSaldo: buatRepoBayarSaldo(db),
     layanan: gatewayBayar
       ? new LayananBayar({
           repo: repoPembayaran,

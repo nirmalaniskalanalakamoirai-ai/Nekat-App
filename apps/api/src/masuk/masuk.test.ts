@@ -687,14 +687,19 @@ describe("hook autentikasi pembeli (kompatibel T-021/T-029)", () => {
     ["DIHAPUS", "AKUN_DIHAPUS"],
   ] as const)("akun %s → {tolak: %s} (GET & POST ber-CSRF)", async (status, kode) => {
     const app = appUji(palsuStatus(status));
+    // C16-01: AKUN_DIBEKUKAN membawa akunId (rute baca `bekuBolehBaca`); AKUN_DIHAPUS tidak.
+    const isi =
+      kode === "AKUN_DIBEKUKAN"
+        ? { tolak: kode, akunId: "0193b9a0-0000-7000-8000-000000000001" }
+        : { tolak: kode };
     const get = await app.inject({ method: "GET", url: "/lama", headers: { cookie } });
-    expect(get.json()).toEqual({ sesi: { tolak: kode } });
+    expect(get.json()).toEqual({ sesi: isi });
     const post = await app.inject({
       method: "POST",
       url: "/lama",
       headers: { cookie, "x-csrf-token": `csrf-${TOKEN}` },
     });
-    expect(post.json()).toEqual({ sesi: { tolak: kode } });
+    expect(post.json()).toEqual({ sesi: isi });
     // CSRF gagal didahulukan (permintaan mungkin palsu): tidak membocorkan status akun.
     const tanpaCsrf = await app.inject({ method: "POST", url: "/lama", headers: { cookie } });
     expect(tanpaCsrf.json()).toEqual({ sesi: { tolak: "CSRF" } });

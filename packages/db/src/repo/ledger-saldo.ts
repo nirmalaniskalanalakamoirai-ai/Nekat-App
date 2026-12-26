@@ -30,6 +30,7 @@ import {
   hitungPakaiSaldo,
   identitasKredit,
   kunciDebitCheckout,
+  kunciDebitPelunasan,
   kunciKoreksi,
   kunciSaldoBalik,
   labelJenisLedger,
@@ -384,6 +385,10 @@ async function danaKembaliInvoice(
  * saldo, dan belum punya pembayaran. Alur penerbitan: insert invoice (saldo_dipakai 0, sisa = total) →
  * debitCheckout → bila `sisaBayarRp = 0` jalankan I2 (LUNAS), selain itu buat pembayaran untuk sisa.
  * Kunci `debit:{invoice_id}`; duplikat = entri lama.
+ *
+ * Invarian ledger setelah T-065: `invoice.saldo_dipakai_rp` = −(`debit:{invoice_id}` + `debit-lunas:{invoice_id}`).
+ * Pelunasan saldo (`debitPelunasanSaldo`) hanya untuk invoice DITERBITKAN dan langsung menjadikannya LUNAS, jadi
+ * replay debit ini untuk invoice yang sudah dilunasi saldo gagal KUNCI_BENTROK (bukan entri ganda).
  */
 export async function debitCheckout(tx: Tx, m: MasukanDebitCheckout): Promise<HasilDebitCheckout> {
   wajibTransaksi(tx);
@@ -473,6 +478,76 @@ export async function debitCheckout(tx: Tx, m: MasukanDebitCheckout): Promise<Ha
     idEntri: hasil.id,
     dipakaiRp: dipakai,
     sisaBayarRp: sisa,
+    saldoSesudahRp: sesudah,
+    duplikat: false,
+  };
+}
+
+/**
+ * T-065 (K-47/WH-05 lanjutan, rekomendasi agen): lunasi PENUH sisa bayar invoice yang masih DITERBITKAN dengan
+ * saldo — dipakai setelah QR lama terbayar terlambat (nominalnya sudah masuk saldo lewat BAYAR_TERLAMBAT).
+ * Entri PAKAI_CHECKOUT kunci `debit-lunas:{invoice_id}`; `saldo_dipakai_rp += sisa`, `sisa_bayar_rp = 0` di
+ * statement yang sama. Pemanggil (repo bayar-saldo) WAJIB sudah mengunci invoice (urutan §3.5) dan mengubah
+ * status invoice ke LUNAS di transaksi yang sama. Tanpa pelunasan sebagian: saldo < sisa → SALDO_KURANG.
+ * Akun DIBEKUKAN/DIHAPUS → DitolakAkun. Duplikat (kunci sudah ada & cocok) = entri lama.
+ */
+export async function debitPelunasanSaldo(
+  tx: Tx,
+  m: { readonly akunId: string; readonly invoiceId: string },
+): Promise<HasilDebitCheckout> {
+  wajibTransaksi(tx);
+  const akunId = uuidKanonik(m.akunId);
+  const invoiceId = uuidKanonik(m.invoiceId);
+  const kunci = kunciDebitPelunasan(invoiceId);
+  const inv = await kunciInvoice(tx, invoiceId);
+  if (inv.pembayarAkunId !== akunId) {
+    throw new GalatSaldo("AKUN_TIDAK_SESUAI", "Saldo hanya boleh dipakai pembayar invoice");
+  }
+  const terkunci = await kunciAkunSaldo(tx, akunId);
+  const lama = await cariEntri(tx, kunci);
+  if (lama) {
+    if (lama.akunId !== akunId || lama.jenis !== "PAKAI_CHECKOUT" || lama.invoiceId !== invoiceId) {
+      throw new GalatSaldo("KUNCI_BENTROK", "Entri pelunasan saldo tidak cocok dengan invoice");
+    }
+    return {
+      ok: true,
+      idEntri: lama.id,
+      dipakaiRp: keRupiah(-lama.jumlahRp),
+      sisaBayarRp: keRupiah(inv.totalRp - inv.saldoDipakaiRp),
+      saldoSesudahRp: keRupiah(lama.saldoSesudahRp),
+      duplikat: true,
+    };
+  }
+  if (inv.status !== "DITERBITKAN") {
+    throw new GalatSaldo("INVOICE_TIDAK_SESUAI", "Pelunasan saldo hanya untuk invoice DITERBITKAN");
+  }
+  const tolak = tolakBilaTidakAktif(terkunci.status);
+  if (tolak) return tolak;
+  const sisa = inv.totalRp - inv.saldoDipakaiRp;
+  if (sisa <= 0) throw new GalatSaldo("INVOICE_TIDAK_SESUAI", "Invoice tidak punya sisa bayar");
+  if (terkunci.saldoRp < sisa) throw new GalatSaldo("SALDO_KURANG", "Saldo tidak cukup");
+  const debit = 0 - sisa;
+  const sesudah = saldoSesudah(terkunci.saldoRp, debit);
+  const hasil = await sisipkan(tx, {
+    akunId,
+    jumlahRp: debit,
+    jenis: "PAKAI_CHECKOUT",
+    kunciIdempotensi: kunci,
+    referensiJenis: "INVOICE",
+    referensiId: invoiceId,
+    invoiceId,
+    saldoSesudahRp: sesudah,
+    dapatDicairkanSejak: null,
+  });
+  await tx
+    .update(invoice)
+    .set({ saldoDipakaiRp: inv.totalRp, sisaBayarRp: 0, diubahPada: sql`now()` })
+    .where(eq(invoice.id, invoiceId));
+  return {
+    ok: true,
+    idEntri: hasil.id,
+    dipakaiRp: keRupiah(sisa),
+    sisaBayarRp: keRupiah(0),
     saldoSesudahRp: sesudah,
     duplikat: false,
   };
@@ -756,7 +831,9 @@ export async function kredit(tx: Tx, m: MasukanKredit): Promise<HasilKredit> {
  * DIBATALKAN / DIGANTI di transaksi yang sama — invoice LUNAS ditolak karena saldonya menjadi bagian
  * REFUND (§8.1.3); invoice yang sudah menerima REFUND/SELISIH juga ditolak.
  * Nominal & akun TIDAK dari pemanggil: diambil dari entri `debit:{invoice_id}` (harus cocok dengan
- * `invoice.saldo_dipakai_rp` & pembayar).
+ * `invoice.saldo_dipakai_rp` & pembayar). T-065: invoice yang punya `debit-lunas:{invoice_id}` (bayar-saldo) selalu
+ * LUNAS sehingga tidak pernah sampai ke sini; invarian `debit` = `saldo_dipakai_rp` tetap berlaku untuk invoice
+ * KEDALUWARSA/DIBATALKAN/DIGANTI.
  *
  * Akun DIBEKUKAN: TETAP dikredit — DEFAULT SEMENTARA menunggu L-01 (uang pembeli sendiri; pemakaiannya
  * tetap terblokir karena debit menolak akun beku). Akun DIHAPUS → AKUN_TIDAK_AKTIF (tinjauan, K-35).

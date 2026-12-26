@@ -2,7 +2,8 @@
 //
 // AUTENTIKASI (T-016c): `hookAutentikasi` bersama (`../pembeli/autentikasi.ts`). server.ts menyuntikkan
 // `buatAutentikasiPembeli` (sesi login OTP T-016); tanpa login terkonfigurasi bawaan menolak SEMUA
-// permintaan dengan 401 (onRequest, sebelum validasi & sebelum DB disentuh). Akun dibekukan/dihapus → 403.
+// permintaan dengan 401 (onRequest, sebelum validasi & sebelum DB disentuh). Akun dihapus → 403; akun
+// DIBEKUKAN boleh membaca (C16-01, DIPUTUSKAN 2026-12-24 sementara).
 // `akunId` TIDAK PERNAH dibaca dari query/body/header buatan klien, sehingga akun lain tidak bisa dibaca
 // (tidak ada parameter akun sama sekali).
 //
@@ -96,7 +97,8 @@ export const ruteSaldo: FastifyPluginCallbackZod<OpsiRuteSaldo> = (r, opsi, sele
 
   // onRequest: sebelum parsing/validasi, jadi tanpa sesi tidak ada detail validasi yang bocor.
   // Sesi dengan akunId rusak diperlakukan sebagai tidak masuk (401), bukan 500.
-  r.addHook("onRequest", hookAutentikasi(autentikasi, GALAT.BELUM_MASUK));
+  // C16-01 (DIPUTUSKAN 2026-12-24 sementara): akun DIBEKUKAN boleh membaca saldo & riwayatnya (rute ini hanya GET).
+  r.addHook("onRequest", hookAutentikasi(autentikasi, GALAT.BELUM_MASUK, { bekuBolehBaca: true }));
   // Data keuangan pribadi: jangan disimpan cache perantara/browser.
   r.addHook("onSend", async (_req, reply) => {
     void reply.header("cache-control", "no-store");

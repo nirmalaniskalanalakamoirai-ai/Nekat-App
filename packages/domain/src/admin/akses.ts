@@ -71,6 +71,17 @@ export const IZIN = {
   COD_TUNAI_SETUJUI: "cod.tunai_setujui",
   /** Catat gagal antar / penolakan pesanan COD (§10.3). */
   COD_ANTAR_CATAT: "cod.antar_catat",
+  // T-065 (migrasi 0026→0029 saat merge): operasi pembayaran four-eyes (TT-04/AG-02/AG-03, DIPUTUSKAN 2026-12-24
+  // sementara). Pengaju: owner & admin. Pemutus: hanya owner (setara `saldo.setujui`, karena memindah uang ke
+  // saldo); pemutus wajib admin LAIN dari pengaju (CHECK DB).
+  /** Ajukan "tutup tagihan" untuk tinjauan NOMINAL_TIDAK_COCOK (terima nominal / kembalikan ke saldo). */
+  TAGIHAN_TUTUP_AJUKAN: "tagihan.tutup_ajukan",
+  /** Setujui/tolak pengajuan tutup tagihan admin LAIN. */
+  TAGIHAN_TUTUP_SETUJUI: "tagihan.tutup_setujui",
+  /** Ajukan pelepasan DANA_DITAHAN (akun sudah AKTIF kembali). */
+  DANA_LEPAS_AJUKAN: "dana.lepas_ajukan",
+  /** Setujui/tolak pengajuan pelepasan dana admin LAIN. */
+  DANA_LEPAS_SETUJUI: "dana.lepas_setujui",
 } as const;
 
 /** true bila admin memegang izin yang diminta (tidak ada wildcard; owner pun lewat tabel izin). */

@@ -18,6 +18,7 @@ import {
   type RepoAdminPengiriman,
   type RepoAdminLaporan,
   type RepoAdminPromo,
+  type RepoOperasiPembayaran,
   type SesiAdminAktif,
 } from "@nekat/db";
 import {
@@ -54,6 +55,7 @@ import { daftarRuteCodAdmin } from "./rute-cod.js";
 import { daftarRuteCodPesananAdmin } from "./rute-cod-pesanan.js";
 import { daftarRuteGrupAdmin, type AksiGrupAdmin } from "./rute-grup.js";
 import { daftarRuteOngkirAdmin } from "./rute-ongkir.js";
+import { daftarRuteOperasiPembayaranAdmin } from "./rute-operasi-pembayaran.js";
 import { daftarRutePengirimanAdmin } from "./rute-pengiriman.js";
 import { daftarRuteLaporanAdmin } from "./rute-laporan.js";
 import { daftarRutePromoAdmin, type SatuanDampakBernama } from "./rute-promo.js";
@@ -97,6 +99,8 @@ export interface OpsiRuteAdmin {
   readonly cod?: RepoAdminCod | null;
   /** Penyelesaian pesanan COD (T-051): tunai four-eyes, gagal antar/penolakan; null/undefined = 503. */
   readonly codPesanan?: RepoPenyelesaianCod | null;
+  /** Operasi pembayaran four-eyes (T-065): tutup tagihan & lepas dana ditahan; null/undefined = 503. */
+  readonly operasiPembayaran?: RepoOperasiPembayaran | null;
   /** Satuan tayang untuk pratinjau dampak promo (T-032); null = aktivasi diskon 503. */
   readonly dampakPromo?: (() => Promise<readonly SatuanDampakBernama[]>) | null;
   readonly sumberInventori: NamaSumberInventory;
@@ -913,6 +917,19 @@ export const ruteAdmin: FastifyPluginCallbackZod<OpsiRuteAdmin> = (r, opsi, sele
     },
   });
 
+  // ---------- Operasi pembayaran (T-065) ----------
+
+  daftarRuteOperasiPembayaranAdmin(r, {
+    repo: opsi.operasiPembayaran ?? null,
+    konteks,
+    izinSesi: (req) => new Set(sesiDari(req).izin),
+    adminSesi: (req) => sesiDari(req).adminId,
+    verifikasiTotp: (req, kode) => {
+      const a = wajib(auth);
+      return a.verifikasiTotpTindakan(sesiDari(req).adminId, kode, a.ipHmac(req.ip));
+    },
+  });
+
   // ---------- Log perubahan ----------
   // Semua admin bersesi penuh boleh membaca (izin baca khusus menunggu keputusan, lihat laporan).
 
@@ -938,6 +955,7 @@ export const ruteAdmin: FastifyPluginCallbackZod<OpsiRuteAdmin> = (r, opsi, sele
               "ambang_kpi_cod",
               "konfirmasi_tunai_cod",
               "invoice",
+              "pengajuan_tinjauan",
             ])
             .optional(),
           entitasId: z.string().max(80).optional(),

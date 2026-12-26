@@ -7,8 +7,8 @@
 //
 // Urutan pemeriksaan: tanpa cookie / sesi tidak berlaku → null (401). Mutasi (POST/PUT/PATCH/DELETE)
 // tanpa header `x-csrf-token` yang cocok → `{ tolak: "CSRF" }` (403). Akun DIBEKUKAN / DIHAPUS →
-// `{ tolak: "AKUN_DIBEKUKAN" | "AKUN_DIHAPUS" }` (403) di SEMUA rute pembeli (T-016c; lihat C16-01 untuk
-// pengecualian baca saldo bagi akun dibekukan). Rute `/api/saya` & `/api/keluar` (masuk/rute.ts) tidak
+// `{ tolak: "AKUN_DIBEKUKAN" | "AKUN_DIHAPUS" }` (403) di SEMUA rute pembeli (T-016c). C16-01 (DIPUTUSKAN
+// 2026-12-24 sementara): rute saldo & status tagihan memasang `bekuBolehBaca` → akun DIBEKUKAN boleh GET. Rute `/api/saya` & `/api/keluar` (masuk/rute.ts) tidak
 // memakai hook ini: keluar harus tetap bisa, dan /api/saya menampilkan status akun.
 // `akunId` TIDAK PERNAH dibaca dari query/body/header buatan klien.
 import type { StatusAkunPembeli } from "@nekat/db";
@@ -62,9 +62,12 @@ export async function periksaSesiPembeli(
 }
 
 /** Akun yang tidak boleh memakai rute pembeli (selain /api/saya & /api/keluar). */
-function penolakanAkun(statusAkun: StatusAkunPembeli): HasilAutentikasiPembeli {
+function penolakanAkun(statusAkun: StatusAkunPembeli, akunId: string): HasilAutentikasiPembeli {
   if (statusAkun === "AKTIF") return null;
-  return { tolak: statusAkun === "DIBEKUKAN" ? "AKUN_DIBEKUKAN" : "AKUN_DIHAPUS" };
+  // C16-01: akunId ikut pada AKUN_DIBEKUKAN (rute baca saldo/status tagihan memakai `bekuBolehBaca`).
+  return statusAkun === "DIBEKUKAN"
+    ? { tolak: "AKUN_DIBEKUKAN", akunId }
+    : { tolak: "AKUN_DIHAPUS" };
 }
 
 /**
@@ -76,7 +79,7 @@ export function buatAutentikasiPembeli(layanan: LayananMasuk): AutentikasiPembel
     const h = await periksaSesiPembeli(layanan, req);
     if (h.status === "BELUM_MASUK") return null;
     if (h.status === "CSRF") return { tolak: "CSRF" };
-    return penolakanAkun(h.statusAkun) ?? { akunId: h.akunId };
+    return penolakanAkun(h.statusAkun, h.akunId) ?? { akunId: h.akunId };
   };
 }
 
@@ -108,7 +111,7 @@ export function hookWajibMasuk(layanan: LayananMasuk | null) {
       await reply.code(403).send(GALAT_SESI.CSRF);
       return;
     }
-    const tolak = penolakanAkun(h.statusAkun);
+    const tolak = penolakanAkun(h.statusAkun, h.akunId);
     if (tolak !== null && "tolak" in tolak) {
       await reply.code(403).send(GALAT_TOLAK_SESI[tolak.tolak]);
       return;

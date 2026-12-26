@@ -155,6 +155,28 @@ export const SEED_IZIN: readonly (readonly [
     false,
   ],
   ["cod.antar_catat", "Catat gagal antar / penolakan pesanan COD (alasan, TOTP, tercatat)", false],
+  // T-065 (migrasi 0026→0029, AG-01/AG-02/AG-03): operasi pembayaran four-eyes. Pemutus hanya owner (setara
+  // saldo.setujui) dan wajib admin LAIN dari pengaju (CHECK DB).
+  [
+    "tagihan.tutup_ajukan",
+    "Ajukan tutup tagihan untuk tinjauan nominal tidak cocok (alasan, TOTP, tercatat)",
+    false,
+  ],
+  [
+    "dana.lepas_ajukan",
+    "Ajukan pelepasan dana ditahan setelah akun aktif (alasan, TOTP, tercatat)",
+    false,
+  ],
+  [
+    "tagihan.tutup_setujui",
+    "Setujui/tolak pengajuan tutup tagihan admin lain (four-eyes, TOTP)",
+    true,
+  ],
+  [
+    "dana.lepas_setujui",
+    "Setujui/tolak pengajuan pelepasan dana ditahan admin lain (four-eyes, TOTP)",
+    true,
+  ],
   ["admin.kelola", "Kelola admin", true],
   ["admin.reset_totp", "Reset TOTP admin lain", true],
   ["laporan.keuangan", "Lihat laporan keuangan", true],

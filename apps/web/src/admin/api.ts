@@ -432,7 +432,7 @@ export interface TinjauanAdmin {
   dibuatPada: string;
   selesaiPada: string | null;
   grup: { id: string; kode: string; status: string } | null;
-  tindakan: ("LEPAS_TAHAN" | "BATALKAN_GRUP" | "TUTUP_CATATAN")[];
+  tindakan: ("LEPAS_TAHAN" | "BATALKAN_GRUP" | "TUTUP_CATATAN" | "TUTUP_TAGIHAN" | "LEPAS_DANA")[];
   menungguKeputusan: string | null;
 }
 
@@ -635,6 +635,7 @@ export const LABEL_ENTITAS: Record<string, string> = {
   impor_produk: "Impor CSV produk",
   status_cod: "Status COD akun",
   ambang_kpi_cod: "Nilai KPI COD",
+  pengajuan_tinjauan: "Pengajuan operasi pembayaran",
 };
 
 // ---------- Picking & daftar antar (T-040; selaras apps/api/src/admin/rute-pengiriman.ts) ----------

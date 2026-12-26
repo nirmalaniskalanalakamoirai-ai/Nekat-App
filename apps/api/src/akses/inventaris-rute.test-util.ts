@@ -78,6 +78,7 @@ export const INVENTARIS_RUTE: Readonly<Record<string, KelasRute>> = {
   // ---- Pembeli ber-id (anti-IDOR) ----
   "POST /api/tagihan/:id/bayar": { jenis: "PEMBELI_ID", sumber: "TAGIHAN" },
   "GET /api/tagihan/:id/pembayaran": { jenis: "PEMBELI_ID", sumber: "TAGIHAN" },
+  "POST /api/tagihan/:id/bayar-saldo": { jenis: "PEMBELI_ID", sumber: "TAGIHAN" },
   "GET /api/pesanan/:id": { jenis: "PEMBELI_ID", sumber: "PESANAN" },
   "GET /api/pesanan-individu/:id": { jenis: "PEMBELI_ID", sumber: "PESANAN" },
   // T-062 kode ambil drop point: hanya pemilik paket; akun lain → 404 identik.
@@ -147,6 +148,12 @@ export const INVENTARIS_RUTE: Readonly<Record<string, KelasRute>> = {
   "POST /api/admin/slot/:id/batalkan": izin("slot.batalkan"),
   "GET /api/admin/tinjauan": izin("grup.lihat"),
   "POST /api/admin/tinjauan/:id/tutup": izin("tinjauan.tangani"),
+  // T-065 operasi pembayaran four-eyes.
+  "GET /api/admin/tinjauan/:id/operasi": izin("grup.lihat"),
+  "POST /api/admin/tinjauan/:id/tutup-tagihan": izin("tagihan.tutup_ajukan"),
+  "POST /api/admin/tinjauan/:id/tutup-tagihan/putuskan": izin("tagihan.tutup_setujui"),
+  "POST /api/admin/tinjauan/:id/lepas-dana": izin("dana.lepas_ajukan"),
+  "POST /api/admin/tinjauan/:id/lepas-dana/putuskan": izin("dana.lepas_setujui"),
   "GET /api/admin/pesanan": izin("pesanan.lihat"),
   "POST /api/admin/pesanan/ekspor": izin("pesanan.ekspor"),
   "GET /api/admin/pengiriman/slot": izin("pengiriman.lihat"),
