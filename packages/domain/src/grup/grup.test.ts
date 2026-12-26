@@ -480,7 +480,7 @@ describe("host pengganti (K-33)", () => {
     expect(pilihHostPengganti([p("c", 5), p("b", 2), p("a", 2)])?.id).toBe("a");
     expect(pilihHostPengganti([])).toBeNull();
   });
-  it("akun AKTIF diutamakan walau bergabung lebih akhir; semua dibekukan → paling awal", () => {
+  it("akun AKTIF diutamakan walau bergabung lebih akhir; semua dibekukan → null (GR-04, grup batal)", () => {
     const p = (id: string, t: number, akunAktif: boolean) => ({
       id,
       akunId: `a-${id}`,
@@ -489,7 +489,7 @@ describe("host pengganti (K-33)", () => {
       akunAktif,
     });
     expect(pilihHostPengganti([p("a", 1, false), p("b", 9, true)])?.id).toBe("b");
-    expect(pilihHostPengganti([p("b", 9, false), p("a", 1, false)])?.id).toBe("a");
+    expect(pilihHostPengganti([p("b", 9, false), p("a", 1, false)])).toBeNull();
   });
 });
 

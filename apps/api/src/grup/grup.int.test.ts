@@ -634,6 +634,50 @@ describe.skipIf(!URL_ADMIN)("engine grup T-022a (PostgreSQL nyata)", () => {
     expect((await gabung(await buatAkun(), kode)).json["kode"]).toBe("GRUP_TUTUP");
   });
 
+  it("GR-04: host keluar, anggota sisa semua akun beku → grup BATAL TIDAK_ADA_HOST_AKTIF; ada akun AKTIF → jadi host", async () => {
+    const h = await buatAkun();
+    const beku = await buatAkun();
+    const kode = kodeDari(await buatGrup(h));
+    expect((await gabung(beku, kode)).status).toBe(200);
+    await q(`UPDATE akun SET status = 'DIBEKUKAN', dibekukan_alasan = 'uji' WHERE id = '${beku}'`);
+    expect((await minta(h, "POST", `/api/grup/${kode}/keluar`)).json).toEqual({
+      keluar: true,
+      hostDipindah: false,
+      grupBatal: true,
+    });
+    expect(await q(`SELECT status, alasan_status FROM grup WHERE kode_link = '${kode}'`)).toEqual([
+      { status: "BATAL", alasan_status: "TIDAK_ADA_HOST_AKTIF" },
+    ]);
+    expect(
+      await nilai(
+        `SELECT p.status AS v FROM peserta_grup p JOIN grup g ON g.id = p.grup_id
+          WHERE g.kode_link = '${kode}' AND p.akun_id = '${beku}'`,
+      ),
+    ).toBe("BATAL");
+    expect(
+      await nilai(
+        `SELECT count(*)::int AS v FROM outbox o JOIN grup g ON g.id = o.grup_id WHERE g.kode_link = '${kode}'`,
+      ),
+    ).toBe(0);
+
+    // Anggota beku bergabung lebih awal, anggota AKTIF lebih akhir → host pindah ke akun AKTIF.
+    const h2 = await buatAkun();
+    const beku2 = await buatAkun();
+    const aktif = await buatAkun();
+    const kode2 = kodeDari(await buatGrup(h2));
+    expect((await gabung(beku2, kode2)).status).toBe(200);
+    expect((await gabung(aktif, kode2)).status).toBe(200);
+    await q(`UPDATE akun SET status = 'DIBEKUKAN', dibekukan_alasan = 'uji' WHERE id = '${beku2}'`);
+    expect((await minta(h2, "POST", `/api/grup/${kode2}/keluar`)).json).toEqual({
+      keluar: true,
+      hostDipindah: true,
+      grupBatal: false,
+    });
+    expect(
+      await nilai(`SELECT host_akun_id::text AS v FROM grup WHERE kode_link = '${kode2}'`),
+    ).toBe(aktif);
+  });
+
   it("slot ditutup setelah gabung → ubah keranjang & gabung ditolak", async () => {
     const tmp = await satu(`INSERT INTO slot_kirim (zona_id, tanggal, mulai, selesai, cut_off_pada)
       VALUES ('${v("zona1")}', '2099-02-01', '09:00', '12:00', '2099-01-31T00:00:00Z') RETURNING id`);

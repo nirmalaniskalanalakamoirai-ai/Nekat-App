@@ -616,11 +616,28 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
           sisa.map((x) => ({ ...x, akunAktif: x.statusAkun === "AKTIF" })),
         );
         if (!baru) {
+          // GR-04 (DIPUTUSKAN 2026-12-24 sementara): masih ada peserta tetapi tidak satu pun akun AKTIF
+          // (semua dibekukan) → grup BATAL; peserta sisa ikut BATAL (belum ada tagihan → tanpa dana). Akun
+          // beku tidak menerima WA (T-010 §2.1), jadi tidak ada outbox.
+          if (sisa.length > 0) {
+            await tx
+              .update(pesertaGrup)
+              .set({ status: "BATAL", diubahPada: m.sekarang })
+              .where(
+                and(
+                  inArray(
+                    pesertaGrup.id,
+                    sisa.map((x) => x.id),
+                  ),
+                  eq(pesertaGrup.status, "AKTIF"),
+                ),
+              );
+          }
           await tx
             .update(grup)
             .set({
               status: "BATAL",
-              alasanStatus: "HOST_KELUAR_TANPA_ANGGOTA",
+              alasanStatus: sisa.length > 0 ? "TIDAK_ADA_HOST_AKTIF" : "HOST_KELUAR_TANPA_ANGGOTA",
               dibatalkanPada: m.sekarang,
               akunMenambahBarang: 0,
               totalBelanjaRp: 0,
