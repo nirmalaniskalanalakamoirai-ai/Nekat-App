@@ -144,17 +144,37 @@ export async function terapkanPickingDiterima(
 export interface InvoicePicking {
   readonly metodeBayar: string;
   readonly status: string;
+  /** T-063 IND-08: `pesanan_individu.dibatalkan_pada` terisi (slot batal; Xendit LUNAS tetap LUNAS). */
+  readonly dibatalkan: boolean;
 }
 
 /**
- * Kunci untuk picking individu, dipanggil SEBELUM baris outbox diubah: `reservasi_stok` invoice FOR UPDATE (posisi
- * "stok SKU", urut id) → invoice FOR SHARE. Urutan sama dengan pembatalan COD (cod-penyelesaian) sehingga
+ * Kunci untuk picking individu, dipanggil SEBELUM baris outbox diubah: slot pesanan FOR KEY SHARE (T-063) →
+ * `reservasi_stok` invoice FOR UPDATE (posisi "stok SKU", urut id) → invoice FOR SHARE. Urutan sama dengan pembatalan COD (cod-penyelesaian) sehingga
  * pembatalan dan penandaan picking tidak saling mengunci mati; status invoice tetap sampai commit.
+ * T-063: penanda batal slot (`pesanan_individu.dibatalkan_pada`) dibaca SETELAH kunci invoice — pembatal slot
+ * (IND-08) memegang invoice FOR UPDATE sampai commit, jadi nilai yang terbaca sudah final untuk transaksi ini.
  */
 export async function kunciInvoicePicking(
   tx: Tx,
   invoiceId: string,
 ): Promise<InvoicePicking | null> {
+  // T-063 (review): INSERT paket mengambil FOR KEY SHARE atas slot_kirim lewat FK. Batal slot F-21 (IND-08)
+  // memegang slot FOR UPDATE lalu reservasi → invoice. Agar urutan sama (§3.5: slot → stok SKU → invoice), slot
+  // pesanan dikunci FOR KEY SHARE LEBIH DULU di sini. Slot pesanan belum bisa berubah sebelum ada paket (jadwal ulang
+  // IND-04 mensyaratkan paket), tetapi tetap dibaca ulang setelah kunci.
+  for (let i = 0; i < 3; i++) {
+    const a = await tx.execute<{ slot_kirim_id: string }>(
+      sql`SELECT slot_kirim_id FROM pesanan_individu WHERE invoice_id = ${invoiceId}`,
+    );
+    const slot = a.rows[0]?.slot_kirim_id;
+    if (!slot) break;
+    await tx.execute(sql`SELECT id FROM slot_kirim WHERE id = ${slot} FOR KEY SHARE`);
+    const b = await tx.execute<{ slot_kirim_id: string }>(
+      sql`SELECT slot_kirim_id FROM pesanan_individu WHERE invoice_id = ${invoiceId}`,
+    );
+    if (b.rows[0]?.slot_kirim_id === slot) break;
+  }
   await tx.execute(sql`
     SELECT r.id FROM reservasi_stok r JOIN baris_invoice b ON b.id = r.baris_invoice_id
      WHERE b.invoice_id = ${invoiceId} ORDER BY r.id FOR UPDATE OF r`);
@@ -162,7 +182,15 @@ export async function kunciInvoicePicking(
     sql`SELECT metode_bayar, status FROM invoice WHERE id = ${invoiceId} FOR SHARE`,
   );
   const i = r.rows[0];
-  return i ? { metodeBayar: i.metode_bayar, status: i.status } : null;
+  if (!i) return null;
+  const b = await tx.execute<{ dibatalkan: boolean }>(sql`
+    SELECT EXISTS (SELECT 1 FROM pesanan_individu WHERE invoice_id = ${invoiceId}
+                     AND dibatalkan_pada IS NOT NULL) AS dibatalkan`);
+  return {
+    metodeBayar: i.metode_bayar,
+    status: i.status,
+    dibatalkan: b.rows[0]?.dibatalkan === true,
+  };
 }
 
 /**
@@ -180,10 +208,15 @@ export async function terapkanPickingIndividuDiterima(
 ): Promise<HasilPickingDiterima> {
   if (
     !inv ||
-    !paketIndividuBolehDiubah({ metodeBayar: inv.metodeBayar, statusInvoice: inv.status })
+    !paketIndividuBolehDiubah({
+      metodeBayar: inv.metodeBayar,
+      statusInvoice: inv.status,
+      dibatalkan: inv.dibatalkan,
+    })
   ) {
     await audit(tx, "PICKING_DITERIMA_TANPA_PERUBAHAN", "invoice", invoiceId, {
       statusInvoice: inv?.status ?? null,
+      dibatalkanSlot: inv?.dibatalkan ?? false,
     });
     return { grupDiproses: false, paketBaru: 0 };
   }
@@ -255,16 +288,17 @@ export interface RepoPengirimanWorker {
 const MULAI_SLOT = sql`((s.tanggal + s.mulai) AT TIME ZONE 'Asia/Jakarta')`;
 
 /** T-052c: invoice individu masih boleh diproses (COD DITERBITKAN/LUNAS, Xendit LUNAS). Alias invoice `i`. */
-const INVOICE_INDIVIDU_SIAP = sql`((i.metode_bayar = 'COD' AND i.status IN ('DITERBITKAN', 'LUNAS'))
-  OR (i.metode_bayar = 'XENDIT' AND i.status = 'LUNAS'))`;
+const INVOICE_INDIVIDU_SIAP = sql`(((i.metode_bayar = 'COD' AND i.status IN ('DITERBITKAN', 'LUNAS'))
+  OR (i.metode_bayar = 'XENDIT' AND i.status = 'LUNAS'))
+  AND NOT EXISTS (SELECT 1 FROM pesanan_individu pi_b WHERE pi_b.invoice_id = i.id AND pi_b.dibatalkan_pada IS NOT NULL))`;
 
 /**
  * Paket masuk daftar antar: paket grup, atau paket individu yang pesanannya belum batal. Paket individu yang
  * sudah berangkat (bukan DIKEMAS) tetap tercatat walau pesanannya batal di jalan (COD ditolak saat diantar).
- * Alias paket `p`.
+ * T-063: paket KEMBALI (barang sudah kembali ke gudang, IND-05) tidak masuk versi baru. Alias paket `p`.
  */
-const PAKET_MASUK_ANTAR = sql`(p.invoice_id IS NULL OR p.status <> 'DIKEMAS'
-  OR EXISTS (SELECT 1 FROM invoice i WHERE i.id = p.invoice_id AND ${INVOICE_INDIVIDU_SIAP}))`;
+const PAKET_MASUK_ANTAR = sql`(p.status <> 'KEMBALI' AND (p.invoice_id IS NULL OR p.status <> 'DIKEMAS'
+  OR EXISTS (SELECT 1 FROM invoice i WHERE i.id = p.invoice_id AND ${INVOICE_INDIVIDU_SIAP})))`;
 
 /** Kode tampilan paket: grup `{kode_grup}-{nomor}`, individu = nomor tagihan. Alias `g` (grup), `i` (invoice). */
 const KODE_PAKET = sql`COALESCE(g.kode_link || '-' || p.nomor::text, i.nomor)`;

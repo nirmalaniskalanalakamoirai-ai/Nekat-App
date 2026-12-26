@@ -64,7 +64,10 @@ export function buatRepoOutboxPicking(db: Db): RepoOutboxPicking {
                    SELECT 1 FROM invoice i
                     WHERE i.id = outbox.invoice_id
                       AND ((i.metode_bayar = 'COD' AND i.status IN ('DITERBITKAN', 'LUNAS'))
-                           OR (i.metode_bayar = 'XENDIT' AND i.status = 'LUNAS'))))
+                           OR (i.metode_bayar = 'XENDIT' AND i.status = 'LUNAS'))
+                      -- T-063 IND-08: pesanan yang slotnya batal tidak dipicking.
+                      AND NOT EXISTS (SELECT 1 FROM pesanan_individu pi WHERE pi.invoice_id = i.id
+                                       AND pi.dibatalkan_pada IS NOT NULL)))
            ORDER BY kirim_setelah
            LIMIT ${batas}
            FOR UPDATE SKIP LOCKED

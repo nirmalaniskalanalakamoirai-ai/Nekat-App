@@ -4,6 +4,7 @@ import type { PesananIndividu, PesananIndividuDetail, PratinjauIndividu, StatusC
 import {
   barisDariKeranjang,
   catatanCod,
+  catatanStatusIndividu,
   kunciBaru,
   kunciPerluDiganti,
   langkahIndividu,
@@ -267,5 +268,68 @@ describe("garis waktu detail pesanan individu (T-053a)", () => {
 
   it("tautan detail memakai id invoice di jalur terpisah dari detail grup", () => {
     expect(linkDetailIndividu("abc/1")).toBe("/pesanan/sendiri/abc%2F1");
+  });
+});
+
+describe("T-063 status pesanan individu: jadwal ulang, slot batal, barang kembali", () => {
+  it("slot batal: status & catatan (lunas → dana ke Poin NEKAT)", () => {
+    expect(
+      teksStatusIndividu({ status: "LUNAS", metodeBayar: "XENDIT", alasanBatal: "SLOT_BATAL" }),
+    ).toBe("Dibatalkan · jadwal kirim dibatalkan");
+    expect(
+      catatanStatusIndividu({ status: "LUNAS", metodeBayar: "XENDIT", alasanBatal: "SLOT_BATAL" }),
+    ).toMatch(/Poin NEKAT/);
+    expect(
+      catatanStatusIndividu({
+        status: "DIBATALKAN",
+        metodeBayar: "COD",
+        alasanBatal: "SLOT_BATAL",
+      }),
+    ).toMatch(/memesan lagi/);
+  });
+  it("jadwal ulang: catatan hanya saat masih menunggu", () => {
+    expect(
+      catatanStatusIndividu({ status: "DITERBITKAN", metodeBayar: "COD", jumlahJadwalUlang: 1 }),
+    ).toMatch(/dijadwalkan ulang/);
+    expect(
+      catatanStatusIndividu({ status: "LUNAS", metodeBayar: "COD", jumlahJadwalUlang: 1 }),
+    ).toBeNull();
+  });
+  it("garis waktu berhenti dengan alasan slot batal / barang kembali", () => {
+    const dasar = {
+      diterbitkanPada: "2026-12-24T03:00:00.000Z",
+      lunasPada: "2026-12-24T03:10:00.000Z",
+      caraKirim: "ANTAR_RUMAH" as const,
+      paket: null,
+    };
+    const l = langkahIndividu({
+      ...dasar,
+      status: "LUNAS",
+      metodeBayar: "XENDIT",
+      alasanBatal: "SLOT_BATAL",
+    });
+    expect(l.at(-1)).toMatchObject({
+      keadaan: "berhenti",
+      label: "Dibatalkan karena jadwal kirim dibatalkan",
+    });
+    const k = langkahIndividu({
+      ...dasar,
+      status: "DIBATALKAN",
+      metodeBayar: "COD",
+      lunasPada: null,
+      paket: {
+        status: "KEMBALI",
+        dikemasPada: "2026-12-24T05:00:00.000Z",
+        dikirimPada: "2026-12-25T02:00:00.000Z",
+        siapDiambilPada: null,
+        diterimaPada: null,
+        tidakDiambilPada: null,
+        kembaliPada: "2026-12-25T06:00:00.000Z",
+      },
+    });
+    expect(k.at(-1)).toMatchObject({
+      keadaan: "berhenti",
+      label: "Dibatalkan · barang dikembalikan ke gudang",
+    });
   });
 });

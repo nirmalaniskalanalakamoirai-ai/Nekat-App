@@ -120,6 +120,7 @@ const JENIS_TINJAUAN = [
   "NOMINAL_TIDAK_COCOK",
   "PICKING_GAGAL",
   "KONFLIK_IDEMPOTENSI",
+  "RETUR_STOK",
   "KODE_AMBIL_TERKUNCI",
 ] as const;
 const tanggal = z.iso.date();
