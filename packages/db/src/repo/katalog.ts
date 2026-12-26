@@ -45,6 +45,7 @@ async function muat(db: Pembaca): Promise<DataKatalog> {
       id: produk.id,
       kategoriId: produk.kategoriId,
       nama: produk.nama,
+      slug: produk.slug,
       deskripsi: produk.deskripsi,
       gambarUrl: produk.gambarUrl,
       bebasPpn: produk.bebasPpn,

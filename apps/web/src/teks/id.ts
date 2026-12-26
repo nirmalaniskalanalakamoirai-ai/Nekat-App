@@ -10,6 +10,9 @@ export const TEKS = {
   stokDicek: LABEL_STOK_TIDAK_DIKETAHUI,
   stokDicekPendek: "Stok sedang dicek",
   tambahAria: (pendek: string, nama: string) => `Tambah 1 ${pendek} ${nama} ke keranjang`,
+  // T-064 (U-03): "+" kartu saat punya grup berjalan.
+  tambahAriaGrup: (pendek: string, nama: string) => `Tambah 1 ${pendek} ${nama} ke Grupmu`,
+  tambahAriaPilih: (pendek: string, nama: string) => `Tambah 1 ${pendek} ${nama}, pilih tujuan`,
   kurangiAria: (nama: string) => `Kurangi 1 ${nama}`,
   tambahStepperAria: (nama: string) => `Tambah 1 ${nama}`,
   hapusAria: (nama: string) => `Hapus ${nama} dari keranjang`,
@@ -98,8 +101,23 @@ export const TEKS = {
     "Satuan ini tidak dapat Harga Belanja Bareng; di grup tetap harga satuan.",
   grupmu: "Grupmu",
   lihatGrup: "Lihat grup",
-  tambahKeGrupSegera:
-    "Barang dari halaman ini belum bisa langsung masuk grup. Buka grupmu untuk melanjutkan.",
+  // T-064 (U-03 / DP-04): tujuan tombol tambah & lembar "Masukkan ke mana?".
+  masukKeGrupmu: "Masuk ke Grupmu",
+  masukKeGrupmuLive: (nama: string, n: number) => `${nama} masuk ke Grupmu, ${n} di grup.`,
+  masukkanKeMana: "Masukkan ke mana?",
+  masukkanKeManaInfo: "Kamu punya lebih dari satu grup. Pilih tujuan barang ini.",
+  grupmuKirim: (jadwal: string) => `Grupmu · kirim ${jadwal}`,
+  keranjangBiasa: "Keranjang biasa",
+  catatanBeliSendiri: (harga: string, satuan: string) =>
+    `"Tambah ke keranjang" = beli sendiri, harga satuan ${harga}/${satuan}.`,
+  keranjangBiasaInfo: "Beli sendiri, harga satuan.",
+  terakhirDipilih: "terakhir dipilih",
+  tagihanGrupTerbit: "Tagihan grup sudah terbit. Barang masuk keranjang biasa.",
+  gagalMasukGrup: "Barang belum masuk grup. Coba lagi.",
+  menambahKeGrup: "Menambahkan ke grup…",
+  // IG-02: stok sedang dicek tetap bisa dibeli; tagihan ditahan.
+  stokDicekInfo:
+    "Stok sedang dicek. Barang tetap bisa masuk keranjang; tagihan diterbitkan setelah stok terkonfirmasi.",
   tempelLinkLabel: "Punya link grup? Tempel di sini",
   tempelLinkPlaceholder: "Link atau kode grup",
   bukaGrup: "Buka grup",

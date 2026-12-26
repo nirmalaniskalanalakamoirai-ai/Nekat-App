@@ -11,7 +11,7 @@ import { Link } from "react-router";
 import { GalatApi } from "../api/klien";
 import { labelSatuan } from "../harga/format";
 import { ID_PITA_OFFLINE, useOnline } from "../jaringan/online";
-import { ambilDetail, tampilanSatuan, type DetailProdukApi } from "../katalog/api";
+import { ambilDetail, tampilanSatuanKatalog, type DetailProdukApi } from "../katalog/api";
 import { hapus, QTY_MAKS, ubahQty, urungkan, type ItemKeranjang } from "../keranjang/keranjang";
 import { useKeranjang } from "../keranjang/simpanan";
 import { Harga } from "../komponen/Harga/Harga";
@@ -90,7 +90,7 @@ function Baris({
           <div className="skeleton baris__garis" aria-hidden="true" />
         ) : (
           <Harga
-            tampilan={online && satuan ? tampilanSatuan(satuan) : null}
+            tampilan={online && satuan ? tampilanSatuanKatalog(satuan) : null}
             kode={item.kodeSatuan}
             varian="baris"
           />

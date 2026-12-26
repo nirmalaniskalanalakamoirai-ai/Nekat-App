@@ -116,7 +116,9 @@ function statusStok(status: StatusStok): StatusStokTampil {
     case "HABIS":
       return { status, tersedia: false, label: LABEL_STOK_HABIS };
     case "TIDAK_DIKETAHUI":
-      return { status, tersedia: false, label: LABEL_STOK_TIDAK_DIKETAHUI };
+      // IG-02 (DIPUTUSKAN 2026-12-24 sementara): boleh masuk keranjang/grup; penerbitan tagihan ditahan
+      // sampai stok terkonfirmasi (checkout `STOK_SEDANG_DICEK`).
+      return { status, tersedia: true, label: LABEL_STOK_TIDAK_DIKETAHUI };
   }
 }
 
@@ -252,12 +254,18 @@ export function susunKatalog(m: MasukanKatalog): SnapshotKatalog {
     }
 
     const semua = varian.flatMap((v) => v.satuan);
-    const utama = semua.find((x) => x.stok.tersedia) ?? semua[0];
+    // DP-03/IG-02: satuan kartu = TERSEDIA lebih dulu, lalu "sedang dicek" (boleh masuk keranjang), lalu
+    // satuan pertama (semua habis).
+    const utama =
+      semua.find((x) => x.stok.status === "TERSEDIA") ??
+      semua.find((x) => x.stok.tersedia) ??
+      semua[0];
     if (!utama) continue;
 
     posisiProduk.set(p.id, pos);
     produk.push({
       id: p.id,
+      slug: p.slug ?? null,
       nama: p.nama,
       deskripsi: p.deskripsi,
       gambarUrl: p.gambarUrl,
@@ -292,6 +300,9 @@ export function susunKatalog(m: MasukanKatalog): SnapshotKatalog {
     kategori: susunKategori(m.data.kategori, posisi, produkUrut, posisiProduk),
     produk: produkUrut,
     produkPerId: new Map(produkUrut.map((x) => [x.id, x])),
+    produkPerSlug: new Map(
+      produkUrut.flatMap((x) => (x.slug === null ? [] : [[x.slug.toLowerCase(), x] as const])),
+    ),
     // Produk tanpa satuan tayang tidak masuk `produk`, tetapi satuannya juga tidak ada di peta ini.
     satuanPerId: new Map([...satuanPerId].filter(([, v]) => posisiProduk.has(v.produkId))),
     ditahan,

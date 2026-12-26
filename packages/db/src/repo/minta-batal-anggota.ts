@@ -1,5 +1,5 @@
 // Repositori "anggota minta batal" setelah slot dibatalkan operasional (T-067, AG-09; F-21 langkah 4).
-// Aturan murni: @nekat/domain `minta-batal.ts`. Migrasi 0028 (`pindah_slot_grup`, `batal_peserta_slot`).
+// Aturan murni: @nekat/domain `minta-batal.ts`. Migrasi 0031 (`pindah_slot_grup`, `batal_peserta_slot`).
 //
 // URUTAN KUNCI (pembayaran.md §3.5; sama dengan transaksi grup lain sehingga tidak ada siklus dengan cut-off /
 // tutup slot / batal slot F-21 / picking diterima, yang semuanya mengunci grup LEBIH DULU):
@@ -9,7 +9,7 @@
 //   mengunci invoice lebih dulu, jadi nominal yang dihitung final untuk transaksi ini.
 // Idempotensi berlapis: (1) baris `batal_peserta_slot` UNIK per peserta (permintaan ulang / ketuk dua kali →
 // hasil yang sama tanpa efek); (2) kunci ledger `refund:{peserta}:SLOT_BATAL:{slot}`; (3) pagar ledger per
-// peserta di `kredit()` (satu SLOT_BATAL per peserta, Σ kredit ≤ Σ nilai baris); (4) trigger 0028.
+// peserta di `kredit()` (satu SLOT_BATAL per peserta, Σ kredit ≤ Σ nilai baris); (4) trigger 0031.
 // Efek: REFUND dana peserta tersisa ke saldo PEMBAYAR (mode HOST → host, G-06b), peserta TERKUNCI → DIREFUND
 // (tidak dibuatkan paket / daftar antar), reservasi baris peserta → DILEPAS (mode lokal: tidak ikut dikurangi
 // saat picking), daftar picking admin tidak memuat barisnya, payload picking yang belum pernah dikirim dibuang
@@ -352,7 +352,7 @@ export async function mintaBatalAnggota(
         ledgerId = k.idEntri;
       }
 
-      // 7. Catatan batal (trigger 0028 memeriksa ulang) → peserta DIREFUND → reservasi DILEPAS.
+      // 7. Catatan batal (trigger 0031 memeriksa ulang) → peserta DIREFUND → reservasi DILEPAS.
       const ins = await tx.execute<{ dibuat_pada: Date }>(sql`
         INSERT INTO batal_peserta_slot (peserta_id, grup_id, akun_id, slot_batal_id, slot_tujuan_id, invoice_id,
                                         pembayar_akun_id, jumlah_rp, ledger_id)

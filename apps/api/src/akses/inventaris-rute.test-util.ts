@@ -78,10 +78,14 @@ export const INVENTARIS_RUTE: Readonly<Record<string, KelasRute>> = {
   // ---- Pembeli ber-id (anti-IDOR) ----
   "POST /api/tagihan/:id/bayar": { jenis: "PEMBELI_ID", sumber: "TAGIHAN" },
   "GET /api/tagihan/:id/pembayaran": { jenis: "PEMBELI_ID", sumber: "TAGIHAN" },
+  "POST /api/tagihan/:id/bayar-saldo": { jenis: "PEMBELI_ID", sumber: "TAGIHAN" },
   "GET /api/pesanan/:id": { jenis: "PEMBELI_ID", sumber: "PESANAN" },
   // T-067 (AG-09): anggota minta batal setelah jadwal grup dipindah F-21.
   "POST /api/pesanan/:id/minta-batal": { jenis: "PEMBELI_ID", sumber: "PESANAN" },
   "GET /api/pesanan-individu/:id": { jenis: "PEMBELI_ID", sumber: "PESANAN" },
+  // T-062 kode ambil drop point: hanya pemilik paket; akun lain → 404 identik.
+  "GET /api/pesanan/:id/kode-ambil": { jenis: "PEMBELI_ID", sumber: "PESANAN" },
+  "GET /api/pesanan-individu/:id/kode-ambil": { jenis: "PEMBELI_ID", sumber: "PESANAN" },
   "DELETE /api/alamat/:id": { jenis: "PEMBELI_ID", sumber: "ALAMAT" },
   "PUT /api/grup/:kode/keranjang/:satuanJualId": { jenis: "PEMBELI_ID", sumber: "GRUP" },
   "DELETE /api/grup/:kode/keranjang/:satuanJualId": { jenis: "PEMBELI_ID", sumber: "GRUP" },
@@ -146,6 +150,12 @@ export const INVENTARIS_RUTE: Readonly<Record<string, KelasRute>> = {
   "POST /api/admin/slot/:id/batalkan": izin("slot.batalkan"),
   "GET /api/admin/tinjauan": izin("grup.lihat"),
   "POST /api/admin/tinjauan/:id/tutup": izin("tinjauan.tangani"),
+  // T-065 operasi pembayaran four-eyes.
+  "GET /api/admin/tinjauan/:id/operasi": izin("grup.lihat"),
+  "POST /api/admin/tinjauan/:id/tutup-tagihan": izin("tagihan.tutup_ajukan"),
+  "POST /api/admin/tinjauan/:id/tutup-tagihan/putuskan": izin("tagihan.tutup_setujui"),
+  "POST /api/admin/tinjauan/:id/lepas-dana": izin("dana.lepas_ajukan"),
+  "POST /api/admin/tinjauan/:id/lepas-dana/putuskan": izin("dana.lepas_setujui"),
   "GET /api/admin/pesanan": izin("pesanan.lihat"),
   "POST /api/admin/pesanan/ekspor": izin("pesanan.ekspor"),
   "GET /api/admin/pengiriman/slot": izin("pengiriman.lihat"),
@@ -153,6 +163,8 @@ export const INVENTARIS_RUTE: Readonly<Record<string, KelasRute>> = {
   "POST /api/admin/pengiriman/slot/:id/picking/unduh": izin("pengiriman.lihat"),
   "POST /api/admin/pengiriman/slot/:id/antar/unduh": izin("pengiriman.lihat"),
   "POST /api/admin/pengiriman/slot/:slotId/paket/:paketId/status": izin("pengiriman.ubah_status"),
+  "POST /api/admin/pengiriman/slot/:slotId/paket/:paketId/serah-kode":
+    izin("pengiriman.serah_kode"),
   // T-038 impor CSV produk (kolom harga/produk juga diperiksa per baris: harga.ubah / produk.ubah, IC-08).
   "GET /api/admin/impor-produk/template": izin("produk.impor"),
   "POST /api/admin/impor-produk/pratinjau": izin("produk.impor"),

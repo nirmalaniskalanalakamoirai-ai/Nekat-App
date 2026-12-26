@@ -82,7 +82,9 @@ export {
   type DaftarAntarAdmin,
   type DetailPengirimanSlot,
   type FilterSlotPengiriman,
+  type HasilSerahKode,
   type HasilUbahStatusPaket,
+  type OpsiRepoAdminPengiriman,
   type PaketAdmin,
   type PickingBelumTerkirim,
   type PickingGrupAdmin,
@@ -91,7 +93,17 @@ export {
   type SlotCalonDaftarAntar,
   type SlotPengirimanAdmin,
   type StopAdmin,
+  PESAN_KODE_KUNCI_LAMA,
+  PESAN_SERAH_BUTUH_BUKTI,
 } from "./repo/pengiriman.js";
+export {
+  buatRepoKodeAmbil,
+  GalatKodeAmbilTidakTerbaca,
+  type KodeAmbilPembeli,
+  type PenyandiKodeAmbil,
+  type RefPaketPembeli,
+  type RepoKodeAmbil,
+} from "./repo/kode-ambil.js";
 // T-052c: pesanan individu (COD terbit / Xendit lunas) → outbox picking → paket & daftar antar.
 export {
   buatRepoPesananIndividuSiap,
@@ -114,7 +126,23 @@ export {
   type StatusAkunPembeli,
 } from "./repo/masuk-pembeli.js";
 // T-029: pembayaran Xendit (siapkan/simpan instruksi/gagal/ganti metode).
-export { buatRepoPembayaran } from "./repo/pembayaran.js";
+export {
+  buatRepoBayarSaldo,
+  buatRepoPembayaran,
+  type HasilBayarSaldo,
+  type RepoBayarSaldo,
+} from "./repo/pembayaran.js";
+// T-065: operasi pembayaran admin four-eyes (tutup tagihan TT-04/AG-02, lepas dana ditahan AG-03).
+export {
+  buatRepoOperasiPembayaran,
+  type DetailOperasiTinjauan,
+  type HasilOperasi,
+  type KelompokOperasi,
+  type PengajuanTinjauanAdmin,
+  type RencanaTindakan,
+  type RepoOperasiPembayaran,
+  type SumberDanaDitahan,
+} from "./repo/operasi-pembayaran.js";
 // T-030: konfirmasi pembayaran (webhook / job cek), outbox cek & batal Xendit, job worker pembayaran.
 export {
   buatRepoKonfirmasi,
@@ -138,6 +166,7 @@ export {
   buatRepoSaldo,
   cariSelisihSaldo,
   debitCheckout,
+  debitPelunasanSaldo,
   kembalikanSaldoInvoice,
   kredit,
   kunciLedgerBatch,

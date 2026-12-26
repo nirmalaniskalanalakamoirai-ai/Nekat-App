@@ -113,6 +113,27 @@ describe("GET /api/saldo", () => {
     },
   );
 
+  it("C16-01: akun DIBEKUKAN (penolakan membawa akunId) boleh GET saldo; DIHAPUS tetap 403", async () => {
+    const repo = repoPalsu();
+    const app = buatApp({
+      logger: false,
+      saldo: {
+        repo,
+        autentikasi: () => Promise.resolve({ tolak: "AKUN_DIBEKUKAN" as const, akunId: AKUN }),
+      },
+    });
+    const r = await app.inject({ method: "GET", url: "/api/saldo" });
+    expect(r.statusCode).toBe(200);
+    const hapus = buatApp({
+      logger: false,
+      saldo: {
+        repo: repoPalsu(),
+        autentikasi: () => Promise.resolve({ tolak: "AKUN_DIHAPUS" as const, akunId: AKUN }),
+      },
+    });
+    expect((await hapus.inject({ method: "GET", url: "/api/saldo" })).statusCode).toBe(403);
+  });
+
   it("respons sukses tidak boleh di-cache (no-store)", async () => {
     const app = buatApp({
       logger: false,

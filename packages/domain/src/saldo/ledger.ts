@@ -151,6 +151,15 @@ export function kunciDebitCheckout(invoiceId: string): string {
   return `debit:${uuidKanonik(invoiceId)}`;
 }
 
+/**
+ * `debit-lunas:{invoice_id}` — T-065 (K-47/WH-05 lanjutan): tagihan yang masih aktif dilunasi penuh dengan saldo
+ * setelah QR lama terbayar terlambat (nominalnya sudah masuk saldo). Terpisah dari `debit:{invoice_id}` (saldo
+ * yang dipakai saat terbit) sehingga keduanya bisa ada untuk satu invoice; paling banyak satu per invoice.
+ */
+export function kunciDebitPelunasan(invoiceId: string): string {
+  return `debit-lunas:${uuidKanonik(invoiceId)}`;
+}
+
 /** `saldo-balik:{invoice_id}` — invoice KEDALUWARSA / DIBATALKAN / DIGANTI sebelum lunas (§8.2). */
 export function kunciSaldoBalik(invoiceId: string): string {
   return `saldo-balik:${uuidKanonik(invoiceId)}`;

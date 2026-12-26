@@ -44,6 +44,11 @@ export const IZIN = {
   PENGIRIMAN_LIHAT: "pengiriman.lihat",
   /** Ubah status kirim paket (alasan wajib, log_admin + log_audit). */
   PENGIRIMAN_UBAH_STATUS: "pengiriman.ubah_status",
+  /**
+   * T-062 (migrasi kode ambil, PK-11): serah paket di drop point dengan mencocokkan kode ambil pembeli
+   * (batas laju + kunci salah berulang). Serah TANPA kode tetap lewat `pengiriman.ubah_status` + TOTP ulang.
+   */
+  PENGIRIMAN_SERAH_KODE: "pengiriman.serah_kode",
   // T-041 (migrasi 0020): laporan harian owner.
   /** Riwayat laporan harian per tanggal + unduh CSV TANPA nominal uang (hitungan saja). */
   LAPORAN_LIHAT: "laporan.lihat",
@@ -75,6 +80,17 @@ export const IZIN = {
   COD_SELISIH_CATAT: "cod.selisih_catat",
   /** AC-02: setujui/tolak catatan selisih tunai admin LAIN (seed: hanya owner). */
   COD_SELISIH_SETUJUI: "cod.selisih_setujui",
+  // T-065 (migrasi 0026→0029 saat merge): operasi pembayaran four-eyes (TT-04/AG-02/AG-03, DIPUTUSKAN 2026-12-24
+  // sementara). Pengaju: owner & admin. Pemutus: hanya owner (setara `saldo.setujui`, karena memindah uang ke
+  // saldo); pemutus wajib admin LAIN dari pengaju (CHECK DB).
+  /** Ajukan "tutup tagihan" untuk tinjauan NOMINAL_TIDAK_COCOK (terima nominal / kembalikan ke saldo). */
+  TAGIHAN_TUTUP_AJUKAN: "tagihan.tutup_ajukan",
+  /** Setujui/tolak pengajuan tutup tagihan admin LAIN. */
+  TAGIHAN_TUTUP_SETUJUI: "tagihan.tutup_setujui",
+  /** Ajukan pelepasan DANA_DITAHAN (akun sudah AKTIF kembali). */
+  DANA_LEPAS_AJUKAN: "dana.lepas_ajukan",
+  /** Setujui/tolak pengajuan pelepasan dana admin LAIN. */
+  DANA_LEPAS_SETUJUI: "dana.lepas_setujui",
 } as const;
 
 /** true bila admin memegang izin yang diminta (tidak ada wildcard; owner pun lewat tabel izin). */

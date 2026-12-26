@@ -163,6 +163,8 @@ const skemaGrupRingkas = z.object({
   tagihanTerbit: z.boolean(),
   slot: skemaSlot,
   syarat: skemaSyarat,
+  /** T-064: kode zona grup (web menyaring tujuan tombol tambah ke zona katalog aktif). */
+  zonaKode: z.string().nullable(),
 });
 
 const skemaHargaBaris = z.object({
@@ -282,6 +284,7 @@ export function keGrupSaya(k: KonteksGrup): z.infer<typeof skemaGrupSaya>["grup"
     slot: keSlot(k.keadaan.slot),
     syarat: keSyarat(k.syarat),
     peranSaya: k.keadaan.saya.peran,
+    zonaKode: g.zonaKode ?? null,
   };
 }
 
@@ -300,6 +303,7 @@ export function keKonteks(k: KonteksGrup): z.infer<typeof skemaKonteks> {
       slot: keSlot(k.keadaan.slot),
       syarat: keSyarat(k.syarat),
       peranSaya: k.keadaan.saya.peran,
+      zonaKode: g.zonaKode ?? null,
     },
     keranjang: {
       baris: r.baris.map((b) => ({

@@ -165,3 +165,24 @@ export const detailPesananSchema = z.strictObject({
   waktuServer: isoWaktu,
 });
 export type DetailPesanan = z.infer<typeof detailPesananSchema>;
+
+/**
+ * T-062 (PK-11): kode ambil drop point untuk pemilik paket (GET /api/pesanan/:id/kode-ambil dan
+ * GET /api/pesanan-individu/:id/kode-ambil). Kode hanya diisi saat paket SIAP_DIAMBIL di drop point; tidak
+ * pernah dikirim lewat WA (N-10). Dibuat saat pertama dibuka.
+ */
+export const kodeAmbilPesananSchema = z.strictObject({
+  /** Status paket (DIKEMAS/DIKIRIM/SIAP_DIAMBIL/DITERIMA/TIDAK_DIAMBIL); null = paket belum dibuat. */
+  statusPaket: z
+    .enum(["DIKEMAS", "DIKIRIM", "SIAP_DIAMBIL", "DITERIMA", "TIDAK_DIAMBIL"])
+    .nullable(),
+  /** 6 simbol tanpa karakter ambigu (tampilan `ABC-DEF` disusun web). */
+  kode: z
+    .string()
+    .regex(/^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{6}$/)
+    .nullable(),
+  namaDropPoint: z.string().nullable(),
+  /** Serah dengan kode dikunci sementara (salah berulang di drop point). */
+  terkunciSampai: isoWaktu.nullable(),
+});
+export type KodeAmbilPesanan = z.infer<typeof kodeAmbilPesananSchema>;

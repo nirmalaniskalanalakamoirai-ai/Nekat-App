@@ -58,6 +58,7 @@ function detailMentah(
 const grup = (): GrupSaya => ({
   kode: "QW7RTY",
   pathLink: "/g/QW7RTY",
+  zonaKode: "zona-uji",
   status: "DIBUKA",
   tagihanTerbit: false,
   peranSaya: "HOST",
@@ -213,6 +214,30 @@ describe("DetailProduk: isi (T-028)", () => {
   });
 });
 
+describe("DetailProduk: harga per sesi (T-064, KP-01)", () => {
+  it("konteks GRUP: harga grup + coret; tombol keranjang biasa dijelaskan 'beli sendiri, harga satuan'", () => {
+    const pcs = {
+      ...satuanApi("sj-pcs", "PCS_1", 2222, 1111),
+      harga: {
+        hargaSatuan: 2222,
+        hargaBelanjaBareng: 1111,
+        hargaAktif: 1111,
+        hargaCoret: 2222,
+        keteranganHarga: "GRUP_BERLAKU",
+      },
+    };
+    const html = render({ mentah: detailMentah([pcs]) });
+    expect(html).toContain("Harga satuan Rp2.222, sekarang Rp1.111 per pcs, Harga Belanja Bareng.");
+    expect(html).toContain(
+      "&quot;Tambah ke keranjang&quot; = beli sendiri, harga satuan Rp2.222/pcs.",
+    );
+  });
+  it("konteks KATALOG: tanpa catatan beli sendiri", () => {
+    const html = render({ mentah: detailMentah([satuanApi("sj-pcs", "PCS_1", 2222, 1111)]) });
+    expect(html).not.toContain("beli sendiri, harga satuan");
+  });
+});
+
 describe("DetailProduk × grup (T-027 / T-024)", () => {
   it("punya satu grup berjalan: pita progres + tombol ajak tetangga + chip satuan ber-harga grup", () => {
     const pcs = detailMentah([satuanApi("sj-pcs", "PCS_1", 2222, 1111)]);
@@ -301,8 +326,8 @@ describe("DetailProduk: aksesibilitas & gerbang S&K (putaran 1)", () => {
 });
 
 describe("DetailProduk: keadaan", () => {
-  it("slug bukan id → 'Produk ini sudah tidak tersedia' + ke katalog", () => {
-    const html = render({ slug: "minyak-goreng" });
+  it("slug tidak sah (bukan id / slug) → 'Produk ini sudah tidak tersedia' + ke katalog", () => {
+    const html = render({ slug: "minyak--goreng" });
     expect(html).toContain("Produk ini sudah tidak tersedia");
     expect(html).toContain('href="/"');
   });

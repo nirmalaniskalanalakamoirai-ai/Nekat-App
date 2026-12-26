@@ -368,6 +368,8 @@ describe("GET /api/grup/saya (T-027, layanan palsu)", () => {
             kurangRupiah: 556,
             terpenuhi: false,
           },
+          // Layanan palsu tanpa kode zona → null (T-064).
+          zonaKode: null,
         },
       ],
     });

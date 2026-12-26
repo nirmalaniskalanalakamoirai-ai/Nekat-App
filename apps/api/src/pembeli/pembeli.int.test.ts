@@ -185,20 +185,23 @@ describe.skipIf(!URL_UJI)("rute pembeli dengan sesi login T-016 (PostgreSQL nyat
     expect(ok.json()).toMatchObject({ kode: "PEMBAYARAN_GANGGUAN" });
   });
 
-  it("TC-GO-48: akun DIBEKUKAN → 403 AKUN_DIBEKUKAN di saldo & tagihan; /api/saya tetap 200; aktif lagi → lolos", async () => {
+  it("TC-GO-48 + C16-01: akun DIBEKUKAN boleh GET saldo & status tagihan; mutasi 403; /api/saya 200; aktif lagi → lolos", async () => {
     const t = rakit();
     const s = await t.masuk();
     await q(`UPDATE akun SET status = 'DIBEKUKAN', dibekukan_alasan = 'uji' WHERE id = $1`, [
       s.akunId,
     ]);
-    for (const r of [
-      await t.saldo(s.cookie),
-      await t.status(s.cookie),
-      await t.bayar(s.cookie, s.csrf),
-    ]) {
-      expect(r.statusCode).toBe(403);
-      expect(r.json()).toMatchObject({ kode: "AKUN_DIBEKUKAN" });
-    }
+    // C16-01 (DIPUTUSKAN 2026-12-24 sementara): baca saja.
+    const sb = await t.saldo(s.cookie);
+    expect(sb.statusCode).toBe(200);
+    expect(sb.json()).toMatchObject({ saldoRp: expect.any(Number) as number });
+    // Lolos autentikasi & sampai ke repo: tagihan akun lain → 404 (bukan 401/403).
+    const st = await t.status(s.cookie);
+    expect(st.statusCode).toBe(404);
+    expect(st.json()).toMatchObject({ kode: "TAGIHAN_TIDAK_DITEMUKAN" });
+    const bayar = await t.bayar(s.cookie, s.csrf);
+    expect(bayar.statusCode).toBe(403);
+    expect(bayar.json()).toMatchObject({ kode: "AKUN_DIBEKUKAN" });
     const saya = await t.app.inject({
       method: "GET",
       url: "/api/saya",
@@ -210,17 +213,26 @@ describe.skipIf(!URL_UJI)("rute pembeli dengan sesi login T-016 (PostgreSQL nyat
     expect((await t.saldo(s.cookie)).statusCode).toBe(200);
   });
 
-  it("akun DIHAPUS → 403 AKUN_DIHAPUS; /api/saya 401; keluar tetap mencabut sesi; dianonimkan → 401", async () => {
+  it("C16-02: akun DIHAPUS → SEMUA sesi dicabut (401 di semua rute pembeli & /api/saya); keluar tetap 204", async () => {
     const t = rakit();
     const s = await t.masuk();
+    const s2 = await t.masuk();
+    // Sesi kedua milik akun yang sama (perangkat lain).
+    await q(`UPDATE sesi SET akun_id = $1 WHERE akun_id = $2`, [s.akunId, s2.akunId]);
     await q(`UPDATE akun SET status = 'DIHAPUS' WHERE id = $1`, [s.akunId]);
-    for (const r of [
-      await t.saldo(s.cookie),
-      await t.status(s.cookie),
-      await t.bayar(s.cookie, s.csrf),
-    ]) {
-      expect(r.statusCode).toBe(403);
-      expect(r.json()).toMatchObject({ kode: "AKUN_DIHAPUS" });
+    const sisa = await q(
+      `SELECT count(*)::int AS n FROM sesi WHERE akun_id = $1 AND dicabut_pada IS NULL`,
+      [s.akunId],
+    );
+    expect(sisa[0]?.["n"]).toBe(0);
+    for (const c of [s, s2]) {
+      for (const r of [
+        await t.saldo(c.cookie),
+        await t.status(c.cookie),
+        await t.bayar(c.cookie, c.csrf),
+      ]) {
+        expect(r.statusCode).toBe(401);
+      }
     }
     const saya = await t.app.inject({
       method: "GET",
@@ -235,17 +247,17 @@ describe.skipIf(!URL_UJI)("rute pembeli dengan sesi login T-016 (PostgreSQL nyat
       payload: {},
     });
     expect(keluar.statusCode).toBe(204);
-    expect((await t.saldo(s.cookie)).statusCode).toBe(401);
 
-    // Akun dianonimkan: sesi tidak pernah dikembalikan → 401.
-    const s2 = await t.masuk();
-    await q(
-      `UPDATE akun SET status = 'DIHAPUS', dianonimkan_pada = now(), nomor_hp_e164 = NULL
-        WHERE id = $1`,
-      [s2.akunId],
+    // Pembekuan TIDAK mencabut sesi (C16-02).
+    const s3 = await t.masuk();
+    await q(`UPDATE akun SET status = 'DIBEKUKAN', dibekukan_alasan = 'uji' WHERE id = $1`, [
+      s3.akunId,
+    ]);
+    const hidup = await q(
+      `SELECT count(*)::int AS n FROM sesi WHERE akun_id = $1 AND dicabut_pada IS NULL`,
+      [s3.akunId],
     );
-    expect((await t.saldo(s2.cookie)).statusCode).toBe(401);
-    expect((await t.bayar(s2.cookie, s2.csrf)).statusCode).toBe(401);
+    expect(hidup[0]?.["n"]).toBe(1);
   });
 
   it("X-06: POST bayar dibatasi per akun dengan sesi nyata (429 + Retry-After), akun lain tidak terpengaruh", async () => {

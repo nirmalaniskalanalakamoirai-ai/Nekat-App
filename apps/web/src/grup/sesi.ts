@@ -6,17 +6,37 @@ import { apiMasuk } from "../masuk/api";
 /** Kunci query `GET /api/grup/saya` (pita & chip katalog). */
 export const KUNCI_GRUP_SAYA = ["grup", "saya"] as const;
 
-/** Setelah gabung / keluar grup: tandai basi; pita katalog dimuat ulang saat dipakai. */
-export function segarkanGrupSaya(qc: QueryClient): Promise<void> {
-  return qc.invalidateQueries({ queryKey: KUNCI_GRUP_SAYA, exact: true });
+/**
+ * Awalan query katalog (sama dengan `KUNCI_KATALOG` katalog/api.ts; disalin agar modul ini tidak menarik
+ * klien katalog). T-064 (KP-01): harga kartu & detail bergantung sesi + grup → ikut disegarkan.
+ */
+const KUNCI_KATALOG = ["katalog"] as const;
+
+/**
+ * Setelah gabung / keluar grup / tambah barang ke grup: tandai basi; pita katalog dan harga per sesi
+ * (KP-01: syarat grup bisa berubah) dimuat ulang saat dipakai.
+ */
+export async function segarkanGrupSaya(
+  qc: QueryClient,
+  o: { readonly katalog?: boolean } = {},
+): Promise<void> {
+  await Promise.all([
+    qc.invalidateQueries({ queryKey: KUNCI_GRUP_SAYA, exact: true }),
+    // `katalog: false` (tambah barang tanpa perubahan syarat): harga per sesi tidak berubah.
+    o.katalog === false ? Promise.resolve() : qc.invalidateQueries({ queryKey: KUNCI_KATALOG }),
+  ]);
 }
 
 /**
  * Setelah masuk / keluar akun: data akun sebelumnya DIBUANG (bukan sekadar basi) agar grup akun lama
  * tidak sempat tampil untuk akun baru / tamu, lalu observer aktif memuat ulang.
  */
-export function aturUlangGrupSaya(qc: QueryClient): Promise<void> {
-  return qc.resetQueries({ queryKey: KUNCI_GRUP_SAYA, exact: true });
+export async function aturUlangGrupSaya(qc: QueryClient): Promise<void> {
+  await Promise.all([
+    qc.resetQueries({ queryKey: KUNCI_GRUP_SAYA, exact: true }),
+    // Harga per sesi (KP-01) akun lama tidak boleh tampil untuk akun baru / tamu.
+    qc.resetQueries({ queryKey: KUNCI_KATALOG }),
+  ]);
 }
 
 /**

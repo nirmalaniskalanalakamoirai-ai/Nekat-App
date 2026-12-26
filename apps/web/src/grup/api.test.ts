@@ -195,7 +195,8 @@ describe("apiGrup.saya (T-027)", () => {
     );
     const hasil = await apiGrup.saya();
     expect(panggilan).toEqual([{ url: "/api/grup/saya", method: "GET", csrf: null, body: null }]);
-    expect(hasil).toEqual([entri]);
+    // T-064: zonaKode tidak dikirim → null.
+    expect(hasil).toEqual([{ ...entri, zonaKode: null }]);
   });
 
   it("field tambahan dari server tidak ikut (bentuk eksplisit)", async () => {

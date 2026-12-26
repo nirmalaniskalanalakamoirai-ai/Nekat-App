@@ -3,7 +3,7 @@
 // bersama paket grup → unduh (COD "bayar tunai Rp X", kontak dari salinan alamat pesanan) → status kirim.
 // Konsumen ganda / paralel → satu picking & satu paket per invoice. Jalan bila DATABASE_URL_TEST diisi.
 // SEMUA DATA FIKTIF (rupiah = data uji, bukan harga/keputusan).
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { LocalInventory } from "@nekat/adapters";
 import {
   buatDb,
@@ -12,6 +12,7 @@ import {
   buatRepoAdminPengiriman,
   buatRepoCutoff,
   buatRepoInventoriLokal,
+  buatRepoKodeAmbil,
   buatRepoOutboxPicking,
   buatRepoPengirimanWorker,
   buatRepoPesananIndividuSiap,
@@ -22,6 +23,7 @@ import {
   tutupDb,
   type Db,
   type KonteksLog,
+  type PenyandiKodeAmbil,
   type RepoAdminPengiriman,
 } from "@nekat/db";
 import { kunciPickingIndividu, MAKS_GALAT_SIAP_INDIVIDU } from "@nekat/domain";
@@ -510,6 +512,102 @@ describe.skipIf(!URL_ADMIN)(
       ).toBe("SIAP_DIAMBIL");
     });
 
+    it("kode ambil paket individu drop point (T-062): hanya pemilik, salah dihitung, cocok → DITERIMA sekali", async () => {
+      // Penyandi uji (repo tidak bergantung pada algoritma; kripto produksi diuji di apps/api).
+      const hmacUji = (paketId: string, kode: string) =>
+        createHash("sha256")
+          .update(`${paketId}|${kode.replace(/[\s-]/g, "").toUpperCase()}`)
+          .digest();
+      const penyandi: PenyandiKodeAmbil = {
+        versiKunci: 1,
+        buat: (paketId) => {
+          const kode = "K7M9QR";
+          return {
+            kode,
+            sandi: Buffer.concat([Buffer.alloc(28), Buffer.from(kode)]),
+            hmac: hmacUji(paketId, kode),
+          };
+        },
+        buka: (_p, sandi) => sandi.subarray(28).toString(),
+        cocok: (paketId, kode, h) => timingSafeEqual(hmacUji(paketId, kode), h),
+      };
+      const repoKode = buatRepoKodeAmbil(db, penyandi);
+      const adminKode = buatRepoAdminPengiriman(db, { kodeAmbil: penyandi });
+      const slot = await fx.buatSlot();
+      const xen = await pesananIndividu({
+        slotId: slot,
+        metode: "XENDIT",
+        caraKirim: "DROP_POINT",
+      });
+      const lain = await pesananIndividu({
+        slotId: slot,
+        metode: "XENDIT",
+        caraKirim: "DROP_POINT",
+      });
+      await siap();
+      await kirimPicking();
+      const ref = { jenis: "INDIVIDU", invoiceId: xen.invoiceId } as const;
+      // DIKEMAS: status tampil, kode belum ada (dan tidak dibuat).
+      expect(await repoKode.untukPembeli(xen.akunId, ref)).toMatchObject({
+        statusPaket: "DIKEMAS",
+        kode: null,
+      });
+      const [px] = await paketInvoice(xen.invoiceId);
+      const idPaket = String(px?.["id"]);
+      await admin.ubahStatusPaket({
+        slotId: slot,
+        paketId: idPaket,
+        ke: "SIAP_DIAMBIL",
+        versiSebelum: String(px?.["versi"]),
+        log: log(),
+      });
+      // IDOR: akun lain (pemilik pesanan lain) → null, tidak membuat kode.
+      expect(await repoKode.untukPembeli(lain.akunId, ref)).toBeNull();
+      expect(
+        await fx.angka(`SELECT count(*)::int AS v FROM kode_ambil_paket WHERE paket_id = $1`, [
+          idPaket,
+        ]),
+      ).toBe(0);
+      const k = await repoKode.untukPembeli(xen.akunId, ref);
+      expect(k).toMatchObject({
+        statusPaket: "SIAP_DIAMBIL",
+        kode: "K7M9QR",
+        terkunciSampai: null,
+      });
+      expect(k?.namaDropPoint).toBeTruthy();
+      const [pv] = await paketInvoice(xen.invoiceId);
+      const serah = (kode: string) =>
+        adminKode.serahDenganKode({
+          slotId: slot,
+          paketId: idPaket,
+          kode,
+          versiSebelum: String(pv?.["versi"]),
+          log: { ...log("serah kode"), izinKode: "pengiriman.serah_kode" },
+        });
+      expect(await serah("222222")).toEqual({ hasil: "SALAH", sisaPercobaan: 4 });
+      expect(await serah("K7M9QR")).toEqual({
+        hasil: "DITERIMA",
+        status: "DITERIMA",
+        grupSelesai: false,
+      });
+      expect((await paketInvoice(xen.invoiceId))[0]?.["status"]).toBe("DITERIMA");
+      // Pakai ulang ditolak; pembeli tidak lagi melihat kode.
+      await expect(serah("K7M9QR")).rejects.toMatchObject({ kode: "DITOLAK" });
+      expect(await repoKode.untukPembeli(xen.akunId, ref)).toMatchObject({
+        statusPaket: "DITERIMA",
+        kode: null,
+      });
+      const [l] = await q(
+        `SELECT sesudah->>'buktiSerah' AS bukti FROM log_admin
+          WHERE entitas_jenis = 'paket' AND entitas_id = $1 AND sesudah->>'status' = 'DITERIMA'`,
+        [idPaket],
+      );
+      expect(l?.["bukti"]).toBe("KODE_AMBIL");
+      expect(
+        JSON.stringify(await q(`SELECT sesudah FROM log_admin WHERE entitas_id = $1`, [idPaket])),
+      ).not.toContain("K7M9QR");
+    });
+
     it("pesanan batal: event COD batal dilewati, picking MENUNGGU dihentikan, tanpa paket", async () => {
       const slot = await fx.buatSlot();
       const batalDulu = await pesananIndividu({
@@ -656,6 +754,8 @@ describe.skipIf(!URL_ADMIN)(
         versiSebelum: String(p2?.["versi"]),
         log: log(),
         sekarang: jam("2030-02-10T06:00:00Z"),
+        // T-062: serah drop point tanpa kode ambil = TOTP ulang.
+        totpLolos: true,
       });
       const a = await kumpulkanAgregatLaporan(db, D, 0);
       expect(a.individu).toMatchObject({ lunas: 1, codTerbit: 1, selesai: 1 });

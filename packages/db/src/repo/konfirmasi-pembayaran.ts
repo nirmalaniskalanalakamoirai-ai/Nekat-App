@@ -46,7 +46,7 @@ import {
 import { kredit, type Tx } from "./ledger-saldo.js";
 
 /** Status peserta yang sudah membayar (cache `grup.akun_lunas`, K-12). */
-const STATUS_PESERTA_SUDAH_BAYAR = [
+export const STATUS_PESERTA_SUDAH_BAYAR = [
   "LUNAS",
   "TERKUNCI",
   "DIPROSES",
@@ -109,7 +109,7 @@ export async function tinjauanTagihanXenditDb(
 /** Teks external_id yatim untuk tinjauan: dipotong & hanya karakter aman (bukan PII, tetap dibatasi). */
 const externalIdAman = (s: string) => s.slice(0, 100).replace(/[^A-Za-z0-9_.:-]/g, "?");
 
-async function sisipkanOutboxWa(
+export async function sisipkanOutboxWa(
   tx: Tx,
   o: {
     readonly template: "pembayaran_diterima" | "pembayaran_terlambat";
@@ -160,7 +160,7 @@ async function tinjauan(
 }
 
 /** Satu transisi pembayaran bersyarat; 0 baris = pelanggaran invarian di dalam kunci → rollback. */
-async function ubahPembayaran(
+export async function ubahPembayaran(
   tx: Tx,
   id: string,
   dari: readonly StatusPembayaran[],
@@ -172,6 +172,16 @@ async function ubahPembayaran(
     .where(and(eq(pembayaran.id, id), inArray(pembayaran.status, [...dari])))
     .returning({ id: pembayaran.id });
   if (r.length !== 1) throw new Error("transisi pembayaran tidak berlaku di dalam kunci");
+}
+
+/** T-065: ada pengajuan tutup tagihan DISETUJUI untuk tinjauan nominal pembayaran ini. */
+async function sudahDiputusAdmin(tx: Tx, pembayaranId: string): Promise<boolean> {
+  const r = await tx.execute<{ ada: boolean }>(sql`
+    SELECT EXISTS (
+      SELECT 1 FROM pengajuan_tinjauan pt JOIN antrean_tinjauan t ON t.id = pt.tinjauan_id
+       WHERE t.jenis = 'NOMINAL_TIDAK_COCOK' AND t.entitas_jenis = 'pembayaran'
+         AND t.entitas_id = ${pembayaranId} AND pt.status = 'DISETUJUI') AS ada`);
+  return r.rows[0]?.ada === true;
 }
 
 export function buatRepoKonfirmasi(db: Db): RepoKonfirmasi {
@@ -526,6 +536,9 @@ export function buatRepoKonfirmasi(db: Db): RepoKonfirmasi {
                 webhookDiterimaPada: waktuWebhook,
               });
             }
+            // T-065: pembayaran yang nominalnya sudah diputus admin (tutup tagihan DISETUJUI → LUNAS /
+            // LUNAS_TERLAMBAT) tidak dibuka lagi sebagai tinjauan baru saat GET/webhook berikutnya tetap beda.
+            if (!aksi.ubahStatus && (await sudahDiputusAdmin(tx, pid))) break;
             await tinjauan(tx, "NOMINAL_TIDAK_COCOK", "pembayaran", pid, {
               jumlahDbRp: p.jumlahRp,
               jumlahGatewayRp: m.konfirmasi.jumlahGatewayRp,

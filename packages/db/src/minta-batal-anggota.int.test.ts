@@ -3,7 +3,7 @@
 //   REFUND dana peserta tersisa ke saldo pembayar dengan kunci `refund:{peserta}:SLOT_BATAL:{slot_batal}`,
 //   peserta DIREFUND, reservasi DILEPAS, tidak dipicking / dibuatkan paket, stok lokal tidak ikut dikurangi.
 // - dana tersisa memperhitungkan kredit sebelumnya (SELISIH_HARGA); pagar ledger per peserta (satu SLOT_BATAL
-//   per peserta, Σ ≤ dana) dan guard DB 0028.
+//   per peserta, Σ ≤ dana) dan guard DB 0031.
 // - halangan: tidak dipindah, lewat batas, sudah diproses, akun lain.
 // - konkurensi: ketuk ganda paralel ×6 → satu efek; semua anggota paralel → grup BATAL + picking berhenti;
 //   balapan dengan tutup slot (cut-off), picking diterima, dan batal slot F-21 berikutnya → tanpa deadlock,
@@ -424,7 +424,7 @@ describe.skipIf(!URL_ADMIN)(
       const t2 = await slotTujuan();
       const palsu = await slotTujuan();
       const g = await grupTerkunciUji(fx, a1, SPEK);
-      // Pindah lama (sebelum migrasi 0028): hanya log_audit, tanpa pindah_slot_grup.
+      // Pindah lama (sebelum migrasi 0031): hanya log_audit, tanpa pindah_slot_grup.
       await q(`UPDATE slot_kirim SET status = 'DIBATALKAN' WHERE id = $1`, [a1]);
       await q(`UPDATE grup SET slot_kirim_id = $2 WHERE id = $1`, [g.grupId, t1]);
       await q(`UPDATE slot_kirim SET status = 'DIBATALKAN' WHERE id = $1`, [t1]);
@@ -440,7 +440,7 @@ describe.skipIf(!URL_ADMIN)(
       // Slot sumber tidak DIBATALKAN (data log rusak) → dilewati.
       await log(palsu, t2, "2029-12-03T00:00:00Z");
       const mig = readFileSync(
-        fileURLToPath(new URL("../migrasi/0028_minta_batal_anggota_t067.sql", import.meta.url)),
+        fileURLToPath(new URL("../migrasi/0031_minta_batal_anggota_t067.sql", import.meta.url)),
         "utf8",
       );
       const awal = mig.indexOf('INSERT INTO "pindah_slot_grup"');

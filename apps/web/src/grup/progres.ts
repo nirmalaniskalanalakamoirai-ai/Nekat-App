@@ -63,8 +63,8 @@ export function teksPita(g: GrupSaya, banyak: boolean, sekarangMs: number): stri
     case "BELUM_BERLAKU":
       return `${nama} terbuka · Harga Belanja Bareng belum berlaku`;
     case "TERPENUHI":
-      // KP-05: T-008 §1.6 "untuk semua barang" bertentangan dengan K-27 (satuan tanpa Harga Belanja
-      // Bareng tetap harga satuan). Menunggu persetujuan PM.
+      // KP-05 (DIPUTUSKAN 2026-12-24 sementara): "Grupmu terbuka · Harga Belanja Bareng berlaku untuk
+      // barang bertanda Harga Belanja Bareng" (K-27: satuan tanpa harga Mitra Grosir tetap harga satuan).
       return `${nama} terbuka · Harga Belanja Bareng berlaku untuk barang bertanda Harga Belanja Bareng`;
   }
 }
@@ -104,15 +104,16 @@ export interface MasukanChipKartu {
 
 /**
  * Chip progres di kartu (DEFAULT SEMENTARA U-02 + KP-02/KP-03 T-027): hanya bila TEPAT satu grup
- * berjalan (U-03 belum menentukan grup tujuan bila > 1), satuan punya Harga Belanja Bareng, bisa dibeli,
+ * berjalan (KP-03: > 1 grup → tanpa chip; barang dipilih lewat lembar U-03), satuan punya Harga Belanja Bareng, bisa dibeli,
  * dan online. Tanpa login / tanpa grup → null (tampilan netral).
  */
 export function chipKartu(m: MasukanChipKartu): ChipProgres | null {
   if (!m.online || !m.adaHargaGrup || !m.bisaDibeli || m.grup.length !== 1) return null;
   const g = m.grup[0];
   const chip = g ? teksChip(g.syarat) : null;
-  // KP-01: chip "✓ Harga Belanja Bareng berlaku" disembunyikan selama kartu masih menampilkan harga
-  // satuan (konteks KATALOG) dan "+" belum masuk grup (U-03): chip itu menyesatkan. Chip netral tetap.
+  // KP-01: chip "✓ Harga Belanja Bareng berlaku" tidak ditampilkan: di konteks grup terpenuhi kartu sudah
+  // menampilkan label "Harga Belanja Bareng" + harga grup dari server (chip akan ganda); di konteks
+  // KATALOG chip itu menyesatkan. Chip netral (kurang orang / rupiah) tetap.
   return chip?.nada === "success" ? null : chip;
 }
 

@@ -6,6 +6,8 @@ export const T = {
   memuat: "Memuat tagihan…",
   tidakDitemukan: "Tagihan tidak ditemukan.",
   gangguan: "Pembayaran sedang gangguan. Coba lagi beberapa menit.",
+  akunDibekukan:
+    "Akunmu sedang dibekukan. Status tagihan tetap bisa dilihat, tetapi tagihan ini tidak bisa dibayar sekarang.",
   cobaLagi: "Coba lagi",
   offline: "Tidak bisa cek status saat offline. Instruksi di bawah tetap berlaku.",
   bayar: "Bayar",
@@ -29,6 +31,13 @@ export const T = {
   metodeAktif: "Metode ini sedang aktif. Pilih metode atau bank lain untuk mengganti.",
   diperiksa: "Pembayaran sedang diperiksa. Kami kabari lewat WhatsApp.",
   terlambat: (n: string) => `Pembayaranmu masuk setelah batas waktu. ${n} masuk Saldo NEKAT.`,
+  // T-065: QR lama terbayar terlambat (masuk Poin NEKAT) sementara tagihan masih aktif.
+  terlambatMasihAktif:
+    "Pembayaranmu sebelumnya sudah masuk Poin NEKAT. Lunasi tagihan ini dengan Poin NEKAT, tanpa bayar lagi lewat QRIS/VA.",
+  bayarPakaiSaldo: (n: string) => `Bayar ${n} pakai Poin NEKAT`,
+  catatanBayarSaldo:
+    "Poin NEKAT dipotong sebesar sisa tagihan. Status di halaman ini langsung berubah.",
+  tidakAktif: "Tagihan ini sudah tidak bisa dibayar.",
   kedaluwarsa: "Waktu bayar habis. Kamu dikeluarkan dari grup.",
   dibatalkan: "Tagihan ini dibatalkan.",
   diganti: "Tagihan ini sudah diganti tagihan gabungan yang dibayar host.",

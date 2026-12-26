@@ -15,8 +15,8 @@
 --   4. ledger_saldo: REFUND SLOT_BATAL ber-referensi PESERTA_GRUP wajib dirujuk `batal_peserta_slot` saat commit
 --      (constraint trigger DEFERRED). Nominal baris batal wajib = dana peserta tersisa (trigger INSERT).
 -- Semua fungsi baru: `SET search_path = pg_catalog, public, pg_temp` (CWE-426); tabel baru menolak TRUNCATE (T-056).
--- NOMOR: 0028 di stack T-063/T-066 (0027 = T-063 → 0030 saat merge); saat merge berkas ini DIGANTI NAMA mengikuti
--- urutan main. `when` 1798200000000 > 0027 (1798100000000).
+-- NOMOR: 0031 (setelah 0027 T-062, 0028 T-064, 0029 T-065, 0030 T-063 di main). `when` 1798200000000 > 0030
+-- (1797950000000).
 
 -- 1. pindah_slot_grup -----------------------------------------------------------------------------------------
 CREATE TABLE "pindah_slot_grup" (
