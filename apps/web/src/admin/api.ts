@@ -493,6 +493,14 @@ export interface DetailGrupAdmin extends GrupRingkasAdmin {
     percobaan: number;
     dibuatPada: string;
   }[];
+  /** T-067 (AG-09): anggota yang minta batal setelah slot dipindah. */
+  batalAnggota?: {
+    peserta: string;
+    penerimaDana: string;
+    jumlahRp: number;
+    slotBatalId: string;
+    dibuatPada: string;
+  }[];
 }
 
 export interface SlotAdminWeb extends SlotRingkasAdmin {

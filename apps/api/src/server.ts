@@ -32,6 +32,7 @@ import {
   buatRepoPascaKirim,
   buatRepoPenyelesaianCod,
   buatRepoPesananIndividu,
+  buatRepoMintaBatalAnggota,
   buatRepoStatusPesanan,
   buatRepoKodeAmbil,
   buatRepoGrup,
@@ -608,7 +609,12 @@ const app = buatApp({
   saldo: { repo: repoSaldo, ...autentikasiPembeli },
   cod: { repo: db ? buatRepoCodPembeli(db) : null, ...autentikasiPembeli },
   tagihan,
-  pesanan: { repo: db ? buatRepoStatusPesanan(db) : null, ...autentikasiPembeli },
+  pesanan: {
+    repo: db ? buatRepoStatusPesanan(db) : null,
+    // T-067 (AG-09): anggota minta batal setelah jadwal grup dipindah F-21.
+    mintaBatal: db ? buatRepoMintaBatalAnggota(db) : null,
+    ...autentikasiPembeli,
+  },
   // T-062 kode ambil drop point (H-11): butuh DB + KODE_AMBIL_KUNCI; kosong → 503 KODE_AMBIL_NONAKTIF.
   kodeAmbil: {
     repo: db && penyandiKodeAmbil ? buatRepoKodeAmbil(db, penyandiKodeAmbil) : null,

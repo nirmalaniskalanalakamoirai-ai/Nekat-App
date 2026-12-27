@@ -80,6 +80,8 @@ export const INVENTARIS_RUTE: Readonly<Record<string, KelasRute>> = {
   "GET /api/tagihan/:id/pembayaran": { jenis: "PEMBELI_ID", sumber: "TAGIHAN" },
   "POST /api/tagihan/:id/bayar-saldo": { jenis: "PEMBELI_ID", sumber: "TAGIHAN" },
   "GET /api/pesanan/:id": { jenis: "PEMBELI_ID", sumber: "PESANAN" },
+  // T-067 (AG-09): anggota minta batal setelah jadwal grup dipindah F-21.
+  "POST /api/pesanan/:id/minta-batal": { jenis: "PEMBELI_ID", sumber: "PESANAN" },
   "GET /api/pesanan-individu/:id": { jenis: "PEMBELI_ID", sumber: "PESANAN" },
   // T-062 kode ambil drop point: hanya pemilik paket; akun lain → 404 identik.
   "GET /api/pesanan/:id/kode-ambil": { jenis: "PEMBELI_ID", sumber: "PESANAN" },

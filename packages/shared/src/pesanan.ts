@@ -114,6 +114,39 @@ export const barangPesananSchema = z.strictObject({
   dibatalkan: z.boolean(),
 });
 
+/**
+ * T-067 (AG-09, F-21 langkah 4): jadwal kirim grup dipindah karena slot dibatalkan NEKAT → anggota boleh minta
+ * batal sampai batas (cut-off slot pengganti). Nominal hanya untuk pembayar tagihan (K-32); mode HOST → dana ke
+ * saldo host.
+ */
+export const slotDipindahPesananSchema = z.strictObject({
+  dipindahPada: isoWaktu,
+  /** Batas minta batal (cut-off slot pengganti). */
+  batasBatalPada: isoWaktu,
+  bisaBatal: z.boolean(),
+  /** Teks alasan bila tidak bisa (sudah lewat batas, sudah disiapkan, …); null bila bisa / sudah batal. */
+  alasanTidakBisa: z.string().nullable(),
+  /** Dana yang akan / sudah kembali ke saldo akun ini; null bila akun ini bukan pembayar. */
+  danaKembaliRp: rupiahSchema.nullable(),
+  /** Dana kembali ke saldo pembayar lain (host, mode HOST). */
+  keSaldoHost: z.boolean(),
+  /** Sudah dibatalkan (waktu). */
+  dibatalkanPada: isoWaktu.nullable(),
+});
+export type SlotDipindahPesanan = z.infer<typeof slotDipindahPesananSchema>;
+
+/** POST /api/pesanan/:id/minta-batal — hasil (idempoten: permintaan ulang → hasil yang sama). */
+export const hasilMintaBatalSchema = z.strictObject({
+  dibatalkan: z.literal(true),
+  /** true = sudah dibatalkan sebelumnya (tidak ada efek baru). */
+  sudahSebelumnya: z.boolean(),
+  /** null bila akun ini bukan pembayar (dana ke saldo host). */
+  danaKembaliRp: rupiahSchema.nullable(),
+  keSaldoHost: z.boolean(),
+  dibatalkanPada: isoWaktu,
+});
+export type HasilMintaBatalPesanan = z.infer<typeof hasilMintaBatalSchema>;
+
 export const detailPesananSchema = z.strictObject({
   ringkasan: ringkasanPesananSchema,
   caraBayar: z.enum(["SENDIRI", "HOST"]),
@@ -126,6 +159,8 @@ export const detailPesananSchema = z.strictObject({
   barang: z.array(barangPesananSchema),
   /** Σ kredit Poin NEKAT dari tagihan akun ini (selisih/refund/saldo balik). */
   kreditSaldoRp: rupiahSchema,
+  /** T-067: null = grup tidak dipindah slot / akun ini tidak terdampak. */
+  slotDipindah: slotDipindahPesananSchema.nullable(),
   langkah: z.array(langkahPesananSchema),
   waktuServer: isoWaktu,
 });

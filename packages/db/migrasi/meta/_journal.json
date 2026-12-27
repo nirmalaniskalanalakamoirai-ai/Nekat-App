@@ -218,6 +218,13 @@
       "when": 1797950000000,
       "tag": "0030_retur_jadwal_ulang_t063",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1798200000000,
+      "tag": "0031_minta_batal_anggota_t067",
+      "breakpoints": true
     }
   ]
 }
