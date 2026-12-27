@@ -10,6 +10,7 @@ import {
   kunciIdempotensiBaru,
   pesanGalatCheckout,
   putuskanTampilanCheckout,
+  saldoDihitungServer,
   statusTerbit,
   tagihanTujuan,
   teksJenisHarga,
@@ -303,5 +304,28 @@ describe("409 CHECKOUT_BERUBAH & pesan galat aksi", () => {
     });
     expect(pesanGalatCheckout(galat(0, "JARINGAN")).aksi).toBe("COBA_LAGI");
     expect(pesanGalatCheckout(galat(422, "DI_BAWAH_MODAL")).aksi).toBeNull();
+  });
+});
+
+describe("saldoDihitungServer (CU-05)", () => {
+  const dasar = {
+    host: false,
+    caraBayar: "SENDIRI" as const,
+    pakaiSaldo: true,
+    tersimpanPakaiSaldo: false,
+    dimintaDenganSaldo: false,
+  };
+  it("tanpa pakai saldo → tidak pernah", () => {
+    expect(saldoDihitungServer({ ...dasar, pakaiSaldo: false, tersimpanPakaiSaldo: true })).toBe(
+      false,
+    );
+  });
+  it("sebelum Siap: hanya bila pratinjau ?pakaiSaldo=1 sudah datang", () => {
+    expect(saldoDihitungServer(dasar)).toBe(false);
+    expect(saldoDihitungServer({ ...dasar, dimintaDenganSaldo: true })).toBe(true);
+  });
+  it("Siap tersimpan dengan saldo / host bayar semua → dihitung server", () => {
+    expect(saldoDihitungServer({ ...dasar, tersimpanPakaiSaldo: true })).toBe(true);
+    expect(saldoDihitungServer({ ...dasar, host: true, caraBayar: "HOST" })).toBe(true);
   });
 });

@@ -678,6 +678,44 @@ describe.skipIf(!URL_ADMIN)("checkout T-033b (PostgreSQL nyata)", () => {
     expect(bs.totalRp).toBeGreaterThan(total);
   });
 
+  it("CU-05: pratinjau ?pakaiSaldo=1 sebelum Siap → perkiraan saldo dipakai/sisa bayar; tanpa query 0; nilai lain 400; pilihan tersimpan tidak berubah", async () => {
+    const { kode, akun } = await grupSiap({ siap: false, antar: [1] });
+    const a1 = akun[1] ?? "";
+    await isiSaldo(a1, 500);
+    const tanpa = await minta(a1, "GET", `/api/grup/${kode}/checkout`);
+    expect(tanpa.status).toBe(200);
+    const t0 = tanpa.json["tagihanSaya"] as {
+      totalRp: number;
+      saldo: { tersediaRp: number; dipakaiPerkiraanRp: number; sisaBayarPerkiraanRp: number };
+    };
+    expect(t0.saldo).toEqual({
+      tersediaRp: 500,
+      dipakaiPerkiraanRp: 0,
+      sisaBayarPerkiraanRp: t0.totalRp,
+    });
+    const dengan = await minta(a1, "GET", `/api/grup/${kode}/checkout?pakaiSaldo=1`);
+    expect(dengan.status).toBe(200);
+    const t1 = dengan.json["tagihanSaya"] as typeof t0;
+    expect(t1.totalRp).toBe(t0.totalRp);
+    expect(t1.saldo).toEqual({
+      tersediaRp: 500,
+      dipakaiPerkiraanRp: Math.min(500, t1.totalRp),
+      sisaBayarPerkiraanRp: t1.totalRp - Math.min(500, t1.totalRp),
+    });
+    expect(dengan.json["siap"]).toMatchObject({ saya: false, pakaiSaldo: false });
+    for (const q2 of [
+      "pakaiSaldo=0",
+      "pakaiSaldo=true",
+      "pakaiSaldo=1&x=1",
+      "pakaiSaldo=1&pakaiSaldo=1",
+    ]) {
+      expect((await minta(a1, "GET", `/api/grup/${kode}/checkout?${q2}`)).status).toBe(400);
+    }
+    expect((await minta(a1, "GET", `/api/grup/${kode}/checkout`)).json["siap"]).toMatchObject({
+      pakaiSaldo: false,
+    });
+  });
+
   it("TC-GO-44, TC-GO-45: terbit SENDIRI: guard (bukan host, belum Siap, body harga) lalu 201; invarian DB; ulang 200; kunci lain 409; keranjang terkunci", async () => {
     const { kode, grupId, akun, host } = await grupSiap({ siap: false, antar: [1] });
     expect((await terbit(akun[1] ?? "", kode)).status).toBe(403);

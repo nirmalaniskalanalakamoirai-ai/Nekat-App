@@ -272,13 +272,22 @@ export interface BodyTerbit {
   readonly totalDisetujuiRp?: number;
 }
 
+/** Path pratinjau: `?mode=HOST` (R-1) dan/atau `?pakaiSaldo=1` (CU-05), hanya bila diminta. */
+export function pathPratinjau(modeHost: boolean, pakaiSaldo: boolean): string {
+  const q = [modeHost ? "mode=HOST" : null, pakaiSaldo ? "pakaiSaldo=1" : null].filter(
+    (x): x is string => x !== null,
+  );
+  return q.length > 0 ? `/checkout?${q.join("&")}` : "/checkout";
+}
+
 export const apiCheckout = {
-  pratinjau: async (kode: string, modeHost = false) =>
+  /**
+   * `pakaiSaldo` (CU-05): minta server menghitung perkiraan saldo dipakai / sisa bayar SEBELUM Siap
+   * (`?pakaiSaldo=1`). Klien tidak pernah menghitung saldo sendiri.
+   */
+  pratinjau: async (kode: string, modeHost = false, pakaiSaldo = false) =>
     kePratinjau(
-      await mintaGrup<unknown>(
-        "GET",
-        pathApiGrup(kode, modeHost ? "/checkout?mode=HOST" : "/checkout"),
-      ),
+      await mintaGrup<unknown>("GET", pathApiGrup(kode, pathPratinjau(modeHost, pakaiSaldo))),
     ),
   ubahTujuan: (kode: string, tujuan: TujuanKirim) =>
     mintaGrup<null>("PUT", pathApiGrup(kode, "/tujuan"), { tujuan }),

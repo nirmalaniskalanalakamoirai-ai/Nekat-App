@@ -43,6 +43,7 @@ import {
   caraKirimGabungan,
   pesanGalatCheckout,
   putuskanTampilanCheckout,
+  saldoDihitungServer,
   statusTerbit,
   tagihanTujuan,
   teksJenisHarga,
@@ -107,9 +108,14 @@ function IsiCheckout({ kode }: { kode: string | null }) {
   const k = kode ?? "";
   const kunci = ["checkout", k] as const;
 
+  // Cara bayar / saldo / konfirmasi terbit: setiap pilihan berubah → konfirmasi dibatalkan.
+  const [pilihan, ubahPilihan] = useReducer(reduksiPilihanHost, PILIHAN_HOST_AWAL);
+  // CU-05: pilihan "Pakai Saldo NEKAT" yang belum disimpan → pratinjau diminta dengan `?pakaiSaldo=1`.
+  const mintaSaldo = pilihan.pakaiSaldo === true;
   const q = useQuery({
-    queryKey: kunci,
-    queryFn: () => apiCheckout.pratinjau(k),
+    queryKey: mintaSaldo ? [...kunci, "saldo"] : kunci,
+    queryFn: () => apiCheckout.pratinjau(k, false, mintaSaldo),
+    placeholderData: (lama) => lama,
     enabled: kode !== null,
     retry: false,
     refetchOnWindowFocus: false,
@@ -121,8 +127,6 @@ function IsiCheckout({ kode }: { kode: string | null }) {
   const host = p?.grup.peranSaya === "HOST";
   const pengumpulan = p !== undefined && !p.grup.tagihanTerbit;
 
-  // Cara bayar / saldo / konfirmasi terbit: setiap pilihan berubah → konfirmasi dibatalkan.
-  const [pilihan, ubahPilihan] = useReducer(reduksiPilihanHost, PILIHAN_HOST_AWAL);
   const caraBayar = pilihan.caraBayar;
   const konfirmasi = pilihan.konfirmasi;
   const pakaiSaldo = pilihan.pakaiSaldo ?? p?.siap.pakaiSaldo ?? false;
@@ -352,8 +356,13 @@ function IsiCheckout({ kode }: { kode: string | null }) {
       ? (pHost?.bayarSemua?.saldo ?? null)
       : (d.tagihanSaya?.saldo ?? null);
   // Perkiraan saldo dari server hanya ditampilkan bila server menghitungnya DENGAN saldo dipakai.
-  const saldoDihitungServer =
-    host && caraBayar === "HOST" ? pakaiSaldo : d.siap.pakaiSaldo && pakaiSaldo;
+  const saldoServer = saldoDihitungServer({
+    host,
+    caraBayar,
+    pakaiSaldo,
+    tersimpanPakaiSaldo: d.siap.pakaiSaldo,
+    dimintaDenganSaldo: mintaSaldo && !q.isPlaceholderData,
+  });
 
   const kirimSiap = (totalRp: number) => {
     siapM.mutate({ siap: true, pakaiSaldo, totalDilihatRp: totalRp });
@@ -505,7 +514,7 @@ function IsiCheckout({ kode }: { kode: string | null }) {
         <BagianSaldo
           s={saldoSumber}
           pakai={pakaiSaldo}
-          dihitungServer={saldoDihitungServer}
+          dihitungServer={saldoServer}
           nonaktif={sibuk || (!host && d.siap.saya)}
           onUbah={(v) => {
             ubahPilihan({ jenis: "SALDO", nilai: v });

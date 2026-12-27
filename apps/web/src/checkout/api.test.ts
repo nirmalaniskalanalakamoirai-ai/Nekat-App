@@ -78,9 +78,13 @@ describe("apiCheckout", () => {
     const p = await apiCheckout.pratinjau("QW7RTY");
     expect(p.tagihanSaya?.totalRp).toBe(21_111);
     await apiCheckout.pratinjau("QW7RTY", true);
+    await apiCheckout.pratinjau("QW7RTY", false, true);
+    await apiCheckout.pratinjau("QW7RTY", true, true);
     expect(panggilan.map((x) => x.url)).toEqual([
       "/api/grup/QW7RTY/checkout",
       "/api/grup/QW7RTY/checkout?mode=HOST",
+      "/api/grup/QW7RTY/checkout?pakaiSaldo=1",
+      "/api/grup/QW7RTY/checkout?mode=HOST&pakaiSaldo=1",
     ]);
     expect(panggilan.every((x) => x.csrf === null && x.method === "GET")).toBe(true);
   });

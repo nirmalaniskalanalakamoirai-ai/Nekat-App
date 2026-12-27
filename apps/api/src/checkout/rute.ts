@@ -93,7 +93,15 @@ export const STATUS_GALAT_CHECKOUT: Record<KodeGalatCheckout, 403 | 409 | 422 | 
 const skemaKode = z.string().min(6).max(6);
 const skemaParamKode = z.object({ kode: skemaKode });
 /** R-1 (K-32): rincian per anggota "bayar semua" hanya atas permintaan eksplisit host. */
-const skemaQueryPratinjau = z.strictObject({ mode: z.enum(["HOST"]).optional() });
+/**
+ * CU-05 (DIPUTUSKAN 24 Des 2026 sementara, keputusan.md §17): `pakaiSaldo=1` meminta perkiraan saldo dipakai /
+ * sisa bayar dihitung dengan saldo SEBELUM menekan Siap. Hanya literal "1" (nilai lain → 400). Tidak mengubah
+ * pilihan tersimpan (PUT /siap tetap satu-satunya penulis); perkiraan, angka final dihitung di kunci saldo.
+ */
+const skemaQueryPratinjau = z.strictObject({
+  mode: z.enum(["HOST"]).optional(),
+  pakaiSaldo: z.literal("1").optional(),
+});
 const skemaBodyTujuan = z.strictObject({ tujuan: skemaTujuan });
 const rpMasukan = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 /**
@@ -463,7 +471,11 @@ export const ruteCheckout: FastifyPluginCallbackZod<OpsiRuteCheckout> = (r, opsi
           : null,
         tagihanSaya:
           rincianSaya && !terbit
-            ? keTagihanSaya(rincianSaya, saldoRp, saya?.pakaiSaldo ?? false)
+            ? keTagihanSaya(
+                rincianSaya,
+                saldoRp,
+                req.query.pakaiSaldo === "1" || (saya?.pakaiSaldo ?? false),
+              )
             : null,
         bayarSemua:
           susun.ok && host && !terbit && req.query.mode === "HOST"

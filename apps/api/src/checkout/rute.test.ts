@@ -230,6 +230,21 @@ describe("rute checkout T-033b", () => {
     expect(r.headers["retry-after"]).toBeDefined();
   });
 
+  it("CU-05: query pratinjau ketat — pakaiSaldo hanya literal 1", async () => {
+    const a = app();
+    const get = (q: string) =>
+      a.inject({
+        method: "GET",
+        url: `/api/grup/${KODE}/checkout${q}`,
+        headers: { "x-uji-akun": AKUN },
+      });
+    expect((await get("?pakaiSaldo=1")).statusCode).toBe(404);
+    expect((await get("?pakaiSaldo=1&mode=HOST")).statusCode).toBe(404);
+    for (const q of ["?pakaiSaldo=0", "?pakaiSaldo=true", "?pakaiSaldo=", "?saldo=1"]) {
+      expect((await get(q)).statusCode).toBe(400);
+    }
+  });
+
   it("pratinjau bukan peserta / kode tidak ada → 404", async () => {
     const r = await app().inject({
       method: "GET",
