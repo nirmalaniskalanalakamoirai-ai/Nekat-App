@@ -712,6 +712,8 @@ export interface PaketWeb {
   beratTidakLengkap: boolean;
   jumlahUnit: number;
   versi: string;
+  /** AL-02: titik antar sudah diverifikasi kurir (ISO) / null. Hanya antar rumah. */
+  titikDiverifikasiPada: string | null;
   statusBerikut: string[];
   /** T-062: keadaan kode ambil (tanpa kode). null = pembeli belum membuka kode / bukan drop point. */
   kodeAmbil: { dipakai: boolean; terkunciSampai: string | null; diblokir: boolean } | null;
@@ -762,6 +764,8 @@ export interface BarisAntarCetak {
   jumlahUnit: number;
   /** T-052c: "Bayar tunai Rp X" untuk kurir (hanya jumlah); null bila tidak ada tagihan tunai. */
   bayarTunaiRp: number | null;
+  /** AL-02: antar rumah → PERLU / SUDAH (kurir memverifikasi titik); drop point null. */
+  verifikasiTitik: "PERLU" | "SUDAH" | null;
   penerima: string | null;
   hp: string | null;
   alamat: string | null;
@@ -800,6 +804,17 @@ export const apiPengiriman = {
     minta<{ status: string; grupSelesai: boolean }>(
       "POST",
       `/pengiriman/slot/${slotId}/paket/${paketId}/status`,
+      d,
+    ),
+  /** T-071 AL-02: tandai / lepas tanda "titik sudah diverifikasi" kurir (tercatat di server). */
+  verifikasiTitik: (
+    slotId: string,
+    paketId: string,
+    d: { terverifikasi: boolean; versiSebelum: string },
+  ) =>
+    minta<{ versi: string; titikDiverifikasiPada: string | null }>(
+      "POST",
+      `/pengiriman/slot/${slotId}/paket/${paketId}/verifikasi-titik`,
       d,
     ),
   /** T-062: serah di drop point dengan kode ambil dari layar pembeli (422 salah, 423 terkunci). */

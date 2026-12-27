@@ -138,6 +138,8 @@ export const KOLOM_CSV_ANTAR = [
   "jumlah_unit",
   // T-052c: COD pesanan individu yang tunainya belum dikonfirmasi → jumlah yang ditagih kurir (hanya jumlah).
   "bayar_tunai_rp",
+  // T-071 AL-02: antar rumah → PERLU (kurir memverifikasi titik di lokasi) / SUDAH; drop point kosong.
+  "verifikasi_titik",
 ] as const;
 export const KOLOM_CSV_KONTAK = ["penerima", "hp", "alamat", "patokan", "catatan_kurir"] as const;
 
@@ -176,6 +178,7 @@ export function csvAntar(baris: readonly BarisUnduhAntar[], kontak: boolean): st
       b.beratGram,
       b.jumlahUnit,
       b.bayarTunaiRp,
+      b.verifikasiTitik,
     ];
     isi += barisCsv(
       kontak ? [...dasar, b.penerima, b.hp, b.alamat, b.patokan, b.catatanKurir] : dasar,
@@ -353,6 +356,32 @@ export function daftarRutePengirimanAdmin(r: Router, dep: DepRutePengirimanAdmin
         versiSebelum: req.body.versiSebelum,
         log,
         totpLolos: butuhTotp,
+      });
+    },
+  );
+
+  // AL-02 (keputusan.md §17): kurir/admin menandai titik antar sudah diverifikasi di lokasi (kotak centang).
+  r.post(
+    "/pengiriman/slot/:slotId/paket/:paketId/verifikasi-titik",
+    {
+      config: { izinAdmin: IZIN.PENGIRIMAN_UBAH_STATUS },
+      schema: {
+        params: z.object({ slotId: z.uuid(), paketId: z.uuid() }),
+        body: z.strictObject({
+          terverifikasi: z.boolean(),
+          versiSebelum: z.string().regex(/^\d{1,20}$/),
+        }),
+      },
+    },
+    async (req, reply) => {
+      const o = repo(reply);
+      if (!o) return reply;
+      return o.ubahVerifikasiTitik({
+        slotId: req.params.slotId,
+        paketId: req.params.paketId,
+        terverifikasi: req.body.terverifikasi,
+        versiSebelum: req.body.versiSebelum,
+        log: dep.konteks(req, IZIN.PENGIRIMAN_UBAH_STATUS, ""),
       });
     },
   );

@@ -329,6 +329,82 @@ describe.skipIf(!URL_ADMIN)("panel picking & antar T-040 (PostgreSQL nyata)", ()
     });
   });
 
+  it("AL-02 verifikasi titik: hanya antar rumah; versi; IDOR slot; idempoten; log_admin + log_audit; kolom daftar antar", async () => {
+    const semua = await paket(grupA);
+    const antar = semua.find((x) => x["cara_kirim"] === "ANTAR_RUMAH");
+    const dp = semua.find((x) => x["cara_kirim"] === "DROP_POINT");
+    const url = (slot: string, id: unknown) =>
+      `/api/admin/pengiriman/slot/${slot}/paket/${String(id)}/verifikasi-titik`;
+    const kirim = (slot: string, id: unknown, terverifikasi: boolean, versi: unknown) =>
+      app.inject({
+        method: "POST",
+        url: url(slot, id),
+        headers: adm,
+        payload: { terverifikasi, versiSebelum: String(versi) },
+      });
+    expect((await kirim(slotB, antar?.["id"], true, antar?.["versi"])).statusCode).toBe(404);
+    expect((await kirim(slotA, dp?.["id"], true, dp?.["versi"])).statusCode).toBe(422);
+    expect((await kirim(slotA, antar?.["id"], true, "1")).statusCode).toBe(409);
+    const ok = await kirim(slotA, antar?.["id"], true, antar?.["versi"]);
+    expect(ok.statusCode).toBe(200);
+    const h = ok.json<{ versi: string; titikDiverifikasiPada: string | null }>();
+    expect(h.titikDiverifikasiPada).not.toBeNull();
+    // Idempoten: centang lagi (versi apa pun) → tanpa perubahan & tanpa log baru.
+    expect((await kirim(slotA, antar?.["id"], true, "1")).json()).toEqual(h);
+    const [db1] = await fx.q(
+      `SELECT titik_diverifikasi_pada IS NOT NULL AS v, titik_diverifikasi_oleh IS NOT NULL AS o
+         FROM paket WHERE id = $1`,
+      [antar?.["id"]],
+    );
+    expect(db1).toEqual({ v: true, o: true });
+    // Detail slot memuat tanda; daftar antar (unduh tanpa kontak) memuat kolom verifikasi untuk kurir.
+    const d = await app.inject({
+      method: "GET",
+      url: `/api/admin/pengiriman/slot/${slotA}`,
+      headers: adm,
+    });
+    const pk = d
+      .json<{ paket: { id: string; titikDiverifikasiPada: string | null }[] }>()
+      .paket.find((x) => x.id === antar?.["id"]);
+    expect(pk?.titikDiverifikasiPada).toBe(h.titikDiverifikasiPada);
+    const csv = await app.inject({
+      method: "POST",
+      url: `/api/admin/pengiriman/slot/${slotA}/antar/unduh`,
+      headers: adm,
+      payload: { format: "csv" },
+    });
+    expect(csv.body.split("\r\n")[0]).toMatch(/,verifikasi_titik$/);
+    expect(csv.body).toMatch(/,SUDAH\r\n/);
+    // Batalkan tanda (centang dilepas).
+    const lepas = await kirim(slotA, antar?.["id"], false, h.versi);
+    expect(lepas.statusCode).toBe(200);
+    expect(lepas.json<{ titikDiverifikasiPada: null }>().titikDiverifikasiPada).toBeNull();
+    const log = await fx.q(
+      `SELECT izin_kode, sebelum->>'titikDiverifikasi' AS dari, sesudah->>'titikDiverifikasi' AS ke
+         FROM log_admin WHERE entitas_jenis = 'paket' AND entitas_id = $1
+          AND sesudah ? 'titikDiverifikasi' ORDER BY id`,
+      [antar?.["id"]],
+    );
+    expect(log).toEqual([
+      { izin_kode: "pengiriman.ubah_status", dari: "false", ke: "true" },
+      { izin_kode: "pengiriman.ubah_status", dari: "true", ke: "false" },
+    ]);
+    expect(
+      await fx.angka(
+        `SELECT count(*)::int AS v FROM log_audit WHERE jenis = 'PAKET_VERIFIKASI_TITIK' AND ref_id = $1`,
+        [String(antar?.["id"])],
+      ),
+    ).toBe(2);
+    // DB: drop point tidak bisa ditandai (CHECK 0032).
+    await expect(
+      fx.q(
+        `UPDATE paket SET titik_diverifikasi_pada = now(),
+           titik_diverifikasi_oleh = (SELECT id FROM admin LIMIT 1) WHERE id = $1`,
+        [dp?.["id"]],
+      ),
+    ).rejects.toThrow(/paket_verifikasi_titik_valid/);
+  });
+
   it("tidak diambil (F-28) lewat HTTP: tanpa TOTP 403; TOTP sah → 200, peserta DITERIMA, tanpa WA", async () => {
     const dp = (await paket(grupA)).find(
       (x) => x["cara_kirim"] === "DROP_POINT" && x["status"] === "DIKEMAS",

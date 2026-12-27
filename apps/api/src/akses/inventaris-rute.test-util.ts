@@ -167,6 +167,9 @@ export const INVENTARIS_RUTE: Readonly<Record<string, KelasRute>> = {
   "POST /api/admin/pengiriman/slot/:id/picking/unduh": izin("pengiriman.lihat"),
   "POST /api/admin/pengiriman/slot/:id/antar/unduh": izin("pengiriman.lihat"),
   "POST /api/admin/pengiriman/slot/:slotId/paket/:paketId/status": izin("pengiriman.ubah_status"),
+  // T-071 AL-02: verifikasi titik antar oleh kurir (kotak centang, tercatat).
+  "POST /api/admin/pengiriman/slot/:slotId/paket/:paketId/verifikasi-titik":
+    izin("pengiriman.ubah_status"),
   "POST /api/admin/pengiriman/slot/:slotId/paket/:paketId/serah-kode":
     izin("pengiriman.serah_kode"),
   // T-038 impor CSV produk (kolom harga/produk juga diperiksa per baris: harga.ubah / produk.ubah, IC-08).

@@ -1,11 +1,12 @@
 -- T-071 checkout & web pembeli. Keputusan: keputusan.md §17 + keputusan-terbuka.md BS-04 (DIPUTUSKAN 25 Des 2026
 -- SEMENTARA: snapshot berat + tolak SKU tanpa berat di slot berkapasitas). Tanpa angka bisnis.
--- EXPAND-ONLY: satu kolom baru nullable di baris_invoice + satu trigger baru. Data lama tidak diubah (baris lama
+-- EXPAND-ONLY: kolom baru nullable (baris_invoice, paket) + satu trigger baru. Data lama tidak diubah (baris lama
 -- tetap NULL = muatan slot memakai berat satuan saat ini, perilaku sebelum migrasi ini).
 --   1. `baris_invoice.berat_gram_snapshot`: berat satuan jual (gram) saat tagihan TERBIT, ditulis di transaksi
 --      penerbitan grup & pesanan individu dari `satuan_jual.berat_gram` yang sedang dikunci FOR SHARE. Hanya baris
 --      BARANG. Kapasitas slot (CD-06) & berat paket membaca COALESCE(snapshot, berat satuan saat ini).
 --   2. Sekali tulis: setelah terisi tidak bisa diubah atau dikosongkan (trigger `baris_invoice_berat_tetap`).
+--   3. AL-02: `paket.titik_diverifikasi_pada/_oleh` (verifikasi titik antar oleh kurir, lihat bagian 3 di bawah).
 -- Semua fungsi baru: `SET search_path = pg_catalog, public, pg_temp` (CWE-426).
 -- NOMOR: 0032 di cabang T-071 (setelah 0031 T-067 di main). Akan dinomori ulang saat merge setelah PR #95
 -- (yang juga memakai 0032). `when` 1798300000000 > 0031 (1798200000000).
@@ -34,3 +35,18 @@ $$;
 --> statement-breakpoint
 CREATE TRIGGER "baris_invoice_berat_tetap" BEFORE UPDATE OF berat_gram_snapshot ON "baris_invoice"
   FOR EACH ROW EXECUTE FUNCTION cek_berat_snapshot_baris();
+--> statement-breakpoint
+-- 3. AL-02 (keputusan.md §17, DIPUTUSKAN 24 Des 2026 sementara): verifikasi titik antar oleh kurir saat antar.
+--    `paket.titik_diverifikasi_pada/_oleh` diisi/dikosongkan bersama (kotak centang di panel pengiriman, tercatat
+--    log_admin + log_audit). Hanya paket ANTAR_RUMAH. Tidak terikat status paket (trigger status 0017/0023 tidak
+--    memeriksa kolom ini).
+ALTER TABLE "paket" ADD COLUMN "titik_diverifikasi_pada" timestamp with time zone;
+--> statement-breakpoint
+ALTER TABLE "paket" ADD COLUMN "titik_diverifikasi_oleh" uuid REFERENCES "admin"("id") ON DELETE RESTRICT;
+--> statement-breakpoint
+ALTER TABLE "paket" ADD CONSTRAINT "paket_verifikasi_titik_valid" CHECK (
+  (titik_diverifikasi_pada IS NULL) = (titik_diverifikasi_oleh IS NULL)
+  AND (titik_diverifikasi_pada IS NULL OR cara_kirim = 'ANTAR_RUMAH')
+) NOT VALID;
+--> statement-breakpoint
+ALTER TABLE "paket" VALIDATE CONSTRAINT "paket_verifikasi_titik_valid";

@@ -500,6 +500,13 @@ function BagianPaket({ d }: { d: DetailPengirimanWeb }) {
                   {LABEL_CARA_KIRIM[p.caraKirim] ?? p.caraKirim}
                   {p.dropPoint ? ` · ${p.dropPoint}` : ""}
                   {p.antarGagal ? " (antar gagal)" : ""}
+                  {p.caraKirim === "ANTAR_RUMAH" && (
+                    <CentangVerifikasiTitik
+                      slotId={d.slot.id}
+                      paket={p}
+                      boleh={d.bolehUbahStatus}
+                    />
+                  )}
                 </td>
                 <td data-label="Berat">
                   {formatBerat(p.beratGram)}
@@ -578,6 +585,61 @@ function BagianPaket({ d }: { d: DetailPengirimanWeb }) {
         />
       )}
     </section>
+  );
+}
+
+/**
+ * AL-02 (keputusan.md §17): kurir memverifikasi titik antar di lokasi. Kotak centang tercatat di server
+ * (log_admin + log_audit); tanpa izin ubah status hanya tampil sebagai teks.
+ */
+function CentangVerifikasiTitik({
+  slotId,
+  paket,
+  boleh,
+}: {
+  slotId: string;
+  paket: PaketWeb;
+  boleh: boolean;
+}) {
+  const qc = useQueryClient();
+  const sudah = paket.titikDiverifikasiPada !== null;
+  const m = useMutation({
+    mutationFn: (terverifikasi: boolean) =>
+      apiPengiriman.verifikasiTitik(slotId, paket.id, {
+        terverifikasi,
+        versiSebelum: paket.versi,
+      }),
+    onSettled: async () => {
+      await qc.invalidateQueries({ queryKey: ["admin", "pengiriman"] });
+    },
+  });
+  if (!boleh) {
+    return (
+      <p className="adm-catatan">
+        {sudah ? "Titik sudah diverifikasi kurir" : "Titik belum diverifikasi"}
+      </p>
+    );
+  }
+  return (
+    <div className="l-stack l-stack--sm">
+      <label className="adm-centang">
+        <input
+          type="checkbox"
+          checked={sudah}
+          disabled={m.isPending}
+          aria-busy={m.isPending || undefined}
+          onChange={(e) => {
+            m.mutate(e.target.checked);
+          }}
+        />{" "}
+        Titik sudah diverifikasi kurir
+      </label>
+      {m.isError && (
+        <p className="adm-galat" role="alert">
+          {pesanGalat(m.error, "Tanda verifikasi belum tersimpan. Muat ulang lalu coba lagi.")}
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -818,6 +880,7 @@ function LembarCetak({ d, cetak }: { d: DetailPengirimanWeb; cetak: Cetak }) {
               <th>Tujuan</th>
               <th>Berat</th>
               <th>Tagihan tunai</th>
+              <th>Verifikasi titik</th>
               {cetak.kontak && (
                 <>
                   <th>Penerima</th>
@@ -837,6 +900,13 @@ function LembarCetak({ d, cetak }: { d: DetailPengirimanWeb; cetak: Cetak }) {
                 <td>{formatBerat(b.beratGram)}</td>
                 <td>
                   <strong>{selBayarTunai(b.bayarTunaiRp)}</strong>
+                </td>
+                <td>
+                  {b.verifikasiTitik === "PERLU"
+                    ? "☐ Cek titik di lokasi"
+                    : b.verifikasiTitik === "SUDAH"
+                      ? "Sudah diverifikasi"
+                      : "—"}
                 </td>
                 {cetak.kontak && (
                   <>
