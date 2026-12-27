@@ -369,6 +369,40 @@ describe.skipIf(!URL_ADMIN)("ledger saldo T-021 (PostgreSQL nyata)", () => {
       expect(await saldo(a)).toBe(10_000);
     });
 
+    it("CO-04 (T-068): refund BIAYA_ADMIN_A8 dibatasi Σ biaya admin peserta di invoice sumber", async () => {
+      const a = await buatAkun();
+      const inv = await buatInvoice(a, 10_000);
+      await baris(inv, 9_700);
+      await q(`INSERT INTO baris_invoice (invoice_id, peserta_id, jenis, nama_snapshot, nilai_rp)
+        VALUES ('${inv.invoiceId}', '${inv.pesertaId}', 'BIAYA_ADMIN', 'BIAYA_ADMIN', 300)`);
+      await lunaskan(inv.invoiceId);
+      const a8: SumberKredit = {
+        jenis: "REFUND",
+        alasan: "BIAYA_ADMIN_A8",
+        invoiceId: inv.invoiceId,
+        pesertaId: inv.pesertaId,
+        grupId: inv.grupId,
+      };
+      expect(await kodeGalat(kreditOk(a, 301, a8))).toBe("MELEBIHI_DIBAYAR");
+      expect((await kreditOk(a, 300, a8)).duplikat).toBe(false);
+      expect((await kreditOk(a, 300, a8)).duplikat).toBe(true);
+      expect(await jumlahEntri(`refund:${inv.pesertaId}:BIAYA_ADMIN_A8:${inv.grupId}`)).toBe(1);
+      // Peserta tanpa baris biaya admin → tidak ada dasar refund.
+      const tanpa = await invoiceLunas(a, 5_000);
+      expect(
+        await kodeGalat(
+          kreditOk(a, 1, {
+            jenis: "REFUND",
+            alasan: "BIAYA_ADMIN_A8",
+            invoiceId: tanpa.invoiceId,
+            pesertaId: tanpa.pesertaId,
+            grupId: tanpa.grupId,
+          }),
+        ),
+      ).toBe("MELEBIHI_DIBAYAR");
+      expect(await saldo(a)).toBe(300);
+    });
+
     it("P5 / M-1: refund/selisih hanya untuk invoice LUNAS; invoice yang sudah SALDO_BALIK ditolak", async () => {
       const a = await buatAkun();
       const belum = await buatInvoice(a, 3_000);

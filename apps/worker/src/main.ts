@@ -32,6 +32,7 @@ import {
   buatRepoPengingatWa,
   buatRepoLaporanHarian,
   buatRepoKpiCod,
+  buatRepoPembersihan,
 } from "@nekat/db";
 import {
   alertCutoffTertahan,
@@ -57,6 +58,7 @@ import {
 } from "./pengiriman/jobs.js";
 import { daftarkanJobLaporan, jalankanLaporanHarian } from "./laporan/jobs.js";
 import { daftarkanJobKpiCod, jalankanEvaluasiKpiCod } from "./cod/jobs.js";
+import { daftarkanJobPembersihan, jalankanPembersihan } from "./pembersihan/jobs.js";
 import { rekonsiliasiPembayaran } from "./pembayaran/rekonsiliasi.js";
 import { daftarkanJobAlertTertahan, daftarkanJobTtl, pengirimTtl } from "./ttl/jobs.js";
 import { daftarkanJobWa } from "./wa/jobs.js";
@@ -331,6 +333,14 @@ await daftarkanJobKpiCod(boss, async (data) => {
   if (tidakSelesai) {
     throw new Error(`evaluasi KPI COD minggu ${tidakSelesai.mingguMulai}: ${tidakSelesai.status}`);
   }
+});
+
+// T-072: pembersihan harian 03.41 WIB — AL-04 alamat terhapus (hapus / anonimkan) + W-06 penghitung gagal OTP per
+// (nomor, IP) lama. Log hanya hitungan (tanpa PII).
+const repoPembersihan = buatRepoPembersihan(db);
+await daftarkanJobPembersihan(boss, async () => {
+  const h = await jalankanPembersihan({ repo: repoPembersihan });
+  console.info(JSON.stringify({ job: "pembersihan-harian", ...h }));
 });
 
 if (gatewayBayar) {

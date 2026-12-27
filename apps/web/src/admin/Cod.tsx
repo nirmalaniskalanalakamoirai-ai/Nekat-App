@@ -1,6 +1,7 @@
 // Panel COD (T-034): status bayar di tempat per akun + cabut manual (alasan wajib, kode authenticator baru),
 // nilai KPI mingguan (versi baru, tercatat), batas per pesanan (hanya dibaca: keputusan §2).
 // Tidak ada tombol "beri COD": COD hanya aktif lewat evaluasi KPI 3 minggu berturut-turut.
+// T-072 K-53: tandai / lepas "blokir COD" (akun diblokir tidak bisa lolos lagi sampai blokir dilepas).
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { nilaiForm, normalisasiHp } from "./api";
@@ -367,6 +368,11 @@ function DetailAkunCod({ akunId, onTutup }: { akunId: string; onTutup: () => voi
       apiCod.cabut(akunId, d),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["admin", "cod"] }),
   });
+  const mb = useMutation({
+    mutationFn: (d: { alasan: string; kodeTotp: string; versiSebelum: string; blokir: boolean }) =>
+      apiCod.blokir(akunId, d),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["admin", "cod"] }),
+  });
   if (q.isPending) return <div className="skeleton adm-skeleton" aria-label="Memuat" />;
   if (q.error) {
     return (
@@ -375,7 +381,7 @@ function DetailAkunCod({ akunId, onTutup }: { akunId: string; onTutup: () => voi
       </p>
     );
   }
-  const { akun: a, bolehCabut } = q.data;
+  const { akun: a, bolehCabut, bolehBlokir } = q.data;
   return (
     <div className="card l-stack adm-kartu" aria-labelledby="judul-detail-cod">
       <h3 id="judul-detail-cod">{a.hpSamar ?? `Akun …${a.akunId.slice(-6)}`}</h3>
@@ -387,6 +393,21 @@ function DetailAkunCod({ akunId, onTutup }: { akunId: string; onTutup: () => voi
           Terakhir dicabut manual {waktu(a.dicabutManualPada)} oleh {a.dicabutOlehNama ?? "admin"}
           {a.alasanCabut ? ` · ${a.alasanCabut}` : ""}
         </p>
+      )}
+      {a.blokirCod ? (
+        <p className="adm-peringatan" role="status">
+          Akun ini diblokir COD sejak {a.blokirDiubahPada ? waktu(a.blokirDiubahPada) : "—"} oleh{" "}
+          {a.blokirOlehNama ?? "admin"}
+          {a.alasanBlokir ? ` · ${a.alasanBlokir}` : ""}. Evaluasi mingguan tidak akan mengaktifkan
+          COD sampai blokir dilepas.
+        </p>
+      ) : (
+        a.blokirDiubahPada && (
+          <p className="adm-catatan">
+            Blokir COD dilepas {waktu(a.blokirDiubahPada)} oleh {a.blokirOlehNama ?? "admin"}
+            {a.alasanBlokir ? ` · ${a.alasanBlokir}` : ""}
+          </p>
+        )
       )}
       {a.log.length > 0 && (
         <table className="adm-tabel">
@@ -437,6 +458,29 @@ function DetailAkunCod({ akunId, onTutup }: { akunId: string; onTutup: () => voi
       {m.data && (
         <p className="adm-peringatan" role="status">
           COD akun ini sudah dicabut.
+        </p>
+      )}
+      {bolehBlokir && (
+        <FormTindakanUang
+          id="blokir-cod"
+          judul={a.blokirCod ? "Lepas blokir COD" : "Blokir COD akun ini"}
+          bahaya={!a.blokirCod}
+          penjelasan={
+            a.blokirCod
+              ? "Blokir dilepas: akun mulai lagi dari 0 dan baru bisa layak setelah 3 minggu evaluasi berikutnya. Admin tidak bisa memberi COD langsung."
+              : "COD dinonaktifkan, hitungan minggu kembali 0, dan akun TIDAK bisa layak lagi lewat evaluasi mingguan sampai blokir dilepas. Pesanan COD yang sudah dibuat tidak berubah (batalkan manual bila perlu). Alasan tercatat di log."
+          }
+          labelTombol={a.blokirCod ? "Lepas blokir" : "Blokir COD"}
+          sibuk={mb.isPending}
+          galat={mb.error ? pesanGalat(mb.error, "Gagal mengubah blokir COD.") : null}
+          onKirim={(d) => {
+            mb.mutate({ ...d, versiSebelum: a.versi, blokir: !a.blokirCod });
+          }}
+        />
+      )}
+      {mb.data && (
+        <p className="adm-peringatan" role="status">
+          {mb.data.blokirCod ? "Akun ini sudah diblokir COD." : "Blokir COD sudah dilepas."}
         </p>
       )}
       <button type="button" className="btn btn--ghost" onClick={onTutup}>

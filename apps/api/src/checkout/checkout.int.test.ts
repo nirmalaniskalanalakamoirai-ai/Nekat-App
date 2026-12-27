@@ -1621,7 +1621,7 @@ describe.skipIf(!URL_ADMIN)("checkout T-033b (PostgreSQL nyata)", () => {
     expect(baris.filter((b) => b["jenis"] !== "BARANG").every((b) => b["berat"] === null)).toBe(
       true,
     );
-    // Sekali tulis: diubah / dikosongkan → ditolak trigger 0032.
+    // Sekali tulis: diubah / dikosongkan → ditolak trigger 0034.
     await expect(
       q(`UPDATE baris_invoice SET berat_gram_snapshot = 1 WHERE id = $1`, [barang[0]?.["id"]]),
     ).rejects.toThrow(/baris_berat_snapshot/);
@@ -1705,7 +1705,7 @@ describe.skipIf(!URL_ADMIN)("checkout T-033b (PostgreSQL nyata)", () => {
         [tanpaBatas.grupId],
       );
       expect(kosong).toHaveLength(3);
-      // Hanya INSERT yang mengisi snapshot: NULL → nilai lewat UPDATE ditolak trigger 0032; nilai 0 ditolak CHECK.
+      // Hanya INSERT yang mengisi snapshot: NULL → nilai lewat UPDATE ditolak trigger 0034; nilai 0 ditolak CHECK.
       await expect(
         q(`UPDATE baris_invoice SET berat_gram_snapshot = 500 WHERE id = $1`, [kosong[0]?.["id"]]),
       ).rejects.toThrow(/baris_berat_snapshot/);

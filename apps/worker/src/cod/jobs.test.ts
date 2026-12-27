@@ -170,6 +170,7 @@ class RepoPalsu implements RepoKpiCod {
         sesudah: { aktif: false, mingguLolosBerturut: 1 },
         alasanGagal: [],
         sebelumCabutManual: false,
+        ditahanBlokir: false,
         waDiantre: false,
       },
     );
@@ -201,6 +202,7 @@ describe("jalankanEvaluasiKpiCod", () => {
       sesudah: { aktif: false, mingguLolosBerturut: 0 },
       alasanGagal: ["PENOLAKAN_MELEBIHI"],
       sebelumCabutManual: false,
+      ditahanBlokir: false,
       waDiantre: true,
     };
     r.hasil["a3"] = { jenis: "SUDAH_ADA" };

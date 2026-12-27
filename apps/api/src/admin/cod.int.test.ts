@@ -304,6 +304,81 @@ describe.skipIf(!URL_ADMIN)("panel COD T-034 (PostgreSQL nyata)", () => {
     expect(s.json()).toEqual({ tersedia: false, batasRp: null });
   });
 
+  it("T-072 K-53 blokir: izin cod.blokir + TOTP + alasan; blokir akun LAYAK → nonaktif & pembeli tanpa COD; sama → 422; cs tanpa izin → 403", async () => {
+    const a = await akunLayak();
+    const url = `/api/admin/cod/akun/${a.id}/blokir`;
+    const d0 = await minta(adm, "GET", `/api/admin/cod/akun/${a.id}`);
+    expect(d0.json<{ bolehBlokir: boolean }>().bolehBlokir).toBe(true);
+    const versi = d0.json<{ akun: { versi: string } }>().akun.versi;
+    // Tanpa alasan → 400; TOTP salah → 403 tanpa efek.
+    expect(
+      (await minta(adm, "POST", url, { versiSebelum: versi, blokir: true, kodeTotp: "000000" }))
+        .statusCode,
+    ).toBe(400);
+    const salah = await minta(adm, "POST", url, {
+      versiSebelum: versi,
+      blokir: true,
+      alasan: "uji",
+      kodeTotp: "000000",
+    });
+    expect(salah.json<{ kode: string }>().kode).toBe("TOTP_TIDAK_VALID");
+    // Izin dicabut dari peran → 403 TANPA_IZIN (sebelum TOTP).
+    await q(`DELETE FROM peran_izin WHERE peran_kode = 'admin' AND izin_kode = 'cod.blokir'`);
+    const tanpa = await minta(adm, "POST", url, {
+      versiSebelum: versi,
+      blokir: true,
+      alasan: "uji",
+      kodeTotp: totp(rahasiaAdmin),
+    });
+    expect(tanpa.json<{ kode: string }>().kode).toBe("TANPA_IZIN");
+    expect(
+      (await minta(adm, "GET", `/api/admin/cod/akun/${a.id}`)).json<{ bolehBlokir: boolean }>()
+        .bolehBlokir,
+    ).toBe(false);
+    await q(`INSERT INTO peran_izin (peran_kode, izin_kode) VALUES ('admin', 'cod.blokir')`);
+    const ok = await minta(adm, "POST", url, {
+      versiSebelum: versi,
+      blokir: true,
+      alasan: "Penipuan COD berulang",
+      kodeTotp: totp(rahasiaAdmin),
+    });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json()).toMatchObject({ aktif: false, mingguLolosBerturut: 0, blokirCod: true });
+    const d = (await minta(owner, "GET", `/api/admin/cod/akun/${a.id}`)).json<{
+      akun: { kategori: string; blokirCod: boolean; alasanBlokir: string; versi: string };
+    }>();
+    expect(d.akun).toMatchObject({
+      kategori: "DIBLOKIR",
+      blokirCod: true,
+      alasanBlokir: "Penipuan COD berulang",
+    });
+    // Blokir lagi → 422 sebelum TOTP dipakai.
+    const sama = await minta(adm, "POST", url, {
+      versiSebelum: d.akun.versi,
+      blokir: true,
+      alasan: "lagi",
+      kodeTotp: totp(rahasiaAdmin),
+    });
+    expect(sama.statusCode).toBe(422);
+    const s = await app.inject({
+      method: "GET",
+      url: "/api/cod/saya",
+      headers: { "x-uji-akun": a.id },
+    });
+    expect(s.json()).toEqual({ tersedia: false, batasRp: null });
+    // Daftar kategori DIBLOKIR memuat akun ini.
+    const daftar = await minta(owner, "GET", "/api/admin/cod?kategori=DIBLOKIR");
+    expect(daftar.json<{ akun: { akunId: string }[] }>().akun.map((x) => x.akunId)).toContain(a.id);
+    // Lepas blokir oleh owner.
+    const lepas = await minta(owner, "POST", url, {
+      versiSebelum: d.akun.versi,
+      blokir: false,
+      alasan: "Sudah klarifikasi",
+      kodeTotp: totp(rahasiaOwner),
+    });
+    expect(lepas.json()).toMatchObject({ blokirCod: false, aktif: false });
+  });
+
   it("prasyarat dicek SEBELUM TOTP dipakai: versi lama 409 / tidak ada yang dicabut 422 / akun tak ada 404, kode TOTP tetap bisa dipakai", async () => {
     const a = await akunLayak();
     const versi = (await minta(owner, "GET", `/api/admin/cod/akun/${a.id}`)).json<{

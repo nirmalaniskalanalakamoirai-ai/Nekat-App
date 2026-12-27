@@ -177,7 +177,8 @@ describe.skipIf(!URL_ADMIN)("promo T-032 (PostgreSQL nyata)", () => {
     const izin = await q(
       "SELECT peran_kode FROM peran_izin WHERE izin_kode = 'promo.ubah' ORDER BY peran_kode",
     );
-    expect(izin.map((x) => x["peran_kode"])).toEqual(["admin", "owner"]);
+    // T-072 AG-01: operasional_senior = izin admin.
+    expect(izin.map((x) => x["peran_kode"])).toEqual(["admin", "operasional_senior", "owner"]);
     expect(await q("SELECT 1 FROM aturan_diskon")).toHaveLength(0);
     expect(await q("SELECT 1 FROM aturan_gratis_ongkir")).toHaveLength(0);
     expect(

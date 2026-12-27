@@ -77,6 +77,8 @@ describe("katalog template (TC-NJ-27)", () => {
     "WA-08",
     "WA-08b",
     "WA-16",
+    // T-068 (O-09): host memindah jadwal sebelum tagihan terbit (menunggu Meta)
+    "WA-16b",
     "WA-12",
     "WA-13",
     "WA-13c",

@@ -48,9 +48,15 @@ describe.skipIf(!URL_ADMIN)("panel grup & pesanan T-039 (PostgreSQL nyata)", () 
   const repoAuth = () => buatRepoAuthAdmin(db);
   const rahasiaOwner = buatRahasiaTotp();
   const rahasiaAdmin = buatRahasiaTotp();
+  const rahasiaOps = buatRahasiaTotp();
+  const rahasiaCs = buatRahasiaTotp();
   type Header = Record<string, string>;
   let owner: Header = {};
   let adm: Header = {};
+  let ops: Header = {};
+  let cs: Header = {};
+  /** Pemetaan seed asli (sebelum tes menambah izin uji ke peran admin). */
+  let izinBatalSeed: string[] = [];
 
   /** Kode TOTP langkah BERIKUTNYA (langkah yang sudah dipakai ditolak). */
   const totp = (rahasia: Buffer) => {
@@ -118,6 +124,8 @@ describe.skipIf(!URL_ADMIN)("panel grup & pesanan T-039 (PostgreSQL nyata)", () 
     for (const [hp, peran, rahasia] of [
       ["+6281300000832", "owner", rahasiaOwner],
       ["+6281300000833", "admin", rahasiaAdmin],
+      ["+6281300000834", "operasional_senior", rahasiaOps],
+      ["+6281300000835", "cs", rahasiaCs],
     ] as const) {
       await buatAdminBaru(
         repoAuth(),
@@ -135,6 +143,17 @@ describe.skipIf(!URL_ADMIN)("panel grup & pesanan T-039 (PostgreSQL nyata)", () 
     }
     // Peran `admin` uji TANPA pii.lihat (data peserta tetap label saja).
     await fx.q(`DELETE FROM peran_izin WHERE peran_kode = 'admin' AND izin_kode = 'pii.lihat'`);
+    izinBatalSeed = (
+      await fx.q(
+        `SELECT peran_kode || ':' || izin_kode AS x FROM peran_izin
+          WHERE izin_kode IN ('grup.batalkan', 'slot.batalkan') ORDER BY 1`,
+      )
+    ).map((r) => String(r["x"]));
+    // Tes perilaku rute lama memakai peran `admin` sebagai admin kedua yang boleh membatalkan; AG-01 (seed asli:
+    // admin TANPA grup.batalkan/slot.batalkan) dicek di tes "T-072 AG-01" lewat `izinBatalSeed` & peran nyata.
+    await fx.q(
+      `INSERT INTO peran_izin (peran_kode, izin_kode) VALUES ('admin', 'grup.batalkan'), ('admin', 'slot.batalkan')`,
+    );
     app = buatApp({
       logger: false,
       admin: {
@@ -153,6 +172,8 @@ describe.skipIf(!URL_ADMIN)("panel grup & pesanan T-039 (PostgreSQL nyata)", () 
     });
     owner = await masuk("+6281300000832", rahasiaOwner);
     adm = await masuk("+6281300000833", rahasiaAdmin);
+    ops = await masuk("+6281300000834", rahasiaOps);
+    cs = await masuk("+6281300000835", rahasiaCs);
   }, 60_000);
 
   afterAll(async () => {
@@ -321,6 +342,185 @@ describe.skipIf(!URL_ADMIN)("panel grup & pesanan T-039 (PostgreSQL nyata)", () 
     const po = o.json<{ grup: { peserta: Record<string, unknown>[] } }>().grup.peserta[0];
     expect(po?.["namaSamaran"]).toBe("B***");
     expect(String(po?.["hpSamaran"])).toMatch(/^\+62\d{3}\*+\d{3}$/);
+  });
+
+  it("T-072 AG-01: grup.batalkan/slot.batalkan hanya owner + operasional_senior; cs baca saja tanpa ekspor", async () => {
+    expect(izinBatalSeed).toEqual([
+      "operasional_senior:grup.batalkan",
+      "operasional_senior:slot.batalkan",
+      "owner:grup.batalkan",
+      "owner:slot.batalkan",
+    ]);
+    // cs: lihat grup & pesanan boleh; batalkan, lepas tahan, ekspor → 403 TANPA_IZIN.
+    const { grupId } = await grupDitahan();
+    expect(
+      (await app.inject({ method: "GET", url: "/api/admin/grup", headers: cs })).statusCode,
+    ).toBe(200);
+    expect(
+      (await app.inject({ method: "GET", url: "/api/admin/pesanan", headers: cs })).statusCode,
+    ).toBe(200);
+    const body = { versiSebelum: await versiGrup(grupId), alasan: "uji cs", kodeTotp: "000000" };
+    for (const url of [
+      `/api/admin/grup/${grupId}/batalkan`,
+      `/api/admin/grup/${grupId}/lepas-tahan`,
+    ]) {
+      const r = await app.inject({ method: "POST", url, headers: cs, payload: body });
+      expect(r.statusCode).toBe(403);
+      expect(r.json<{ kode: string }>().kode).toBe("TANPA_IZIN");
+    }
+    const ekspor = await app.inject({
+      method: "POST",
+      url: "/api/admin/pesanan/ekspor",
+      headers: cs,
+      payload: {},
+    });
+    expect(ekspor.statusCode).toBe(403);
+    const d = await app.inject({ method: "GET", url: `/api/admin/grup/${grupId}`, headers: cs });
+    expect(d.json<{ bolehBatalkan: boolean; bolehKontakPenuh: boolean }>()).toMatchObject({
+      bolehBatalkan: false,
+      bolehKontakPenuh: true,
+    });
+    // operasional_senior: batalkan grup DITAHAN berhasil (TOTP sendiri).
+    const ok = await app.inject({
+      method: "POST",
+      url: `/api/admin/grup/${grupId}/batalkan`,
+      headers: ops,
+      payload: { ...body, alasan: "uji operasional senior", kodeTotp: totp(rahasiaOps) },
+    });
+    expect(ok.statusCode).toBe(200);
+    expect((await fx.statusGrup(grupId)).status).toBe("BATAL");
+  });
+
+  it("T-072 AG-06: kontak penuh per peserta — pii.lihat + TOTP + alasan; IDOR 404; tercatat tanpa nilai PII; bawaan tersamar", async () => {
+    const slot = await fx.buatSlot();
+    const g = await fx.buatGrup(slot, [{}, {}]);
+    const g2 = await fx.buatGrup(slot, [{}]);
+    const p = g.anggota[1];
+    if (!p) throw new Error("fixture");
+    const alamatId = String(
+      (
+        await fx.q(
+          `INSERT INTO alamat (akun_id, zona_id, alamat_teks, patokan) VALUES ($1, $2, 'Jl. Fiktif 9', 'Dekat masjid') RETURNING id`,
+          [p.akunId, fx.id["zona"]],
+        )
+      )[0]?.["id"],
+    );
+    await fx.q(
+      `UPDATE peserta_grup SET cara_kirim = 'ANTAR_RUMAH', drop_point_id = NULL, alamat_id = $2 WHERE id = $1`,
+      [p.pesertaId, alamatId],
+    );
+    const hp = String(
+      (await fx.q(`SELECT nomor_hp_e164 FROM akun WHERE id = $1`, [p.akunId]))[0]?.[
+        "nomor_hp_e164"
+      ],
+    );
+    const url = `/api/admin/grup/${g.grupId}/peserta/${p.pesertaId}/kontak`;
+    // Bawaan detail tetap tersamar (nomor penuh tidak dikirim).
+    const d = await app.inject({
+      method: "GET",
+      url: `/api/admin/grup/${g.grupId}`,
+      headers: owner,
+    });
+    expect(d.body).not.toContain(hp);
+    // Admin tanpa pii.lihat → 403 sebelum TOTP; tanpa alasan → 400; TOTP salah → 403.
+    const tanpaIzin = await app.inject({
+      method: "POST",
+      url,
+      headers: adm,
+      payload: { alasan: "uji", kodeTotp: totp(rahasiaAdmin) },
+    });
+    expect(tanpaIzin.json<{ kode: string }>().kode).toBe("TANPA_IZIN");
+    expect(
+      (await app.inject({ method: "POST", url, headers: owner, payload: { kodeTotp: "000000" } }))
+        .statusCode,
+    ).toBe(400);
+    const salah = await app.inject({
+      method: "POST",
+      url,
+      headers: owner,
+      payload: { alasan: "uji", kodeTotp: "000000" },
+    });
+    expect(salah.json<{ kode: string }>().kode).toBe("TOTP_TIDAK_VALID");
+    // IDOR: peserta grup lain lewat URL grup ini → 404.
+    const idor = await app.inject({
+      method: "POST",
+      url: `/api/admin/grup/${g.grupId}/peserta/${g2.anggota[0]?.pesertaId ?? ""}/kontak`,
+      headers: owner,
+      payload: { alasan: "uji idor", kodeTotp: totp(rahasiaOwner) },
+    });
+    expect(idor.statusCode).toBe(404);
+    const sebelum = await fx.angka(
+      `SELECT count(*)::int AS v FROM log_admin WHERE entitas_jenis = 'peserta_grup'`,
+    );
+    const ok = await app.inject({
+      method: "POST",
+      url,
+      headers: cs,
+      payload: { alasan: "Pembeli minta dihubungi kurir", kodeTotp: totp(rahasiaCs) },
+    });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.headers["cache-control"]).toMatch(/no-store/);
+    expect(ok.json()).toEqual({
+      kontak: {
+        nama: "Budi",
+        hp,
+        caraKirim: "ANTAR_RUMAH",
+        alamat: "Jl. Fiktif 9",
+        patokan: "Dekat masjid",
+        catatanKurir: null,
+      },
+    });
+    const log = await fx.q(
+      `SELECT izin_kode, alasan, sesudah, ip_hmac IS NOT NULL AS ip FROM log_admin
+        WHERE entitas_jenis = 'peserta_grup' AND entitas_id = $1`,
+      [p.pesertaId],
+    );
+    expect(log).toEqual([
+      {
+        izin_kode: "pii.lihat",
+        alasan: "Pembeli minta dihubungi kurir",
+        sesudah: {
+          tindakan: "KONTAK_PENUH_DITAMPILKAN",
+          kolom: ["nama", "hp", "alamat", "patokan"],
+        },
+        ip: true,
+      },
+    ]);
+    // IDOR & TOTP salah tidak tercatat sebagai tampilan.
+    expect(
+      await fx.angka(
+        `SELECT count(*)::int AS v FROM log_admin WHERE entitas_jenis = 'peserta_grup'`,
+      ),
+    ).toBe(sebelum + 1);
+    expect(JSON.stringify(log)).not.toContain(hp.slice(3));
+    expect(
+      await fx.angka(
+        `SELECT count(*)::int AS v FROM log_audit WHERE jenis = 'KONTAK_PENUH_DITAMPILKAN' AND ref_id = $1`,
+        [p.pesertaId],
+      ),
+    ).toBe(1);
+    // Setiap tampilan = satu log (bukan sekali per sesi).
+    await app.inject({
+      method: "POST",
+      url,
+      headers: owner,
+      payload: { alasan: "Kedua kali", kodeTotp: totp(rahasiaOwner) },
+    });
+    expect(
+      await fx.angka(
+        `SELECT count(*)::int AS v FROM log_admin WHERE entitas_jenis = 'peserta_grup' AND entitas_id = $1`,
+        [p.pesertaId],
+      ),
+    ).toBe(2);
+    // Alamat hidup yang sudah dihapus pembeli tidak ditampilkan lagi (tanpa salinan F-25 → kosong).
+    await fx.q(`UPDATE alamat SET dihapus_pada = now() WHERE id = $1`, [alamatId]);
+    const sesudahHapus = await app.inject({
+      method: "POST",
+      url,
+      headers: owner,
+      payload: { alasan: "Setelah alamat dihapus", kodeTotp: totp(rahasiaOwner) },
+    });
+    expect(sesudahHapus.json<{ kontak: { alamat: string | null } }>().kontak.alamat).toBeNull();
   });
 
   it("daftar & ekspor pesanan tanpa PII; ekspor tercatat; izin ekspor terpisah", async () => {

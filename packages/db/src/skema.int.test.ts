@@ -5,7 +5,16 @@ import { sql } from "drizzle-orm";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buatDb, jalankanMigrasi, tutupDb, type Db } from "./koneksi.js";
-import { jalankanSeed, KATA_TERLARANG, SEED_KATEGORI } from "./seed.js";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { FOLDER_MIGRASI } from "./koneksi.js";
+import {
+  jalankanSeed,
+  KATA_TERLARANG,
+  pasanganPeranIzinSeed,
+  SEED_IZIN_CS,
+  SEED_KATEGORI,
+} from "./seed.js";
 import { JENIS_TINJAUAN } from "./skema/log.js";
 
 const URL_ADMIN = process.env["DATABASE_URL_TEST"];
@@ -93,6 +102,76 @@ describe.skipIf(!URL_ADMIN)("skema database T-013a (PostgreSQL nyata)", () => {
       expect(izinAdmin.rows.map((x) => (x as { izin_kode: string }).izin_kode)).not.toContain(
         "saldo.setujui",
       );
+    });
+
+    it("T-072 AG-01: 4 peran; batalkan grup/slot hanya owner + operasional_senior; cs baca saja + pii.lihat; seed = DB", async () => {
+      await jalankanSeed(db);
+      const baris = async (s: string) =>
+        (await q(s)).rows.map((r) => Object.values(r as Record<string, string>).join(":"));
+      expect(await baris("SELECT kode FROM peran ORDER BY kode")).toEqual([
+        "admin",
+        "cs",
+        "operasional_senior",
+        "owner",
+      ]);
+      expect(
+        await baris(
+          `SELECT peran_kode, izin_kode FROM peran_izin
+            WHERE izin_kode IN ('grup.batalkan', 'slot.batalkan') ORDER BY 1, 2`,
+        ),
+      ).toEqual([
+        "operasional_senior:grup.batalkan",
+        "operasional_senior:slot.batalkan",
+        "owner:grup.batalkan",
+        "owner:slot.batalkan",
+      ]);
+      expect(
+        await baris(`SELECT izin_kode FROM peran_izin WHERE peran_kode = 'cs' ORDER BY 1`),
+      ).toEqual([...SEED_IZIN_CS].sort());
+      // operasional_senior ⊇ admin; admin tidak punya izin khusus owner.
+      expect(
+        await baris(`SELECT izin_kode FROM peran_izin a WHERE peran_kode = 'admin'
+                      AND NOT EXISTS (SELECT 1 FROM peran_izin o WHERE o.peran_kode = 'operasional_senior'
+                                        AND o.izin_kode = a.izin_kode)`),
+      ).toEqual([]);
+      // Isi DB setelah migrasi + seed = pemetaan seed persis.
+      const harap = pasanganPeranIzinSeed()
+        .map((x) => `${x.peranKode}:${x.izinKode}`)
+        .sort();
+      expect(await baris("SELECT peran_kode, izin_kode FROM peran_izin ORDER BY 1, 2")).toEqual(
+        harap,
+      );
+    });
+
+    it("T-072 AG-01: migrasi 0033 pada DB lama (admin memegang grup/slot.batalkan) mencabut hak admin & mengisi peran baru", async () => {
+      // Simulasi DB lama: hak admin seperti sebelum 0033, peran baru belum punya izin.
+      await q(`DELETE FROM peran_izin WHERE peran_kode IN ('operasional_senior', 'cs')`);
+      await q(
+        `INSERT INTO peran_izin (peran_kode, izin_kode) VALUES ('admin', 'grup.batalkan'), ('admin', 'slot.batalkan')`,
+      );
+      const isi = readFileSync(join(FOLDER_MIGRASI, "0033_admin_cod_masuk_t072.sql"), "utf8");
+      const pernyataan = isi
+        .split("--> statement-breakpoint")
+        .filter((s) => /"peran_izin"|INSERT INTO "peran"|INSERT INTO "izin"/.test(s));
+      expect(pernyataan.length).toBeGreaterThanOrEqual(6);
+      for (const s of pernyataan) await q(s);
+      const baris = async (s: string) =>
+        (await q(s)).rows.map((r) => Object.values(r as Record<string, string>).join(":"));
+      expect(
+        await baris(
+          `SELECT peran_kode FROM peran_izin WHERE izin_kode = 'grup.batalkan' ORDER BY 1`,
+        ),
+      ).toEqual(["operasional_senior", "owner"]);
+      expect(
+        await baris(`SELECT izin_kode FROM peran_izin WHERE peran_kode = 'cs' ORDER BY 1`),
+      ).toEqual([...SEED_IZIN_CS].sort());
+      expect(
+        await baris(
+          `SELECT count(*)::text FROM peran_izin WHERE peran_kode = 'operasional_senior'`,
+        ),
+      ).toEqual([
+        String(pasanganPeranIzinSeed().filter((x) => x.peranKode === "operasional_senior").length),
+      ]);
     });
 
     it("tidak ada kategori rokok/bir/alkohol", async () => {

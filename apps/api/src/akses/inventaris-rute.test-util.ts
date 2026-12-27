@@ -94,6 +94,7 @@ export const INVENTARIS_RUTE: Readonly<Record<string, KelasRute>> = {
   "PUT /api/grup/:kode/keranjang/:satuanJualId": { jenis: "PEMBELI_ID", sumber: "GRUP" },
   "DELETE /api/grup/:kode/keranjang/:satuanJualId": { jenis: "PEMBELI_ID", sumber: "GRUP" },
   "POST /api/grup/:kode/keluar": { jenis: "PEMBELI_ID", sumber: "GRUP" },
+  "POST /api/grup/:kode/pindah-slot": { jenis: "PEMBELI_ID", sumber: "GRUP" },
   "GET /api/grup/:kode/checkout": { jenis: "PEMBELI_ID", sumber: "GRUP" },
   "PUT /api/grup/:kode/tujuan": { jenis: "PEMBELI_ID", sumber: "GRUP" },
   "PUT /api/grup/:kode/siap": { jenis: "PEMBELI_ID", sumber: "GRUP" },
@@ -152,6 +153,8 @@ export const INVENTARIS_RUTE: Readonly<Record<string, KelasRute>> = {
   "GET /api/admin/grup/:id": izin("grup.lihat"),
   "POST /api/admin/grup/:id/lepas-tahan": izin("grup.lepas_tahan"),
   "POST /api/admin/grup/:id/batalkan": izin("grup.batalkan"),
+  // T-072 AG-06: kontak penuh per peserta (TOTP + alasan, tercatat).
+  "POST /api/admin/grup/:id/peserta/:pesertaId/kontak": izin("pii.lihat"),
   "GET /api/admin/slot": izin("grup.lihat"),
   "POST /api/admin/slot/:id/batalkan": izin("slot.batalkan"),
   "GET /api/admin/tinjauan": izin("grup.lihat"),
@@ -172,6 +175,7 @@ export const INVENTARIS_RUTE: Readonly<Record<string, KelasRute>> = {
   // T-071 AL-02: verifikasi titik antar oleh kurir (kotak centang, tercatat).
   "POST /api/admin/pengiriman/slot/:slotId/paket/:paketId/verifikasi-titik":
     izin("pengiriman.ubah_status"),
+  "POST /api/admin/pengiriman/slot/:slotId/paket/:paketId/kontak": izin("pii.lihat"),
   "POST /api/admin/pengiriman/slot/:slotId/paket/:paketId/serah-kode":
     izin("pengiriman.serah_kode"),
   // T-038 impor CSV produk (kolom harga/produk juga diperiksa per baris: harga.ubah / produk.ubah, IC-08).
@@ -188,6 +192,7 @@ export const INVENTARIS_RUTE: Readonly<Record<string, KelasRute>> = {
   "POST /api/admin/cod/cari": izin("cod.lihat"),
   "GET /api/admin/cod/akun/:id": izin("cod.lihat"),
   "POST /api/admin/cod/akun/:id/cabut": izin("cod.cabut"),
+  "POST /api/admin/cod/akun/:id/blokir": izin("cod.blokir"),
   "GET /api/admin/cod/ambang": izin("cod.lihat"),
   "POST /api/admin/cod/ambang": izin("cod.ambang_ubah"),
   // T-051 penyelesaian pesanan COD (TOTP ulang per tindakan; four-eyes K-60 di repo & CHECK DB).
@@ -196,6 +201,7 @@ export const INVENTARIS_RUTE: Readonly<Record<string, KelasRute>> = {
   "POST /api/admin/cod/pesanan/:id/tunai": izin("cod.tunai_catat"),
   "POST /api/admin/cod/pesanan/:id/tunai/putuskan": izin("cod.tunai_setujui"),
   "POST /api/admin/cod/pesanan/:id/antar": izin("cod.antar_catat"),
+  "POST /api/admin/cod/pesanan/:id/batalkan": izin("cod.batal_pesanan"),
   // T-063 (keputusan.md §17 sementara): jadwal ulang, barang kembali, selisih tunai (owner four-eyes).
   "GET /api/admin/cod/retur": izin("cod.lihat"),
   "POST /api/admin/cod/pesanan/:id/jadwal-ulang": izin("cod.jadwal_ulang"),

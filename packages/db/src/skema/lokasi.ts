@@ -45,7 +45,7 @@ export const zona = pgTable(
       .notNull()
       .references(() => gudang.id, { onDelete: "restrict" }),
     aktif: boolean("aktif").notNull().default(false),
-    // T-071 (0032, AL-02): ongkir minimum antar rumah zona ini (diisi pemilik); NULL = antar rumah tidak tersedia.
+    // T-071 (0034, AL-02): ongkir minimum antar rumah zona ini (diisi pemilik); NULL = antar rumah tidak tersedia.
     ongkirMinimumRp: bigint("ongkir_minimum_rp", { mode: "number" }),
     ...kolomAudit,
   },

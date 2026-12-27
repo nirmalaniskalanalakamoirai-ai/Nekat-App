@@ -3,6 +3,7 @@
 // ditampilkan sekali, TOTP wajib dikonfirmasi dengan satu kode sebelum akun tersimpan (H9).
 import { randomBytes } from "node:crypto";
 import type { RepoAuthAdmin } from "@nekat/db";
+import { PERAN_ADMIN, type PeranAdmin } from "@nekat/domain";
 import type { KonfigAdmin } from "./konfig.js";
 import {
   buatKodePemulihan,
@@ -14,8 +15,8 @@ import {
   type ParameterScrypt,
 } from "./kripto.js";
 
-export const PERAN_ADMIN = ["owner", "admin"] as const;
-export type PeranAdmin = (typeof PERAN_ADMIN)[number];
+// T-072 AG-01: daftar peran dari @nekat/domain (owner, admin, operasional_senior, cs).
+export { PERAN_ADMIN, type PeranAdmin } from "@nekat/domain";
 
 export const SANDI_MIN = 12;
 export const SANDI_MAKS = 128;

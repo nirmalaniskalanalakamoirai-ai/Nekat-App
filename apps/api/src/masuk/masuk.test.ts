@@ -102,6 +102,7 @@ function repoPalsu(anggaranUlang = true): RepoMasukPembeli & { batal: [string, b
       return Promise.resolve();
     },
     verifikasiOtp: () => Promise.resolve({ ok: false, alasan: "TIDAK_BERLAKU" }),
+    pemakaianAnggaran: () => Promise.resolve({ jam: 0, hari: 0 }),
     cariSesi: () => Promise.resolve(null),
     sentuhSesi: () => Promise.resolve(),
     cabutSesi: () => Promise.resolve(),
@@ -269,6 +270,95 @@ describe("layanan: kirim OTP sinkron (T-010 §3.3a)", () => {
   });
 });
 
+describe("layanan: captcha W-06 (T-072)", () => {
+  const tidur = () => Promise.resolve();
+  const NOMOR = "+6281200002222";
+  const IP = "203.0.113.2";
+  const konfig: KonfigMasuk = {
+    ...KONFIG_MASUK_UJI,
+    kebijakan: { ...KEBIJAKAN_OTP_BAWAAN, anggaranPerJam: 100, anggaranPerHari: 1_000 },
+    captchaAmbangPersen: 70,
+  };
+  function repoPakai(jam: number, hari: number) {
+    const r = repoPalsu();
+    let buat = 0;
+    return {
+      ...r,
+      pemakaianAnggaran: () => Promise.resolve({ jam, hari }),
+      buatOtp: (d: Parameters<RepoMasukPembeli["buatOtp"]>[0]) => {
+        buat++;
+        return r.buatOtp(d);
+      },
+      get jumlahBuat() {
+        return buat;
+      },
+    };
+  }
+
+  it("tanpa penyedia captcha → tidak pernah diminta walau anggaran hampir habis (gagal terbuka)", async () => {
+    const repo = repoPakai(99, 999);
+    const l = new LayananMasukPembeli({ repo, gateway: gatewayGagal([]), konfig, tidur });
+    expect((await l.mintaOtp(NOMOR, IP)).ok).toBe(true);
+  });
+
+  it("penyedia ada + anggaran ≥ ambang → token wajib; token salah/galat → CAPTCHA tanpa OTP dibuat", async () => {
+    const periksa = vi.fn((token: string, ipHmac: Buffer) => {
+      expect(ipHmac.length).toBe(32);
+      if (token === "galat") return Promise.reject(new Error("penyedia mati"));
+      return Promise.resolve(token === "lolos");
+    });
+    const lapor = vi.fn();
+    const repo = repoPakai(70, 10);
+    const l = new LayananMasukPembeli({
+      repo,
+      gateway: gatewayGagal([]),
+      konfig,
+      tidur,
+      lapor,
+      captcha: { periksa },
+    });
+    expect(await l.mintaOtp(NOMOR, IP)).toEqual({ ok: false, alasan: "CAPTCHA" });
+    expect(await l.mintaOtp(NOMOR, IP, "salah")).toEqual({ ok: false, alasan: "CAPTCHA" });
+    expect(await l.mintaOtp(NOMOR, IP, "galat")).toEqual({ ok: false, alasan: "CAPTCHA" });
+    expect(repo.jumlahBuat).toBe(0);
+    expect((await l.mintaOtp(NOMOR, IP, "lolos")).ok).toBe(true);
+    expect(repo.jumlahBuat).toBe(1);
+    expect(lapor).toHaveBeenCalledWith({ jenis: "OTP_CAPTCHA_DIMINTA", lolos: true });
+    // Tanpa token: penyedia tidak dipanggil.
+    expect(periksa).toHaveBeenCalledTimes(3);
+  });
+
+  it("anggaran di bawah ambang → captcha tidak diminta", async () => {
+    const periksa = vi.fn(() => Promise.resolve(false));
+    const l = new LayananMasukPembeli({
+      repo: repoPakai(69, 699),
+      gateway: gatewayGagal([]),
+      konfig,
+      tidur,
+      captcha: { periksa },
+    });
+    expect((await l.mintaOtp(NOMOR, IP)).ok).toBe(true);
+    expect(periksa).not.toHaveBeenCalled();
+  });
+
+  it("verifikasi TUNGGU dari repo (jeda bertahap) → BATAS + tungguDetik", async () => {
+    const repo = {
+      ...repoPalsu(),
+      verifikasiOtp: () =>
+        Promise.resolve({ ok: false as const, alasan: "TUNGGU" as const, tungguDetik: 45 }),
+    };
+    const l = new LayananMasukPembeli({ repo, gateway: gatewayGagal([]), konfig, tidur });
+    const h = await l.verifikasi({
+      nomorE164: NOMOR,
+      kode: "123456",
+      waOptin: false,
+      ip: IP,
+      tokenLama: null,
+    });
+    expect(h).toEqual({ ok: false, alasan: "BATAS", tungguDetik: 45 });
+  });
+});
+
 describe("syarat endpoint dev (NODE_ENV × WA_MODE)", () => {
   it.each([
     ["development", "log", true],
@@ -377,6 +467,33 @@ describe("rute masuk", () => {
     expect(salah.statusCode).toBe(400);
     expect(salah.json()).toMatchObject({ kode: "NOMOR_HP_TIDAK_VALID" });
     expect(salah.body).not.toContain("021-555");
+  });
+
+  it("W-06: CAPTCHA → 403 CAPTCHA_WAJIB; token captcha diteruskan ke layanan; token terlalu panjang → 400", async () => {
+    const token: (string | undefined)[] = [];
+    const l = layananPalsu({
+      mintaOtp: (_n, _ip, t) => {
+        token.push(t);
+        return Promise.resolve({ ok: false, alasan: "CAPTCHA" });
+      },
+    });
+    const app = buatApp({ logger: false, masuk: { layanan: l, originDiizinkan: [] } });
+    const r = await app.inject({
+      method: "POST",
+      url: "/api/masuk/otp",
+      headers: JSON_H,
+      payload: { nomorHp: "0812-0000-1111", captchaToken: "tok-uji" },
+    });
+    expect(r.statusCode).toBe(403);
+    expect(r.json()).toMatchObject({ kode: "CAPTCHA_WAJIB" });
+    expect(token).toEqual(["tok-uji"]);
+    const panjang = await app.inject({
+      method: "POST",
+      url: "/api/masuk/otp",
+      headers: JSON_H,
+      payload: { nomorHp: "0812-0000-1111", captchaToken: "x".repeat(4097) },
+    });
+    expect(panjang.statusCode).toBe(400);
   });
 
   it("mutasi wajib JSON; Origin asing / sec-fetch-site cross-site ditolak", async () => {

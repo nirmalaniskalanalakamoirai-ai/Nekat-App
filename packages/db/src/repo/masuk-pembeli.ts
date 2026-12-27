@@ -16,9 +16,14 @@
 //   … WHERE percobaan < maks RETURNING). Baris OTP terkunci sampai transaksi selesai, sehingga tebakan
 //   paralel diserialkan: paling banyak `maksPercobaan` tebakan per kode, dan kode benar hanya bisa
 //   dipakai sekali (sesi tidak ganda).
-// - Penghitung gagal harian per nomor (`otp_gagal_harian.gagal`) dipesan di transaksi yang sama dan
-//   TIDAK di-reset oleh kirim ulang. Kode benar mengembalikan jatahnya sendiri.
+// - Penghitung gagal harian per (nomor, IP) (`otp_gagal_ip_harian.gagal`, T-072 W-06) dipesan di transaksi yang
+//   sama dan TIDAK di-reset oleh kirim ulang. Kode benar mengembalikan jatahnya sendiri. Setelah beberapa gagal,
+//   (nomor, IP) itu wajib menunggu jeda bertahap (`gagal_terakhir_pada` + jeda dari domain) sebelum mencoba lagi.
+//   Penghitung per nomor `otp_gagal_harian.gagal` tetap naik untuk pemantauan tetapi TIDAK memblokir nomor:
+//   penyerang dari IP lain tidak bisa menghabiskan jatah korban. Tebakan total tetap terbatas oleh
+//   `maksPercobaan` per kode × `maksKirimPerHari` per nomor.
 import { createHash } from "node:crypto";
+import { sisaJedaGagalOtpDetik } from "@nekat/domain";
 import { and, eq, gt, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import type { Db } from "../koneksi.js";
 import {
@@ -99,7 +104,7 @@ export interface BatasKirimOtp {
   readonly maksPercobaan: number;
   readonly jedaKirimUlangDetik: number;
   readonly maksKirimPerHari: number;
-  /** Gagal harian sudah ≥ batas → kirim ditolak (tanpa WA). */
+  /** Gagal harian (nomor, IP peminta) sudah ≥ batas → kirim ditolak (tanpa WA). W-06. */
   readonly maksGagalPerHari: number;
   /** 0 = tanpa batas. */
   readonly anggaranPerJam: number;
@@ -137,7 +142,16 @@ export interface DataVerifikasiOtp {
   readonly sekarang: Date;
   readonly tanggalWib: string;
   readonly maksPercobaan: number;
+  /** Batas gagal per (nomor, IP) per hari WIB (W-06). */
   readonly maksGagalPerHari: number;
+  /** HMAC IP peminta (kunci penghitung gagal per (nomor, IP), W-06). */
+  readonly ipHmac: Buffer;
+  /** Jeda bertahap W-06 (lihat `jedaGagalOtpDetik` di domain). */
+  readonly jedaGagal: {
+    readonly jedaGagalMulai: number;
+    readonly jedaGagalDasarDetik: number;
+    readonly jedaGagalMaksDetik: number;
+  };
   readonly sesiBaru: { readonly idHash: Buffer; readonly kedaluwarsaPada: Date };
   /** Sesi pembeli lama di cookie yang sama → dicabut saat login (rotasi, CWE-384). */
   readonly sesiLamaHash: Buffer | null;
@@ -153,7 +167,9 @@ export type HasilVerifikasiOtp =
       readonly ok: false;
       readonly alasan: "TIDAK_BERLAKU" | "BATAS_HARIAN" | "AKUN_TIDAK_AKTIF" | "SIBUK";
     }
-  | { readonly ok: false; readonly alasan: "KODE_SALAH"; readonly sisaPercobaan: number };
+  | { readonly ok: false; readonly alasan: "KODE_SALAH"; readonly sisaPercobaan: number }
+  /** W-06: (nomor, IP) ini masih dalam jeda bertahap; jatah percobaan kode TIDAK dipakai. */
+  | { readonly ok: false; readonly alasan: "TUNGGU"; readonly tungguDetik: number };
 
 export interface SesiPembeliAktif {
   readonly akunId: string;
@@ -201,6 +217,11 @@ export interface RepoMasukPembeli {
     b: { readonly anggaranPerJam: number; readonly anggaranPerHari: number },
   ): Promise<boolean>;
   verifikasiOtp(d: DataVerifikasiOtp): Promise<HasilVerifikasiOtp>;
+  /** W-06: unit anggaran global yang sudah terpakai jam ini (UTC) & hari ini (WIB), untuk ambang captcha. */
+  pemakaianAnggaran(
+    sekarang: Date,
+    tanggalWib: string,
+  ): Promise<{ readonly jam: number; readonly hari: number }>;
   /**
    * Sesi pembeli hidup (belum dicabut/kedaluwarsa/idle) milik akun yang belum dianonimkan, beserta
    * status akun. Pemanggil WAJIB memeriksa `statusAkun` (AKTIF saja yang boleh beraksi).
@@ -257,14 +278,19 @@ async function buatOtpTx(tx: Tx, d: DataOtpBaru): Promise<HasilBuatOtp> {
     });
   }
 
-  // 2. Batas harian per nomor: gagal verifikasi sudah ≥ batas → tidak ada gunanya mengirim kode
-  //    (verifikasi pasti ditolak); kirim harian dipesan atomik.
+  // 2. Batas harian: gagal verifikasi (nomor, IP peminta) sudah ≥ batas → tidak ada gunanya mengirim kode
+  //    (verifikasi dari IP ini pasti ditolak, W-06); kirim harian per nomor dipesan atomik.
+  const gagalIp = await tx.execute<{ gagal: number }>(sql`
+    SELECT gagal FROM otp_gagal_ip_harian
+     WHERE hp_hmac = ${d.hpHmac} AND ip_hmac = ${d.ipHmac} AND tanggal = ${d.tanggalWib}::date`);
+  if ((gagalIp.rows[0]?.gagal ?? 0) >= b.maksGagalPerHari) {
+    throw new TolakOtp({ ok: false, alasan: "BATAS_HP" });
+  }
   const harian = await tx.execute<{ kirim: number }>(sql`
     INSERT INTO otp_gagal_harian (hp_hmac, tanggal, gagal, kirim)
     VALUES (${d.hpHmac}, ${d.tanggalWib}::date, 0, 1)
     ON CONFLICT (hp_hmac, tanggal) DO UPDATE SET kirim = otp_gagal_harian.kirim + 1
      WHERE otp_gagal_harian.kirim < ${b.maksKirimPerHari}
-       AND otp_gagal_harian.gagal < ${b.maksGagalPerHari}
     RETURNING kirim`);
   if (harian.rows.length === 0) throw new TolakOtp({ ok: false, alasan: "BATAS_HP" });
 
@@ -352,11 +378,45 @@ export function buatRepoMasukPembeli(db: Db): RepoMasukPembeli {
       });
     },
 
+    async pemakaianAnggaran(sekarang, tanggalWib) {
+      const r = await db.execute<{ hp_hmac: Buffer; kirim: number }>(sql`
+        SELECT hp_hmac, kirim FROM otp_gagal_harian
+         WHERE tanggal = ${tanggalWib}::date
+           AND hp_hmac IN (${kunciAnggaran(`jam:${sekarang.toISOString().slice(0, 13)}`)},
+                           ${kunciAnggaran("hari")})`);
+      const jamKunci = kunciAnggaran(`jam:${sekarang.toISOString().slice(0, 13)}`);
+      let jam = 0;
+      let hari = 0;
+      for (const b of r.rows) {
+        if (Buffer.from(b.hp_hmac).equals(jamKunci)) jam = b.kirim;
+        else hari = b.kirim;
+      }
+      return { jam, hari };
+    },
+
     async verifikasiOtp(d) {
       try {
         return await denganUlangDeadlock(() =>
           db.transaction(async (tx) => {
             await kunciNomor(tx, d.hpHmac);
+            // 0. W-06: (nomor, IP) yang sudah habis jatah gagal hari ini / masih dalam jeda bertahap → tolak
+            //    SEBELUM jatah percobaan kode dipakai (kunci nomor menyerialkan pemeriksaan ini).
+            const gi = await tx.execute<{ gagal: number; terakhir: Date | string | null }>(sql`
+              SELECT gagal, gagal_terakhir_pada AS terakhir FROM otp_gagal_ip_harian
+               WHERE hp_hmac = ${d.hpHmac} AND ip_hmac = ${d.ipHmac} AND tanggal = ${d.tanggalWib}::date`);
+            const giBaris = gi.rows[0];
+            if (giBaris) {
+              if (giBaris.gagal >= d.maksGagalPerHari) {
+                throw new Batal({ ok: false, alasan: "BATAS_HARIAN" });
+              }
+              const tunggu = sisaJedaGagalOtpDetik(
+                giBaris.gagal,
+                giBaris.terakhir === null ? null : new Date(giBaris.terakhir),
+                d.sekarang,
+                d.jedaGagal,
+              );
+              if (tunggu > 0) return { ok: false, alasan: "TUNGGU", tungguDetik: tunggu } as const;
+            }
             // 1. Pesan jatah percobaan kode (atomik, mengunci baris sampai commit).
             const jatah = await tx.execute<{
               id: string;
@@ -372,15 +432,20 @@ export function buatRepoMasukPembeli(db: Db): RepoMasukPembeli {
             const otp = jatah.rows[0];
             if (!otp) return { ok: false, alasan: "TIDAK_BERLAKU" } as const;
 
-            // 2. Pesan jatah gagal harian per nomor. Habis → seluruh transaksi dibatalkan (jatah kode
-            //    tidak terpakai) dan kode TIDAK dibandingkan.
+            // 2. Pesan jatah gagal harian per (nomor, IP) (W-06). Habis → seluruh transaksi dibatalkan (jatah
+            //    kode tidak terpakai) dan kode TIDAK dibandingkan. Per nomor dicatat untuk pemantauan saja.
             const gagal = await tx.execute<{ gagal: number }>(sql`
-            INSERT INTO otp_gagal_harian (hp_hmac, tanggal, gagal, kirim)
-            VALUES (${d.hpHmac}, ${d.tanggalWib}::date, 1, 0)
-            ON CONFLICT (hp_hmac, tanggal) DO UPDATE SET gagal = otp_gagal_harian.gagal + 1
-             WHERE otp_gagal_harian.gagal < ${d.maksGagalPerHari}
+            INSERT INTO otp_gagal_ip_harian (hp_hmac, ip_hmac, tanggal, gagal, gagal_terakhir_pada)
+            VALUES (${d.hpHmac}, ${d.ipHmac}, ${d.tanggalWib}::date, 1, ${d.sekarang})
+            ON CONFLICT (hp_hmac, ip_hmac, tanggal) DO UPDATE
+               SET gagal = otp_gagal_ip_harian.gagal + 1, gagal_terakhir_pada = ${d.sekarang}
+             WHERE otp_gagal_ip_harian.gagal < ${d.maksGagalPerHari}
             RETURNING gagal`);
             if (gagal.rows.length === 0) throw new Batal({ ok: false, alasan: "BATAS_HARIAN" });
+            await tx.execute(sql`
+            INSERT INTO otp_gagal_harian (hp_hmac, tanggal, gagal, kirim)
+            VALUES (${d.hpHmac}, ${d.tanggalWib}::date, 1, 0)
+            ON CONFLICT (hp_hmac, tanggal) DO UPDATE SET gagal = otp_gagal_harian.gagal + 1`);
 
             // 3. Bandingkan (constant-time, di API).
             if (!d.cocok(Buffer.from(otp.kode_hmac), otp.kode_kunci_versi)) {
@@ -405,6 +470,10 @@ export function buatRepoMasukPembeli(db: Db): RepoMasukPembeli {
             await tx.execute(sql`
             UPDATE otp_gagal_harian SET gagal = GREATEST(gagal - 1, 0)
              WHERE hp_hmac = ${d.hpHmac} AND tanggal = ${d.tanggalWib}::date`);
+            // Kode benar: jatah gagal (nomor, IP) dikembalikan & jeda dihapus (pemilik nomor sudah terbukti).
+            await tx.execute(sql`
+            UPDATE otp_gagal_ip_harian SET gagal = GREATEST(gagal - 1, 0), gagal_terakhir_pada = NULL
+             WHERE hp_hmac = ${d.hpHmac} AND ip_hmac = ${d.ipHmac} AND tanggal = ${d.tanggalWib}::date`);
 
             // 5. Satu akun per nomor terverifikasi (hp_hmac UK). Akun lama dengan versi kunci HMAC lama
             //    dikenali lewat semua versi, lalu di-HMAC ulang dengan versi terbaru (M11).

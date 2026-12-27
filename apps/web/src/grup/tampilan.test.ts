@@ -7,6 +7,7 @@ import {
   putuskanTampilan,
   ringkasanSyarat,
   teksProgresAkun,
+  pilihanPindahJadwal,
   teksSetelahKeluar,
   teksStatusGrup,
   type GalatRingkas,
@@ -209,6 +210,14 @@ describe("ikut grup", () => {
     );
     expect(teksSetelahKeluar({ hostDipindah: true, grupBatal: false })).toMatch(/host pindah/);
     expect(teksSetelahKeluar({ hostDipindah: false, grupBatal: true })).toMatch(/dibatalkan/);
+  });
+
+  it("O-09: pilihan pindah jadwal tidak memuat slot grup sekarang", () => {
+    expect(pilihanPindahJadwal([{ id: "a" }, { id: "b" }, { id: "c" }], "b")).toEqual([
+      { id: "a" },
+      { id: "c" },
+    ]);
+    expect(pilihanPindahJadwal([], "b")).toEqual([]);
   });
 });
 

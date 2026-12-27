@@ -560,6 +560,8 @@ describe.skipIf(!URL_ADMIN)("T-041 laporan harian (PostgreSQL nyata)", () => {
     expect(izin).toEqual([
       { peran_kode: "owner", izin_kode: "laporan.keuangan" },
       { peran_kode: "admin", izin_kode: "laporan.lihat" },
+      // T-072 AG-01: operasional_senior = izin admin.
+      { peran_kode: "operasional_senior", izin_kode: "laporan.lihat" },
       { peran_kode: "owner", izin_kode: "laporan.lihat" },
     ]);
   });

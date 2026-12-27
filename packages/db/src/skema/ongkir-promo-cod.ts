@@ -367,6 +367,14 @@ export const statusCod = pgTable(
     versi: bigint("versi", { mode: "number" }).notNull().default(1),
     /** T-034 (0021): id log_status_cod terakhir yang dipakai perubahan (diisi trigger; satu log per perubahan). */
     logTerakhirId: bigint("log_terakhir_id", { mode: "number" }),
+    /**
+     * T-072 (0033, K-53): akun ditandai "blokir COD" oleh admin → COD tidak pernah aktif (CHECK) dan hitungan minggu
+     * tidak naik (trigger) sampai blokir dilepas. Jejak blokir/lepas terakhir: waktu, admin, alasan.
+     */
+    blokirCod: boolean("blokir_cod").notNull().default(false),
+    blokirDiubahPada: ts("blokir_diubah_pada"),
+    blokirOleh: uuid("blokir_oleh").references(() => admin.id, { onDelete: "restrict" }),
+    alasanBlokir: text("alasan_blokir"),
     ...kolomAudit,
   },
   () => [
@@ -374,6 +382,7 @@ export const statusCod = pgTable(
     check("status_cod_versi_positif", sql`versi >= 1`),
     // Keputusan §2: COD hanya setelah lolos 3 minggu berturut-turut.
     check("status_cod_aktif_tiga_minggu", sql`NOT aktif OR minggu_lolos_berturut >= 3`),
+    check("status_cod_blokir_nonaktif", sql`NOT (blokir_cod AND aktif)`),
     check(
       "status_cod_cabut_lengkap",
       sql`(dicabut_manual_pada IS NULL AND dicabut_oleh IS NULL AND alasan_cabut IS NULL)
@@ -382,7 +391,13 @@ export const statusCod = pgTable(
   ],
 );
 
-export const JENIS_LOG_STATUS_COD = ["EVALUASI_MINGGUAN", "CABUT_MANUAL"] as const;
+export const JENIS_LOG_STATUS_COD = [
+  "EVALUASI_MINGGUAN",
+  "CABUT_MANUAL",
+  // T-072 (0033, K-53)
+  "BLOKIR",
+  "BUKA_BLOKIR",
+] as const;
 
 /**
  * T-034 (0021): riwayat perubahan `status_cod`, append-only; `id`/`txid`/`dibuat_pada` diisi trigger. Trigger

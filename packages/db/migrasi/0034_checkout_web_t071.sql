@@ -12,8 +12,7 @@
 --   3. AL-02: `paket.titik_diverifikasi_pada/_oleh` (verifikasi titik antar oleh kurir, lihat bagian 3 di bawah).
 --   4. AL-02: `zona.ongkir_minimum_rp` (angka pemilik; NULL = antar rumah zona itu tidak tersedia, bagian 4).
 -- Semua fungsi baru: `SET search_path = pg_catalog, public, pg_temp` (CWE-426).
--- NOMOR: 0032 di cabang T-071 (setelah 0031 T-067 di main). Akan dinomori ulang saat merge setelah PR #95
--- (yang juga memakai 0032). `when` 1798300000000 > 0031 (1798200000000).
+-- NOMOR: 0034 (setelah 0032 T-068 di main dan 0033 T-072). `when` 1798700000000 > 0033 (1798600000000).
 
 ALTER TABLE "baris_invoice" ADD COLUMN "berat_gram_snapshot" integer;
 --> statement-breakpoint

@@ -91,6 +91,10 @@ export const GALAT_MASUK = {
   BELUM_MASUK: GALAT_SESI.BELUM_MASUK,
   INTERNAL: { kode: "GALAT_INTERNAL", pesan: "Terjadi gangguan. Coba lagi." },
   SIBUK: { kode: "SERVER_SIBUK", pesan: "Server sedang sibuk. Coba lagi sebentar lagi." },
+  CAPTCHA: {
+    kode: "CAPTCHA_WAJIB",
+    pesan: "Lengkapi verifikasi keamanan dulu, lalu minta kode lagi.",
+  },
 } as const;
 
 /**
@@ -110,6 +114,10 @@ const skemaGalat = z.object({
 
 const nomorHp = z.string().max(PANJANG_MASUKAN_HP_MAKS);
 const skemaMintaOtp = z.object({ nomorHp }).strict();
+/** W-06: token captcha opsional (hanya diperiksa bila penyedia terpasang dan anggaran OTP melewati ambang). */
+const skemaMintaOtpCaptcha = z
+  .object({ nomorHp, captchaToken: z.string().max(4096).optional() })
+  .strict();
 const skemaVerifikasi = z
   .object({
     nomorHp,
@@ -204,12 +212,13 @@ export const ruteMasuk: FastifyPluginCallbackZod<OpsiRuteMasuk> = (r, opsi, sele
   r.post(
     "/api/masuk/otp",
     {
-      bodyLimit: BATAS_BODY,
+      bodyLimit: 5 * BATAS_BODY,
       schema: {
-        body: skemaMintaOtp,
+        body: skemaMintaOtpCaptcha,
         response: {
           200: z.object({ kedaluwarsaDetik: z.number().int(), kirimUlangDetik: z.number().int() }),
           400: skemaGalat,
+          403: skemaGalat,
           429: skemaGalat,
           503: skemaGalat,
         },
@@ -220,10 +229,11 @@ export const ruteMasuk: FastifyPluginCallbackZod<OpsiRuteMasuk> = (r, opsi, sele
       if (!l) return reply;
       const nomor = normalisasiNomorHp(req.body.nomorHp);
       if (!nomor) return reply.code(400).send(GALAT_MASUK.INPUT_HP);
-      const h = await l.mintaOtp(nomor, req.ip);
+      const h = await l.mintaOtp(nomor, req.ip, req.body.captchaToken);
       if (h.ok) return { kedaluwarsaDetik: h.kedaluwarsaDetik, kirimUlangDetik: h.kirimUlangDetik };
       if (h.alasan === "TIDAK_TERKIRIM") return reply.code(503).send(GALAT_MASUK.TIDAK_TERKIRIM);
       if (h.alasan === "SIBUK") return tunggu(reply, 5).code(503).send(GALAT_MASUK.SIBUK);
+      if (h.alasan === "CAPTCHA") return reply.code(403).send(GALAT_MASUK.CAPTCHA);
       const g = h.alasan === "TERLALU_CEPAT" ? GALAT_MASUK.TERLALU_CEPAT : GALAT_MASUK.BATAS;
       return tunggu(reply, h.tungguDetik)
         .code(429)

@@ -201,7 +201,8 @@ test("E2E-13–16: picking & daftar antar, status paket maju, tidak diambil, WA 
     const csvKontak = await isiCsv(await unduhKontak);
     expect(csvKontak).toContain("Jalan Uji Kurir Nomor 7");
     expect(csvKontak).toContain(ani.nomorHp.slice(1));
-    expect(await jumlahLogAdmin(admin.id, "pii.lihat")).toBe(1);
+    // T-072: unduh massal berkontak tercatat dengan izin pengiriman.unduh_kontak (+ pii.lihat dicek).
+    expect(await jumlahLogAdmin(admin.id, "pengiriman.unduh_kontak")).toBe(1);
 
     // --- E2E-15: status paket maju; mundur ditolak; pembeli melihat "Diterima"; WA-12/13/14 -----------------
     // Nomor paket = urutan bergabung: 1 Hana (drop point), 2 Ani (antar rumah), 3 Budi (drop point).

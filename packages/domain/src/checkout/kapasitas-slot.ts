@@ -8,7 +8,7 @@
 //   antar rumah DAN drop point (barang drop point juga diangkut dari gudang). Dihitung ulang dari baris (bukan
 //   counter), sehingga peserta keluar / baris batal / tagihan kedaluwarsa otomatis membebaskan kapasitas.
 // - BS-04 (DIPUTUSKAN 25 Des 2026 sementara, keputusan-terbuka.md BS-04): berat di-SNAPSHOT ke baris tagihan saat
-//   terbit (`baris_invoice.berat_gram_snapshot`, migrasi 0032) dan muatan slot dihitung dari snapshot (baris lama
+//   terbit (`baris_invoice.berat_gram_snapshot`, migrasi 0034) dan muatan slot dihitung dari snapshot (baris lama
 //   tanpa snapshot: berat satuan saat ini). Barang BARU tanpa berat (0 / tidak diketahui / tidak tayang) DITOLAK
 //   di slot berkapasitas (`BERAT_BELUM_DIISI`, rincian = id satuan jual). Slot tanpa kapasitas tidak berubah.
 //   Muatan baris yang SUDAH terbit dengan berat 0 tetap dihitung 0 (tidak membatalkan tagihan lama).

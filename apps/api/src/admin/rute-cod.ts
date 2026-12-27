@@ -5,13 +5,15 @@
 //                                        (+ pii.lihat di handler; HP tersamar hanya dengan pii.lihat)
 //   GET  /api/admin/cod/akun/:id         status + riwayat (log_status_cod) satu akun             cod.lihat
 //   POST /api/admin/cod/akun/:id/cabut   §10.5 cabut manual                                      cod.cabut + TOTP
+//   POST /api/admin/cod/akun/:id/blokir  K-53 (T-072) tandai / lepas "blokir COD"                cod.blokir + TOTP
 //   GET  /api/admin/cod/ambang           nilai KPI berlaku + riwayat + batas per pesanan          cod.lihat
 //   POST /api/admin/cod/ambang           versi baru nilai KPI (keputusan §2: bisa diubah admin)   cod.ambang_ubah + TOTP
 //
 // Tindakan: alasan WAJIB, kunci optimistik (`versiSebelum` / `versiSebelumId`), TOTP ulang sekali pakai
 // (prasyarat — akun ada, ada yang dicabut, versi cocok — dicek SEBELUM kode TOTP dipakai; repo mengulang di kunci),
 // log_admin + log_audit (+ log_status_cod) di transaksi yang sama (repo). Tidak ada rute "beri/aktifkan COD":
-// COD hanya aktif lewat evaluasi KPI 3 minggu (keputusan §2; K-53 DEFAULT). Batas Rp per pesanan hanya
+// COD hanya aktif lewat evaluasi KPI 3 minggu (keputusan §2; K-53: admin tidak bisa memberi COD manual; akun
+// ber-"blokir COD" tidak bisa lolos lagi sampai blokir dilepas). Batas Rp per pesanan hanya
 // ditampilkan (keputusan bisnis, diubah lewat keputusan + migrasi, pembayaran.md §10.2.3).
 import {
   KATEGORI_COD,
@@ -50,6 +52,10 @@ const GALAT = {
   VERSI_AMBANG: {
     kode: "KONFLIK",
     pesan: "Nilai KPI COD sudah diubah admin lain. Muat ulang lalu periksa lagi.",
+  },
+  BLOKIR_SAMA: {
+    kode: "DITOLAK",
+    pesan: "Status blokir COD akun ini sudah seperti itu. Muat ulang lalu periksa lagi.",
   },
   TIDAK_ADA_YANG_DICABUT: {
     kode: "DITOLAK",
@@ -168,10 +174,14 @@ export function daftarRuteCodAdmin(r: Router, dep: DepRuteCodAdmin): void {
           ...dtoBaris(d),
           alasanCabut: d.alasanCabut,
           dicabutOlehNama: d.dicabutOlehNama,
+          blokirDiubahPada: iso(d.blokirDiubahPada),
+          blokirOlehNama: d.blokirOlehNama,
+          alasanBlokir: d.alasanBlokir,
           log: d.log.map((l) => ({ ...l, dibuatPada: l.dibuatPada.toISOString() })),
         },
         // Tampilan saja; server tetap memeriksa izin, versi, dan aturan (cabutCodManual).
         bolehCabut: punyaIzin(izin, IZIN.COD_CABUT) && (d.aktif || d.mingguLolosBerturut > 0),
+        bolehBlokir: punyaIzin(izin, IZIN.COD_BLOKIR),
       };
     },
   );
@@ -205,6 +215,43 @@ export function daftarRuteCodAdmin(r: Router, dep: DepRuteCodAdmin): void {
         alasan: req.body.alasan,
       };
       return o.cabut({ akunId: req.params.id, versiSebelum: req.body.versiSebelum, log });
+    },
+  );
+
+  r.post(
+    "/cod/akun/:id/blokir",
+    {
+      config: { izinAdmin: IZIN.COD_BLOKIR },
+      schema: {
+        params: paramId,
+        body: z.strictObject({
+          versiSebelum: z.string().regex(/^\d{1,20}$/),
+          blokir: z.boolean(),
+          alasan: alasanWajib,
+          kodeTotp,
+        }),
+      },
+    },
+    async (req, reply) => {
+      const o = repo(reply);
+      if (!o) return reply;
+      // Prasyarat sebelum TOTP dipakai (repo mengulang di kunci).
+      const d = await o.detail(req.params.id, { pii: false });
+      if (!d) return reply.code(404).send(GALAT.TIDAK_ADA);
+      if (d.versi !== req.body.versiSebelum) return reply.code(409).send(GALAT.VERSI_AKUN);
+      if (d.blokirCod === req.body.blokir) return reply.code(422).send(GALAT.BLOKIR_SAMA);
+      if (!(await totpLolos(req, reply, req.body.kodeTotp))) return reply;
+      const log = {
+        ...dep.konteks(req, IZIN.COD_BLOKIR, req.body.alasan),
+        alasan: req.body.alasan,
+      };
+      const h = await o.ubahBlokir({
+        akunId: req.params.id,
+        versiSebelum: req.body.versiSebelum,
+        blokir: req.body.blokir,
+        log,
+      });
+      return h;
     },
   );
 

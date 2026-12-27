@@ -12,6 +12,8 @@ import {
   galatAmbangKpiCod,
   GalatCod,
   persenDariBp,
+  tahanLolosKarenaBlokir,
+  ubahBlokirCod,
   validasiAlasanCabut,
   type MasukanKelayakanCod,
 } from "./aturan.js";
@@ -176,5 +178,48 @@ describe("T-034 nilai KPI COD", () => {
     expect(bpDariPersen("100")).toBe(10_000);
     expect(bpDariPersen("100.01")).toBeNull();
     expect(bpDariPersen("abc")).toBeNull();
+  });
+});
+
+describe("K-53 blokir COD (T-072)", () => {
+  it("blokir: COD aktif / hitungan berjalan ikut dicabut ke 0; akun netral tanpa cabut", () => {
+    expect(ubahBlokirCod({ aktif: true, mingguLolosBerturut: 5 }, false, true)).toEqual({
+      sesudah: { aktif: false, mingguLolosBerturut: 0 },
+      ikutCabut: true,
+    });
+    expect(ubahBlokirCod({ aktif: false, mingguLolosBerturut: 2 }, false, true).ikutCabut).toBe(
+      true,
+    );
+    expect(ubahBlokirCod(null, false, true)).toEqual({
+      sesudah: { aktif: false, mingguLolosBerturut: 0 },
+      ikutCabut: false,
+    });
+  });
+  it("lepas blokir tidak memberi COD (status tetap); blokir yang sama → BLOKIR_SAMA", () => {
+    expect(ubahBlokirCod({ aktif: false, mingguLolosBerturut: 0 }, true, false)).toEqual({
+      sesudah: { aktif: false, mingguLolosBerturut: 0 },
+      ikutCabut: false,
+    });
+    expect(() => ubahBlokirCod(null, true, true)).toThrow(GalatCod);
+    expect(() => ubahBlokirCod(null, false, false)).toThrow(/tidak sedang diblokir/);
+  });
+  it("evaluasi: diblokir → lolos ditahan; minggu berakhir sebelum lepas blokir → ditahan; gagal tidak ditahan", () => {
+    const t = new Date("2030-01-14T00:00:00Z");
+    expect(tahanLolosKarenaBlokir({ blokirCod: true, blokirDiubahPada: t }, t, true)).toBe(true);
+    expect(tahanLolosKarenaBlokir({ blokirCod: true, blokirDiubahPada: t }, t, false)).toBe(false);
+    const lepas = new Date(t.getTime() + 1);
+    expect(tahanLolosKarenaBlokir({ blokirCod: false, blokirDiubahPada: lepas }, t, true)).toBe(
+      true,
+    );
+    expect(
+      tahanLolosKarenaBlokir(
+        { blokirCod: false, blokirDiubahPada: new Date(t.getTime() - 1) },
+        t,
+        true,
+      ),
+    ).toBe(false);
+    expect(tahanLolosKarenaBlokir({ blokirCod: false, blokirDiubahPada: null }, t, true)).toBe(
+      false,
+    );
   });
 });
