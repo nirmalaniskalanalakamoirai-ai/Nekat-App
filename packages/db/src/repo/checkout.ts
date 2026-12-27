@@ -119,6 +119,8 @@ export interface GrupCheckout {
   readonly caraBayar: string;
   readonly minAkun: number;
   readonly zonaId: string;
+  /** `zona.kode_konfig` zona grup (CU-03: web memuat alamat & drop point zona grup). */
+  readonly zonaKode: string;
   readonly gudangId: string;
   readonly hostAkunId: string;
   readonly slot: { readonly id: string; readonly status: string; readonly cutOffPada: Date };
@@ -307,6 +309,7 @@ interface BarisGrupMentah extends Record<string, unknown> {
   cara_bayar: string;
   min_akun: number;
   zona_id: string;
+  zona_kode: string;
   gudang_id: string;
   host_akun_id: string;
   slot_id: string;
@@ -316,8 +319,9 @@ async function bacaGrup(tx: Pembaca, kode: string, kunci: boolean): Promise<Grup
   // Kunci: grup FOR UPDATE dulu, lalu slot FOR SHARE (dua pernyataan, urutan global).
   const r = await tx.execute<BarisGrupMentah>(sql`
     SELECT g.id, g.kode_link, g.status, g.tagihan_diterbitkan_pada, g.cara_bayar, g.min_akun, g.zona_id,
-           g.gudang_id, g.host_akun_id, g.slot_kirim_id AS slot_id
-      FROM grup g WHERE g.kode_link = ${kode} ${kunci ? sql`FOR UPDATE` : sql``}`);
+           g.gudang_id, g.host_akun_id, g.slot_kirim_id AS slot_id,
+           (SELECT z.kode_konfig FROM zona z WHERE z.id = g.zona_id) AS zona_kode
+      FROM grup g WHERE g.kode_link = ${kode} ${kunci ? sql`FOR UPDATE OF g` : sql``}`);
   const g = r.rows[0];
   if (!g) return null;
   const s = await tx.execute<{ status: string; cut_off_pada: Date | string }>(sql`
@@ -333,6 +337,7 @@ async function bacaGrup(tx: Pembaca, kode: string, kunci: boolean): Promise<Grup
     caraBayar: g.cara_bayar,
     minAkun: g.min_akun,
     zonaId: g.zona_id,
+    zonaKode: g.zona_kode,
     gudangId: g.gudang_id,
     hostAkunId: g.host_akun_id,
     slot: { id: g.slot_id, status: slot.status, cutOffPada: waktu(slot.cut_off_pada) },

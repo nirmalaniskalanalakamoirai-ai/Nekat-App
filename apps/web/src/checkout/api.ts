@@ -81,6 +81,8 @@ export interface Pratinjau {
     readonly tagihanTerbit: boolean;
     readonly peranSaya: "HOST" | "ANGGOTA";
     readonly cutOffPada: string;
+    /** CU-03: kode zona grup; null = server lama tanpa field (antar rumah tidak ditawarkan). */
+    readonly zonaKode: string | null;
   };
   readonly tujuanSaya: {
     readonly caraKirim: CaraKirim | null;
@@ -234,8 +236,10 @@ export function kePratinjau(x: unknown): Pratinjau {
     throw rusak();
   }
   const m = x["masalah"];
+  const dasar = x as unknown as Pratinjau;
   return {
-    ...(x as unknown as Pratinjau),
+    ...dasar,
+    grup: { ...dasar.grup, zonaKode: isStr(g["zonaKode"]) ? g["zonaKode"] : null },
     masalah:
       isObj(m) && isStr(m["kode"]) && isStr(m["pesan"])
         ? { kode: m["kode"], pesan: m["pesan"] }

@@ -171,6 +171,8 @@ const skemaPratinjau = z.object({
     tagihanTerbit: z.boolean(),
     peranSaya: z.enum(["HOST", "ANGGOTA"]),
     cutOffPada: z.string(),
+    /** CU-03: kode zona grup (publik, sama dengan GET /api/zona) — alamat antar wajib di zona ini. */
+    zonaKode: z.string(),
   }),
   tujuanSaya: z.object({
     caraKirim: z.enum(["ANTAR_RUMAH", "DROP_POINT"]).nullable(),
@@ -450,6 +452,7 @@ export const ruteCheckout: FastifyPluginCallbackZod<OpsiRuteCheckout> = (r, opsi
           tagihanTerbit: terbit,
           peranSaya: host ? ("HOST" as const) : ("ANGGOTA" as const),
           cutOffPada: data.grup.slot.cutOffPada.toISOString(),
+          zonaKode: data.grup.zonaKode,
         },
         tujuanSaya: data.tujuanSaya,
         siap: {

@@ -13,25 +13,31 @@ export const T = {
   ambilDi: "Ambil sendiri di drop point",
   antarRumah: "Antar ke rumah",
   antarRumahSegera: "Segera hadir: alamat rumah belum bisa diisi dari aplikasi web.",
+  // CU-03 (keputusan.md §17): antar ke rumah di checkout grup memakai alamat tersimpan (API alamat T-052a).
+  antarRumahKet:
+    "Ongkir dihitung dari jarak gudang ke titik rumahmu, dibagi rata dengan anggota yang diantar.",
+  pilihAlamatDulu: "Pilih atau tambah alamat antar dulu, lalu simpan.",
+  zonaGrup: "zona grup ini",
+  alamatGagalDimuat: "Alamat belum bisa dimuat. Coba lagi sebentar lagi.",
   dropPointPusat: "Drop point pusat zona",
   jamAmbil: (jam: string) => `Jam ambil ${jam}`,
-  gantiTujuanCatatan: "Mengganti tempat ambil membatalkan tanda Siap semua anggota.",
-  tujuanTersimpan: "Tempat ambil disimpan.",
-  simpanTujuan: "Simpan tempat ambil",
+  gantiTujuanCatatan: "Mengganti cara kirim membatalkan tanda Siap semua anggota.",
+  tujuanTersimpan: "Cara kirim disimpan.",
+  simpanTujuan: "Simpan cara kirim",
   menyimpanTujuan: "Menyimpan…",
   batalkanPerubahan: "Batalkan perubahan",
-  tujuanBelumDisimpan: "Tempat ambil yang kamu pilih belum disimpan.",
-  simpanTujuanDulu: "Simpan tempat ambil dulu sebelum lanjut.",
+  tujuanBelumDisimpan: "Cara kirim yang kamu pilih belum disimpan.",
+  simpanTujuanDulu: "Simpan cara kirim dulu sebelum lanjut.",
   konfirmasiTujuan: (n: number, saya: boolean) =>
     saya
-      ? `Mengganti tempat ambil membatalkan tanda Siap kamu dan ${String(n)} anggota lain. Lanjutkan?`
-      : `Mengganti tempat ambil membatalkan tanda Siap ${String(n)} anggota. Lanjutkan?`,
-  konfirmasiTujuanSaya: "Mengganti tempat ambil membatalkan tanda Siap kamu. Lanjutkan?",
+      ? `Mengganti cara kirim membatalkan tanda Siap kamu dan ${String(n)} anggota lain. Lanjutkan?`
+      : `Mengganti cara kirim membatalkan tanda Siap ${String(n)} anggota. Lanjutkan?`,
+  konfirmasiTujuanSaya: "Mengganti cara kirim membatalkan tanda Siap kamu. Lanjutkan?",
   konfirmasiTujuanTanpaAngka: (saya: boolean) =>
     saya
-      ? "Mengganti tempat ambil membatalkan tanda Siap kamu dan anggota lain yang sudah Siap. Lanjutkan?"
-      : "Mengganti tempat ambil membatalkan tanda Siap anggota yang sudah Siap. Lanjutkan?",
-  yaGantiTujuan: "Ya, ganti tempat ambil",
+      ? "Mengganti cara kirim membatalkan tanda Siap kamu dan anggota lain yang sudah Siap. Lanjutkan?"
+      : "Mengganti cara kirim membatalkan tanda Siap anggota yang sudah Siap. Lanjutkan?",
+  yaGantiTujuan: "Ya, ganti cara kirim",
   belumAdaDropPoint: "Pilih zonamu dulu supaya kami tahu tempat ambil barang terdekat.",
   pilihZona: "Pilih zona",
 
@@ -72,7 +78,7 @@ export const T = {
   batalSiap: "Batal Siap",
   menungguHost: "Menunggu host menerbitkan tagihan.",
   tanpaBarang: "Kamu belum menambah barang di grup ini.",
-  pilihTujuanDulu: "Pilih tempat ambil barang dulu.",
+  pilihTujuanDulu: "Pilih cara kirim barang dulu.",
   keGrup: "Lihat grup",
 
   // Host

@@ -2,10 +2,16 @@
 // jadi alur dites lewat reducer + fungsi keputusan yang dipakai halaman apa adanya: "PUT dikirim" =
 // `tekanSimpanTujuan` menghasilkan "KIRIM" (halaman lalu memanggil `tujuanM.mutate(draf.kode)`).
 import { describe, expect, it } from "vitest";
+import { NILAI_ANTAR_RUMAH } from "../grup/tujuan";
 import { pratinjauContoh } from "./contoh.test-util";
 import {
+  alamatDariNilai,
   DRAF_TUJUAN_AWAL,
   modelTujuan,
+  nilaiAlamat,
+  nilaiTujuanServer,
+  radioDariNilai,
+  tujuanDariNilai,
   reduksiDrafTujuan,
   risikoGantiTujuan,
   tekanSimpanTujuan,
@@ -114,7 +120,7 @@ describe("risikoGantiTujuan + teks konfirmasi", () => {
   it("host: jumlah anggota lain yang Siap pasti (A − host berbarang − belum Siap)", () => {
     expect(risikoGantiTujuan(host())).toEqual({ saya: false, lain: 1 });
     expect(teksKonfirmasiTujuan({ saya: false, lain: 1 })).toBe(
-      "Mengganti tempat ambil membatalkan tanda Siap 1 anggota. Lanjutkan?",
+      "Mengganti cara kirim membatalkan tanda Siap 1 anggota. Lanjutkan?",
     );
     // Host tanpa barang: 3 anggota non-host berbarang, 1 belum Siap → 2 Siap.
     expect(risikoGantiTujuan(host({ tagihanSaya: null }))).toEqual({ saya: false, lain: 2 });
@@ -134,7 +140,7 @@ describe("risikoGantiTujuan + teks konfirmasi", () => {
     const r = risikoGantiTujuan(sayaSiap);
     expect(r).toEqual({ saya: true, lain: null });
     expect(teksKonfirmasiTujuan(r ?? { saya: false, lain: 0 })).toBe(
-      "Mengganti tempat ambil membatalkan tanda Siap kamu dan anggota lain yang sudah Siap. Lanjutkan?",
+      "Mengganti cara kirim membatalkan tanda Siap kamu dan anggota lain yang sudah Siap. Lanjutkan?",
     );
     // Hanya diri sendiri yang berbarang (A=1, B=0) → anggota lain yang Siap pasti 0.
     const sendiri = pratinjauContoh({
@@ -143,10 +149,10 @@ describe("risikoGantiTujuan + teks konfirmasi", () => {
     });
     expect(risikoGantiTujuan(sendiri)).toEqual({ saya: true, lain: 0 });
     expect(teksKonfirmasiTujuan({ saya: true, lain: 0 })).toBe(
-      "Mengganti tempat ambil membatalkan tanda Siap kamu. Lanjutkan?",
+      "Mengganti cara kirim membatalkan tanda Siap kamu. Lanjutkan?",
     );
     expect(teksKonfirmasiTujuan({ saya: true, lain: 2 })).toBe(
-      "Mengganti tempat ambil membatalkan tanda Siap kamu dan 2 anggota lain. Lanjutkan?",
+      "Mengganti cara kirim membatalkan tanda Siap kamu dan 2 anggota lain. Lanjutkan?",
     );
   });
 
@@ -166,7 +172,7 @@ describe("risikoGantiTujuan + teks konfirmasi", () => {
       lain: null,
     });
     expect(teksKonfirmasiTujuan({ saya: false, lain: null })).toBe(
-      "Mengganti tempat ambil membatalkan tanda Siap anggota yang sudah Siap. Lanjutkan?",
+      "Mengganti cara kirim membatalkan tanda Siap anggota yang sudah Siap. Lanjutkan?",
     );
   });
 });
@@ -207,7 +213,7 @@ describe("modelTujuan", () => {
   it("konfirmasi tampil dengan jumlah anggota; selama PUT radio = kode yang dikirim, tombol tertahan", () => {
     const draf = { kode: "dp-a-2", konfirmasi: true };
     expect(modelTujuan({ ...dasar, draf }).konfirmasi).toBe(
-      "Mengganti tempat ambil membatalkan tanda Siap 1 anggota. Lanjutkan?",
+      "Mengganti cara kirim membatalkan tanda Siap 1 anggota. Lanjutkan?",
     );
     const kirim = modelTujuan({
       ...dasar,
@@ -216,5 +222,75 @@ describe("modelTujuan", () => {
       sibuk: true,
     });
     expect(kirim).toMatchObject({ terpilih: "dp-a-2", simpan: { aktif: false } });
+  });
+});
+
+describe("CU-03: antar ke rumah di checkout grup (nilai pilihan)", () => {
+  const ID = "0190a0b0-0000-7000-8000-00000000a001";
+  it("nilai server: drop point → kode; antar → alamat:{id}; antar tanpa alamat → opsi antar; kosong → null", () => {
+    expect(nilaiTujuanServer(pratinjauContoh())).toBe("dp-a-pusat");
+    expect(
+      nilaiTujuanServer(
+        pratinjauContoh({
+          tujuanSaya: {
+            caraKirim: "ANTAR_RUMAH",
+            dropPoint: null,
+            alamat: { id: ID, label: "Rumah" },
+          },
+        }),
+      ),
+    ).toBe(`alamat:${ID}`);
+    expect(
+      nilaiTujuanServer(
+        pratinjauContoh({
+          tujuanSaya: { caraKirim: "ANTAR_RUMAH", dropPoint: null, alamat: null },
+        }),
+      ),
+    ).toBe(NILAI_ANTAR_RUMAH);
+    expect(
+      nilaiTujuanServer(
+        pratinjauContoh({ tujuanSaya: { caraKirim: null, dropPoint: null, alamat: null } }),
+      ),
+    ).toBeNull();
+  });
+
+  it("body tujuan: alamat → ALAMAT; kode → DROP_POINT; antar tanpa alamat / rusak → null", () => {
+    expect(tujuanDariNilai(nilaiAlamat(ID))).toEqual({ jenis: "ALAMAT", alamatId: ID });
+    expect(tujuanDariNilai("dp-a-2")).toEqual({ jenis: "DROP_POINT", dropPointKode: "dp-a-2" });
+    expect(tujuanDariNilai(NILAI_ANTAR_RUMAH)).toBeNull();
+    expect(tujuanDariNilai("alamat:")).toBeNull();
+    expect(tujuanDariNilai(null)).toBeNull();
+    expect(alamatDariNilai("dp-a-2")).toBeNull();
+    expect(radioDariNilai(nilaiAlamat(ID))).toBe(NILAI_ANTAR_RUMAH);
+    expect(radioDariNilai("dp-a-2")).toBe("dp-a-2");
+  });
+
+  it("antar dipilih tanpa alamat: tombol simpan nonaktif dengan alasan; simpan diabaikan; alamat dipilih → bisa simpan", () => {
+    const draf = reduksiDrafTujuan(DRAF_TUJUAN_AWAL, { jenis: "PILIH", kode: NILAI_ANTAR_RUMAH });
+    const m = modelTujuan({
+      draf,
+      kodeServer: SERVER,
+      kodeDikirim: null,
+      sibuk: false,
+      online: true,
+      risiko: null,
+    });
+    expect(m.simpan).toEqual({
+      aktif: false,
+      alasan: "Pilih atau tambah alamat antar dulu, lalu simpan.",
+    });
+    expect(tekanSimpanTujuan(draf, SERVER, null)).toBe("ABAIKAN");
+    const lengkap = reduksiDrafTujuan(draf, { jenis: "PILIH", kode: nilaiAlamat(ID) });
+    expect(
+      modelTujuan({
+        draf: lengkap,
+        kodeServer: SERVER,
+        kodeDikirim: null,
+        sibuk: false,
+        online: true,
+        risiko: null,
+      }).simpan,
+    ).toEqual({ aktif: true, alasan: null });
+    expect(tekanSimpanTujuan(lengkap, SERVER, null)).toBe("KIRIM");
   });
 });

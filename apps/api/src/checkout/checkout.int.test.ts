@@ -648,6 +648,8 @@ describe.skipIf(!URL_ADMIN)("checkout T-033b (PostgreSQL nyata)", () => {
       caraKirim: "ANTAR_RUMAH",
       alamat: { label: "Rumah" },
     });
+    // CU-03: pratinjau memuat kode zona grup (web memuat alamat & drop point zona ini).
+    expect(p.json["grup"]).toMatchObject({ zonaKode: "z-co-1" });
   });
 
   it("pratinjau: harga Belanja Bareng, ongkir perkiraan dibagi, tanpa modal/versi/PII; host melihat bayar semua (samaran)", async () => {

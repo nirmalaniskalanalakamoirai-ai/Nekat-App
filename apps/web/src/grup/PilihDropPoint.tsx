@@ -1,10 +1,11 @@
 // Pilihan tempat ambil (drop point) untuk Ikut grup, Buat grup, dan checkout (T-033c, LG-01/CK-01).
-// Bawaan = drop point pusat zona (pertama di daftar). Antar ke rumah tampil nonaktif sampai API alamat ada.
+// Bawaan = drop point pusat zona (pertama di daftar). Antar ke rumah: aktif di checkout grup (CU-03, alamat
+// dipilih di bawahnya lewat API alamat T-052a); di Ikut/Buat grup tetap nonaktif "Segera hadir".
 import { T } from "../checkout/teks";
 import { PilihanKartu, type OpsiKartu } from "../komponen/PilihanKartu/PilihanKartu";
-import type { OpsiDropPoint } from "./tujuan";
+import { NILAI_ANTAR_RUMAH, type OpsiDropPoint } from "./tujuan";
 
-export const NILAI_ANTAR_RUMAH = "__antar_rumah__";
+export { NILAI_ANTAR_RUMAH } from "./tujuan";
 
 export function PilihDropPoint({
   o,
@@ -13,6 +14,7 @@ export function PilihDropPoint({
   nonaktif = false,
   sibuk = false,
   denganAntarRumah = false,
+  antarRumahAktif = false,
   catatan,
   legend = T.ambilDi,
 }: {
@@ -22,6 +24,8 @@ export function PilihDropPoint({
   nonaktif?: boolean;
   sibuk?: boolean;
   denganAntarRumah?: boolean;
+  /** CU-03: opsi antar ke rumah bisa dipilih (`onPilih(NILAI_ANTAR_RUMAH)`). */
+  antarRumahAktif?: boolean;
   catatan?: string;
   legend?: string;
 }) {
@@ -41,8 +45,8 @@ export function PilihDropPoint({
     opsi.push({
       nilai: NILAI_ANTAR_RUMAH,
       judul: T.antarRumah,
-      keterangan: T.antarRumahSegera,
-      nonaktif: true,
+      keterangan: antarRumahAktif ? T.antarRumahKet : T.antarRumahSegera,
+      nonaktif: !antarRumahAktif,
     });
   }
   return (
@@ -51,7 +55,7 @@ export function PilihDropPoint({
       opsi={opsi}
       terpilih={terpilih}
       onPilih={(v) => {
-        if (v !== NILAI_ANTAR_RUMAH) onPilih(v);
+        if (v !== NILAI_ANTAR_RUMAH || antarRumahAktif) onPilih(v);
       }}
       nonaktif={nonaktif}
       sibuk={sibuk}

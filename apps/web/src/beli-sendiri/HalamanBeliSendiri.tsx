@@ -36,7 +36,7 @@ import {
 } from "./logika";
 import { KUNCI_QUERY_ALAMAT, PilihCaraTerima } from "./PilihCaraTerima";
 import "../checkout/checkout.css";
-import "./beli-sendiri.css";
+import "../alamat/alamat.css";
 
 export function HalamanBeliSendiri() {
   const zona = useZonaTerpilih();

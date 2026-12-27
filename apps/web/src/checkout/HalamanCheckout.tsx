@@ -6,13 +6,15 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useId, useReducer, useRef, useState, type ReactNode } from "react";
 import { Link, Navigate, useNavigate, useParams } from "react-router";
+import { apiAlamat } from "../alamat/api";
+import { KUNCI_QUERY_ALAMAT, PilihAlamat, type PropsPilihAlamat } from "../alamat/PilihAlamat";
 import { GalatGrup } from "../grup/api";
 import { normalisasiKode, pathCheckout, pathGrup } from "../grup/kode";
 import { hariRelatif, jamWibDariIso, tanggalWib } from "../grup/link";
 import { PilihDropPoint } from "../grup/PilihDropPoint";
 import { KUNCI_GRUP_SAYA } from "../grup/sesi";
 import type { GalatRingkas } from "../grup/tampilan";
-import { opsiDropPointUntukTujuan, tujuanDropPoint, type OpsiDropPoint } from "../grup/tujuan";
+import { NILAI_ANTAR_RUMAH, opsiDropPointUntukTujuan, type OpsiDropPoint } from "../grup/tujuan";
 import { ID_PITA_OFFLINE, useOnline } from "../jaringan/online";
 import { PilihanKartu } from "../komponen/PilihanKartu/PilihanKartu";
 import { linkMasuk } from "../masuk/tujuan";
@@ -32,9 +34,14 @@ import {
 import {
   DRAF_TUJUAN_AWAL,
   modelTujuan,
+  alamatDariNilai,
+  nilaiAlamat,
+  nilaiTujuanServer,
+  radioDariNilai,
   reduksiDrafTujuan,
   risikoGantiTujuan,
   tekanSimpanTujuan,
+  tujuanDariNilai,
   type ModelTujuan,
 } from "./ganti-tujuan";
 import {
@@ -153,14 +160,32 @@ function IsiCheckout({ kode }: { kode: string | null }) {
   });
   const kodeDpServer =
     p?.tujuanSaya.caraKirim === "DROP_POINT" ? (p.tujuanSaya.dropPoint?.kode ?? null) : null;
-  const opsiDp = opsiDropPointUntukTujuan(zonaQ.data?.zona, kodeDpServer, zonaTersimpan);
+  // CU-03: nilai tujuan server (drop point / `alamat:{id}` / antar tanpa alamat).
+  const nilaiServer = p ? nilaiTujuanServer(p) : null;
+  // Zona grup dari server (alamat antar & drop point wajib di zona ini); cadangan perilaku lama.
+  const zonaGrup = zonaQ.data?.zona.find((z) => z.kode === p?.grup.zonaKode) ?? null;
+  const opsiDp =
+    zonaGrup && zonaGrup.dropPoint.length > 0
+      ? { opsi: zonaGrup.dropPoint, bawaan: zonaGrup.dropPoint[0]?.kode ?? null }
+      : opsiDropPointUntukTujuan(zonaQ.data?.zona, kodeDpServer, zonaTersimpan);
 
   // Putaran 2 (WCAG 3.2.2): pilihan tempat ambil disimpan lokal dulu; dikirim lewat "Simpan tempat ambil".
   const [draf, ubahDraf] = useReducer(reduksiDrafTujuan, DRAF_TUJUAN_AWAL);
   useEffect(() => {
     // Server sudah sama dengan draf (tersimpan / dari perangkat lain): kembali mengikuti server.
-    if (draf.kode !== null && draf.kode === kodeDpServer) ubahDraf({ jenis: "SELESAI" });
-  }, [draf.kode, kodeDpServer]);
+    if (draf.kode !== null && draf.kode === nilaiServer) ubahDraf({ jenis: "SELESAI" });
+  }, [draf.kode, nilaiServer]);
+
+  // CU-03: daftar alamat hanya dimuat saat opsi antar ke rumah terlihat terpilih.
+  const nilaiTampil = draf.kode ?? nilaiServer;
+  const antarTerpilih = radioDariNilai(nilaiTampil) === NILAI_ANTAR_RUMAH;
+  const qAlamat = useQuery({
+    queryKey: KUNCI_QUERY_ALAMAT,
+    queryFn: apiAlamat.daftar,
+    enabled: pengumpulan && antarTerpilih && (p?.grup.zonaKode ?? null) !== null,
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
 
   // Setelah ganti mode, data `?mode=HOST` lama tidak dipakai/diklik sampai data baru datang.
   const pHost = dataHostSegar(qHost.data, qHost.dataUpdatedAt, pilihan.modeDigantiPada);
@@ -201,8 +226,8 @@ function IsiCheckout({ kode }: { kode: string | null }) {
   };
 
   const tujuanM = useMutation({
-    mutationFn: (kodeDp: string) => {
-      const t = tujuanDropPoint(kodeDp);
+    mutationFn: (nilai: string) => {
+      const t = tujuanDariNilai(nilai);
       if (!t) throw new GalatGrup(422, "TUJUAN_TIDAK_VALID", T.pilihTujuanDulu);
       return apiCheckout.ubahTujuan(k, t);
     },
@@ -387,7 +412,7 @@ function IsiCheckout({ kode }: { kode: string | null }) {
   const risikoTujuan = risikoGantiTujuan(d);
   const mTujuan = modelTujuan({
     draf,
-    kodeServer: kodeDpServer,
+    kodeServer: nilaiServer,
     kodeDikirim: tujuanM.isPending ? tujuanM.variables : null,
     sibuk,
     online,
@@ -448,11 +473,32 @@ function IsiCheckout({ kode }: { kode: string | null }) {
           m={mTujuan}
           sibuk={sibuk}
           menyimpan={tujuanM.isPending}
-          onPilih={(kodeDp) => {
-            ubahDraf({ jenis: "PILIH", kode: kodeDp });
+          alamat={
+            d.grup.zonaKode === null
+              ? null
+              : {
+                  zona: {
+                    zonaKode: d.grup.zonaKode,
+                    namaKelurahan: zonaGrup?.namaKelurahan ?? T.zonaGrup,
+                  },
+                  daftar: qAlamat.data?.alamat,
+                  memuat: qAlamat.isLoading,
+                  galat: qAlamat.isError ? T.alamatGagalDimuat : null,
+                }
+          }
+          onPilih={(nilai) => {
+            // Antar ke rumah dipilih lagi saat server sudah antar → ikuti alamat tersimpan.
+            if (nilai === NILAI_ANTAR_RUMAH && radioDariNilai(nilaiServer) === NILAI_ANTAR_RUMAH) {
+              ubahDraf({ jenis: "SELESAI" });
+            } else {
+              ubahDraf({ jenis: "PILIH", kode: nilai });
+            }
+          }}
+          onAlamat={(id) => {
+            ubahDraf({ jenis: "PILIH", kode: nilaiAlamat(id) });
           }}
           onSimpan={() => {
-            const h = tekanSimpanTujuan(draf, kodeDpServer, risikoTujuan);
+            const h = tekanSimpanTujuan(draf, nilaiServer, risikoTujuan);
             if (h === "KONFIRMASI") ubahDraf({ jenis: "MINTA_KONFIRMASI" });
             else if (h === "KIRIM") kirimTujuan();
           }}
@@ -605,7 +651,9 @@ function BagianTujuan({
   m,
   sibuk,
   menyimpan,
+  alamat,
   onPilih,
+  onAlamat,
   onSimpan,
   onYa,
   onTutupKonfirmasi,
@@ -616,7 +664,10 @@ function BagianTujuan({
   m: ModelTujuan;
   sibuk: boolean;
   menyimpan: boolean;
-  onPilih: (kode: string) => void;
+  /** CU-03: null = zona grup tidak diketahui → antar ke rumah tidak bisa dipilih. */
+  alamat: Omit<PropsPilihAlamat, "alamatId" | "onAlamat"> | null;
+  onPilih: (nilai: string) => void;
+  onAlamat: (id: string) => void;
   onSimpan: () => void;
   onYa: () => void;
   onTutupKonfirmasi: () => void;
@@ -664,13 +715,22 @@ function BagianTujuan({
     <div ref={ref} className="l-stack l-stack--sm">
       <PilihDropPoint
         o={o}
-        terpilih={m.terpilih}
+        terpilih={radioDariNilai(m.terpilih)}
         onPilih={onPilih}
         sibuk={sibuk}
         denganAntarRumah
+        antarRumahAktif={alamat !== null}
         legend={T.caraKirim}
         catatan={T.gantiTujuanCatatan}
       />
+      {alamat !== null && radioDariNilai(m.terpilih) === NILAI_ANTAR_RUMAH && (
+        <PilihAlamat
+          {...alamat}
+          nama="alamat-checkout"
+          alamatId={alamatDariNilai(m.terpilih)}
+          onAlamat={onAlamat}
+        />
+      )}
       {m.konfirmasi !== null ? (
         <div
           className="checkout__konfirmasi l-stack l-stack--sm"
