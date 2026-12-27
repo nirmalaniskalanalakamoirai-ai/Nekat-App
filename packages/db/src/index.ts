@@ -491,3 +491,14 @@ export {
   type HasilPembersihanAlamat,
   type RepoPembersihan,
 } from "./repo/pembersihan.js";
+// T-069: use case katalog & checkout (dipakai API dan worker J-04 terbit otomatis).
+export { LayananKatalog, type OpsiLayananKatalog } from "./layanan/katalog.js";
+export {
+  GalatKatalogCheckout,
+  LayananCheckout,
+  muatanSatuTujuan,
+  ongkirDariMuatan,
+  type HasilPratinjau,
+  type OngkirGrup,
+  type OpsiLayananCheckout,
+} from "./layanan/checkout.js";
