@@ -163,7 +163,19 @@ describe.skipIf(!URL_ADMIN)("T-041 laporan harian (PostgreSQL nyata)", () => {
     });
     expect(hit.repeat.repeatRateBp).toBeNull();
     expect(hit.operasional.rekonsiliasi.status).toBe("TIDAK_ADA");
-    expect(hit.biayaKirimPerOrder.status).toBe("BELUM_TERSEDIA");
+    // T-070 LH-03 (versi 2): tersedia, pembagi 0 → per order null (bukan Rp0 palsu).
+    expect(hit.versi).toBe(2);
+    expect(hit.biayaKirimPerOrder).toEqual({
+      status: "TERSEDIA",
+      pesananLunas: 0,
+      grupTercapai: 0,
+      grupTanpaKuotasi: 0,
+      penanggungan: {},
+    });
+    expect((l?.["nominal"] as { biayaKirimPerOrder: unknown }).biayaKirimPerOrder).toMatchObject({
+      perOrderRp: null,
+      biayaKirimRp: "0",
+    });
     expect((l?.["nominal"] as { tagihanLunas: { totalRp: string } }).tagihanLunas.totalRp).toBe(
       "0",
     );
@@ -246,9 +258,52 @@ describe.skipIf(!URL_ADMIN)("T-041 laporan harian (PostgreSQL nyata)", () => {
       );
     }
 
+    // T-070 PK-14/LH-03: kuotasi dipakai g1 (2 unit) & g2 (1 unit); kuotasi belum dipakai g6 tidak dihitung;
+    // penanggungan g1. g6 diberi satu peserta antar rumah tanpa kuotasi → grupTanpaKuotasi 1.
+    const kuotasi = async (grupId: string, urutan: number, rp: number, dipakai: boolean) =>
+      q(
+        `INSERT INTO kuotasi_ongkir (grup_id, armada_kode, berat_gram, jarak_meter, ongkir_rp, sumber_adapter,
+                                     berlaku_sampai, urutan_armada, dipakai_pada)
+         VALUES ($1, 'MOTOR', 1000, 1000, $2, 'TARIF_ARMADA', now(), $3, $4)`,
+        [grupId, rp, urutan, dipakai ? wib(0, 8) : null],
+      );
+    await kuotasi(g1.grupId, 1, 700, true);
+    await kuotasi(g1.grupId, 2, 300, true);
+    await kuotasi(g2.grupId, 1, 600, true);
+    await kuotasi(g6.grupId, 1, 5000, false);
+    const pg1 = g1.anggota[0]?.pesertaId ?? "";
+    await q(
+      `INSERT INTO penanggungan_ongkir (grup_id, peserta_id, alasan, nilai_rp, kunci_idempotensi)
+       VALUES ($1, $2, 'GRATIS_ONGKIR', 150, $3)`,
+      [g1.grupId, pg1, `tanggung:${g1.grupId}:GRATIS_ONGKIR:${pg1}`],
+    );
+    const akunW = w?.akunId ?? "";
+    const alamatW = await q(
+      `INSERT INTO alamat (akun_id, alamat_teks, lat, lng) VALUES ($1, 'Jl. Uji', -6.2, 106.8) RETURNING id`,
+      [akunW],
+    );
+    await q(
+      `UPDATE peserta_grup SET cara_kirim = 'ANTAR_RUMAH', drop_point_id = NULL, alamat_id = $2 WHERE id = $1`,
+      [w?.pesertaId ?? "", (alamatW[0] as { id: string }).id],
+    );
+
     await jalankanLaporanHarian({ repo, data: { tanggal: D }, jam: () => wib(1, 6, 7) });
     const l = await laporan(D);
     const hit = l?.["hitungan"] as HitunganLaporanHarian;
+    expect(hit.biayaKirimPerOrder).toEqual({
+      status: "TERSEDIA",
+      pesananLunas: 8, // g1 3 + g2 2 (yang dikeluarkan tidak lunas) + g6 3
+      grupTercapai: 3,
+      grupTanpaKuotasi: 1,
+      penanggungan: { GRATIS_ONGKIR: 1 },
+    });
+    expect((l?.["nominal"] as { biayaKirimPerOrder: unknown }).biayaKirimPerOrder).toEqual({
+      status: "TERSEDIA",
+      biayaKirimRp: "1600",
+      perOrderRp: "200",
+      penanggunganOngkirRp: { GRATIS_ONGKIR: "150" },
+      penanggunganTotalRp: "150",
+    });
     expect(hit.grup).toEqual({
       dibuka: 2,
       ditutup: 5,
@@ -286,7 +341,6 @@ describe.skipIf(!URL_ADMIN)("T-041 laporan harian (PostgreSQL nyata)", () => {
         subsidiOngkirRp: "0",
       },
       kreditSaldoRp: { REFUND: "250", SELISIH_HARGA: "50" },
-      biayaKirimPerOrder: { status: "BELUM_TERSEDIA" },
     });
     // Agregat tanpa PII: snapshot tidak memuat id akun/nomor/nama.
     const teks = JSON.stringify([l?.["hitungan"], l?.["nominal"]]);

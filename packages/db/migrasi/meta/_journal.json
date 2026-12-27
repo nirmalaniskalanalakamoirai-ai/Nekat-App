@@ -246,6 +246,13 @@
       "when": 1798700000000,
       "tag": "0034_checkout_web_t071",
       "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1798800000000,
+      "tag": "0035_cutoff_per_peserta_t070",
+      "breakpoints": true
     }
   ]
 }

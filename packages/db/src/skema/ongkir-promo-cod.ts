@@ -13,6 +13,7 @@ import {
   foreignKey,
   index,
   integer,
+  jsonb,
   numeric,
   pgTable,
   primaryKey,
@@ -95,10 +96,18 @@ export const kuotasiOngkir = pgTable(
     refEksternal: text("ref_eksternal"),
     berlakuSampai: ts("berlaku_sampai").notNull(),
     dipakaiDiInvoiceId: uuid("dipakai_di_invoice_id"),
+    // T-070 (PK-14, migrasi 0035): urutan unit armada kuotasi grup, snapshot tanpa PII, waktu dipakai tagihan.
+    urutanArmada: smallint("urutan_armada"),
+    rincian: jsonb("rincian"),
+    dipakaiPada: ts("dipakai_pada"),
     ...kolomDibuat,
   },
   (t) => [
     check("kuotasi_nonneg", sql`berat_gram >= 0 AND jarak_meter >= 0 AND ongkir_rp >= 0`),
+    check("kuotasi_urutan_positif", sql`urutan_armada IS NULL OR urutan_armada >= 1`),
+    uniqueIndex("kuotasi_grup_urutan_uk")
+      .on(t.grupId, t.urutanArmada)
+      .where(sql`peserta_id IS NULL AND urutan_armada IS NOT NULL`),
     // Peserta & invoice wajib milik grup kuotasi yang sama (FK komposit; NULL = tidak dicek, MATCH SIMPLE).
     foreignKey({
       name: "kuotasi_peserta_grup_fk",
@@ -112,6 +121,46 @@ export const kuotasiOngkir = pgTable(
     }).onDelete("restrict"),
     index("kuotasi_grup_idx").on(t.grupId),
     index("kuotasi_peserta_idx").on(t.pesertaId),
+  ],
+);
+
+/** Alasan penanggungan ongkir oleh NEKAT (ongkir-slot §2.1, O-13). */
+export const ALASAN_PENANGGUNGAN_ONGKIR = [
+  "PESERTA_DIKELUARKAN",
+  "ALOKASI_PARSIAL",
+  "PECAHAN_DIBUANG",
+  "ARMADA_AKTUAL_LEBIH_MAHAL",
+  "GRATIS_ONGKIR",
+  "ANTAR_GAGAL",
+] as const;
+
+/**
+ * T-070 (PK-14, O-13, migrasi 0035): ongkir yang ditanggung NEKAT. Tidak menahan grup (pagar keras hanya barang);
+ * dicatat untuk laporan harian (LH-03). Append-only; kunci `tanggung:{grup_id}:{alasan}:{peserta_id atau -}`.
+ */
+export const penanggunganOngkir = pgTable(
+  "penanggungan_ongkir",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    grupId: uuid("grup_id")
+      .notNull()
+      .references(() => grup.id, { onDelete: "restrict" }),
+    pesertaId: uuid("peserta_id"),
+    alasan: text("alasan").notNull(),
+    nilaiRp: rupiah("nilai_rp").notNull(),
+    kunciIdempotensi: text("kunci_idempotensi").notNull(),
+    dibuatPada: ts("dibuat_pada").notNull().defaultNow(),
+  },
+  (t) => [
+    foreignKey({
+      name: "penanggungan_peserta_grup_fk",
+      columns: [t.pesertaId, t.grupId],
+      foreignColumns: [pesertaGrup.id, pesertaGrup.grupId],
+    }).onDelete("restrict"),
+    check("penanggungan_alasan", dalam("alasan", ALASAN_PENANGGUNGAN_ONGKIR)),
+    check("penanggungan_nilai_nonneg", sql`nilai_rp >= 0`),
+    uniqueIndex("penanggungan_ongkir_kunci_uk").on(t.kunciIdempotensi),
+    index("penanggungan_ongkir_grup_idx").on(t.grupId),
   ],
 );
 

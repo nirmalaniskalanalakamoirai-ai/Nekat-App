@@ -13,6 +13,12 @@ describe("teks pesanan", () => {
     expect(teksStatus("BATAL", { ...K, kreditSaldoRp: 45000 })).toBe(
       "Grup batal · Rp45.000 masuk Poin NEKAT",
     );
+    // BS-02: tidak kebagian stok sama sekali saat grup tetap jalan — bukan "Grup batal".
+    expect(teksStatus("TIDAK_KEBAGIAN_STOK", { ...K, kreditSaldoRp: 45000 })).toBe(
+      "Tidak kebagian stok · Rp45.000 masuk Poin NEKAT",
+    );
+    expect(labelLangkah("BERHENTI", "TIDAK_KEBAGIAN_STOK")).toBe("Tidak kebagian stok");
+    expect(nadaStatus("TIDAK_KEBAGIAN_STOK")).toBe("danger");
     expect(teksStatus("SIAP_DIAMBIL", { ...K, namaDropPoint: "Warung Bu Sari" })).toBe(
       "Siap diambil di Warung Bu Sari",
     );

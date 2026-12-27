@@ -53,7 +53,7 @@ function repoPalsu(o: {
       if (o.gagal?.includes(m.grupId)) return Promise.reject(new TypeError("rusak: data rahasia"));
       return Promise.resolve(
         m.eksternal
-          ? { jenis: "HARGA_TERKUNCI", selisihRp: 0, refundRp: 0, picking: true }
+          ? { jenis: "HARGA_TERKUNCI", selisihRp: 0, refundRp: 0, picking: true, danaDitahan: 0 }
           : { jenis: "BATAL_TANPA_TAGIHAN" },
       );
     },

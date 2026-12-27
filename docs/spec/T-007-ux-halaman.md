@@ -330,6 +330,7 @@ Anggota lain hanya tampil sebagai inisial + nama samaran ("Bu S***, RW 05"); tid
 | Dikeluarkan (K-12) | "Dikeluarkan dari grup · belum bayar dalam 60 menit" |
 | Anggota lain dikeluarkan, lunas ≥ 3, total < `{min_grup}` **[menunggu K-24]** | "Ada anggota yang dikeluarkan. Harga yang sudah kamu bayar tetap berlaku" (rekomendasi K-24) |
 | Grup batal (K-12) | "Grup batal · Rp — masuk Saldo NEKAT" |
+| Tidak kebagian stok sama sekali saat cut-off, grup tetap jalan (A8; BS-02, T-070) | "Tidak kebagian stok · Rp — masuk Poin NEKAT" |
 | Ditahan | "Sedang kami periksa · kabar paling lambat {waktu}" |
 | Dikunci | "Harga final Rp — · sedang disiapkan" (+ "Rp — masuk Saldo NEKAT" bila ada selisih) |
 | Parsial | "{a} dari {q} {satuan} tersedia · Rp — masuk Saldo NEKAT" |

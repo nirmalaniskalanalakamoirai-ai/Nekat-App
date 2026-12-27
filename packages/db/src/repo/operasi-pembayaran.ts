@@ -60,7 +60,8 @@ const TINDAKAN_KELOMPOK: Readonly<Record<KelompokOperasi, readonly TindakanPenga
   LEPAS_DANA: ["LEPAS_DANA"],
 };
 
-export type SumberDanaDitahan = "GRUP_BATAL" | "BAYAR_TERLAMBAT" | "SALDO_BALIK";
+/** CUTOFF (T-070, CO-05/L-02): kredit cut-off peserta berakun tidak aktif, rinciannya di `kredit_tertahan`. */
+export type SumberDanaDitahan = "GRUP_BATAL" | "BAYAR_TERLAMBAT" | "SALDO_BALIK" | "CUTOFF";
 
 export interface PengajuanTinjauanAdmin {
   readonly id: string;
@@ -368,6 +369,8 @@ interface SumberDana {
   readonly pesertaId?: string;
   readonly grupId?: string;
   readonly pembayaranId?: string;
+  /** CUTOFF: akun peserta (wajib AKTIF juga saat dilepas, CO-05). */
+  readonly akunPesertaId?: string;
 }
 
 /** DANA_DITAHAN → sumber kredit yang tertahan (F-10). Bentuk lain → SUMBER_TIDAK_DIKENAL. */
@@ -377,6 +380,44 @@ async function sumberDana(q: Db | Tx, t: BarisTinjauan): Promise<SumberDana> {
       "SUMBER_TIDAK_DIKENAL",
       "Sumber dana ditahan ini belum didukung panel. Hubungi tim teknis.",
     );
+  if (t.entitasJenis === "peserta_grup" && t.data?.["alasan"] === "CUTOFF") {
+    // T-070 CO-05/L-02: Σ rincian `kredit_tertahan` yang belum dilepas WAJIB = `kredit_tertahan_rp` peserta.
+    const r = await q.execute(sql`
+      SELECT p.id, p.grup_id, p.akun_id, p.dana_ditahan, p.kredit_tertahan_rp::text AS kredit,
+             i.id AS invoice_id, i.pembayar_akun_id,
+             (SELECT COALESCE(sum(k.jumlah_rp), 0)::text FROM kredit_tertahan k
+               WHERE k.peserta_id = p.id AND k.invoice_id = i.id AND k.dilepas_pada IS NULL) AS rinci,
+             (SELECT count(*)::int FROM kredit_tertahan k
+               WHERE k.peserta_id = p.id AND k.dilepas_pada IS NULL AND k.invoice_id <> i.id) AS lain
+        FROM peserta_grup p
+        JOIN kredit_tertahan kt ON kt.peserta_id = p.id
+        JOIN invoice i ON i.id = kt.invoice_id
+       WHERE p.id = ${t.entitasId}
+       LIMIT 1`);
+    const b = r.rows[0];
+    if (b?.["dana_ditahan"] !== true) {
+      throw new GalatOperasiPembayaran(
+        "KONFLIK",
+        "Peserta ini sudah tidak berstatus dana ditahan.",
+      );
+    }
+    const jumlah = angka(b["kredit"]);
+    if (jumlah <= 0 || angka(b["rinci"]) !== jumlah || Number(b["lain"]) !== 0) {
+      throw new GalatOperasiPembayaran(
+        "KONFLIK",
+        "Rincian dana ditahan tidak cocok. Hubungi tim teknis.",
+      );
+    }
+    return {
+      sumber: "CUTOFF",
+      jumlahRp: jumlah,
+      invoiceId: String(b["invoice_id"]),
+      akunId: String(b["pembayar_akun_id"]),
+      pesertaId: String(b["id"]),
+      grupId: String(b["grup_id"]),
+      akunPesertaId: String(b["akun_id"]),
+    };
+  }
   if (t.entitasJenis === "peserta_grup") {
     if (t.data?.["alasan"] !== "GRUP_BATAL") throw tidakDikenal();
     // Reviewer #4: invoice dari data tinjauan (ditulis cut-off) diutamakan; tanpa itu → tautan aktif.
@@ -451,11 +492,74 @@ async function sumberDana(q: Db | Tx, t: BarisTinjauan): Promise<SumberDana> {
   throw tidakDikenal();
 }
 
+/**
+ * T-070 CO-05/L-02: tulis setiap rincian `kredit_tertahan` peserta ke ledger dengan sumber & kunci ASLI cut-off
+ * (pembayaran.md §8.2: selisih:/refund_ongkir:/refund:…), tandai dilepas, lalu bersihkan flag peserta. A8 yang
+ * ditahan (status DANA_DITAHAN) → DIREFUND; peserta yang barangnya dikirim tetap pada status pengirimannya.
+ * Pemanggil sudah mengunci grup → peserta → invoice → akun (FOR SHARE).
+ */
+async function lepasKreditTertahanCutoff(tx: Tx, s: SumberDana, sekarang: Date): Promise<number> {
+  const pesertaId = s.pesertaId ?? "";
+  const grupId = s.grupId ?? "";
+  const rinci = await tx.execute<{
+    id: number;
+    jenis: string;
+    baris_invoice_id: string | null;
+    job_cutoff_id: string | null;
+    jumlah_rp: string;
+  }>(sql`
+    SELECT id, jenis, baris_invoice_id, job_cutoff_id, jumlah_rp::text AS jumlah_rp FROM kredit_tertahan
+     WHERE peserta_id = ${pesertaId} AND invoice_id = ${s.invoiceId} AND dilepas_pada IS NULL
+     ORDER BY id`);
+  let dikredit = 0;
+  for (const r of rinci.rows) {
+    const jumlahRp = angka(r.jumlah_rp);
+    const sumber: Parameters<typeof kredit>[1]["sumber"] =
+      r.jenis === "SELISIH_HARGA"
+        ? { jenis: "SELISIH_HARGA", invoiceId: s.invoiceId, grupId, pesertaId }
+        : r.jenis === "REFUND_ONGKIR"
+          ? { jenis: "REFUND_ONGKIR", invoiceId: s.invoiceId, pesertaId }
+          : r.jenis === "REFUND_BIAYA_ADMIN_A8"
+            ? {
+                jenis: "REFUND",
+                alasan: "BIAYA_ADMIN_A8",
+                invoiceId: s.invoiceId,
+                pesertaId,
+                grupId,
+              }
+            : {
+                jenis: "REFUND",
+                alasan: "ALOKASI",
+                barisInvoiceId: r.baris_invoice_id ?? "",
+                jobCutoffId: r.job_cutoff_id ?? "",
+              };
+    const k = await kredit(tx, { akunId: s.akunId, jumlahRp, sumber });
+    if (!k.ok) throw akunBelumAktif();
+    if (!k.duplikat) dikredit += k.jumlahRp;
+    await tx.execute(sql`
+      UPDATE kredit_tertahan SET dilepas_pada = ${sekarang} WHERE id = ${r.id} AND dilepas_pada IS NULL`);
+  }
+  const u = await tx.execute(sql`
+    UPDATE peserta_grup
+       SET status = CASE WHEN status = 'DANA_DITAHAN' THEN 'DIREFUND' ELSE status END,
+           dana_ditahan = false, kredit_tertahan_rp = 0, diubah_pada = ${sekarang}
+     WHERE id = ${pesertaId} AND dana_ditahan AND kredit_tertahan_rp = ${s.jumlahRp}`);
+  if (u.rowCount !== 1) throw new Error("peserta berubah di dalam kunci");
+  return dikredit;
+}
+
 const akunBelumAktif = () =>
   new GalatOperasiPembayaran(
     "AKUN_BELUM_AKTIF",
     "Akun pembayar belum AKTIF. Dana hanya dilepas setelah akun aktif kembali (AG-03).",
   );
+
+/** Tanpa kunci (pratinjau & ajukan): pembayar AKTIF; CUTOFF (CO-05) juga akun peserta AKTIF. */
+async function wajibAkunSumberAktif(q: Db | Tx, s: SumberDana): Promise<void> {
+  for (const a of [s.akunId, ...(s.akunPesertaId ? [s.akunPesertaId] : [])]) {
+    if ((await statusAkun(q, a, false)) !== "AKTIF") throw akunBelumAktif();
+  }
+}
 
 /** Rencana tutup tagihan dari data tanpa kunci (pratinjau & ajukan). */
 async function rencanaTutup(
@@ -822,7 +926,7 @@ async function setujuiLepasDana(
 ): Promise<HasilOperasi> {
   const s0 = await sumberDana(tx, t0);
   // Kunci sumber: [grup → peserta] → invoice → [pembayaran].
-  if (s0.sumber === "GRUP_BATAL") {
+  if (s0.sumber === "GRUP_BATAL" || s0.sumber === "CUTOFF") {
     await tx.execute(sql`SELECT id FROM grup WHERE id = ${s0.grupId ?? null} FOR UPDATE`);
     await tx.execute(
       sql`SELECT id FROM peserta_grup WHERE id = ${s0.pesertaId ?? null} FOR UPDATE`,
@@ -857,12 +961,18 @@ async function setujuiLepasDana(
       );
     }
   }
-  // AG-03: hanya setelah akun AKTIF kembali (akun FOR SHARE: pembekuan menunggu transaksi ini).
-  if ((await statusAkun(tx, s.akunId, true)) !== "AKTIF") throw akunBelumAktif();
+  // AG-03: hanya setelah akun AKTIF kembali (akun FOR SHARE: pembekuan menunggu transaksi ini). CUTOFF (CO-05):
+  // akun peserta juga wajib AKTIF; kedua akun dikunci FOR SHARE urut id.
+  const akunWajib = [...new Set([s.akunId, ...(s.akunPesertaId ? [s.akunPesertaId] : [])])].sort();
+  for (const a of akunWajib) {
+    if ((await statusAkun(tx, a, true)) !== "AKTIF") throw akunBelumAktif();
+  }
   await tandaiPutus(tx, pj.id, "DISETUJUI", m.log.adminId, alasan, null);
 
   let dikreditRp: number;
-  if (s.sumber === "GRUP_BATAL") {
+  if (s.sumber === "CUTOFF") {
+    dikreditRp = await lepasKreditTertahanCutoff(tx, s, sekarang);
+  } else if (s.sumber === "GRUP_BATAL") {
     const k = await kredit(tx, {
       akunId: s.akunId,
       jumlahRp: s.jumlahRp,
@@ -1004,7 +1114,7 @@ export function buatRepoOperasiPembayaran(
         if (terbuka) {
           rencana.LEPAS_DANA = await rencanaAman(async () => {
             const s = await sumberDana(db, t);
-            if ((await statusAkun(db, s.akunId, false)) !== "AKTIF") throw akunBelumAktif();
+            await wajibAkunSumberAktif(db, s);
             return { jumlahSaldoRp: s.jumlahRp };
           });
         }
@@ -1081,7 +1191,7 @@ export function buatRepoOperasiPembayaran(
               );
             }
             const s = await sumberDana(tx, t);
-            if ((await statusAkun(tx, s.akunId, false)) !== "AKTIF") throw akunBelumAktif();
+            await wajibAkunSumberAktif(tx, s);
             jumlahSaldoRp = s.jumlahRp;
           } else {
             const r = await rencanaTutup(tx, t, m.tindakan);

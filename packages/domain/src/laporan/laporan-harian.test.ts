@@ -288,10 +288,75 @@ describe("susunLaporanHarian", () => {
     }).not.toThrow();
     expect(() => {
       periksaVersiLaporan({ versi: 2 });
+    }).not.toThrow();
+    expect(() => {
+      periksaVersiLaporan({ versi: 3 });
     }).toThrow();
     expect(() => {
       periksaVersiLaporan(null);
     }).toThrow();
+  });
+
+  it("T-070 LH-03: laporan baru versi 2; tanpa data biaya kirim → BELUM_TERSEDIA", () => {
+    const l = susunLaporanHarian("2026-12-19", KOSONG);
+    expect(l.hitungan.versi).toBe(2);
+    expect(l.nominal.versi).toBe(2);
+    expect(l.hitungan.biayaKirimPerOrder.status).toBe("BELUM_TERSEDIA");
+  });
+
+  it("T-070 LH-03: biaya kirim per order = ⌊Σ kuotasi ÷ pesanan lunas⌋ (BigInt); hitungan tanpa Rupiah", () => {
+    const l = susunLaporanHarian("2026-12-19", {
+      ...KOSONG,
+      biayaKirim: {
+        biayaKirimRp: 9_007_199_254_740_993n,
+        pesananLunas: 4,
+        grupTercapai: 2,
+        grupTanpaKuotasi: 1,
+        penanggungan: [
+          { jenis: "GRATIS_ONGKIR", jumlah: 2, totalRp: 300n },
+          { jenis: "ALOKASI_PARSIAL", jumlah: 1, totalRp: 50n },
+        ],
+      },
+    });
+    expect(l.hitungan.biayaKirimPerOrder).toEqual({
+      status: "TERSEDIA",
+      pesananLunas: 4,
+      grupTercapai: 2,
+      grupTanpaKuotasi: 1,
+      penanggungan: { ALOKASI_PARSIAL: 1, GRATIS_ONGKIR: 2 },
+    });
+    expect(JSON.stringify(l.hitungan)).not.toContain("9007199254740993");
+    expect(l.nominal.biayaKirimPerOrder).toEqual({
+      status: "TERSEDIA",
+      biayaKirimRp: "9007199254740993",
+      perOrderRp: "2251799813685248",
+      penanggunganOngkirRp: { ALOKASI_PARSIAL: "50", GRATIS_ONGKIR: "300" },
+      penanggunganTotalRp: "350",
+    });
+    // Pembagi 0 → null (bukan Rp0 palsu).
+    const nol = susunLaporanHarian("2026-12-19", {
+      ...KOSONG,
+      biayaKirim: {
+        biayaKirimRp: 0n,
+        pesananLunas: 0,
+        grupTercapai: 0,
+        grupTanpaKuotasi: 0,
+        penanggungan: [],
+      },
+    });
+    expect(nol.nominal.biayaKirimPerOrder).toMatchObject({ status: "TERSEDIA", perOrderRp: null });
+    expect(() =>
+      susunLaporanHarian("2026-12-19", {
+        ...KOSONG,
+        biayaKirim: {
+          biayaKirimRp: 0n,
+          pesananLunas: 0,
+          grupTercapai: 0,
+          grupTanpaKuotasi: 1,
+          penanggungan: [],
+        },
+      }),
+    ).toThrow(RangeError);
   });
 });
 
@@ -313,7 +378,7 @@ describe("csvLaporanHarian", () => {
     const csv = csvLaporanHarian([l], true);
     expect(csv.split("\r\n")[0]).toContain("nilai_tagihan_lunas_rp");
     expect(csv).toContain("9007199254740993");
-    expect(csv).toContain(",152000\r\n");
+    expect(csv).toContain(",152000,,,\r\n");
     expect(() => csvLaporanHarian([{ hitungan: l.hitungan }], true)).toThrow();
   });
 

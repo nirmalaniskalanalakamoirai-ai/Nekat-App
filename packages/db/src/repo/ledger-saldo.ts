@@ -821,8 +821,9 @@ async function wajibDalamDanaPeserta(
  * SAL.kredit (§8, §12.1): REFUND / REFUND_ONGKIR / SELISIH_HARGA / BAYAR_TERLAMBAT ke akun pembayar.
  * Nominal dihitung pemanggil (engine-harga §5); kunci & referensi diturunkan dari `sumber`; akun & invoice
  * diverifikasi terhadap sumber (L-1). Pagar dana: lihat kepala berkas (M-1).
- * Akun DIBEKUKAN (§8.1.6) → `{ ok: false, kode: "AKUN_DIBEKUKAN" }` tanpa galat DB: pemanggil menandai
- * DANA_DITAHAN + tinjauan; saat admin melepas, panggil ulang dengan sumber yang sama (kunci sama).
+ * Akun DIBEKUKAN (§8.1.6) → `{ ok: false, kode: "AKUN_DIBEKUKAN" }`; akun DIHAPUS → `AKUN_TIDAK_AKTIF` (L-02,
+ * DIPUTUSKAN 2026-12-24 sementara: ditolak, masuk antrean tinjauan). Keduanya tanpa galat DB: pemanggil menandai
+ * DANA_DITAHAN + tinjauan (tidak melempar); saat admin melepas, panggil ulang dengan sumber yang sama (kunci sama).
  */
 export async function kredit(tx: Tx, m: MasukanKredit): Promise<HasilKredit> {
   wajibTransaksi(tx);
@@ -1149,6 +1150,9 @@ export async function putuskanKoreksiSaldo(
 
   const terkunci = await kunciAkunSaldo(tx, pj.akunId);
   const kunci = kunciKoreksi(pengajuanId);
+  // L-02 (DIPUTUSKAN 2026-12-24 sementara): kredit ke akun DIHAPUS ditolak (K-35: saldo wajib dicairkan sebelum
+  // hapus). Koreksi debit tetap boleh (L-03 berlaku untuk DIBEKUKAN). Duplikat lama tetap dikembalikan di bawah.
+  const tolakDihapus = pj.jumlahRp > 0 && terkunci.status === "DIHAPUS";
   const isi: IsiEntri = {
     akunId: pj.akunId,
     jumlahRp: pj.jumlahRp,
@@ -1167,6 +1171,9 @@ export async function putuskanKoreksiSaldo(
       saldoSesudahRp: keRupiah(lama.saldoSesudahRp),
       duplikat: true,
     };
+  }
+  if (tolakDihapus) {
+    throw new GalatSaldo("KOREKSI_TIDAK_SAH", "Kredit ke akun yang sudah dihapus ditolak (L-02)");
   }
   const sesudah = saldoSesudah(terkunci.saldoRp, pj.jumlahRp);
   const hasil = await sisipkan(tx, {

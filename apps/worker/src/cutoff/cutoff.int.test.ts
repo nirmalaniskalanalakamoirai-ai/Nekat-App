@@ -6,6 +6,8 @@ import { randomBytes } from "node:crypto";
 import {
   buatDb,
   buatRepoCutoff,
+  buatRepoOperasiPembayaran,
+  buatRepoStatusPesanan,
   cariSelisihSaldo,
   jalankanMigrasi,
   jalankanSeed,
@@ -1342,5 +1344,241 @@ describe.skipIf(!URL_ADMIN)("T-023 cut-off grup J-05 (PostgreSQL nyata)", () => 
       ]),
     ).rejects.toThrow(/baris_snapshot_lunas/);
     expect(await saldo(a.akunId)).toBe(2_000);
+  });
+
+  // ---- T-070: CO-05 (kunci harga per peserta), L-02 (akun DIHAPUS), BS-02, O-13/PK-14 ----
+
+  const buatAdminUji = async (k: string) =>
+    satu(`INSERT INTO admin (nama, nomor_hp_e164) VALUES ($1, $2) RETURNING id`, [
+      `Admin ${k}`,
+      `+6281370${String(nomorHp++).slice(-6)}`,
+    ]);
+  const logAdmin = (adminId: string, izinKode: string) => ({
+    adminId,
+    izinKode,
+    ipHmac: null,
+    alasan: "akun aktif kembali, dana dilepas",
+  });
+  const versiTinjauan = async (tid: string) =>
+    String(
+      (await q(`SELECT versi::text AS v FROM antrean_tinjauan WHERE id = $1`, [tid]))[0]?.["v"],
+    );
+
+  it("CO-05: peserta beku tidak menahan grup — harga dikunci, kredit peserta beku DITAHAN, barang tetap dipicking; lepas four-eyes setelah AKTIF memakai kunci asli", async () => {
+    const slot = await buatSlot();
+    const g = await buatGrup(slot, [{}, {}, {}, {}]);
+    const [a, b, c, d] = g.anggota;
+    if (!a || !b || !c || !d) throw new Error("fixture");
+    await q(`UPDATE akun SET status = 'DIBEKUKAN', dibekukan_alasan = 'uji' WHERE id = $1`, [
+      d.akunId,
+    ]);
+    hargaUji = { modalRp: 500, hargaPerLevel: { MITRA_GROSIR: 900 } };
+    try {
+      await jalankanCutoff(opsi(waktuUji()));
+    } finally {
+      hargaUji = { modalRp: 500, hargaPerLevel: { MITRA_GROSIR: 1_000 } };
+    }
+    expect(await statusGrup(g.grupId)).toBe("HARGA_TERKUNCI");
+    for (const x of [a, b, c]) expect(await saldo(x.akunId)).toBe(100);
+    expect(await saldo(d.akunId)).toBe(0);
+    expect(await jumlahLedger(`selisih:${g.grupId}:${d.pesertaId}`)).toBe(0);
+    const [pd] = await q(
+      `SELECT status, dana_ditahan, kredit_tertahan_rp::int AS k FROM peserta_grup WHERE id = $1`,
+      [d.pesertaId],
+    );
+    expect(pd).toEqual({ status: "TERKUNCI", dana_ditahan: true, k: 100 });
+    expect(
+      await q(
+        `SELECT jenis, jumlah_rp::int AS j, kode_tolak, dilepas_pada FROM kredit_tertahan WHERE peserta_id = $1`,
+        [d.pesertaId],
+      ),
+    ).toEqual([
+      { jenis: "SELISIH_HARGA", j: 100, kode_tolak: "AKUN_DIBEKUKAN", dilepas_pada: null },
+    ]);
+    const [tin] = await q(
+      `SELECT id, data FROM antrean_tinjauan WHERE jenis = 'DANA_DITAHAN' AND entitas_id = $1`,
+      [d.pesertaId],
+    );
+    expect(tin?.["data"]).toMatchObject({
+      alasan: "CUTOFF",
+      kode: "AKUN_DIBEKUKAN",
+      jumlahRp: 100,
+    });
+    // F-10: barang tetap dikirim (picking memuat peserta beku); akun beku tanpa WA.
+    const [pk] = await outboxGrup(g.grupId, "PICKING");
+    const payload = permintaanPickingSchema.parse(pk?.["payload"]);
+    expect(payload.baris.map((x) => x.anggotaId)).toContain(d.pesertaId);
+    const wa = await outboxGrup(g.grupId, "WA");
+    expect(wa.map((w) => (w["payload"] as { akunId: string }).akunId)).not.toContain(d.akunId);
+    expect(wa).toHaveLength(3);
+
+    // Pelepasan: akun masih beku → ditolak (AG-03); setelah AKTIF → four-eyes, kunci ledger ASLI.
+    const ops = buatRepoOperasiPembayaran(db);
+    const [adm1, adm2] = [await buatAdminUji("C1"), await buatAdminUji("C2")];
+    const tid = String(tin?.["id"]);
+    await expect(
+      ops.ajukan({
+        tinjauanId: tid,
+        versiSebelum: await versiTinjauan(tid),
+        tindakan: "LEPAS_DANA",
+        log: logAdmin(adm1, "dana.lepas_ajukan"),
+      }),
+    ).rejects.toThrow(/belum AKTIF/);
+    await q(`UPDATE akun SET status = 'AKTIF', dibekukan_alasan = NULL WHERE id = $1`, [d.akunId]);
+    const aju = await ops.ajukan({
+      tinjauanId: tid,
+      versiSebelum: await versiTinjauan(tid),
+      tindakan: "LEPAS_DANA",
+      log: logAdmin(adm1, "dana.lepas_ajukan"),
+    });
+    expect(aju.jumlahSaldoRp).toBe(100);
+    // Akun dibekukan lagi di antara ajukan & putuskan → putuskan ditolak (dibaca ulang di bawah kunci).
+    await q(`UPDATE akun SET status = 'DIBEKUKAN', dibekukan_alasan = 'uji' WHERE id = $1`, [
+      d.akunId,
+    ]);
+    const putus = () =>
+      ops.putuskan({
+        tinjauanId: tid,
+        kelompok: "LEPAS_DANA",
+        pengajuanId: aju.pengajuanId,
+        versiSebelum: aju.versi,
+        setuju: true,
+        log: logAdmin(adm2, "dana.lepas_setujui"),
+      });
+    await expect(putus()).rejects.toThrow(/belum AKTIF/);
+    await q(`UPDATE akun SET status = 'AKTIF', dibekukan_alasan = NULL WHERE id = $1`, [d.akunId]);
+    // Dua persetujuan serentak → kredit tepat sekali.
+    const hasilPutus = await Promise.allSettled([putus(), putus()]);
+    expect(hasilPutus.filter((r) => r.status === "fulfilled").length).toBe(1);
+    expect(await saldo(d.akunId)).toBe(100);
+    expect(await jumlahLedger(`selisih:${g.grupId}:${d.pesertaId}`)).toBe(1);
+    expect(
+      (
+        await q(
+          `SELECT status, dana_ditahan, kredit_tertahan_rp::int AS k FROM peserta_grup WHERE id = $1`,
+          [d.pesertaId],
+        )
+      )[0],
+    ).toEqual({ status: "TERKUNCI", dana_ditahan: false, k: 0 });
+    expect(
+      await angka(
+        `SELECT count(*)::int AS v FROM kredit_tertahan WHERE peserta_id = $1 AND dilepas_pada IS NOT NULL`,
+        [d.pesertaId],
+      ),
+    ).toBe(1);
+    // Rincian tidak bisa dihapus / dilepas dua kali (trigger 0035).
+    await expect(
+      q(`DELETE FROM kredit_tertahan WHERE peserta_id = $1`, [d.pesertaId]),
+    ).rejects.toThrow(/kredit_tertahan/);
+    await expect(
+      q(`UPDATE kredit_tertahan SET dilepas_pada = now() WHERE peserta_id = $1`, [d.pesertaId]),
+    ).rejects.toThrow(/kredit_tertahan/);
+    expect(await cariSelisihSaldo(db)).toEqual([]);
+  });
+
+  it("L-02 + BS-02 + O-13: pembayar DIHAPUS & tidak kebagian stok (A8) → DANA_DITAHAN (bukan galat), penanggungan ongkir tercatat, status 'tidak kebagian stok'", async () => {
+    const slot = await buatSlot();
+    const g = await buatGrup(slot, [
+      { lunasMenit: 0 },
+      { lunasMenit: 1 },
+      { lunasMenit: 2 },
+      { lunasMenit: 3, admin: 300, ongkir: 500 },
+    ]);
+    const [, , , d] = g.anggota;
+    if (!d) throw new Error("fixture");
+    await q(`UPDATE akun SET status = 'DIHAPUS' WHERE id = $1`, [d.akunId]);
+    stokUji = 3;
+    try {
+      await jalankanCutoff(opsi(waktuUji()));
+    } finally {
+      stokUji = 1_000_000;
+    }
+    expect(await statusGrup(g.grupId)).toBe("HARGA_TERKUNCI");
+    const [pd] = await q(
+      `SELECT status, dana_ditahan, kredit_tertahan_rp::int AS k FROM peserta_grup WHERE id = $1`,
+      [d.pesertaId],
+    );
+    expect(pd).toEqual({ status: "DANA_DITAHAN", dana_ditahan: true, k: 1_000 + 500 + 300 });
+    expect(
+      await q(
+        `SELECT jenis, jumlah_rp::int AS j, kode_tolak FROM kredit_tertahan WHERE peserta_id = $1 ORDER BY jenis`,
+        [d.pesertaId],
+      ),
+    ).toEqual([
+      { jenis: "REFUND_ALOKASI", j: 1_000, kode_tolak: "AKUN_TIDAK_AKTIF" },
+      { jenis: "REFUND_BIAYA_ADMIN_A8", j: 300, kode_tolak: "AKUN_TIDAK_AKTIF" },
+      { jenis: "REFUND_ONGKIR", j: 500, kode_tolak: "AKUN_TIDAK_AKTIF" },
+    ]);
+    expect(
+      await angka(`SELECT count(*)::int AS v FROM ledger_saldo WHERE akun_id = $1`, [d.akunId]),
+    ).toBe(0);
+    expect(
+      await q(
+        `SELECT alasan, peserta_id, nilai_rp::int AS n, kunci_idempotensi AS k FROM penanggungan_ongkir WHERE grup_id = $1`,
+        [g.grupId],
+      ),
+    ).toEqual([
+      {
+        alasan: "ALOKASI_PARSIAL",
+        peserta_id: d.pesertaId,
+        n: 500,
+        k: `tanggung:${g.grupId}:ALOKASI_PARSIAL:${d.pesertaId}`,
+      },
+    ]);
+    // Append-only.
+    await expect(
+      q(`UPDATE penanggungan_ongkir SET nilai_rp = 0 WHERE grup_id = $1`, [g.grupId]),
+    ).rejects.toThrow(/append-only/);
+    // BS-02: repo status pesanan menandai "tidak kebagian stok" (grup tetap jalan).
+    const det = await buatRepoStatusPesanan(db).detail(d.akunId, d.pesertaId);
+    expect(det?.tidakKebagianStok).toBe(true);
+    const lain = await buatRepoStatusPesanan(db).detail(
+      g.anggota[0]?.akunId ?? "",
+      g.anggota[0]?.pesertaId ?? "",
+    );
+    expect(lain?.tidakKebagianStok).toBe(false);
+    expect(await cariSelisihSaldo(db)).toEqual([]);
+  });
+
+  it("CO-05 konkurensi: pembekuan akun serentak dengan cut-off → kredit tepat salah satu (ledger ATAU ditahan), tidak pernah keduanya/hilang", async () => {
+    for (let putaran = 0; putaran < 4; putaran++) {
+      const slot = await buatSlot();
+      const g = await buatGrup(slot, [{}, {}, {}, {}]);
+      const d = g.anggota[3];
+      if (!d) throw new Error("fixture");
+      hargaUji = { modalRp: 500, hargaPerLevel: { MITRA_GROSIR: 900 } };
+      const sekarang = waktuUji();
+      try {
+        await Promise.all([
+          jalankanCutoff(opsi(sekarang, { leaseMs: -1_000 })),
+          jalankanCutoff(opsi(sekarang, { leaseMs: -1_000 })),
+          (async () => {
+            await tidur(putaran * 3);
+            await q(
+              `UPDATE akun SET status = 'DIBEKUKAN', dibekukan_alasan = 'uji' WHERE id = $1`,
+              [d.akunId],
+            );
+          })(),
+        ]);
+      } finally {
+        hargaUji = { modalRp: 500, hargaPerLevel: { MITRA_GROSIR: 1_000 } };
+      }
+      expect(await statusGrup(g.grupId)).toBe("HARGA_TERKUNCI");
+      const diLedger = await jumlahLedger(`selisih:${g.grupId}:${d.pesertaId}`);
+      const ditahan = await angka(
+        `SELECT count(*)::int AS v FROM kredit_tertahan WHERE peserta_id = $1`,
+        [d.pesertaId],
+      );
+      expect(diLedger + ditahan).toBe(1);
+      expect(await saldo(d.akunId)).toBe(diLedger === 1 ? 100 : 0);
+      expect(
+        await angka(
+          `SELECT count(*)::int AS v FROM antrean_tinjauan WHERE jenis = 'DANA_DITAHAN' AND entitas_id = $1`,
+          [d.pesertaId],
+        ),
+      ).toBe(ditahan);
+      expect(await outboxGrup(g.grupId, "PICKING")).toHaveLength(1);
+    }
+    expect(await cariSelisihSaldo(db)).toEqual([]);
   });
 });
