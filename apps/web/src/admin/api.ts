@@ -761,7 +761,10 @@ export interface DetailPengirimanWeb {
     tanpaArmada: (StopWeb & { alasan: string })[];
   } | null;
   bolehUbahStatus: boolean;
+  /** Unduh/cetak daftar antar berkontak (pii.lihat + pengiriman.unduh_kontak, T-072). */
   bolehKontak: boolean;
+  /** T-072 AG-06: tombol kontak penuh per paket (pii.lihat; opsional untuk server lama). */
+  bolehKontakPerPaket?: boolean;
   /** T-062: izin pengiriman.serah_kode DAN kode ambil aktif di server. */
   bolehSerahKode: boolean;
 }

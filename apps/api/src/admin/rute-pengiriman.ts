@@ -4,7 +4,8 @@
 //   GET  /api/admin/pengiriman/slot/:id                          picking, paket, daftar antar (tanpa PII)
 //   POST /api/admin/pengiriman/slot/:id/picking/unduh            CSV / data cetak picking   pengiriman.lihat
 //   POST /api/admin/pengiriman/slot/:id/antar/unduh              CSV / data cetak antar     pengiriman.lihat
-//                                                                kontak=true → + pii.lihat + TOTP ulang
+//                                                                kontak=true → + pii.lihat + pengiriman.unduh_kontak
+//                                                                (T-072: unduh massal kontak, bukan peran cs) + TOTP
 //   POST /api/admin/pengiriman/slot/:slotId/paket/:paketId/status  ubah status kirim       pengiriman.ubah_status
 //                                                                ke=TIDAK_DIAMBIL (F-28) → + TOTP ulang
 //                                                                SIAP_DIAMBIL→DITERIMA tanpa kode → + TOTP
@@ -257,7 +258,11 @@ export function daftarRutePengirimanAdmin(r: Router, dep: DepRutePengirimanAdmin
           : null,
         bolehUbahStatus: punyaIzin(izin, IZIN.PENGIRIMAN_UBAH_STATUS),
         bolehSerahKode: dep.kodeAmbilAktif && punyaIzin(izin, IZIN.PENGIRIMAN_SERAH_KODE),
-        bolehKontak: punyaIzin(izin, IZIN.PII_LIHAT),
+        // Unduh/cetak daftar antar BERKONTAK (massal) — T-072: pii.lihat + pengiriman.unduh_kontak.
+        bolehKontak:
+          punyaIzin(izin, IZIN.PII_LIHAT) && punyaIzin(izin, IZIN.PENGIRIMAN_UNDUH_KONTAK),
+        // AG-06: tombol kontak penuh per paket (tercatat) cukup pii.lihat (termasuk cs).
+        bolehKontakPerPaket: punyaIzin(izin, IZIN.PII_LIHAT),
       };
     },
   );
@@ -301,15 +306,20 @@ export function daftarRutePengirimanAdmin(r: Router, dep: DepRutePengirimanAdmin
       const o = repo(reply);
       if (!o) return reply;
       const kontak = req.body.kontak;
-      // Kontak & alamat penerima hanya untuk peran ber-izin pii.lihat (O-12, AG-06).
-      if (kontak && !punyaIzin(dep.izinSesi(req), IZIN.PII_LIHAT)) {
+      // Kontak & alamat penerima (massal) hanya untuk pii.lihat + pengiriman.unduh_kontak (O-12, AG-06, T-072:
+      // peran cs hanya lewat tombol per paket yang tercatat, tidak unduh massal).
+      const izinSesi = dep.izinSesi(req);
+      if (
+        kontak &&
+        !(punyaIzin(izinSesi, IZIN.PII_LIHAT) && punyaIzin(izinSesi, IZIN.PENGIRIMAN_UNDUH_KONTAK))
+      ) {
         return reply.code(403).send(GALAT.TANPA_IZIN_KONTAK);
       }
       if (kontak && !(await totpLolos(req, reply, req.body.kodeTotp))) return reply;
       const h = await o.unduhDaftarAntar(
         req.params.id,
         { kontak, format: req.body.format },
-        dep.konteks(req, kontak ? IZIN.PII_LIHAT : L, ""),
+        dep.konteks(req, kontak ? IZIN.PENGIRIMAN_UNDUH_KONTAK : L, ""),
       );
       if (req.body.format === "cetak") return { versi: h.versi, kontak, baris: h.baris };
       void reply.header("content-type", "text/csv; charset=utf-8");

@@ -496,7 +496,7 @@ function BagianPaket({ d }: { d: DetailPengirimanWeb }) {
                 <td data-label="Paket">
                   <span className="adm-kode">{p.kode}</span>
                   {p.jenis === "INDIVIDU" ? " · Pesanan individu" : ""}
-                  {d.bolehKontak && (
+                  {(d.bolehKontakPerPaket ?? d.bolehKontak) && (
                     <KontakPenuh
                       id={`kontak-paket-${p.id}`}
                       muat={(x) => apiPengiriman.kontakPaket(d.slot.id, p.id, x)}

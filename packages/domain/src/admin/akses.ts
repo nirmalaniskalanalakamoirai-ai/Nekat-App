@@ -58,6 +58,11 @@ export const IZIN = {
   // T-040 (migrasi 0017): picking & daftar antar.
   /** Daftar picking & daftar antar per slot (tanpa kontak/alamat), termasuk unduh/cetak tanpa kontak. */
   PENGIRIMAN_LIHAT: "pengiriman.lihat",
+  /**
+   * T-072 (migrasi 0032): unduh/cetak daftar antar BERKONTAK (nama, HP, alamat semua penerima satu slot) — wajib
+   * bersama `pii.lihat` + TOTP ulang. owner, admin, operasional_senior; BUKAN cs (cs hanya tombol per paket AG-06).
+   */
+  PENGIRIMAN_UNDUH_KONTAK: "pengiriman.unduh_kontak",
   /** Ubah status kirim paket (alasan wajib, log_admin + log_audit). */
   PENGIRIMAN_UBAH_STATUS: "pengiriman.ubah_status",
   /**

@@ -134,6 +134,12 @@ export const SEED_IZIN: readonly (readonly [
     false,
   ],
   ["pengiriman.ubah_status", "Ubah status kirim paket (alasan wajib, tercatat)", false],
+  // T-072 (migrasi 0032): unduh massal daftar antar berkontak (+ pii.lihat + TOTP); bukan peran cs.
+  [
+    "pengiriman.unduh_kontak",
+    "Unduh/cetak daftar antar berisi nama, HP & alamat penerima (+ pii.lihat, TOTP, tercatat)",
+    false,
+  ],
   // T-062 (migrasi kode ambil): serah di drop point dengan kode ambil pembeli (salah berulang dikunci).
   [
     "pengiriman.serah_kode",
