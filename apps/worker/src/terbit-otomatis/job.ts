@@ -203,14 +203,13 @@ async function prosesGrup(
     d.repo.selesaiLease(c.grupId, d.pemegang, status, sekarang(), catatan);
 
   const p = await d.repo.persiapan(c.grupId, sekarang(), menitPerlindungan);
-  if (p.jenis === "TUTUP") {
-    await selesai("SELESAI", `TUTUP:${p.alasan}`);
+  if (p.jenis === "TUTUP" || p.jenis === "BELUM_BATAS") {
+    // Belum ada efek: lease dilepas (bukan SELESAI) agar grup yang kembali berlaku (mis. pindah slot F-21)
+    // tetap diproses run berikutnya. Grup tutup sungguhan tidak lagi menjadi kandidat.
+    await d.repo.lepasLease(c.grupId, d.pemegang);
+    if (p.jenis === "BELUM_BATAS") return "DILEWATI";
     catat({ kode: "J04_TUTUP", grupId: c.grupId, alasan: p.alasan });
     return "TUTUP";
-  }
-  if (p.jenis === "BELUM_BATAS") {
-    // Jam proses mundur di antara sapuan & kunci (tidak terjadi dengan satu sumber waktu). Lease dibiarkan habis.
-    return "DILEWATI";
   }
   catat({
     kode: "J04_PERSIAPAN",

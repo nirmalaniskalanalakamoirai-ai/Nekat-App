@@ -260,8 +260,7 @@ export function kelasGalatTerbitOtomatis(kode: string): KelasGalatTerbitOtomatis
     case "GRUP_TUTUP":
     case "SLOT_DITUTUP":
     case "TAGIHAN_SUDAH_TERBIT":
-    // Cut-off sudah lewat: J-05 yang membatalkan grup tanpa tagihan (CO-01).
-    case "MELEWATI_BATAS_TERBIT":
+    case "MELEWATI_BATAS_TERBIT": // cut-off lewat: J-05 membatalkan grup tanpa tagihan (CO-01)
       return "TUTUP";
     case "CHECKOUT_BERUBAH":
     case "STOK_SEDANG_DICEK":

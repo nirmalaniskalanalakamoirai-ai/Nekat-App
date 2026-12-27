@@ -48,7 +48,9 @@ describe("batas & penjaga waktu", () => {
     expect(sudahLewatBatasTerbit(CUTOFF, 60, new Date(BATAS.getTime() - 1))).toBe(false);
     expect(sudahLewatBatasTerbit(CUTOFF, 60, BATAS)).toBe(true);
     expect(sudahLewatBatasTerbit(CUTOFF, null, T("09:59"))).toBe(false);
-    expect(() => cekBelumLewatBatasTerbit(CUTOFF, 60, BATAS)).toThrow(GalatGrup);
+    expect(() => {
+      cekBelumLewatBatasTerbit(CUTOFF, 60, BATAS);
+    }).toThrow(GalatGrup);
     try {
       cekBelumLewatBatasTerbit(CUTOFF, 60, BATAS);
     } catch (e) {

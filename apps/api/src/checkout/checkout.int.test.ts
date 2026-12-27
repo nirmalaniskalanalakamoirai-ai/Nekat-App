@@ -1811,4 +1811,38 @@ describe.skipIf(!URL_ADMIN)("checkout T-033b (PostgreSQL nyata)", () => {
       await q(`UPDATE zona SET ongkir_minimum_rp = 0 WHERE id = $1`, [v("zona1")]);
     }
   });
+
+  it("T-069 K-11/CO-01: pilihan gagal di pratinjau setelah J-04 membukanya; PUT pilihan-gagal tersimpan", async () => {
+    // 2 akun berbarang (< minimum): tagihan tidak bisa dihitung, jadi tanpa Siap.
+    const g = await grupSiap({ n: 2, siap: false });
+    const a1 = g.akun[1] ?? "";
+    const sebelum = await minta(a1, "GET", `/api/grup/${g.kode}/checkout`);
+    expect(sebelum.json["pilihanGagal"]).toBeNull();
+    const tolak = await minta(a1, "PUT", `/api/grup/${g.kode}/pilihan-gagal`, {
+      pilihan: "LANJUT_SATUAN",
+    });
+    expect(tolak.status).toBe(409);
+    expect(tolak.json).toMatchObject({ kode: "PILIHAN_GAGAL_TIDAK_TERSEDIA" });
+    await q(`UPDATE grup SET pilihan_gagal_dibuka_pada = now() WHERE id = $1`, [g.grupId]);
+    const buka = await minta(a1, "GET", `/api/grup/${g.kode}/checkout`);
+    expect(buka.json["pilihanGagal"]).toEqual({
+      batasPada: "2098-12-31T23:00:00.000Z",
+      pilihanSaya: "BELUM_MEMILIH",
+    });
+    // Body ketat: field lain → 400.
+    expect(
+      (
+        await minta(a1, "PUT", `/api/grup/${g.kode}/pilihan-gagal`, {
+          pilihan: "LANJUT_SATUAN",
+          hargaRp: 1,
+        })
+      ).status,
+    ).toBe(400);
+    const ok = await minta(a1, "PUT", `/api/grup/${g.kode}/pilihan-gagal`, {
+      pilihan: "LANJUT_SATUAN",
+    });
+    expect(ok.status).toBe(204);
+    const sesudah = await minta(a1, "GET", `/api/grup/${g.kode}/checkout`);
+    expect(sesudah.json["pilihanGagal"]).toMatchObject({ pilihanSaya: "LANJUT_SATUAN" });
+  });
 });

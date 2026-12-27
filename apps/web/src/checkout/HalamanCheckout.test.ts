@@ -206,6 +206,20 @@ describe("HalamanCheckout (render statis)", () => {
     expect(html).toContain("Siap · Rp21.111");
   });
 
+  it("T-069 K-11: kartu pilihan lanjut harga satuan / batal; pilihan tersimpan ditandai", () => {
+    const html = render(
+      pratinjauContoh({
+        pilihanGagal: { batasPada: "2030-01-09T12:00:00Z", pilihanSaya: "LANJUT_SATUAN" },
+      }),
+    );
+    expect(html).toContain("Grup belum memenuhi syarat");
+    expect(html).toContain("19.00 WIB");
+    expect(html).toMatch(/aria-pressed="true"[^>]*>Lanjut dengan harga satuan/);
+    expect(html).toMatch(/aria-pressed="false"[^>]*>Batalkan pesananku/);
+    expect(html).toContain("Tetap tekan Siap");
+    expect(render(pratinjauContoh())).not.toContain("Grup belum memenuhi syarat");
+  });
+
   it("AL-02: ongkir minimum zona belum diisi → opsi antar nonaktif + pesan jelas, tanpa daftar alamat", () => {
     const html = render(
       pratinjauContoh({ grup: { ...pratinjauContoh().grup, antarRumahTersedia: false } }),

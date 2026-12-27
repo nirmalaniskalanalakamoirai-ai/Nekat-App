@@ -435,6 +435,11 @@ export const TEKS_ALASAN_BATAL_WA: Readonly<Record<string, string>> = {
   DIBATALKAN_HOST: "dibatalkan host",
   DIBATALKAN_ADMIN: "dibatalkan admin",
   TERBIT_OTOMATIS_GAGAL: "pesanan tidak dapat diproses",
+  // T-069 (K-11 default / CO-01): akun siap bayar < minimum di batas terbit dan tidak ada yang memilih lanjut harga
+  // satuan. Teks parameter baru (bukan template baru) — MENUNGGU persetujuan Randy (daftar tetap T-010 §1.5).
+  SYARAT_GRUP_TIDAK_TERPENUHI: "grup tidak memenuhi syarat",
+  // GR-04 lewat J-04 (tidak ada akun AKTIF pengganti host): teks T-010 §1.5 terdekat.
+  TIDAK_ADA_HOST_AKTIF: "pesanan tidak dapat diproses",
   TIDAK_DAPAT_DIPROSES: "pesanan tidak dapat diproses",
   // T-039 / AG-14: J-10 batas tahan F-13 habis (grup DITAHAN → BATAL). Teks tetap T-010 §1.5 yang terdekat;
   // `grup.alasan_status` tetap DITAHAN_KEDALUWARSA. Teks menunggu persetujuan Randy.

@@ -118,6 +118,11 @@ export interface RepoTerbitOtomatis {
     sekarang: Date,
     catatan: string,
   ): Promise<void>;
+  /**
+   * Lepas lease tanpa hasil (persiapan menemukan grup/slot sudah tidak berlaku sebelum ada efek): baris dihapus
+   * agar grup yang kembali berlaku (mis. dipindah ke slot lain, F-21) tetap bisa diproses run berikutnya.
+   */
+  lepasLease(grupId: string, pemegang: string): Promise<void>;
   persiapan(
     grupId: string,
     sekarang: Date,
@@ -458,6 +463,12 @@ export function buatRepoTerbitOtomatis(db: Db): RepoTerbitOtomatis {
            AND status = 'BERJALAN'`);
     },
 
+    async lepasLease(grupId, pemegang) {
+      await db.execute(sql`
+        DELETE FROM job_run WHERE kunci = ${kunciJobTerbitOtomatis(grupId)} AND pemegang = ${pemegang}
+           AND status = 'BERJALAN'`);
+    },
+
     persiapan: (grupId, sekarang, menitPerlindungan) =>
       db.transaction(async (tx): Promise<HasilPersiapanDb> => {
         const g = await kunciGrup(tx, grupId);
@@ -598,7 +609,7 @@ async function bacaKonfigTerbit(p: Db | Tx): Promise<KonfigTerbitOtomatis> {
     .from(konfigurasi)
     .where(inArray(konfigurasi.kunci, kunci));
   const peta = new Map(baris.map((b) => [b.kunci, b.nilai]));
-  let ttlMenit: number | null = null;
+  let ttlMenit: number | null;
   try {
     ttlMenit = bacaKonfigurasiGrup({
       minAkun: peta.get(KUNCI_KONFIG_GRUP.minAkun),
