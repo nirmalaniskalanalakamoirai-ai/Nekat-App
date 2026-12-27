@@ -55,6 +55,12 @@ describe("kunci idempotensi deterministik (pembayaran.md §8.2)", () => {
       A,
     ],
     [
+      { jenis: "REFUND", alasan: "SLOT_BATAL_INDIVIDU", invoiceId: C, slotId: B },
+      `refund:${C}:SLOT_BATAL:${B}`,
+      "INVOICE",
+      C,
+    ],
+    [
       { jenis: "REFUND", alasan: "STOK_HABIS", barisInvoiceId: A },
       `refund:${A}:STOK_HABIS`,
       "BARIS_INVOICE",

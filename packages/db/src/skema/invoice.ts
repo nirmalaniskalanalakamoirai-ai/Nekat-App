@@ -332,7 +332,7 @@ export const barisInvoice = pgTable(
   ],
 );
 
-export const STATUS_RESERVASI = ["AKTIF", "TERPAKAI", "DILEPAS"] as const;
+export const STATUS_RESERVASI = ["AKTIF", "TERPAKAI", "DILEPAS", "DIKEMBALIKAN"] as const;
 
 /** Dibuat saat tagihan terbit (barang di keranjang tidak memotong stok, P-08). */
 export const reservasiStok = pgTable(

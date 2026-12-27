@@ -52,8 +52,10 @@ export async function siapkanPickingIndividuDalamTx(
     slot_kirim_id: string | null;
     cara_kirim: "ANTAR_RUMAH" | "DROP_POINT" | null;
     drop_point_id: string | null;
+    dibatalkan: boolean | null;
   }>(sql`
-    SELECT i.jenis_pesanan, i.metode_bayar, i.status, p.gudang_id, p.slot_kirim_id, p.cara_kirim, p.drop_point_id
+    SELECT i.jenis_pesanan, i.metode_bayar, i.status, p.gudang_id, p.slot_kirim_id, p.cara_kirim, p.drop_point_id,
+           (p.dibatalkan_pada IS NOT NULL) AS dibatalkan
       FROM invoice i LEFT JOIN pesanan_individu p ON p.invoice_id = i.id
      WHERE i.id = ${invoiceId}
      FOR SHARE OF i`);
@@ -63,9 +65,15 @@ export async function siapkanPickingIndividuDalamTx(
     jenisPesanan: i.jenis_pesanan,
     metodeBayar: i.metode_bayar,
     statusInvoice: i.status,
+    dibatalkan: i.dibatalkan === true,
   });
   if (k === "TUNGGU") return { hasil: "TUNGGU" };
-  if (k === "LEWATI") return { hasil: "DILEWATI", alasan: `STATUS_${i.status}` };
+  if (k === "LEWATI") {
+    return {
+      hasil: "DILEWATI",
+      alasan: i.dibatalkan === true ? "STATUS_DIBATALKAN_SLOT" : `STATUS_${i.status}`,
+    };
+  }
   if (!i.gudang_id || !i.slot_kirim_id || !i.cara_kirim) {
     return { hasil: "DILEWATI", alasan: "PESANAN_INDIVIDU_TIDAK_ADA" };
   }
@@ -289,6 +297,9 @@ export function buatRepoPesananIndividuSiap(db: Db): RepoPesananIndividuSiap {
         SELECT i.id FROM invoice i
          WHERE i.jenis_pesanan = 'INDIVIDU' AND i.metode_bayar = 'XENDIT' AND i.status = 'LUNAS'
            AND i.lunas_pada >= ${dari}
+           -- T-063 IND-08: pesanan yang slotnya batal (dana sudah kembali) tidak dipicking.
+           AND NOT EXISTS (SELECT 1 FROM pesanan_individu pi WHERE pi.invoice_id = i.id
+                            AND pi.dibatalkan_pada IS NOT NULL)
            AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.invoice_id = i.id AND o.jenis = 'PICKING')
            AND NOT EXISTS (SELECT 1 FROM paket p WHERE p.invoice_id = i.id)
            AND NOT EXISTS (SELECT 1 FROM antrean_tinjauan t
@@ -343,15 +354,24 @@ export function buatRepoPesananIndividuSiap(db: Db): RepoPesananIndividuSiap {
       const calon = await db.execute<{ id: string; invoice_id: string }>(sql`
         SELECT o.id, o.invoice_id FROM outbox o JOIN invoice i ON i.id = o.invoice_id
          WHERE o.jenis = 'PICKING' AND o.status = 'MENUNGGU'
-           AND NOT ((i.metode_bayar = 'COD' AND i.status IN ('DITERBITKAN', 'LUNAS'))
-                    OR (i.metode_bayar = 'XENDIT' AND i.status = 'LUNAS'))
+           AND (NOT ((i.metode_bayar = 'COD' AND i.status IN ('DITERBITKAN', 'LUNAS'))
+                     OR (i.metode_bayar = 'XENDIT' AND i.status = 'LUNAS'))
+                OR EXISTS (SELECT 1 FROM pesanan_individu pi WHERE pi.invoice_id = i.id
+                            AND pi.dibatalkan_pada IS NOT NULL))
          ORDER BY o.id
          LIMIT ${batas}`);
       for (const c of calon.rows) {
         await db.transaction(async (tx) => {
           // Invoice FOR SHARE dulu, baca ulang status di dalam kunci (urutan invoice → outbox).
-          const r = await tx.execute<{ metode_bayar: string; status: string }>(sql`
-            SELECT metode_bayar, status FROM invoice WHERE id = ${c.invoice_id} FOR SHARE`);
+          const r = await tx.execute<{
+            metode_bayar: string;
+            status: string;
+            dibatalkan: boolean;
+          }>(sql`
+            SELECT i.metode_bayar, i.status,
+                   EXISTS (SELECT 1 FROM pesanan_individu pi WHERE pi.invoice_id = i.id
+                            AND pi.dibatalkan_pada IS NOT NULL) AS dibatalkan
+              FROM invoice i WHERE i.id = ${c.invoice_id} FOR SHARE OF i`);
           const i = r.rows[0];
           if (
             !i ||
@@ -359,6 +379,7 @@ export function buatRepoPesananIndividuSiap(db: Db): RepoPesananIndividuSiap {
               jenisPesanan: "INDIVIDU",
               metodeBayar: i.metode_bayar,
               statusInvoice: i.status,
+              dibatalkan: i.dibatalkan,
             }) === "SIAP"
           ) {
             return;

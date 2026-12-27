@@ -91,6 +91,10 @@ describe("katalog template (TC-NJ-27)", () => {
     "WA-04i",
     // T-061 (K-47): bayar terlambat pesanan individu
     "WA-15i",
+    // T-063: jadwal ulang antar COD (IND-04), slot batal berisi pesanan individu (IND-08)
+    "WA-16i",
+    "WA-16bi",
+    "WA-16di",
   ];
   const semua: DefinisiTemplateWa[] = Object.values(KATALOG_TEMPLATE_WA);
 

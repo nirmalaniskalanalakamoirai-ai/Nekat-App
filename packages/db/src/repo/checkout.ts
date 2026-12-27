@@ -1182,7 +1182,7 @@ export async function kunciDanCekKapasitasSlot(
         JOIN invoice i ON i.id = p.invoice_id
         JOIN baris_invoice b ON b.invoice_id = i.id
         JOIN satuan_jual sj ON sj.id = b.satuan_jual_id
-       WHERE p.slot_kirim_id = ${slotId}
+       WHERE p.slot_kirim_id = ${slotId} AND p.dibatalkan_pada IS NULL
          AND i.status IN ('DITERBITKAN', 'LUNAS') AND b.jenis = 'BARANG' AND NOT b.dibatalkan
     ) x`);
   const terpakai = Number(t.rows[0]?.gram ?? "0");

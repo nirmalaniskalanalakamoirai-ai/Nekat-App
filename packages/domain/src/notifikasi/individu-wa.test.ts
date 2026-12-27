@@ -3,6 +3,9 @@
 import { describe, expect, it } from "vitest";
 import {
   kunciWaIndividuCod,
+  kunciWaIndividuJadwalUlang,
+  kunciWaIndividuSlotBatal,
+  templateWaSlotBatalIndividu,
   kunciWaIndividuKedaluwarsa,
   kunciWaIndividuPembayaran,
   kunciWaIndividuTerlambat,
@@ -57,5 +60,29 @@ describe("WA pesanan individu (T-053a)", () => {
     });
     expect(definisiTemplateWa(String(p["template"]))?.kritis).toBe(p["kritis"]);
     expect(JSON.stringify(p)).not.toMatch(/grup/i);
+  });
+});
+
+describe("WA T-063: jadwal ulang (IND-04) & slot batal (IND-08)", () => {
+  it("kunci deterministik; jadwal ulang per ke-n; slot batal satu kunci untuk kedua varian", () => {
+    expect(kunciWaIndividuJadwalUlang(INV, AKUN, 2)).toBe(
+      `wa:individu_jadwal_ulang:invoice:${INV}:${AKUN}:2`,
+    );
+    expect(kunciWaIndividuSlotBatal(INV.toUpperCase(), AKUN)).toBe(
+      `wa:individu_slot_batal:invoice:${INV}:${AKUN}`,
+    );
+    expect(templateWaSlotBatalIndividu(0)).toBe("individu_slot_batal");
+    expect(templateWaSlotBatalIndividu(25_000)).toBe("individu_slot_batal_dana");
+  });
+  it("template ada di katalog, kritis, tanpa tombol, tanpa kata grup", () => {
+    for (const k of ["individu_jadwal_ulang", "individu_slot_batal", "individu_slot_batal_dana"]) {
+      const d = definisiTemplateWa(k);
+      expect(d, k).not.toBeNull();
+      expect(d?.kritis).toBe(true);
+      expect(d?.tombol).toBeNull();
+      expect(d?.teks).not.toMatch(/grup/i);
+    }
+    expect(definisiTemplateWa("individu_jadwal_ulang")?.parameter).toEqual(["jadwalKirim"]);
+    expect(definisiTemplateWa("individu_slot_batal_dana")?.parameter).toEqual(["nominalRp"]);
   });
 });

@@ -353,6 +353,32 @@ export const KATALOG_TEMPLATE_WA = {
     tombol: null,
     teks: "Pesanan bayar di tempat (COD) sudah kami terima. Siapkan uang tunai Rp{{1}} untuk dibayar saat pesanan diantar pada {{2}} WIB.",
   }),
+  // T-063 (keputusan.md §17 sementara): IND-04 jadwal ulang antar COD, IND-08 slot batal berisi pesanan individu.
+  // Pola teks WA-16/WA-08 tanpa nama grup. MENUNGGU PERSETUJUAN META & salin ke T-010 §1.4 (sinkron dokumen).
+  individu_jadwal_ulang: t({
+    kodeWa: "WA-16i",
+    nama: "individu_jadwal_ulang_v1",
+    kritis: true,
+    parameter: ["jadwalKirim"],
+    tombol: null,
+    teks: "Pesanan Beli sendiri belum berhasil diantar. Pengantaran dijadwalkan ulang pada {{1}} WIB. Siapkan pembayaran seperti sebelumnya.",
+  }),
+  individu_slot_batal: t({
+    kodeWa: "WA-16bi",
+    nama: "individu_slot_batal_v1",
+    kritis: true,
+    parameter: [],
+    tombol: null,
+    teks: "Jadwal kirim pesanan Beli sendiri dibatalkan, jadi pesanan itu dibatalkan. Kamu bisa memesan lagi di aplikasi.",
+  }),
+  individu_slot_batal_dana: t({
+    kodeWa: "WA-16di",
+    nama: "individu_slot_batal_dana_v1",
+    kritis: true,
+    parameter: ["nominalRp"],
+    tombol: null,
+    teks: "Jadwal kirim pesanan Beli sendiri dibatalkan, jadi pesanan itu dibatalkan. Dana Rp{{1}} sudah masuk Poin NEKAT kamu.",
+  }),
 } as const satisfies Record<string, DefinisiTemplateWa>;
 
 export type KodeTemplateWa = keyof typeof KATALOG_TEMPLATE_WA;

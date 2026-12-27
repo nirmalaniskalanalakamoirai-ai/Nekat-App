@@ -48,6 +48,11 @@ export const pesananIndividu = pgTable(
     /** Salinan alamat saat terbit (F-25). PII: hanya untuk daftar antar ber-izin. */
     alamatSnapshot: jsonb("alamat_snapshot"),
     jumlahGagalAntar: smallint("jumlah_gagal_antar").notNull().default(0),
+    /** T-063 IND-04: jadwal ulang tercatat (≤ gagal antar); slot hanya pindah lewat `jadwal_ulang_antar`. */
+    jumlahJadwalUlang: smallint("jumlah_jadwal_ulang").notNull().default(0),
+    /** T-063 IND-08: pesanan dibatalkan karena slot batal (Xendit LUNAS tetap LUNAS, K-45). */
+    dibatalkanPada: ts("dibatalkan_pada"),
+    alasanBatal: text("alasan_batal"),
     versi: bigint("versi", { mode: "number" }).notNull().default(1),
     ...kolomAudit,
   },
