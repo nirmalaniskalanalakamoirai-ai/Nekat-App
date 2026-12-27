@@ -6,6 +6,7 @@ export * from "./kapasitas-slot.js";
 export {
   bolehDebitSaldoAnggota,
   cekBolehTerbit,
+  cekBolehTerbitOtomatis,
   kunciTerbitBawaan,
   kunciWaTagihanDibayarHost,
   kunciWaTagihanTerbit,

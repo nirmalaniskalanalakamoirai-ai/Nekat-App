@@ -16,6 +16,7 @@ import type { AturanDiskon, AturanGratisOngkir } from "../promo/tipe.js";
 import {
   bolehDebitSaldoAnggota,
   cekBolehTerbit,
+  cekBolehTerbitOtomatis,
   rangkumMuatanGrup,
   sidikIsiCheckout,
   type MasukanCekTerbit,
@@ -443,6 +444,44 @@ describe("cekBolehTerbit (K-22, A-04)", () => {
         ],
       }),
     ).toBe("OK");
+  });
+});
+
+describe("T-069 terbit otomatis (K-11 lanjut harga satuan, N-07)", () => {
+  it("hargaSatuanPaksa: kurang akun tidak melempar KURANG_AKUN dan harga grup tidak pernah berlaku", () => {
+    const dua = [peserta(1, [[1, 2]]), peserta(2, [[2, 1]])];
+    expect(kodeGagal(masukanUji({ peserta: dua }))).toBe("KURANG_AKUN");
+    const r = rencana(masukanUji({ peserta: dua, hargaSatuanPaksa: true }));
+    expect(r.jenisHargaGrup).toBe("SATUAN");
+    expect(r.peserta[0]?.baris[0]?.hargaRp).toBe(1_200);
+    expect(r.peserta[0]?.baris[0]?.levelHarga).toBe("SATUAN");
+    // Syarat terpenuhi pun tetap harga satuan bila dipaksa (grup lanjut satuan, K-11).
+    expect(rencana(masukanUji({ hargaSatuanPaksa: true })).jenisHargaGrup).toBe("SATUAN");
+  });
+
+  it("cekBolehTerbitOtomatis: tanpa syarat host/Siap; sebelum cut-off; TTL wajib", () => {
+    const k = (ubah: Partial<Parameters<typeof cekBolehTerbitOtomatis>[0]>) => {
+      try {
+        cekBolehTerbitOtomatis({
+          statusGrup: "DIBUKA",
+          statusSlot: "DIBUKA",
+          cutOffPada: new Date(SEKARANG.getTime() + 60_000),
+          ttlMenit: 60,
+          sekarang: SEKARANG,
+          ...ubah,
+        });
+        return "OK";
+      } catch (e) {
+        if (e instanceof GalatCheckout) return e.kode;
+        throw e;
+      }
+    };
+    // Lewat batas A-04 (sekarang + TTL > cut-off) tetap boleh: kedaluwarsa = cut-off (N-07).
+    expect(k({})).toBe("OK");
+    expect(k({ cutOffPada: SEKARANG })).toBe("MELEWATI_BATAS_TERBIT");
+    expect(k({ statusGrup: "TAGIHAN_TERBIT" })).toBe("GRUP_TUTUP");
+    expect(k({ statusSlot: "DITUTUP" })).toBe("SLOT_DITUTUP");
+    expect(k({ ttlMenit: null })).toBe("KONFIGURASI_BELUM_SIAP");
   });
 });
 

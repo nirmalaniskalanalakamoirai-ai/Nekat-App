@@ -33,9 +33,15 @@ import {
   buatRepoLaporanHarian,
   buatRepoKpiCod,
   buatRepoPembersihan,
+  buatRepoCheckout,
+  buatRepoTerbitOtomatis,
+  LayananCheckout,
+  LayananKatalog,
 } from "@nekat/db";
 import {
   alertCutoffTertahan,
+  batasUsiaModalP10,
+  sumberJarakGarisLurus,
   kirimBatchWa,
   KONFIGURASI_HARGA_BAWAAN,
   LayananKonfirmasi,
@@ -62,6 +68,8 @@ import { daftarkanJobPembersihan, jalankanPembersihan } from "./pembersihan/jobs
 import { rekonsiliasiPembayaran } from "./pembayaran/rekonsiliasi.js";
 import { daftarkanJobAlertTertahan, daftarkanJobTtl, pengirimTtl } from "./ttl/jobs.js";
 import { daftarkanJobWa } from "./wa/jobs.js";
+import { jalankanTerbitOtomatis } from "./terbit-otomatis/job.js";
+import { muatKonfigLokasiWorker } from "./terbit-otomatis/lokasi.js";
 import { catatPengirimWa } from "./wa/log.js";
 import { jalankanPengingatBayar, jalankanPengingatGrup } from "./wa/pengingat.js";
 import {
@@ -71,6 +79,7 @@ import {
   daftarkanJobInventori,
   daftarkanJobPengiriman,
   daftarkanJobTahanan,
+  daftarkanJobTerbitOtomatis,
 } from "./worker.js";
 
 let konfigurasi;
@@ -212,6 +221,79 @@ await daftarkanJobCutoff(boss, async () => {
   });
   if (h.slotDiproses > 0) console.info(`[worker] cut-off: ${JSON.stringify(h)}`);
 });
+
+// T-069: J-04 terbit otomatis tagihan grup (K-39) dengan use case penerbitan yang SAMA dengan tombol host. Butuh
+// VERSI_HARGA_KUNCI (sama dengan API), config/lokasi.json, dan batas usia modal P-10 yang sah; salah satu kosong →
+// job tidak didaftarkan (grup tanpa tagihan dibatalkan cut-off J-05, CO-01 default). Log: kode & ID saja.
+{
+  const kt = konfigurasi.terbitOtomatis;
+  let lokasiTerbit = null;
+  try {
+    lokasiTerbit = await muatKonfigLokasiWorker(kt.lokasiConfig);
+  } catch (e) {
+    console.error(`[worker] config lokasi tidak valid: ${(e as Error).name}`);
+  }
+  const batasModal = batasUsiaModalP10(
+    konfigurasi.inventory.sumber,
+    konfigurasi.inventory.maksUmurDataMenit,
+  );
+  if (kt.versiHargaKunci !== null && lokasiTerbit !== null && batasModal !== undefined) {
+    const layananCheckout = new LayananCheckout({
+      repo: buatRepoCheckout(db, {
+        sumberStok: konfigurasi.inventory.sumber,
+        maksUmurDataMenit: konfigurasi.inventory.maksUmurDataMenit,
+      }),
+      // Penerbitan memakai snapshotSegar (tanpa cache), sama dengan tombol host.
+      katalog: new LayananKatalog({
+        repo: buatRepoKatalog(db),
+        snapshot: buatPembacaSnapshotInventori(db),
+        sumber: konfigurasi.inventory.sumber,
+        konfigurasiHarga: KONFIGURASI_HARGA_BAWAAN,
+        maksUmurDataMenit: konfigurasi.inventory.maksUmurDataMenit,
+        cacheMs: 0,
+      }),
+      konfigurasiHarga: KONFIGURASI_HARGA_BAWAAN,
+      lokasi: lokasiTerbit,
+      jarak: sumberJarakGarisLurus,
+      kunciVersiHarga: kt.versiHargaKunci,
+      batasUsiaModalMenit: batasModal,
+    });
+    const repoTerbit = buatRepoTerbitOtomatis(db);
+    const pemegangTerbit = `terbit:${hostname()}:${String(process.pid)}:${randomBytes(4).toString("hex")}`;
+    await daftarkanJobTerbitOtomatis(boss, async () => {
+      const h = await jalankanTerbitOtomatis({
+        repo: repoTerbit,
+        terbitkan: (grupId, p) => layananCheckout.terbitkanOtomatis(grupId, p),
+        pemegang: pemegangTerbit,
+        maksDetik: kt.maksDetik,
+        catat: (p) => {
+          if (p.kode === "J04_GAGAL_BATAL") {
+            console.error(
+              JSON.stringify({
+                alert: true,
+                kode: "TERBIT_OTOMATIS_GAGAL",
+                ref: p.grupId,
+                sumber: "j04",
+                galat: p.kodeGalat,
+              }),
+            );
+          } else if (p.kode === "J04_GALAT" || p.kode === "J04_PERLINDUNGAN_RUSAK") {
+            console.error(JSON.stringify({ job: "grup-batas-terbit", ...p }));
+          } else if (p.kode !== "J04_TTL_KOSONG") {
+            console.info(JSON.stringify({ job: "grup-batas-terbit", ...p }));
+          }
+        },
+      });
+      if (h.kandidat > 0) console.info(JSON.stringify({ job: "grup-batas-terbit", ...h }));
+    });
+    console.info("[worker] J-04 terbit otomatis aktif");
+  } else {
+    console.warn(
+      "[worker] J-04 terbit otomatis TIDAK aktif (VERSI_HARGA_KUNCI / config lokasi / batas P-10 kosong): " +
+        "grup tanpa tagihan dibatalkan saat cut-off",
+    );
+  }
+}
 
 // T-039: jalan keluar grup DITAHAN — G7 lepas tahanan (permintaan admin, port stok & harga SAMA dengan
 // J-05) dan J-10 batas tahan F-13 (BATAL + refund ke saldo pembayar). Hanya kode & ID di log.

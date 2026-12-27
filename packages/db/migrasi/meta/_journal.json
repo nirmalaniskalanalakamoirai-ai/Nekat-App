@@ -246,6 +246,13 @@
       "when": 1798700000000,
       "tag": "0034_checkout_web_t071",
       "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1798800000000,
+      "tag": "0035_terbit_otomatis_t069",
+      "breakpoints": true
     }
   ]
 }

@@ -502,3 +502,16 @@ export {
   type OngkirGrup,
   type OpsiLayananCheckout,
 } from "./layanan/checkout.js";
+export { type HasilTerbitOtomatis } from "./layanan/checkout.js";
+// T-069 J-04 terbit otomatis (K-39).
+export {
+  buatRepoTerbitOtomatis,
+  kunciJobTerbitOtomatis,
+  KUNCI_KONFIG_TERBIT_OTOMATIS,
+  type HasilLease,
+  type HasilPeringatanDb,
+  type HasilPersiapanDb,
+  type KandidatTerbitOtomatis,
+  type KonfigTerbitOtomatis,
+  type RepoTerbitOtomatis,
+} from "./repo/terbit-otomatis.js";

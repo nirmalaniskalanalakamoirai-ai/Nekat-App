@@ -99,6 +99,8 @@ export const INVENTARIS_RUTE: Readonly<Record<string, KelasRute>> = {
   "PUT /api/grup/:kode/tujuan": { jenis: "PEMBELI_ID", sumber: "GRUP" },
   "PUT /api/grup/:kode/siap": { jenis: "PEMBELI_ID", sumber: "GRUP" },
   "POST /api/grup/:kode/tagihan": { jenis: "PEMBELI_ID", sumber: "GRUP" },
+  // T-069 K-11/CO-01: pilihan lanjut harga satuan / batal — hanya peserta grup itu.
+  "PUT /api/grup/:kode/pilihan-gagal": { jenis: "PEMBELI_ID", sumber: "GRUP" },
   "GET /api/grup/:kode": {
     jenis: "PEMBELI_KAPABILITAS",
     alasan: "link undangan: non-anggota hanya melihat ringkasan tanpa data peserta (K-32, API-G03)",

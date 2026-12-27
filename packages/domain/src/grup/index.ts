@@ -122,3 +122,28 @@ export type {
   SlotTersimpan,
   TujuanKirim,
 } from "./port.js";
+// T-069 J-04 terbit otomatis (K-39, CO-01, GR-02, N-06, N-07, O-08, CK-12).
+export {
+  akanDikeluarkan,
+  batasTerbit,
+  bolehUlangTerbitOtomatis,
+  cekBelumLewatBatasTerbit,
+  kelasGalatTerbitOtomatis,
+  MENIT_PERINGATAN_KELUAR,
+  mulaiPeringatan,
+  PERCOBAAN_TERBIT_OTOMATIS_MAKS,
+  pilihDropPointPengalihan,
+  rencanaPeringatan,
+  rencanaPersiapan,
+  sudahLewatBatasTerbit,
+  terlindungCk12,
+  type AlasanBatalTerbitOtomatis,
+  type AnggotaTerbitOtomatis,
+  type HasilPersiapan,
+  type KelasGalatTerbitOtomatis,
+  type MasukanPeringatan,
+  type MasukanPersiapan,
+  type PenyebabSiapDicabut,
+  type RencanaPeringatan,
+  type RencanaPersiapan,
+} from "./terbit-otomatis.js";

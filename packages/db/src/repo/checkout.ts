@@ -16,7 +16,9 @@
 import { randomBytes } from "node:crypto";
 import {
   bacaKonfigurasiGrup,
+  cekBelumLewatBatasTerbit,
   cekBolehTerbit,
+  cekBolehTerbitOtomatis,
   cekBolehUbahKeranjang,
   cekZona,
   GalatCheckout,
@@ -25,6 +27,7 @@ import {
   kunciWaTagihanTerbit,
   levelDariJenisPelanggan,
   namaSamaran,
+  pilihDropPointPengalihan,
   sidikCheckout,
   sidikIsiCheckout,
   bolehDebitSaldoAnggota,
@@ -126,6 +129,8 @@ export interface GrupCheckout {
   readonly gudangId: string;
   readonly hostAkunId: string;
   readonly slot: { readonly id: string; readonly status: string; readonly cutOffPada: Date };
+  /** T-069 (CO-01/K-11): pilihan "lanjut harga satuan / batal" sudah ditawarkan J-04. */
+  readonly pilihanGagalDibukaPada: Date | null;
 }
 
 export interface DataCheckout {
@@ -143,6 +148,8 @@ export interface DataCheckout {
       readonly jamAmbil: string | null;
     } | null;
     readonly alamat: { readonly id: string; readonly label: string | null } | null;
+    /** T-069 (K-11): `peserta_grup.pilihan_saat_gagal` akun sesi. */
+    readonly pilihanSaatGagal: string;
   } | null;
   readonly konfig: KonfigurasiCheckoutTersimpan;
 }
@@ -216,6 +223,38 @@ export interface PerintahTerbit {
    */
   readonly totalDisetujuiHostRp: number | null;
   readonly sekarang: Date;
+  /**
+   * T-069 J-04 (K-39): penerbitan otomatis oleh SISTEM. `akunId` = host saat data dibaca (wajib masih host di
+   * dalam kunci, selain itu RencanaBasi). Tanpa syarat Siap (pengeluaran sudah dilakukan J-04); tagihan
+   * kedaluwarsa tepat di cut-off (N-07); saldo host mengikuti aturan Siap anggota (CK-11).
+   */
+  readonly sistem?: OpsiTerbitSistem;
+}
+
+export interface OpsiTerbitSistem {
+  /** K-11 lanjut harga satuan (grup gagal; `grup.lanjut_satuan` ditulis di transaksi ini). */
+  readonly hargaSatuanPaksa: boolean;
+  /** O-08: peserta antar rumah yang dialihkan ke drop point (ongkir 0) di transaksi penerbitan. */
+  readonly pengalihan: PengalihanDropPoint | null;
+}
+
+export interface PengalihanDropPoint {
+  readonly dropPointId: string;
+  readonly pesertaIds: readonly string[];
+  /** Kode galat ongkir yang memicu pengalihan (audit). */
+  readonly kodeOngkir: string;
+}
+
+/** O-08: terapkan pengalihan ke data peserta (tanpa menulis DB) — dipakai layanan & sidik di dalam kunci. */
+export function terapkanPengalihan(
+  peserta: readonly PesertaCheckout[],
+  p: PengalihanDropPoint | null,
+): PesertaCheckout[] {
+  if (p === null) return [...peserta];
+  const ids = new Set(p.pesertaIds);
+  return peserta.map((x) =>
+    ids.has(x.pesertaId) ? { ...x, caraKirim: "DROP_POINT", tujuanId: p.dropPointId } : x,
+  );
 }
 
 export interface HasilTerbit {
@@ -267,8 +306,29 @@ export interface RepoCheckout {
     readonly sidikIsi: string | null;
     readonly sekarang: Date;
   }): Promise<void>;
+  /**
+   * T-069 (K-11 / CO-01): pilihan akun sesi bila grup tidak memenuhi syarat sampai batas terbit. Hanya setelah J-04
+   * membuka pilihan, peserta berbarang, sebelum batas (`MELEWATI_BATAS_CHECKOUT`).
+   */
+  ubahPilihanGagal(m: {
+    readonly akunId: string;
+    readonly kode: string;
+    readonly pilihan: "LANJUT_SATUAN" | "BATAL_KE_SALDO";
+    readonly sekarang: Date;
+  }): Promise<void>;
   /** `null` = kode tidak ada / bukan peserta (404). */
   terbitkan(m: PerintahTerbit): Promise<HasilTerbit | null>;
+  /** T-069: kode link + host grup (J-04 membaca data checkout sebagai host). null = grup tidak ada. */
+  identitasGrup(
+    grupId: string,
+  ): Promise<{ readonly kode: string; readonly hostAkunId: string } | null>;
+  /**
+   * T-069 O-08: drop point pengganti untuk peserta antar rumah (paling banyak dipakai peserta grup, selain itu
+   * drop point aktif zona grup dengan kode terkecil). null = zona tanpa drop point aktif.
+   */
+  dropPointPengalihan(
+    grupId: string,
+  ): Promise<{ readonly id: string; readonly kode: string } | null>;
   /** Tagihan grup yang sudah terbit untuk akun sesi (tanpa kunci). */
   tagihanSaya(grupId: string, akunId: string): Promise<TagihanRingkas[]>;
 }
@@ -326,13 +386,14 @@ interface BarisGrupMentah extends Record<string, unknown> {
   gudang_id: string;
   host_akun_id: string;
   slot_id: string;
+  pilihan_gagal_dibuka_pada: Date | string | null;
 }
 
 async function bacaGrup(tx: Pembaca, kode: string, kunci: boolean): Promise<GrupCheckout | null> {
   // Kunci: grup FOR UPDATE dulu, lalu slot FOR SHARE (dua pernyataan, urutan global).
   const r = await tx.execute<BarisGrupMentah>(sql`
     SELECT g.id, g.kode_link, g.status, g.tagihan_diterbitkan_pada, g.cara_bayar, g.min_akun, g.zona_id,
-           g.gudang_id, g.host_akun_id, g.slot_kirim_id AS slot_id,
+           g.gudang_id, g.host_akun_id, g.slot_kirim_id AS slot_id, g.pilihan_gagal_dibuka_pada,
            (SELECT z.kode_konfig FROM zona z WHERE z.id = g.zona_id) AS zona_kode,
            COALESCE((SELECT z.ongkir_minimum_rp IS NOT NULL FROM zona z WHERE z.id = g.zona_id), false)
              AS antar_tersedia
@@ -357,6 +418,8 @@ async function bacaGrup(tx: Pembaca, kode: string, kunci: boolean): Promise<Grup
     gudangId: g.gudang_id,
     hostAkunId: g.host_akun_id,
     slot: { id: g.slot_id, status: slot.status, cutOffPada: waktu(slot.cut_off_pada) },
+    pilihanGagalDibukaPada:
+      g.pilihan_gagal_dibuka_pada === null ? null : waktu(g.pilihan_gagal_dibuka_pada),
   };
 }
 
@@ -438,9 +501,10 @@ async function bacaTujuanSaya(
     dp_jam: string | null;
     alamat_id: string | null;
     alamat_label: string | null;
+    pilihan_saat_gagal: string;
   }>(sql`
     SELECT p.cara_kirim, d.kode_konfig AS dp_kode, d.nama AS dp_nama, d.jam_ambil AS dp_jam,
-           a.id AS alamat_id, a.label AS alamat_label
+           a.id AS alamat_id, a.label AS alamat_label, p.pilihan_saat_gagal
       FROM peserta_grup p
       LEFT JOIN drop_point d ON d.id = p.drop_point_id
       LEFT JOIN alamat a ON a.id = p.alamat_id
@@ -458,6 +522,7 @@ async function bacaTujuanSaya(
       t.dp_kode && t.dp_nama ? { kode: t.dp_kode, nama: t.dp_nama, jamAmbil: t.dp_jam } : null,
     // Hanya label (bukan teks alamat/koordinat) — respons pratinjau tidak membawa PII alamat.
     alamat: t.alamat_id ? { id: t.alamat_id, label: t.alamat_label } : null,
+    pilihanSaatGagal: t.pilihan_saat_gagal,
   };
 }
 
@@ -528,9 +593,14 @@ async function sisipkanTagihan(
     komponen: KomponenTagihan;
     ttlMenit: number;
     sekarang: Date;
+    /** T-069 N-07: terbit otomatis → kedaluwarsa tepat di cut-off (≤ terbit + TTL). */
+    otomatisSampai?: Date;
   },
 ): Promise<{ id: string; kedaluwarsaPada: Date }> {
-  const kedaluwarsaPada = new Date(m.sekarang.getTime() + m.ttlMenit * 60_000);
+  const penuh = m.sekarang.getTime() + m.ttlMenit * 60_000;
+  const kedaluwarsaPada = new Date(
+    m.otomatisSampai === undefined ? penuh : Math.min(penuh, m.otomatisSampai.getTime()),
+  );
   const [b] = await tx
     .insert(invoice)
     .values({
@@ -552,6 +622,7 @@ async function sisipkanTagihan(
       totalRp: m.komponen.totalRp,
       saldoDipakaiRp: 0,
       sisaBayarRp: m.komponen.totalRp,
+      terbitOtomatis: m.otomatisSampai !== undefined,
     })
     .returning({ id: invoice.id });
   if (!b) throw new Error("insert invoice tanpa id");
@@ -811,6 +882,8 @@ async function hitungUlangAkunLunas(tx: Tx, grupId: string): Promise<void> {
 }
 
 async function ulangTerbit(tx: Tx, g: GrupCheckout, m: PerintahTerbit): Promise<HasilTerbit> {
+  // T-069: J-04 menemukan grup sudah bertagihan (host/run lain lebih dulu) → tanpa efek.
+  if (m.sistem) throw new GalatCheckout("TAGIHAN_SUDAH_TERBIT");
   if (m.akunId !== g.hostAkunId) throw new GalatCheckout("BUKAN_HOST");
   const [a] = await tx
     .select({ data: logAudit.data })
@@ -844,22 +917,49 @@ async function terbitkanDalam(tx: Tx, m: PerintahTerbit, o: OpsiRepoCheckout) {
   if (g.tagihanDiterbitkanPada !== null) return ulangTerbit(tx, g, m);
 
   // Data grup dibaca ulang di dalam kunci; wajib sama dengan yang dipakai menyusun rencana.
-  const { peserta } = await bacaPeserta(tx, g.id);
-  if (!peserta.some((p) => p.akunId === m.akunId)) return null;
-  cekBolehTerbit({
-    akunSesiId: m.akunId,
-    hostAkunId: g.hostAkunId,
-    statusGrup: g.status,
-    statusSlot: g.slot.status,
-    cutOffPada: g.slot.cutOffPada,
-    ttlMenit: m.ttlMenit,
-    sekarang: m.sekarang,
-    peserta,
-  });
+  const { peserta: pesertaDb } = await bacaPeserta(tx, g.id);
+  if (!pesertaDb.some((p) => p.akunId === m.akunId)) {
+    if (m.sistem) throw new RencanaBasi();
+    return null;
+  }
+  const sistem = m.sistem ?? null;
+  if (sistem) {
+    // T-069 J-04: host berubah sejak data dibaca (mis. host lama dikeluarkan) → ulangi dari awal.
+    if (g.hostAkunId !== m.akunId) throw new RencanaBasi();
+    cekBolehTerbitOtomatis({
+      statusGrup: g.status,
+      statusSlot: g.slot.status,
+      cutOffPada: g.slot.cutOffPada,
+      ttlMenit: m.ttlMenit,
+      sekarang: m.sekarang,
+    });
+    // O-08: peserta yang dialihkan wajib masih antar rumah (data tidak berubah sejak ongkir dihitung).
+    const alih = new Set(sistem.pengalihan?.pesertaIds ?? []);
+    if (
+      pesertaDb.filter((p) => alih.has(p.pesertaId) && p.caraKirim === "ANTAR_RUMAH").length !==
+      alih.size
+    ) {
+      throw new RencanaBasi();
+    }
+  } else {
+    cekBolehTerbit({
+      akunSesiId: m.akunId,
+      hostAkunId: g.hostAkunId,
+      statusGrup: g.status,
+      statusSlot: g.slot.status,
+      cutOffPada: g.slot.cutOffPada,
+      ttlMenit: m.ttlMenit,
+      sekarang: m.sekarang,
+      peserta: pesertaDb,
+    });
+  }
+  const peserta = terapkanPengalihan(pesertaDb, sistem?.pengalihan ?? null);
   const rencana = m.rencana;
   if (rencana === null || sidikCheckout(peserta) !== m.sidik) throw new RencanaBasi();
+  if (sistem && rencana.jenisHargaGrup === "GRUP" && sistem.hargaSatuanPaksa)
+    throw new RencanaBasi();
   // Probe R4: persetujuan host atas nominal yang dibayarnya, dibandingkan dengan rencana di dalam kunci.
-  if (m.caraBayar === "HOST" || m.pakaiSaldo) {
+  if (!sistem && (m.caraBayar === "HOST" || m.pakaiSaldo)) {
     const totalHost =
       m.caraBayar === "HOST"
         ? rencana.gabungan.totalRp
@@ -902,6 +1002,27 @@ async function terbitkanDalam(tx: Tx, m: PerintahTerbit, o: OpsiRepoCheckout) {
     .where(and(eq(pesertaGrup.grupId, g.id), notInArray(pesertaGrup.status, daftarNonaktif)))
     .orderBy(pesertaGrup.id)
     .for("update");
+  // 4b. T-069 O-08: peserta antar rumah → drop point (ongkir 0), di bawah kunci peserta, sebelum tagihan.
+  const pengalihan = sistem?.pengalihan ?? null;
+  if (pengalihan !== null && pengalihan.pesertaIds.length > 0) {
+    const u = await tx
+      .update(pesertaGrup)
+      .set({
+        caraKirim: "DROP_POINT",
+        dropPointId: pengalihan.dropPointId,
+        alamatId: null,
+        diubahPada: m.sekarang,
+      })
+      .where(
+        and(
+          inArray(pesertaGrup.id, [...pengalihan.pesertaIds]),
+          eq(pesertaGrup.caraKirim, "ANTAR_RUMAH"),
+        ),
+      )
+      .returning({ id: pesertaGrup.id });
+    if (u.length !== pengalihan.pesertaIds.length) throw new RencanaBasi();
+  }
+  const otomatisSampai = sistem ? g.slot.cutOffPada : undefined;
 
   const ppn = (rs: readonly RincianPeserta[]) => ppnTagihan(rs);
   const tagihanBaru: {
@@ -924,6 +1045,7 @@ async function terbitkanDalam(tx: Tx, m: PerintahTerbit, o: OpsiRepoCheckout) {
         komponen: { ...r, ppnRp: ppn([r]) },
         ttlMenit: m.ttlMenit,
         sekarang: m.sekarang,
+        ...(otomatisSampai ? { otomatisSampai } : {}),
       });
       perPeserta.set(r.pesertaId, t.id);
       await tx
@@ -943,8 +1065,9 @@ async function terbitkanDalam(tx: Tx, m: PerintahTerbit, o: OpsiRepoCheckout) {
         kedaluwarsaPada: t.kedaluwarsaPada,
         // Host memilih lewat tombol Terbitkan; anggota lewat Siap (CK-03), dan hanya bila total saat ini
         // ≤ total yang ia setujui (CK-11, probe P11). Selain itu tagihan terbit tanpa saldo.
+        // T-069: terbit otomatis — host juga mengikuti pilihan Siap-nya (tidak ada tombol Terbitkan).
         pakaiSaldo:
-          r.akunId === g.hostAkunId
+          r.akunId === g.hostAkunId && !sistem
             ? m.pakaiSaldo
             : bolehDebitSaldoSiap(pesertaPerId.get(r.pesertaId), r.totalRp),
       });
@@ -964,6 +1087,7 @@ async function terbitkanDalam(tx: Tx, m: PerintahTerbit, o: OpsiRepoCheckout) {
         komponen: { ...r, ppnRp: ppn([r]) },
         ttlMenit: m.ttlMenit,
         sekarang: m.sekarang,
+        ...(otomatisSampai ? { otomatisSampai } : {}),
       });
       perantara.set(r.pesertaId, t.id);
       await tx
@@ -990,6 +1114,7 @@ async function terbitkanDalam(tx: Tx, m: PerintahTerbit, o: OpsiRepoCheckout) {
       komponen: { ...gab, ppnRp: ppn(rencana.peserta) },
       ttlMenit: m.ttlMenit,
       sekarang: m.sekarang,
+      ...(otomatisSampai ? { otomatisSampai } : {}),
     });
     const keG = new Map<string, string>();
     for (const r of rencana.peserta) {
@@ -1046,6 +1171,7 @@ async function terbitkanDalam(tx: Tx, m: PerintahTerbit, o: OpsiRepoCheckout) {
       akunMenambahBarang: rencana.syarat.akunBerbarang,
       totalBelanjaRp: rencana.syarat.totalGrup,
       diubahPada: m.sekarang,
+      ...(sistem?.hargaSatuanPaksa ? { lanjutSatuan: true } : {}),
     })
     .where(and(eq(grup.id, g.id), inArray(grup.status, ["DIBUKA", "AKTIF"])))
     .returning({ id: grup.id });
@@ -1116,10 +1242,36 @@ async function terbitkanDalam(tx: Tx, m: PerintahTerbit, o: OpsiRepoCheckout) {
     });
   }
 
+  // 10b. T-069 O-08: WA-04c ke peserta yang dialihkan ke drop point (template katalog; menunggu Meta, N-01).
+  if (pengalihan !== null) {
+    const akunAlih = peserta.filter((p) => pengalihan.pesertaIds.includes(p.pesertaId));
+    for (const p of akunAlih) {
+      await tx
+        .insert(outbox)
+        .values({
+          grupId: g.id,
+          jenis: "WA",
+          kunciIdempotensi: `wa:tagihan_kirim_dialihkan:grup:${g.id}:${p.akunId}`,
+          payload: {
+            template: "tagihan_kirim_dialihkan",
+            versi: 1,
+            peristiwa: "TAGIHAN_KIRIM_DIALIHKAN",
+            kritis: true,
+            akunId: p.akunId,
+            ref: { jenis: "grup", id: g.id },
+            parameter: { grupId: g.id, dropPointId: pengalihan.dropPointId },
+          },
+          kirimSetelah: m.sekarang,
+          kedaluwarsaPesan: g.slot.cutOffPada,
+        })
+        .onConflictDoNothing({ target: outbox.kunciIdempotensi });
+    }
+  }
+
   // 11. Audit (append-only) + kunci idempotensi. Tanpa modal/margin/PII.
   await tx.insert(logAudit).values({
     jenis: JENIS_AUDIT_TERBIT,
-    aktor: "PENGGUNA",
+    aktor: sistem ? "SISTEM" : "PENGGUNA",
     refJenis: "grup",
     refId: g.id,
     data: {
@@ -1132,7 +1284,7 @@ async function terbitkanDalam(tx: Tx, m: PerintahTerbit, o: OpsiRepoCheckout) {
       saldoTidakDipakai:
         m.caraBayar === "SENDIRI"
           ? peserta
-              .filter((p) => p.akunId !== g.hostAkunId && p.pakaiSaldo)
+              .filter((p) => (sistem !== null || p.akunId !== g.hostAkunId) && p.pakaiSaldo)
               .filter((p) => {
                 const r = rencana.peserta.find((x) => x.pesertaId === p.pesertaId);
                 return r !== undefined && !bolehDebitSaldoAnggota(p, r.totalRp);
@@ -1140,6 +1292,20 @@ async function terbitkanDalam(tx: Tx, m: PerintahTerbit, o: OpsiRepoCheckout) {
               .map((p) => p.pesertaId)
           : [],
       jumlahPeserta: rencana.peserta.length,
+      ...(sistem
+        ? {
+            terbitOtomatis: true,
+            hargaSatuanPaksa: sistem.hargaSatuanPaksa,
+            pengalihanO08:
+              pengalihan === null
+                ? null
+                : {
+                    dropPointId: pengalihan.dropPointId,
+                    jumlahPeserta: pengalihan.pesertaIds.length,
+                    kodeOngkir: pengalihan.kodeOngkir,
+                  },
+          }
+        : {}),
       ongkir: { grupRp: rencana.ongkir.grupRp, ...m.auditOngkir },
       peringatanPromo: rencana.peserta.flatMap((p) =>
         p.peringatanAdmin.map((x) => ({
@@ -1318,6 +1484,8 @@ async function kunciPesertaSaya(tx: Tx, kode: string, akunId: string, sekarang: 
     g.slot,
     sekarang,
   );
+  // T-069 (K-39/A-04): setelah batas terbit, Siap & tujuan dibekukan (J-04 memproses).
+  cekBelumLewatBatasTerbit(g.slot.cutOffPada, (await bacaKonfig(tx)).ttlMenit, sekarang);
   return { g, p };
 }
 
@@ -1464,7 +1632,7 @@ export function buatRepoCheckout(db: Db, o: OpsiRepoCheckout): RepoCheckout {
           .set({ ...t.kolom, diubahPada: m.sekarang })
           .where(eq(pesertaGrup.id, p.id));
         // CK-11: tujuan mengubah ongkir grup & pembagiannya → Siap semua anggota dicabut.
-        await cabutSiapSemua(tx, g.id, m.sekarang);
+        await cabutSiapSemua(tx, g.id, m.sekarang, { penyebab: "TUJUAN", olehAkunId: m.akunId });
       }),
 
     ubahSiap: (m) =>
@@ -1483,11 +1651,50 @@ export function buatRepoCheckout(db: Db, o: OpsiRepoCheckout): RepoCheckout {
             pakaiSaldo: m.siap && m.pakaiSaldo,
             siapTotalRp: m.siap ? m.totalDisetujuiRp : null,
             diubahPada: m.sekarang,
+            // T-069 (CK-12): Siap lagi menghapus jejak pencabutan; batal Siap sendiri = SENDIRI (tidak dilindungi).
+            siapDicabutPada: m.siap ? null : m.sekarang,
+            siapDicabutPenyebab: m.siap ? null : "SENDIRI",
+            siapDicabutOlehAkunId: m.siap ? null : m.akunId,
           })
           .where(eq(keranjang.id, p.keranjangId));
       }),
 
+    ubahPilihanGagal: (m) =>
+      db.transaction(async (tx) => {
+        const { g, p } = await kunciPesertaSaya(tx, m.kode, m.akunId, m.sekarang);
+        if (g.pilihanGagalDibukaPada === null) throw galatGrup("PILIHAN_GAGAL_TIDAK_TERSEDIA");
+        const b = await tx.execute(sql`
+          SELECT 1 FROM item_keranjang WHERE keranjang_id = ${p.keranjangId} AND qty > 0 LIMIT 1`);
+        if (b.rows.length === 0) throw galatGrup("PILIHAN_GAGAL_TIDAK_TERSEDIA");
+        await tx
+          .update(pesertaGrup)
+          .set({ pilihanSaatGagal: m.pilihan, diubahPada: m.sekarang })
+          .where(eq(pesertaGrup.id, p.id));
+      }),
+
     terbitkan: (m) => db.transaction((tx) => terbitkanDalam(tx, m, o)),
+
+    async identitasGrup(grupId) {
+      const [g] = await db
+        .select({ kode: grup.kodeLink, hostAkunId: grup.hostAkunId })
+        .from(grup)
+        .where(eq(grup.id, grupId));
+      return g ?? null;
+    },
+
+    async dropPointPengalihan(grupId) {
+      const dipakai = await db.execute<{ id: string; kode: string }>(sql`
+        SELECT d.id, d.kode_konfig AS kode FROM peserta_grup p JOIN drop_point d ON d.id = p.drop_point_id
+         WHERE p.grup_id = ${grupId} AND p.cara_kirim = 'DROP_POINT'
+           AND p.status NOT IN (${sql.join(
+             daftarNonaktif.map((x) => sql`${x}`),
+             sql`, `,
+           )})`);
+      const aktif = await db.execute<{ id: string; kode: string }>(sql`
+        SELECT d.id, d.kode_konfig AS kode FROM drop_point d JOIN grup g ON g.zona_id = d.zona_id
+         WHERE g.id = ${grupId} AND d.aktif`);
+      return pilihDropPointPengalihan(dipakai.rows, aktif.rows);
+    },
 
     tagihanSaya: (grupId, akunId) => bacaTagihanSaya(db, grupId, akunId),
   };

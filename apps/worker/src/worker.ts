@@ -203,3 +203,23 @@ export async function daftarkanJobCutoff(
     await kerja();
   });
 }
+
+/** Antrean J-04 batas terbit tagihan / terbit otomatis (T-069, T-010 §4.2). */
+export const ANTREAN_TERBIT_OTOMATIS = "grup-batas-terbit";
+
+/**
+ * J-04 tiap menit, antrean `singleton` (satu sapuan aktif). Per grup: lease `job_run(terbit-otomatis:{grup})` +
+ * kunci grup FOR UPDATE; efek ganda dicegah status grup + kunci unik outbox/tagihan.
+ */
+export async function daftarkanJobTerbitOtomatis(
+  boss: BossJob,
+  kerja: () => Promise<unknown>,
+): Promise<void> {
+  if ((await boss.getQueue(ANTREAN_TERBIT_OTOMATIS)) === null) {
+    await boss.createQueue(ANTREAN_TERBIT_OTOMATIS, { policy: "singleton" });
+  }
+  await boss.schedule(ANTREAN_TERBIT_OTOMATIS, "* * * * *");
+  await boss.work(ANTREAN_TERBIT_OTOMATIS, async () => {
+    await kerja();
+  });
+}

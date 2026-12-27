@@ -48,6 +48,22 @@ const skemaKonfigurasi = z.object({
     .pipe(z.string().regex(/^\d{1,2}$/))
     .transform(Number)
     .pipe(z.number().int().min(1).max(80)),
+  // T-069 J-04: jendela retry terbit otomatis dalam satu run (detik, 10–600). DEFAULT 60 (N-07, nilai teknis).
+  TERBIT_OTOMATIS_MAKS_DETIK: z
+    .string()
+    .optional()
+    .transform((v) => (v === undefined || v.trim() === "" ? "60" : v.trim()))
+    .pipe(z.string().regex(/^\d{1,3}$/))
+    .transform(Number)
+    .pipe(z.number().int().min(10).max(600)),
+  // T-069: config/lokasi.json (koordinat gudang untuk ongkir antar saat terbit otomatis; sama dengan API).
+  LOKASI_CONFIG: z.string().min(1).default("config/lokasi.json"),
+  // T-069: kunci HMAC versi harga baris tagihan — WAJIB sama dengan API. Kosong → J-04 tidak didaftarkan.
+  VERSI_HARGA_KUNCI: z
+    .string()
+    .optional()
+    .transform((v) => (v === undefined || v.trim() === "" ? null : v))
+    .pipe(z.string().min(32).nullable()),
 });
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -109,6 +125,12 @@ export interface KonfigurasiWorker {
   /** Kunci HMAC nomor HP per versi (daftar izin sandbox). */
   readonly kunciHp: ReadonlyMap<number, Buffer>;
   readonly waKirimPerDetik: number;
+  /** T-069 J-04 terbit otomatis (K-39). `versiHargaKunci` null → job tidak didaftarkan (peringatan saat start). */
+  readonly terbitOtomatis: {
+    readonly maksDetik: number;
+    readonly lokasiConfig: string;
+    readonly versiHargaKunci: string | null;
+  };
 }
 
 /**
@@ -159,5 +181,10 @@ export function bacaKonfigurasi(env: NodeJS.ProcessEnv): KonfigurasiWorker {
     whatsapp,
     kunciHp,
     waKirimPerDetik: hasil.data.WA_KIRIM_PER_DETIK,
+    terbitOtomatis: {
+      maksDetik: hasil.data.TERBIT_OTOMATIS_MAKS_DETIK,
+      lokasiConfig: hasil.data.LOKASI_CONFIG,
+      versiHargaKunci: hasil.data.VERSI_HARGA_KUNCI,
+    },
   };
 }

@@ -3,12 +3,15 @@
 //   PUT  /api/grup/:kode/tujuan     { tujuan } — drop point (id / kode, LG-01) atau alamat; zona = zona grup
 //   PUT  /api/grup/:kode/siap       { siap, pakaiSaldo? } — K-22 tombol "Siap" (+ pilihan Poin NEKAT, CK-03)
 //   POST /api/grup/:kode/tagihan    { caraBayar, pakaiSaldo, kunciIdempotensi? } — host menerbitkan tagihan
+//   PUT  /api/grup/:kode/pilihan-gagal { pilihan } — T-069 K-11/CO-01: "lanjut harga satuan" / "batal" bila grup
+//                                   tidak memenuhi syarat sampai batas terbit (setelah J-04 membuka pilihan)
 //
 // Di belakang hook autentikasi pembeli T-016c (sesi + CSRF pada mutasi; dibekukan/dihapus 403; tanpa login
 // terkonfigurasi 401). `akunId` hanya dari sesi. Body ketat: harga, berat, ongkir, nominal, akunId dari klien
 // → 400. Respons `Cache-Control: no-store`, tanpa modal/margin/versi harga/alamat/HP anggota lain (K-32,
 // DS-11b: potongan hanya total). Tidak ada log body.
 import {
+  batasTerbit as hitungBatasTerbit,
   CARA_BAYAR,
   GalatCheckout,
   GalatGrup,
@@ -116,6 +119,8 @@ const skemaQueryPratinjau = z.strictObject({
   pakaiSaldo: z.literal("1").optional(),
 });
 const skemaBodyTujuan = z.strictObject({ tujuan: skemaTujuan });
+const PILIHAN_GAGAL = ["LANJUT_SATUAN", "BATAL_KE_SALDO"] as const;
+const skemaBodyPilihanGagal = z.strictObject({ pilihan: z.enum(PILIHAN_GAGAL) });
 const rpMasukan = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 /**
  * Probe R4: `totalDilihatRp` / `totalDisetujuiRp` = total yang dilihat pembeli di pratinjau. HANYA batas atas
@@ -255,6 +260,16 @@ const skemaPratinjau = z.object({
   peringatan: z
     .object({ kode: z.string(), pesan: z.string(), rincian: skemaRincianGalat })
     .nullable(),
+  /**
+   * T-069 (K-11 / CO-01): grup diperkirakan tidak memenuhi syarat akun sampai batas terbit → anggota berbarang
+   * memilih lanjut dengan harga satuan atau batal (tanpa pilihan = batal). null = tidak berlaku.
+   */
+  pilihanGagal: z
+    .object({
+      batasPada: z.string(),
+      pilihanSaya: z.enum(["BELUM_MEMILIH", ...PILIHAN_GAGAL]),
+    })
+    .nullable(),
 });
 
 const skemaHasilTerbit = z.object({
@@ -264,6 +279,9 @@ const skemaHasilTerbit = z.object({
   jumlahTagihan: z.number().int().nonnegative(),
   tagihanSaya: z.array(skemaTagihanRingkas),
 });
+
+const keyPilihan = (v: string): "BELUM_MEMILIH" | (typeof PILIHAN_GAGAL)[number] =>
+  v === "LANJUT_SATUAN" || v === "BATAL_KE_SALDO" ? v : "BELUM_MEMILIH";
 
 function kodePg(err: unknown): string | null {
   let e: unknown = err;
@@ -535,7 +553,39 @@ export const ruteCheckout: FastifyPluginCallbackZod<OpsiRuteCheckout> = (r, opsi
                 rincian: rincianAman(peringatan.rincian, host, saya?.baris ?? []),
               }
             : null,
+        pilihanGagal:
+          !terbit &&
+          data.grup.pilihanGagalDibukaPada !== null &&
+          data.konfig.ttlMenit !== null &&
+          (saya?.baris.some((b) => b.qty > 0) ?? false)
+            ? {
+                batasPada: hitungBatasTerbit(
+                  data.grup.slot.cutOffPada,
+                  data.konfig.ttlMenit,
+                ).toISOString(),
+                pilihanSaya: keyPilihan(data.tujuanSaya?.pilihanSaatGagal ?? ""),
+              }
+            : null,
       };
+    },
+  );
+
+  r.put(
+    "/api/grup/:kode/pilihan-gagal",
+    {
+      schema: {
+        params: skemaParamKode,
+        body: skemaBodyPilihanGagal,
+        response: respons(z.null(), 204),
+      },
+    },
+    async (req, reply) => {
+      const sesi = req.akunSesi;
+      if (!sesi) return reply.code(401).send(GALAT_BELUM_MASUK_GRUP);
+      const s = siapkan(reply, req.params.kode);
+      if (!s) return reply;
+      await s.layanan.ubahPilihanGagal(sesi.akunId, s.kode, req.body.pilihan);
+      return reply.code(204).send(null);
     },
   );
 

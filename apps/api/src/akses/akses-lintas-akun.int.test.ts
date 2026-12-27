@@ -260,6 +260,14 @@ const IDOR: Readonly<Record<string, SpekIdor>> = {
     // Grup 1 akun → 409 KURANG_AKUN: lolos lapis akses, ditolak aturan domain.
     kontrolSekali: { urutan: 3, status: 409 },
   },
+  "PUT /api/grup/:kode/pilihan-gagal": {
+    // T-069: pilihan K-11 belum dibuka J-04 → A (anggota) 409 PILIHAN_GAGAL_TIDAK_TERSEDIA; B → 404 identik.
+    minta: (c) => ({
+      url: `/api/grup/${c.kodeTerbuka}/pilihan-gagal`,
+      payload: { pilihan: "LANJUT_SATUAN" },
+    }),
+    kontrolA: 409,
+  },
   // T-052a: kontrol A memakai alamat SEKALI PAKAI miliknya (alamat fixture A tetap utuh).
   "DELETE /api/alamat/:id": {
     minta: (c) => ({ url: `/api/alamat/${c.alamatId}` }),

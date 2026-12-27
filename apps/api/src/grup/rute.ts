@@ -117,6 +117,8 @@ export const STATUS_GALAT_GRUP: Record<KodeGalatGrup, 403 | 404 | 409 | 422 | 42
   SLOT_PENUH: 409,
   ANGGOTA_PUNYA_GRUP_DI_SLOT: 409,
   BERAT_BELUM_DIISI: 422,
+  MELEWATI_BATAS_CHECKOUT: 409,
+  PILIHAN_GAGAL_TIDAK_TERSEDIA: 409,
 };
 
 // ---- Skema masukan (ketat: field tak dikenal → 400) ----
