@@ -493,8 +493,13 @@ export function buatRepoPascaKirim(db: Db, o: OpsiRepoPascaKirim): RepoPascaKiri
           if (!asal) throw new GalatRepoAdmin("TIDAK_ADA", "Slot pesanan tidak ditemukan.");
           if (!tujuan) throw new GalatRepoAdmin("TIDAK_ADA", "Slot baru tidak ditemukan.");
           // 2. Baris barang aktif + satuan_jual FOR SHARE (berat tetap), lalu kapasitas slot tujuan (CD-06).
-          const br = await tx.execute<{ satuan_jual_id: string; qty: number }>(sql`
-            SELECT b.satuan_jual_id, COALESCE(b.qty_teralokasi, b.qty)::int AS qty
+          const br = await tx.execute<{
+            satuan_jual_id: string;
+            qty: number;
+            berat: number | null;
+          }>(sql`
+            SELECT b.satuan_jual_id, COALESCE(b.qty_teralokasi, b.qty)::int AS qty,
+                   b.berat_gram_snapshot AS berat
               FROM baris_invoice b
              WHERE b.invoice_id = ${m.invoiceId} AND b.jenis = 'BARANG' AND NOT b.dibatalkan
                AND b.satuan_jual_id IS NOT NULL`);
@@ -506,7 +511,12 @@ export function buatRepoPascaKirim(db: Db, o: OpsiRepoPascaKirim): RepoPascaKiri
           await kunciDanCekKapasitasSlot(
             tx,
             m.slotTujuanId,
-            br.rows.map((b) => ({ satuanJualId: b.satuan_jual_id, qty: b.qty })),
+            // BS-04: berat snapshot baris (baris lama tanpa snapshot → berat satuan saat ini).
+            br.rows.map((b) => ({
+              satuanJualId: b.satuan_jual_id,
+              qty: b.qty,
+              beratSnapshotGram: b.berat,
+            })),
           );
           // 3. invoice → pesanan_individu → paket.
           const t = await kunciPesanan(tx, m.invoiceId, m.versiSebelum);

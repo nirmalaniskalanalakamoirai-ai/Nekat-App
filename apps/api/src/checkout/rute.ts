@@ -86,6 +86,7 @@ export const STATUS_GALAT_CHECKOUT: Record<KodeGalatCheckout, 403 | 409 | 422 | 
   KUNCI_DIPAKAI: 409,
   COD_LUNAS_DENGAN_SALDO: 422,
   SLOT_PENUH: 409,
+  BERAT_BELUM_DIISI: 422,
 };
 
 // ---- Skema masukan (ketat) ----

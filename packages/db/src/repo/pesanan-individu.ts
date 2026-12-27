@@ -499,7 +499,8 @@ async function terbitkanDalam(
   await kunciDanCekStokBaris(tx, t.gudangId, rencana.baris, o, m.sekarang);
   await cekModalTerkiniBaris(tx, rencana.baris);
   // 3b. CD-06: kapasitas slot (antar rumah & drop point sama-sama diangkut), sebelum invoice.
-  await kunciDanCekKapasitasSlot(tx, p.slotId, rencana.baris);
+  // BS-04: berat terkunci yang sama di-snapshot ke baris tagihan.
+  const beratTerkunci = await kunciDanCekKapasitasSlot(tx, p.slotId, rencana.baris);
   // Probe R4: pembeli menyetujui total yang IA LIHAT (sebelum saldo). Beda → muat ulang.
   if (m.totalDilihatRp !== rencana.totalRp) {
     throw new GalatCheckout("CHECKOUT_BERUBAH", { totalTerbaruRp: rencana.totalRp });
@@ -603,6 +604,7 @@ async function terbitkanDalam(
         ppnFaktorPenyebut: b.phi.penyebut,
         // Snapshot β hanya untuk baris berpromo (CHECK lantai 0014/0024, sama dengan grup).
         promoBatasBawahBp: b.potonganRp + b.subsidiOngkirRp > 0 ? rencana.batasBawahBp : null,
+        beratGramSnapshot: beratTerkunci.get(b.satuanJualId) ?? null,
       })
       .returning({ id: barisInvoice.id });
     if (!baris) throw new Error("insert baris tanpa id");

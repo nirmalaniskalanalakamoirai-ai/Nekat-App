@@ -243,6 +243,8 @@ const PESAN_INDIVIDU: Partial<Record<GalatCheckout["kode"], string>> = {
   ONGKIR_TIDAK_TERSEDIA: "Ongkir antar ke rumah belum bisa dihitung. Pilih ambil di drop point.",
   CHECKOUT_BERUBAH: "Harga atau ongkir baru saja berubah. Periksa rincian terbaru lalu coba lagi.",
   SLOT_PENUH: "Jadwal kirim ini sudah penuh. Pilih jadwal lain atau kurangi jumlah barang.",
+  BERAT_BELUM_DIISI:
+    "Berat beberapa barang belum tercatat, jadi belum bisa dikirim di jadwal ini (muatannya dibatasi). Pilih jadwal lain atau hapus barang itu dari keranjang.",
 };
 const pesanIndividu = (g: GalatCheckout) => PESAN_INDIVIDU[g.kode] ?? g.message;
 

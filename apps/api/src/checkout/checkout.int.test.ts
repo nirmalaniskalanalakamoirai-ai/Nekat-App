@@ -1595,6 +1595,92 @@ describe.skipIf(!URL_ADMIN)("checkout T-033b (PostgreSQL nyata)", () => {
     expect(r2.json["kode"]).toBe("SLOT_PENUH");
   });
 
+  // ---- T-071 BS-04 (keputusan-terbuka.md BS-04, DIPUTUSKAN 25 Des 2026 sementara) ----
+
+  it("BS-04: berat di-snapshot ke baris tagihan grup; kapasitas memakai snapshot; berat diubah sesudahnya tidak mengubah muatan; snapshot sekali tulis", async () => {
+    id["slotBs1"] = await satu(
+      `INSERT INTO slot_kirim (zona_id, tanggal, mulai, selesai, cut_off_pada, kapasitas_gram)
+       VALUES ($1, '2099-01-06', '09:00', '23:00', '2099-01-05T00:00:00Z', 3000) RETURNING id`,
+      [v("zona1")],
+    );
+    // 3 akun × 2 pcs × 500 g = 3.000 g = kapasitas.
+    const { kode, grupId, host } = await grupSiap({ slot: "slotBs1", sj: "sj2" });
+    expect((await terbit(host, kode)).status).toBe(201);
+    const baris = await q(
+      `SELECT b.id, b.jenis, b.berat_gram_snapshot AS berat FROM baris_invoice b
+         JOIN invoice i ON i.id = b.invoice_id WHERE i.grup_id = $1`,
+      [grupId],
+    );
+    const barang = baris.filter((b) => b["jenis"] === "BARANG");
+    expect(barang).toHaveLength(3);
+    expect(barang.every((b) => b["berat"] === 500)).toBe(true);
+    expect(baris.filter((b) => b["jenis"] !== "BARANG").every((b) => b["berat"] === null)).toBe(
+      true,
+    );
+    // Sekali tulis: diubah / dikosongkan → ditolak trigger 0032.
+    await expect(
+      q(`UPDATE baris_invoice SET berat_gram_snapshot = 1 WHERE id = $1`, [barang[0]?.["id"]]),
+    ).rejects.toThrow(/baris_berat_snapshot/);
+    await expect(
+      q(`UPDATE baris_invoice SET berat_gram_snapshot = NULL WHERE id = $1`, [barang[0]?.["id"]]),
+    ).rejects.toThrow(/baris_berat_snapshot/);
+    // Non-BARANG tidak boleh ber-snapshot (CHECK).
+    const lain = baris.find((b) => b["jenis"] !== "BARANG");
+    if (lain) {
+      await expect(
+        q(`UPDATE baris_invoice SET berat_gram_snapshot = 1 WHERE id = $1`, [lain["id"]]),
+      ).rejects.toThrow(/baris_berat_snapshot_valid/);
+    }
+    // Berat satuan turun menjadi 1 g SETELAH terbit: muatan slot tetap 3.000 g (snapshot), jadi grup kedua
+    // (3 × 1 g) tetap SLOT_PENUH. Tanpa snapshot muatan akan 6 g dan grup kedua lolos.
+    await q(`UPDATE satuan_jual SET berat_gram = 1 WHERE id = $1`, [v("sj2")]);
+    try {
+      const kedua = await grupSiap({ slot: "slotBs1", n: 3, qty: 1, sj: "sj2" });
+      const r = await terbit(kedua.host, kedua.kode);
+      expect(r.status).toBe(409);
+      expect(r.json["kode"]).toBe("SLOT_PENUH");
+    } finally {
+      await q(`UPDATE satuan_jual SET berat_gram = 500 WHERE id = $1`, [v("sj2")]);
+    }
+  });
+
+  it("BS-04: SKU tanpa berat (0) ditolak di slot berkapasitas → 422 BERAT_BELUM_DIISI + id barang, tanpa efek; slot tanpa kapasitas tetap boleh", async () => {
+    id["slotBs2"] = await satu(
+      `INSERT INTO slot_kirim (zona_id, tanggal, mulai, selesai, cut_off_pada, kapasitas_gram)
+       VALUES ($1, '2099-01-07', '09:00', '23:00', '2099-01-06T00:00:00Z', 1000000) RETURNING id`,
+      [v("zona1")],
+    );
+    const berkapasitas = await grupSiap({ slot: "slotBs2", sj: "sj2", qty: 1 });
+    const tanpaBatas = await grupSiap({ sj: "sj2", qty: 1 });
+    await q(`UPDATE satuan_jual SET berat_gram = 0 WHERE id = $1`, [v("sj2")]);
+    try {
+      const r = await terbit(berkapasitas.host, berkapasitas.kode);
+      expect(r.status).toBe(422);
+      expect(r.json).toMatchObject({
+        kode: "BERAT_BELUM_DIISI",
+        rincian: { satuanJualIds: [v("sj2")] },
+      });
+      expect(String(r.json["pesan"])).toMatch(/Berat/);
+      expect(
+        await angka(`SELECT count(*)::int AS v FROM invoice WHERE grup_id = $1`, [
+          berkapasitas.grupId,
+        ]),
+      ).toBe(0);
+      // Slot tanpa kapasitas: tidak dibatasi (snapshot 0 tercatat apa adanya).
+      expect((await terbit(tanpaBatas.host, tanpaBatas.kode)).status).toBe(201);
+      expect(
+        await angka(
+          `SELECT count(*)::int AS v FROM baris_invoice b JOIN invoice i ON i.id = b.invoice_id
+            WHERE i.grup_id = $1 AND b.jenis = 'BARANG' AND b.berat_gram_snapshot = 0`,
+          [tanpaBatas.grupId],
+        ),
+      ).toBe(3);
+    } finally {
+      await q(`UPDATE satuan_jual SET berat_gram = 500 WHERE id = $1`, [v("sj2")]);
+    }
+    expect((await terbit(berkapasitas.host, berkapasitas.kode)).status).toBe(201);
+  });
+
   it("K-44/O-04: ongkir grup dibagi hanya ke anggota antar rumah; host di drop point → sisa ke anggota antar paling awal", async () => {
     // Host (indeks 0) ambil di drop point; anggota 1 & 2 antar rumah (anggota 1 bergabung lebih dulu).
     const { kode, grupId, akun, host } = await grupSiap({ antar: [1, 2] });

@@ -225,6 +225,13 @@
       "when": 1798200000000,
       "tag": "0031_minta_batal_anggota_t067",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1798300000000,
+      "tag": "0032_checkout_web_t071",
+      "breakpoints": true
     }
   ]
 }

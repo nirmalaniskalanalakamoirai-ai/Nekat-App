@@ -546,6 +546,8 @@ async function tulisBarisPeserta(
     gudangId: string;
     batasBawahBp: number | null;
     versiHarga: (kanonik: string) => string;
+    /** BS-04: berat satuan terkunci (gram) untuk snapshot baris. */
+    berat: ReadonlyMap<string, number>;
   },
 ): Promise<void> {
   const { r } = m;
@@ -573,6 +575,7 @@ async function tulisBarisPeserta(
         ppnFaktorPembilang: b.phi.pembilang,
         ppnFaktorPenyebut: b.phi.penyebut,
         promoBatasBawahBp: pakaiPromo ? m.batasBawahBp : null,
+        beratGramSnapshot: m.berat.get(b.satuanJualId) ?? null,
       })
       .returning({ id: barisInvoice.id });
     if (!baris) throw new Error("insert baris tanpa id");
@@ -864,7 +867,8 @@ async function terbitkanDalam(tx: Tx, m: PerintahTerbit, o: OpsiRepoCheckout) {
   );
 
   // 3c. CD-06: kapasitas slot (antar rumah + drop point), setelah stok & modal, sebelum peserta/invoice.
-  await kunciDanCekKapasitasSlot(
+  // BS-04: berat yang dibaca di sini (satuan_jual FOR SHARE) di-snapshot ke baris tagihan.
+  const beratTerkunci = await kunciDanCekKapasitasSlot(
     tx,
     g.slot.id,
     rencana.peserta.flatMap((p) => p.baris),
@@ -910,6 +914,7 @@ async function terbitkanDalam(tx: Tx, m: PerintahTerbit, o: OpsiRepoCheckout) {
         gudangId: g.gudangId,
         batasBawahBp: m.batasBawahBp,
         versiHarga: m.versiHarga,
+        berat: beratTerkunci,
       });
       tagihanBaru.push({
         id: t.id,
@@ -978,6 +983,7 @@ async function terbitkanDalam(tx: Tx, m: PerintahTerbit, o: OpsiRepoCheckout) {
         gudangId: g.gudangId,
         batasBawahBp: m.batasBawahBp,
         versiHarga: m.versiHarga,
+        berat: beratTerkunci,
       });
     }
     // Reservasi lama dianggap milik tagihan gabungan (rantai K-37): panggilan ini idempoten (baru: false).
@@ -1168,30 +1174,51 @@ export async function cekModalTerkiniBaris(
 export async function kunciDanCekKapasitasSlot(
   tx: Tx,
   slotId: string,
-  baris: readonly { readonly satuanJualId: string; readonly qty: number }[],
-): Promise<void> {
+  baris: readonly {
+    readonly satuanJualId: string;
+    readonly qty: number;
+    /**
+     * BS-04: berat snapshot baris yang SUDAH terbit (jadwal ulang pesanan, T-063). `undefined`/null = baca
+     * berat satuan saat ini (baris baru / baris lama tanpa snapshot).
+     */
+    readonly beratSnapshotGram?: number | null;
+  }[],
+): Promise<ReadonlyMap<string, number>> {
+  // BS-04: berat satuan dibaca DI DALAM transaksi (pemanggil memegang `satuan_jual` FOR SHARE) — nilai yang
+  // sama dipakai untuk cek kapasitas dan snapshot baris tagihan.
+  const berat = await bacaBeratSatuan(
+    tx,
+    baris.map((b) => b.satuanJualId),
+  );
   const k = await tx.execute<{ kapasitas: string | null }>(
     sql`SELECT kapasitas_gram::text AS kapasitas FROM slot_kirim WHERE id = ${slotId}`,
   );
   const kapasitas = k.rows[0]?.kapasitas ?? null;
-  if (kapasitas === null) return;
-  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`slot-kapasitas:${slotId}`}))`);
-  const ids = [...new Set(baris.map((b) => b.satuanJualId))];
-  const berat = new Map<string, number | null>();
-  if (ids.length > 0) {
-    const r = await tx.execute<{ id: string; berat_gram: number | null }>(sql`
-      SELECT id, berat_gram FROM satuan_jual
-       WHERE id IN (${sql.join(
-         ids.map((x) => sql`${x}::uuid`),
-         sql`, `,
-       )})`);
-    for (const x of r.rows) berat.set(x.id, x.berat_gram);
+  if (kapasitas === null) return berat;
+  // BS-04: barang tanpa berat ditolak SEBELUM kunci slot (tidak menahan penerbit lain).
+  const beratBaris = new Map<string, number | null>();
+  const barisCek = baris.map((b, i) => {
+    const kunci = `${String(i)}:${b.satuanJualId}`;
+    beratBaris.set(kunci, b.beratSnapshotGram ?? berat.get(b.satuanJualId) ?? null);
+    return { satuanJualId: kunci, qty: b.qty };
+  });
+  let tambahanGram: number;
+  try {
+    tambahanGram = beratMuatan(barisCek, beratBaris);
+  } catch (e) {
+    if (e instanceof GalatCheckout && e.kode === "BERAT_BELUM_DIISI") {
+      const ids = new Set((e.rincian.satuanJualIds ?? []).map((x) => x.slice(x.indexOf(":") + 1)));
+      throw new GalatCheckout("BERAT_BELUM_DIISI", { satuanJualIds: [...ids].sort() });
+    }
+    throw e;
   }
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`slot-kapasitas:${slotId}`}))`);
   // Muatan hidup slot: baris BARANG aktif dari tagihan DITERBITKAN/LUNAS — grup di slot (kecuali BATAL/GAGAL)
-  // dan pesanan individu di slot. qty teralokasi (setelah cut-off) bila sudah ada.
+  // dan pesanan individu di slot. qty teralokasi (setelah cut-off) bila sudah ada. Berat = snapshot baris
+  // (BS-04); baris lama tanpa snapshot memakai berat satuan saat ini.
   const t = await tx.execute<{ gram: string }>(sql`
     SELECT COALESCE(sum(x.gram), 0)::text AS gram FROM (
-      SELECT sj.berat_gram::bigint * COALESCE(b.qty_teralokasi, b.qty) AS gram
+      SELECT COALESCE(b.berat_gram_snapshot, sj.berat_gram)::bigint * COALESCE(b.qty_teralokasi, b.qty) AS gram
         FROM grup g
         JOIN invoice i ON i.grup_id = g.id
         JOIN baris_invoice b ON b.invoice_id = i.id
@@ -1199,7 +1226,7 @@ export async function kunciDanCekKapasitasSlot(
        WHERE g.slot_kirim_id = ${slotId} AND g.status NOT IN ('BATAL', 'GAGAL')
          AND i.status IN ('DITERBITKAN', 'LUNAS') AND b.jenis = 'BARANG' AND NOT b.dibatalkan
       UNION ALL
-      SELECT sj.berat_gram::bigint * COALESCE(b.qty_teralokasi, b.qty) AS gram
+      SELECT COALESCE(b.berat_gram_snapshot, sj.berat_gram)::bigint * COALESCE(b.qty_teralokasi, b.qty) AS gram
         FROM pesanan_individu p
         JOIN invoice i ON i.id = p.invoice_id
         JOIN baris_invoice b ON b.invoice_id = i.id
@@ -1211,8 +1238,27 @@ export async function kunciDanCekKapasitasSlot(
   cekKapasitasSlot({
     kapasitasGram: Number(kapasitas),
     terpakaiGram: terpakai,
-    tambahanGram: beratMuatan(baris, berat),
+    tambahanGram,
   });
+  return berat;
+}
+
+/** Berat satuan jual saat ini (gram) — dibaca di transaksi pemanggil (BS-04 snapshot). */
+export async function bacaBeratSatuan(
+  tx: Tx,
+  satuanJualIds: readonly string[],
+): Promise<ReadonlyMap<string, number>> {
+  const ids = [...new Set(satuanJualIds)];
+  const berat = new Map<string, number>();
+  if (ids.length === 0) return berat;
+  const r = await tx.execute<{ id: string; berat_gram: number }>(sql`
+    SELECT id, berat_gram FROM satuan_jual
+     WHERE id IN (${sql.join(
+       ids.map((x) => sql`${x}::uuid`),
+       sql`, `,
+     )})`);
+  for (const x of r.rows) berat.set(x.id, Number(x.berat_gram));
+  return berat;
 }
 
 async function kunciPesertaSaya(tx: Tx, kode: string, akunId: string, sekarang: Date) {

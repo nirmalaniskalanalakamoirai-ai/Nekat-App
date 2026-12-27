@@ -131,8 +131,9 @@ export async function terapkanPickingDiterima(
     unit: string;
   }>(sql`
     SELECT p.id, p.cara_kirim, p.drop_point_id,
-           COALESCE(SUM(b.qty_teralokasi::bigint * sj.berat_gram), 0)::text AS berat,
-           bool_or(sj.berat_gram = 0) AS tidak_lengkap,
+           COALESCE(SUM(b.qty_teralokasi::bigint * COALESCE(b.berat_gram_snapshot, sj.berat_gram)), 0)::text
+             AS berat,
+           bool_or(COALESCE(b.berat_gram_snapshot, sj.berat_gram) = 0) AS tidak_lengkap,
            COALESCE(SUM(b.qty_teralokasi), 0)::text AS unit
       FROM peserta_grup p
       LEFT JOIN baris_invoice b ON b.peserta_id = p.id AND b.jenis = 'BARANG' AND NOT b.dibatalkan
@@ -288,10 +289,10 @@ export async function terapkanPickingIndividuDiterima(
     INSERT INTO paket (invoice_id, slot_kirim_id, nomor, cara_kirim, drop_point_id, berat_gram,
                        berat_tidak_lengkap, jumlah_unit)
     SELECT pi.invoice_id, pi.slot_kirim_id, 1, pi.cara_kirim, pi.drop_point_id,
-           COALESCE((SELECT SUM(b.qty::bigint * sj.berat_gram) FROM baris_invoice b
+           COALESCE((SELECT SUM(b.qty::bigint * COALESCE(b.berat_gram_snapshot, sj.berat_gram)) FROM baris_invoice b
                        JOIN satuan_jual sj ON sj.id = b.satuan_jual_id
                       WHERE b.invoice_id = pi.invoice_id AND b.jenis = 'BARANG' AND NOT b.dibatalkan), 0),
-           COALESCE((SELECT bool_or(sj.berat_gram = 0) FROM baris_invoice b
+           COALESCE((SELECT bool_or(COALESCE(b.berat_gram_snapshot, sj.berat_gram) = 0) FROM baris_invoice b
                        JOIN satuan_jual sj ON sj.id = b.satuan_jual_id
                       WHERE b.invoice_id = pi.invoice_id AND b.jenis = 'BARANG' AND NOT b.dibatalkan), false),
            COALESCE((SELECT SUM(b.qty) FROM baris_invoice b

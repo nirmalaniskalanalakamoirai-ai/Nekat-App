@@ -1590,6 +1590,57 @@ describe.skipIf(!URL_ADMIN)("pesanan individu T-051 (PostgreSQL nyata)", () => {
     expect(hasil.map((r) => r.status).sort()).toEqual([201, 409, 409]);
   });
 
+  it("BS-04: berat di-snapshot ke baris pesanan individu; kapasitas memakai snapshot; tanpa berat → 422 BERAT_BELUM_DIISI di slot berkapasitas saja", async () => {
+    const slotBs = await satu(
+      `INSERT INTO slot_kirim (zona_id, tanggal, mulai, selesai, cut_off_pada, kapasitas_gram)
+       VALUES ($1, '2099-01-05', '09:00', '23:00', '2099-01-04T00:00:00Z', 1000) RETURNING id`,
+      [v("zona1")],
+    );
+    id["slotBs"] = slotBs;
+    const a = await buatAkun();
+    const b = await buatAkun();
+    // sj1 = 500 g × 2 = 1.000 g = kapasitas.
+    const r = await terbit(a, { slot: "slotBs" });
+    expect(r.status).toBe(201);
+    const inv = pesanan(r).invoiceId;
+    expect(
+      (
+        await q(
+          `SELECT berat_gram_snapshot AS berat FROM baris_invoice WHERE invoice_id = $1 AND jenis = 'BARANG'`,
+          [inv],
+        )
+      ).map((x) => x["berat"]),
+    ).toEqual([500]);
+    await q(`UPDATE satuan_jual SET berat_gram = 0 WHERE id = $1`, [v("sj1")]);
+    try {
+      // Berat kini 0: slot berkapasitas menolak barang tanpa berat (sebelum menghitung muatan).
+      const tolak = await terbit(b, {
+        slot: "slotBs",
+        baris: [{ satuanJualId: v("sj1"), qty: 1 }],
+      });
+      expect(tolak.status).toBe(422);
+      expect(tolak.json).toMatchObject({
+        kode: "BERAT_BELUM_DIISI",
+        rincian: { satuanJualIds: [v("sj1")] },
+      });
+      expect(String(tolak.json["pesan"])).toMatch(/Berat beberapa barang/);
+      // Slot tanpa kapasitas tetap boleh; snapshot 0 tercatat apa adanya.
+      const bebas = await terbit(b, { baris: [{ satuanJualId: v("sj1"), qty: 1 }] });
+      expect(bebas.status).toBe(201);
+      expect(
+        await angka(
+          `SELECT berat_gram_snapshot AS v FROM baris_invoice WHERE invoice_id = $1 AND jenis = 'BARANG'`,
+          [pesanan(bebas).invoiceId],
+        ),
+      ).toBe(0);
+    } finally {
+      await q(`UPDATE satuan_jual SET berat_gram = 500 WHERE id = $1`, [v("sj1")]);
+    }
+    // Snapshot lama 500 g tetap dihitung: slot sudah penuh.
+    const penuh = await terbit(b, { slot: "slotBs", baris: [{ satuanJualId: v("sj1"), qty: 1 }] });
+    expect(penuh.json["kode"]).toBe("SLOT_PENUH");
+  });
+
   it("CD-07: promo diskon berlaku untuk pesanan individu (tampil terpisah, kuota direservasi), tanpa biaya admin", async () => {
     await q(`INSERT INTO konfigurasi (kunci, nilai) VALUES ('promo.batas_bawah_bp', '0')
              ON CONFLICT (kunci) DO UPDATE SET nilai = EXCLUDED.nilai`);

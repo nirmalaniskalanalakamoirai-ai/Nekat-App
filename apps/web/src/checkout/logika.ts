@@ -263,6 +263,7 @@ export function pesanGalatCheckout(g: GalatRingkas): PesanGalatCheckout {
       return p(T.csrf, "MUAT_ULANG");
     case "STOK_KURANG":
     case "PRODUK_TIDAK_TAYANG":
+    case "BERAT_BELUM_DIISI":
     case "KURANG_AKUN":
       return p(g.pesan, "KE_GRUP");
     case "TAGIHAN_SUDAH_TERBIT":
