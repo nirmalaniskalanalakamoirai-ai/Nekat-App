@@ -2,7 +2,7 @@
 // - IND-04 jadwal ulang COD gagal antar: paket DIKIRIM → DIKEMAS di slot baru, syarat gagal antar, slot tujuan,
 //   kapasitas CD-06, kunci optimistik & paralel, guard DB (slot paket/pesanan hanya lewat jadwal_ulang_antar), KPI.
 // - IND-05 barang kembali: paket KEMBALI, reservasi DIKEMBALIKAN, stok lokal bertambah tepat sekali (paralel),
-//   stok TIDAK diubah di mode mana pun (review putaran 1: mode lokal belum mengurangi stok saat picking) →
+//   stok TIDAK diubah otomatis di mode mana pun (restok = tinjauan manual; T-066: picking lokal mengurangi stok) →
 //   tinjauan RETUR_STOK berisi sumber & qty, tepat sekali walau paralel, guard DB.
 // - IND-08 slot batal berisi pesanan individu: COD & Xendit belum bayar → DIBATALKAN (+ tutup tagihan gateway),
 //   Xendit LUNAS → REFUND sisa dana ke saldo (kunci deterministik), WA, tidak dipicking; halangan → tanpa efek.
@@ -424,7 +424,7 @@ describe.skipIf(!URL_ADMIN)("T-063 pasca-terbit pesanan individu (PostgreSQL nya
       const v = await versi(p.invoiceId);
       const h = await Promise.allSettled([retur(v), retur(v), retur(v)]);
       expect(h.filter((x) => x.status === "fulfilled")).toHaveLength(1);
-      // Review putaran 1: stok_lokasi tidak ditambah (picking lokal belum menguranginya → hindari stok ganda).
+      // Review putaran 1 + T-066: stok_lokasi tidak ditambah otomatis (restok lewat tinjauan RETUR_STOK).
       expect(await stok(p.sku)).toBe(sebelum);
       const tl = await q(
         `SELECT data, status FROM antrean_tinjauan WHERE jenis = 'RETUR_STOK' AND entitas_id = $1`,
@@ -581,9 +581,12 @@ describe.skipIf(!URL_ADMIN)("T-063 pasca-terbit pesanan individu (PostgreSQL nya
       // Balapan: picking sudah terkirim ke Gudang sebelum slot batal, diterima sesudahnya → tanpa paket, hanya
       // audit PICKING_DITERIMA_TANPA_PERUBAHAN (tidak galat trigger, tidak ada paket untuk pesanan yang direfund).
       const hp = await db.transaction(async (tx) => {
-        const inv = await kunciInvoicePicking(tx, pl.invoiceId);
+        // T-066: mode lokal (kunci stok_lokasi ikut di urutan slot → stok → reservasi → invoice).
+        const inv = await kunciInvoicePicking(tx, pl.invoiceId, { stokLokal: true });
         expect(inv).toMatchObject({ metodeBayar: "XENDIT", status: "LUNAS", dibatalkan: true });
-        return terapkanPickingIndividuDiterima(tx, pl.invoiceId, inv, new Date());
+        return terapkanPickingIndividuDiterima(tx, pl.invoiceId, inv, new Date(), {
+          stokLokal: true,
+        });
       });
       expect(hp.paketBaru).toBe(0);
       expect(await q(`SELECT 1 FROM paket WHERE invoice_id = $1`, [pl.invoiceId])).toHaveLength(0);
@@ -593,6 +596,20 @@ describe.skipIf(!URL_ADMIN)("T-063 pasca-terbit pesanan individu (PostgreSQL nya
           [pl.invoiceId],
         ),
       ).toEqual([{ data: { statusInvoice: "LUNAS", dibatalkanSlot: true } }]);
+      // T-066: barang mungkin sudah dipicking untuk pesanan yang slotnya batal → sinyal hitung ulang stok.
+      expect(
+        await q(`SELECT data FROM log_audit WHERE jenis = 'HITUNG_ULANG_STOK' AND ref_id = $1`, [
+          pl.invoiceId,
+        ]),
+      ).toEqual([
+        {
+          data: {
+            statusInvoice: "LUNAS",
+            dibatalkanSlot: true,
+            sumber: "PICKING_DITERIMA_TANPA_PERUBAHAN",
+          },
+        },
+      ]);
     });
 
     it("konkurensi: batal slot vs picking individu diterima (keduanya reservasi → invoice) → tanpa deadlock 40P01", async () => {
@@ -609,8 +626,11 @@ describe.skipIf(!URL_ADMIN)("T-063 pasca-terbit pesanan individu (PostgreSQL nya
           )[0]?.["v"],
         );
         const picking = db.transaction(async (tx) => {
-          const inv = await kunciInvoicePicking(tx, p.invoiceId);
-          return terapkanPickingIndividuDiterima(tx, p.invoiceId, inv, new Date());
+          // T-066: mode lokal → stok_lokasi ikut dikunci (slot → stok → reservasi → invoice).
+          const inv = await kunciInvoicePicking(tx, p.invoiceId, { stokLokal: true });
+          return terapkanPickingIndividuDiterima(tx, p.invoiceId, inv, new Date(), {
+            stokLokal: true,
+          });
         });
         const batal = buatRepoAdminGrup(db).batalkanSlot({
           slotId: s1,

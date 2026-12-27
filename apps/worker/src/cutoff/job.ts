@@ -20,7 +20,7 @@ import {
   type PortStokCutoff,
   type RepoCutoff,
 } from "@nekat/domain";
-import { InventoryError } from "@nekat/shared";
+import { InventoryError, type NamaSumberInventory } from "@nekat/shared";
 import { galatSementara } from "./galat-sementara.js";
 
 /** Batas slot per putaran (sisanya putaran berikutnya, cron tiap menit). */
@@ -264,7 +264,14 @@ export async function jalankanCutoff(o: OpsiCutoff): Promise<HasilPutaranCutoff>
 
 export interface OpsiPortStok {
   readonly inventory: Pick<InventorySource, "konfirmasiStok">;
-  readonly repo: Pick<RepoCutoff, "klaimStokGrupLain">;
+  readonly repo: Pick<RepoCutoff, "klaimStokGrupLain"> &
+    Partial<Pick<RepoCutoff, "stokLokalDanKlaim">>;
+  /**
+   * INVENTORY_SOURCE aktif (T-066). `local` → stok bebas = min(konfirmasi, `tersedia` snapshot) − klaim, dengan
+   * `tersedia` & klaim dibaca dalam SATU pernyataan (`stokLokalDanKlaim`, wajib ada). `gudang` → konfirmasi
+   * Gudang − klaim (CO-06).
+   */
+  readonly sumberStok: NamaSumberInventory;
   /**
    * Umur maksimum `dataPada` hasil konfirmasi (P-10, `INVENTORY_MAKS_UMUR_DATA_MENIT`). Hasil lebih tua
    * (mis. replay kunci idempotensi lama) tidak dipakai → SEMENTARA, dicoba putaran berikutnya.
@@ -282,8 +289,16 @@ export interface OpsiPortStok {
  * - Galat permanen / jawaban tidak cocok → null (DITAHAN `STOK_TIDAK_TERKONFIRMASI`).
  * - Galat sementara / data lebih tua dari batas umur → "SEMENTARA" (T-009 §4: diulang, lalu DITAHAN).
  * - Klaim grup lain dikurangkan (CO-06), tidak pernah di bawah 0.
+ * - T-066 mode lokal: picking yang commit di antara konfirmasi dan pembacaan klaim mengurangi `tersedia` DAN
+ *   menghapus klaimnya. Karena itu `tersedia` & klaim dibaca ulang dalam satu snapshot dan konfirmasi hanya
+ *   menjadi batas atas (min) — termasuk hasil konfirmasi replay yang lebih tua dari snapshot. Paling buruk
+ *   alokasi kurang (refund), tidak pernah berlebih.
  */
 export function buatPortStokCutoff(o: OpsiPortStok): PortStokCutoff {
+  const stokLokalDanKlaim = o.repo.stokLokalDanKlaim?.bind(o.repo);
+  if (o.sumberStok === "local" && !stokLokalDanKlaim) {
+    throw new Error("buatPortStokCutoff: mode local wajib repo.stokLokalDanKlaim");
+  }
   const percobaan = Math.max(1, o.percobaan ?? 1);
   const maksUmurMs = o.maksUmurDataMenit * 60_000;
   const tidur = o.tidur ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
@@ -315,6 +330,15 @@ export function buatPortStokCutoff(o: OpsiPortStok): PortStokCutoff {
       }
       if (tersedia === null) return "SEMENTARA";
       hasil.set(k.skuId, tersedia);
+    }
+    if (stokLokalDanKlaim && o.sumberStok === "local") {
+      const snap = await stokLokalDanKlaim(grupId, gudangId, [...hasil.keys()]);
+      for (const [sku, n] of hasil) {
+        const s = snap.get(sku);
+        const sisa = Math.min(n, s?.tersedia ?? 0) - (s?.klaim ?? 0);
+        hasil.set(sku, Number.isSafeInteger(sisa) && sisa > 0 ? sisa : 0);
+      }
+      return hasil;
     }
     const klaim = await o.repo.klaimStokGrupLain(grupId, gudangId, [...hasil.keys()]);
     for (const [sku, n] of hasil) {

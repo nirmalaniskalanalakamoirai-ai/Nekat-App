@@ -59,6 +59,26 @@ const daftar = (xs: readonly string[]) =>
     sql`, `,
   );
 
+/**
+ * CO-06: klaim stok grup LAIN (satuan dasar, per SKU) — reservasi AKTIF (grup belum cut-off & pesanan individu
+ * belum dipicking) + unit teralokasi grup HARGA_TERKUNCI yang belum dipicking. Kolom: sku_id, qty (text).
+ */
+function sqlKlaimGrupLain(grupId: string, gudangId: string, skuIds: readonly string[]) {
+  return sql`
+        SELECT r.sku_id,
+               SUM(CASE WHEN r.status = 'AKTIF' THEN r.qty_satuan_dasar
+                        ELSE COALESCE(b.qty_teralokasi, 0)::bigint * sj.isi_satuan_dasar END)::text AS qty
+          FROM reservasi_stok r
+          JOIN baris_invoice b ON b.id = r.baris_invoice_id
+          JOIN invoice i ON i.id = b.invoice_id
+          LEFT JOIN grup g ON g.id = i.grup_id
+          JOIN satuan_jual sj ON sj.id = b.satuan_jual_id
+         WHERE r.gudang_id = ${gudangId} AND r.sku_id IN (${daftar(skuIds)})
+           AND i.grup_id IS DISTINCT FROM ${grupId}
+           AND (r.status = 'AKTIF' OR (r.status = 'TERPAKAI' AND g.status = 'HARGA_TERKUNCI'))
+         GROUP BY r.sku_id`;
+}
+
 /** Teks bigint dari PG → number; di luar batas aman → NaN (domain menolak). */
 function angka(v: unknown): number {
   const s = typeof v === "string" ? v : typeof v === "number" ? String(v) : null;
@@ -1029,20 +1049,24 @@ export function buatRepoCutoff(db: Db): RepoCutoff {
       // T-052c: reservasi AKTIF pesanan individu (grup_id NULL; tagihan terbit / lunas / COD, belum dipicking)
       // ikut diklaim — sebelumnya terlewat oleh JOIN grup. Setelah picking individu diterima reservasinya
       // TERPAKAI dan tidak lagi dihitung (sama dengan grup yang sudah DIPROSES).
-      const r = await db.execute<{ sku_id: string; qty: string }>(sql`
-        SELECT r.sku_id,
-               SUM(CASE WHEN r.status = 'AKTIF' THEN r.qty_satuan_dasar
-                        ELSE COALESCE(b.qty_teralokasi, 0)::bigint * sj.isi_satuan_dasar END)::text AS qty
-          FROM reservasi_stok r
-          JOIN baris_invoice b ON b.id = r.baris_invoice_id
-          JOIN invoice i ON i.id = b.invoice_id
-          LEFT JOIN grup g ON g.id = i.grup_id
-          JOIN satuan_jual sj ON sj.id = b.satuan_jual_id
-         WHERE r.gudang_id = ${gudangId} AND r.sku_id IN (${daftar(skuIds)})
-           AND i.grup_id IS DISTINCT FROM ${grupId}
-           AND (r.status = 'AKTIF' OR (r.status = 'TERPAKAI' AND g.status = 'HARGA_TERKUNCI'))
-         GROUP BY r.sku_id`);
+      const r = await db.execute<{ sku_id: string; qty: string }>(
+        sqlKlaimGrupLain(grupId, gudangId, skuIds),
+      );
       return new Map(r.rows.map((x) => [x.sku_id, angka(x.qty)]));
+    },
+
+    async stokLokalDanKlaim(grupId, gudangId, skuIds) {
+      if (skuIds.length === 0) return new Map();
+      // T-066: satu pernyataan = satu snapshot READ COMMITTED → `tersedia` dan klaim selalu konsisten
+      // terhadap picking (yang mengubah keduanya dalam satu transaksi).
+      const r = await db.execute<{ sku_id: string; tersedia: string; klaim: string }>(sql`
+        WITH klaim AS (${sqlKlaimGrupLain(grupId, gudangId, skuIds)})
+        SELECT s.sku_id, s.tersedia::text AS tersedia, COALESCE(k.qty, '0') AS klaim
+          FROM stok_lokasi s LEFT JOIN klaim k ON k.sku_id = s.sku_id
+         WHERE s.gudang_id = ${gudangId} AND s.sku_id IN (${daftar(skuIds)})`);
+      return new Map(
+        r.rows.map((x) => [x.sku_id, { tersedia: angka(x.tersedia), klaim: angka(x.klaim) }]),
+      );
     },
   };
 }

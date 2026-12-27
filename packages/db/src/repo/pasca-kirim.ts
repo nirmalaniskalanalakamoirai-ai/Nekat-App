@@ -643,9 +643,10 @@ export function buatRepoPascaKirim(db: Db, o: OpsiRepoPascaKirim): RepoPascaKiri
           if (h) throw new GalatPascaKirim(h, PESAN_RETUR[h] ?? "Retur tidak bisa dicatat.");
           if (!pk) throw new Error("paket hilang setelah cek domain");
           const terpakai = rr.rows.filter((r) => r.status === "TERPAKAI");
-          // Review round 1 (T-063): stok_lokasi TIDAK diubah di mode mana pun. Mode lokal belum mengurangi
-          // `tersedia` saat picking (tersedia − Σ AKTIF), jadi menambah stok di sini akan menggandakan barang
-          // dan membuka jual ganda (CO-06). Admin menghitung ulang lewat panel stok (tercatat log_admin).
+          // Review round 1 (T-063) + T-066: stok_lokasi TIDAK diubah otomatis di mode mana pun. Sejak T-066 mode
+          // lokal mengurangi `tersedia` saat picking, tetapi kondisi barang kembali (rusak/hilang/terbuka) belum
+          // diperiksa, jadi restok tetap lewat tinjauan RETUR_STOK: admin menghitung ulang lewat panel stok
+          // (tercatat log_admin). `stok_dikembalikan` tetap false (CHECK).
           const stokDikembalikan = false;
           // Catatan retur (trigger) → paket KEMBALI → reservasi DIKEMBALIKAN → tinjauan RETUR_STOK.
           const rt = await tx.execute<{ id: string }>(sql`
