@@ -33,6 +33,7 @@ Ubah keranjang, keluar, Siap/batal Siap, ubah tujuan, pindah slot host, pilihan 
 ## 4. API & web
 - `PUT /api/grup/:kode/pilihan-gagal { pilihan: LANJUT_SATUAN | BATAL_KE_SALDO }` → 204 (peserta berbarang, setelah pilihan dibuka, sebelum batas; selain itu 409 `PILIHAN_GAGAL_TIDAK_TERSEDIA`; bukan peserta 404).
 - `GET /api/grup/:kode/checkout` menambah `pilihanGagal: { batasPada, pilihanSaya, perkiraanSatuanRp } | null` (perkiraan total akun sesi dengan harga satuan, dihitung server dengan susun yang sama). Halaman checkout menampilkan kartu dua tombol + perkiraan (tanpa pilihan = batal).
+- Host kini punya tombol sekunder "Saya Siap · Rp…" di checkout (cadangan bila tagihan tidak sempat ia terbitkan; N-06 mengeluarkan host berbarang yang belum Siap). Memakai `PUT /siap` yang sama dengan anggota.
 
 ## 5. Arsitektur
 `LayananCheckout` & `LayananKatalog` dipindah dari `apps/api` ke `@nekat/db` (`packages/db/src/layanan/`) agar worker memanggil use case penerbitan yang sama (ADR §3.1: app tidak mengimpor app lain); `apps/api` mengekspor ulang. Worker butuh `VERSI_HARGA_KUNCI` (sama dengan API), `LOKASI_CONFIG` (mount `./konfig`), batas P-10 sah; salah satu kosong → J-04 tidak didaftarkan (peringatan saat start).
@@ -44,6 +45,6 @@ Dipakai (sudah di katalog, MENUNGGU persetujuan Meta N-01 sampai disetujui hanya
 Unit: `packages/domain/src/grup/terbit-otomatis.test.ts`, `checkout/susun.test.ts` (hargaSatuanPaksa, cekBolehTerbitOtomatis), `grup/cutoff.test.ts` (lanjut satuan), `apps/worker/src/terbit-otomatis/job.test.ts`, `worker.test.ts`, web `checkout/api.test.ts` & `HalamanCheckout.test.ts`. Integrasi PG16: `apps/worker/src/terbit-otomatis/terbit-otomatis.int.test.ts` (17 skenario: TC-NJ-17..20, N-06, CK-12, K-11 lanjut/default/tanpa tawaran, O-08, N-07, lease, dua run bersamaan, persiapan bersamaan, balapan terbit manual vs J-04, pembekuan, balapan ubah keranjang vs J-04, F-21 pindah slot / slot ditutup, lewat cut-off), `apps/api/src/checkout/checkout.int.test.ts` (rute pilihan + perkiraan harga satuan), `akses-lintas-akun.int.test.ts` (IDOR). E2E (Playwright, worker nyata dipicu sekali, RT-02 a): `apps/e2e/tests/terbit-otomatis.spec.ts` — E2E-J04a (pengeluaran + terbit otomatis, kedaluwarsa = cut-off, keranjang dibekukan), E2E-J04b (kartu pilihan K-11 di checkout → tagihan harga satuan).
 
 ## 8. Sisa / tindak lanjut
-- Host belum punya tombol "Siap" di web (host menekan Terbitkan); host yang tidak menerbitkan dan tidak Siap dikeluarkan di batas (N-06).
+- Cara bayar terbit otomatis selalu `SENDIRI` (pilihan "bayar semua" host tidak tersimpan sebelum terbit dan butuh persetujuan total gabungan, probe R4).
 - Barang tidak tayang / stok kurang di batas membatalkan seluruh grup (`TERBIT_OTOMATIS_GAGAL`); mengeluarkan hanya peserta bermasalah = usulan lanjutan.
 - Peringatan 5 menit tidak sampai ke anggota yang membatalkan Siap sendiri / menambah barang < 5 menit sebelum batas (dikeluarkan tanpa WA-06c).
