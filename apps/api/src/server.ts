@@ -29,8 +29,10 @@ import {
   buatRepoAdminPromo,
   buatRepoAuthAdmin,
   buatRepoCheckout,
+  buatRepoPascaKirim,
   buatRepoPenyelesaianCod,
   buatRepoPesananIndividu,
+  buatRepoMintaBatalAnggota,
   buatRepoStatusPesanan,
   buatRepoKodeAmbil,
   buatRepoGrup,
@@ -321,6 +323,9 @@ if (db && konfigAdmin) {
     cod: buatRepoAdminCod(db),
     // T-051: penyelesaian pesanan COD (tunai four-eyes K-60, gagal antar/penolakan; izin cod.* + TOTP ulang).
     codPesanan: buatRepoPenyelesaianCod(db),
+    // T-063: jadwal ulang COD (IND-04), barang kembali (IND-05; retur stok lokal / tinjauan Gudang), selisih tunai
+    // (AC-02, owner four-eyes). Izin cod.jadwal_ulang / pengiriman.retur / cod.selisih_* + TOTP ulang.
+    pascaKirim: buatRepoPascaKirim(db, { sumberInventori: konfigInventory.sumber }),
     // T-065: operasi pembayaran four-eyes (tutup tagihan TT-04/AG-02, lepas dana ditahan AG-03).
     operasiPembayaran: buatRepoOperasiPembayaran(db),
     sumberInventori: konfigInventory.sumber,
@@ -604,7 +609,12 @@ const app = buatApp({
   saldo: { repo: repoSaldo, ...autentikasiPembeli },
   cod: { repo: db ? buatRepoCodPembeli(db) : null, ...autentikasiPembeli },
   tagihan,
-  pesanan: { repo: db ? buatRepoStatusPesanan(db) : null, ...autentikasiPembeli },
+  pesanan: {
+    repo: db ? buatRepoStatusPesanan(db) : null,
+    // T-067 (AG-09): anggota minta batal setelah jadwal grup dipindah F-21.
+    mintaBatal: db ? buatRepoMintaBatalAnggota(db) : null,
+    ...autentikasiPembeli,
+  },
   // T-062 kode ambil drop point (H-11): butuh DB + KODE_AMBIL_KUNCI; kosong → 503 KODE_AMBIL_NONAKTIF.
   kodeAmbil: {
     repo: db && penyandiKodeAmbil ? buatRepoKodeAmbil(db, penyandiKodeAmbil) : null,

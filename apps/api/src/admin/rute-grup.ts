@@ -120,6 +120,7 @@ const JENIS_TINJAUAN = [
   "NOMINAL_TIDAK_COCOK",
   "PICKING_GAGAL",
   "KONFLIK_IDEMPOTENSI",
+  "RETUR_STOK",
   "KODE_AMBIL_TERKUNCI",
 ] as const;
 const tanggal = z.iso.date();
@@ -299,6 +300,7 @@ export function daftarRuteGrupAdmin(r: Router, dep: DepRuteGrupAdmin): void {
             dibuatPada: iso(p.dibuatPada),
             selesaiPada: iso(p.selesaiPada),
           })),
+          batalAnggota: d.batalAnggota.map((b) => ({ ...b, dibuatPada: iso(b.dibuatPada) })),
         },
         // Tindakan yang boleh ditampilkan (server tetap memeriksa izin & status).
         bolehLepasTahan: d.status === "DITAHAN" && punyaIzin(izin, IZIN.GRUP_LEPAS_TAHAN),

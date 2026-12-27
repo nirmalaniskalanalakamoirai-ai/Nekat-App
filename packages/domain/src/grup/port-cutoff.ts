@@ -106,6 +106,17 @@ export interface RepoCutoff {
     gudangId: string,
     skuIds: readonly string[],
   ): Promise<Map<string, number>>;
+  /**
+   * T-066 (INVENTORY_SOURCE=local): `stok_lokasi.tersedia` DAN klaim grup lain (rumus `klaimStokGrupLain`)
+   * dibaca dalam SATU pernyataan (satu snapshot). Picking yang commit di antaranya mengurangi `tersedia` dan
+   * menghapus klaim sekaligus; membaca keduanya terpisah bisa melihat `tersedia` lama tanpa klaim → alokasi
+   * berlebih. SKU tanpa baris stok tidak ada di peta (= 0).
+   */
+  stokLokalDanKlaim(
+    grupId: string,
+    gudangId: string,
+    skuIds: readonly string[],
+  ): Promise<Map<string, { readonly tersedia: number; readonly klaim: number }>>;
 }
 
 /**

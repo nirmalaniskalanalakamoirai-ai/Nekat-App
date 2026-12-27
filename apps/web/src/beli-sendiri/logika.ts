@@ -60,6 +60,8 @@ export const T_BELI_SENDIRI = {
     LUNAS: "Lunas",
     KEDALUWARSA: "Waktu bayar habis",
     DIBATALKAN: "Dibatalkan",
+    // T-063 IND-08: jadwal kirim dibatalkan NEKAT; dana pesanan yang sudah dibayar kembali ke Poin NEKAT.
+    SLOT_BATAL: "Dibatalkan · jadwal kirim dibatalkan",
   } as Record<string, string>,
   bayarSekarang: "Bayar sekarang",
   lihatDetail: "Lihat detail",
@@ -79,7 +81,16 @@ export const T_BELI_SENDIRI = {
     DIAMBIL: "Sudah diambil",
     DITERIMA_TUNAI: "Diterima & dibayar tunai",
     TIDAK_DIAMBIL: "Tidak diambil",
+    // T-063 IND-05: barang pesanan yang batal kembali ke gudang.
+    KEMBALI: "Dibatalkan · barang dikembalikan ke gudang",
+    SLOT_BATAL: "Dibatalkan karena jadwal kirim dibatalkan",
   },
+  // T-063 (IND-04 / IND-08): penjelasan di kartu status detail.
+  jadwalUlang:
+    "Pengantaran sebelumnya belum berhasil, jadi pesananmu dijadwalkan ulang. Jadwal di atas sudah jadwal terbaru.",
+  slotBatalDana:
+    "Jadwal kirim pesanan ini dibatalkan. Dana yang sudah kamu bayar masuk ke Poin NEKAT dan bisa dipakai belanja lagi.",
+  slotBatal: "Jadwal kirim pesanan ini dibatalkan. Kamu bisa memesan lagi di aplikasi.",
   tunaiDisiapkan: (sisa: string) => `Siapkan uang tunai ${sisa} saat pesanan diantar.`,
   tidakDitemukan: "Pesanan tidak ditemukan.",
   gangguan: "Pesanan belum bisa dimuat. Coba lagi.",
@@ -89,8 +100,10 @@ export const T_BELI_SENDIRI = {
 
 /** Teks status pesanan individu (tanpa kata "grup"). */
 export function teksStatusIndividu(
-  p: Pick<PesananIndividuRingkas, "status" | "metodeBayar">,
+  p: Pick<PesananIndividuRingkas, "status" | "metodeBayar" | "alasanBatal">,
 ): string {
+  // IND-08: pesanan lunas yang slotnya batal tetap LUNAS di tagihan (K-45), tetapi bagi pembeli sudah batal.
+  if (p.alasanBatal === "SLOT_BATAL") return T_BELI_SENDIRI.status["SLOT_BATAL"] ?? "";
   if (p.status === "DITERBITKAN") {
     return (
       T_BELI_SENDIRI.status[p.metodeBayar === "COD" ? "DITERBITKAN_COD" : "DITERBITKAN_XENDIT"] ??
@@ -216,7 +229,13 @@ export interface LangkahIndividu {
 export function langkahIndividu(
   p: Pick<
     PesananIndividuDetail,
-    "status" | "metodeBayar" | "caraKirim" | "diterbitkanPada" | "lunasPada" | "paket"
+    | "status"
+    | "metodeBayar"
+    | "caraKirim"
+    | "diterbitkanPada"
+    | "lunasPada"
+    | "paket"
+    | "alasanBatal"
   >,
 ): LangkahIndividu[] {
   const L = T_BELI_SENDIRI.langkah;
@@ -271,13 +290,17 @@ export function langkahIndividu(
     if (c.jadi) terakhir = i;
   });
   const alasanBerhenti =
-    p.status === "KEDALUWARSA"
-      ? L.KEDALUWARSA
-      : p.status === "DIBATALKAN"
-        ? L.DIBATALKAN
-        : pk?.status === "TIDAK_DIAMBIL"
-          ? L.TIDAK_DIAMBIL
-          : null;
+    p.alasanBatal === "SLOT_BATAL"
+      ? L.SLOT_BATAL
+      : pk?.status === "KEMBALI"
+        ? L.KEMBALI
+        : p.status === "KEDALUWARSA"
+          ? L.KEDALUWARSA
+          : p.status === "DIBATALKAN"
+            ? L.DIBATALKAN
+            : pk?.status === "TIDAK_DIAMBIL"
+              ? L.TIDAK_DIAMBIL
+              : null;
   const hasil: LangkahIndividu[] = [];
   let aktifSudah = false;
   for (const [i, c] of calon.entries()) {
@@ -303,6 +326,18 @@ export function langkahIndividu(
     aktifSudah = true;
   }
   return hasil;
+}
+
+/** T-063: catatan tambahan kartu status (jadwal ulang IND-04 / slot batal IND-08); null = tidak ada. */
+export function catatanStatusIndividu(
+  p: Pick<PesananIndividuRingkas, "status" | "metodeBayar" | "alasanBatal" | "jumlahJadwalUlang">,
+): string | null {
+  if (p.alasanBatal === "SLOT_BATAL") {
+    return p.status === "LUNAS" ? T_BELI_SENDIRI.slotBatalDana : T_BELI_SENDIRI.slotBatal;
+  }
+  if (p.status === "DITERBITKAN" && (p.jumlahJadwalUlang ?? 0) > 0)
+    return T_BELI_SENDIRI.jadwalUlang;
+  return null;
 }
 
 /** Tautan detail pesanan individu (dipisah dari `/pesanan/:id` grup yang memakai id peserta). */

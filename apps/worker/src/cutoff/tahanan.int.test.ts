@@ -109,6 +109,8 @@ describe.skipIf(!URL_ADMIN)("T-039 jalan keluar DITAHAN & batal slot (PostgreSQL
       },
       repo: repoCutoff,
       maksUmurDataMenit: 15,
+      // Konfirmasi tiruan (bukan LocalInventory) → jalur CO-06 biasa.
+      sumberStok: "gudang",
       tidur: () => Promise.resolve(),
     });
   const opsiCutoff = (sekarang: Date): OpsiCutoff => ({

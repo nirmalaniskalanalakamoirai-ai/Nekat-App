@@ -761,7 +761,7 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
         if (p.peran !== "HOST") throw galatGrup("BUKAN_HOST");
         if ((await statusAkun(tx, m.akunId)) !== "AKTIF") throw galatGrup("AKUN_DIBEKUKAN");
 
-        // 6. Pindah (trigger `grup_pindah_slot` 0030 memeriksa ulang: sebelum terbit, tujuan DIBUKA zona sama,
+        // 6. Pindah (trigger `grup_pindah_slot` 0032 memeriksa ulang: sebelum terbit, tujuan DIBUKA zona sama,
         //    cut-off tujuan di masa depan).
         const u = await tx
           .update(grup)

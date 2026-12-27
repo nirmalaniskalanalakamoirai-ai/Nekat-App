@@ -1,9 +1,8 @@
 -- T-068 (siklus grup, keputusan sementara §17): pagar DB untuk O-09 — host memindah grup ke slot lain SEBELUM
 -- tagihan terbit. Mengganti fungsi trigger `grup_pindah_slot` (0016) tanpa mengubah cabang F-21.
 --
--- PENOMORAN: dibuat dari main (0029). PR #92/#93/#94 menambah 0030/0031; bila salah satunya masuk lebih dulu,
--- berkas ini WAJIB dinomori ulang menjadi 0032 (idx jurnal 32). `when` (1798400000000) sudah lebih besar dari
--- 0031 (1798200000000) sehingga cukup ganti nama berkas + idx/tag jurnal.
+-- PENOMORAN: semula 0030 (dibuat dari main 0029); dinomori ulang menjadi 0032 (idx jurnal 32) saat merge main yang
+-- sudah memuat 0030 (T-063) dan 0031 (T-067). `when` (1798400000000) > 0031 (1798200000000).
 --
 -- Cabang yang diizinkan (selain itu ditolak `check_violation`):
 --   a. F-21: slot asal DIBATALKAN, tujuan DIBUKA zona sama dengan cut-off setelah now() (BT-02, baru), grup

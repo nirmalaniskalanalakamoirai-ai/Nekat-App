@@ -197,6 +197,8 @@ describe.skipIf(!URL_ADMIN)("T-040 picking & daftar antar (PostgreSQL nyata)", (
         },
         repo: repoCutoff,
         maksUmurDataMenit: 15,
+        // Konfirmasi tiruan (bukan LocalInventory) → jalur CO-06 biasa.
+        sumberStok: "gudang",
         tidur: () => Promise.resolve(),
       }),
       harga: portHarga,
@@ -214,7 +216,7 @@ describe.skipIf(!URL_ADMIN)("T-040 picking & daftar antar (PostgreSQL nyata)", (
 
     const h = await kirimOutboxPicking({
       inventory: inventoriUji(),
-      repo: buatRepoOutboxPicking(db),
+      repo: buatRepoOutboxPicking(db, { sumberStok: "local" }),
       sekarang: () => nanti(),
     });
     expect(h.terkirim).toBeGreaterThanOrEqual(1);
@@ -252,7 +254,7 @@ describe.skipIf(!URL_ADMIN)("T-040 picking & daftar antar (PostgreSQL nyata)", (
       Array.from({ length: 8 }, () =>
         kirimOutboxPicking({
           inventory: inventoriUji(),
-          repo: buatRepoOutboxPicking(db),
+          repo: buatRepoOutboxPicking(db, { sumberStok: "local" }),
           batas: 2,
           sekarang: () => nanti(),
         }),
@@ -271,7 +273,7 @@ describe.skipIf(!URL_ADMIN)("T-040 picking & daftar antar (PostgreSQL nyata)", (
   it("lease habis: dua pemegang mengirim (DITERIMA + DUPLIKAT), hanya pemegang terakhir menandai → G12 sekali", async () => {
     const slot = await fx.buatSlot();
     const g = await grupTerkunciUji(fx, slot, [{}, {}, {}]);
-    const repo = buatRepoOutboxPicking(db);
+    const repo = buatRepoOutboxPicking(db, { sumberStok: "local" });
     const t0 = nanti();
     const [e1] = (await repo.klaim(500, t0, 1_000)).filter(
       (e) => e.kunciIdempotensi === g.kunciPicking,
@@ -301,7 +303,7 @@ describe.skipIf(!URL_ADMIN)("T-040 picking & daftar antar (PostgreSQL nyata)", (
     const slot = await fx.buatSlot();
     const g = await grupTerkunciUji(fx, slot, [{}, {}, {}]);
     gagalUntuk.set(g.grupId, new InventoryError("SUMBER_TIDAK_TERJANGKAU", "uji"));
-    const repo = buatRepoOutboxPicking(db);
+    const repo = buatRepoOutboxPicking(db, { sumberStok: "local" });
     const t0 = nanti();
     await kirimOutboxPicking({ inventory: inventoriUji(), repo, sekarang: () => t0 });
     const [o1] = await q(
@@ -346,7 +348,7 @@ describe.skipIf(!URL_ADMIN)("T-040 picking & daftar antar (PostgreSQL nyata)", (
     gagalUntuk.set(tolak.grupId, new InventoryError("DITOLAK", "uji kredensial"));
     await kirimOutboxPicking({
       inventory: inventoriUji(),
-      repo: buatRepoOutboxPicking(db),
+      repo: buatRepoOutboxPicking(db, { sumberStok: "local" }),
       sekarang: () => nanti(),
     });
     const [o] = await q(`SELECT status, galat_terakhir FROM outbox WHERE kunci_idempotensi = $1`, [
@@ -376,7 +378,7 @@ describe.skipIf(!URL_ADMIN)("T-040 picking & daftar antar (PostgreSQL nyata)", (
     // Bereskan agar tidak mengganggu tes berikutnya.
     await kirimOutboxPicking({
       inventory: inventoriUji(),
-      repo: buatRepoOutboxPicking(db),
+      repo: buatRepoOutboxPicking(db, { sumberStok: "local" }),
       sekarang: () => nanti(),
     });
     expect(await statusGrup(g.grupId)).toBe("DIPROSES");
@@ -404,7 +406,7 @@ describe.skipIf(!URL_ADMIN)("T-040 picking & daftar antar (PostgreSQL nyata)", (
           : inventoriUji().kirimPermintaanPicking(r),
     };
     mock.gangguan.set("/v1/picking", { status: 503, kali: 1 });
-    const repo = buatRepoOutboxPicking(db);
+    const repo = buatRepoOutboxPicking(db, { sumberStok: "gudang" });
     const t0 = nanti();
     await kirimOutboxPicking({ inventory: campur, repo, sekarang: () => t0 });
     expect(await statusGrup(g.grupId)).toBe("HARGA_TERKUNCI");
@@ -428,7 +430,7 @@ describe.skipIf(!URL_ADMIN)("T-040 picking & daftar antar (PostgreSQL nyata)", (
     gagalUntuk.set(b.grupId, new InventoryError("SUMBER_TIDAK_TERJANGKAU", "uji"));
     await kirimOutboxPicking({
       inventory: inventoriUji(),
-      repo: buatRepoOutboxPicking(db),
+      repo: buatRepoOutboxPicking(db, { sumberStok: "local" }),
       sekarang: () => nanti(),
     });
     expect(await statusGrup(a.grupId)).toBe("DIPROSES");
@@ -463,7 +465,7 @@ describe.skipIf(!URL_ADMIN)("T-040 picking & daftar antar (PostgreSQL nyata)", (
     gagalUntuk.delete(b.grupId);
     await kirimOutboxPicking({
       inventory: inventoriUji(),
-      repo: buatRepoOutboxPicking(db),
+      repo: buatRepoOutboxPicking(db, { sumberStok: "local" }),
       sekarang: () => nanti(10 * 60_000),
     });
     expect(await statusGrup(b.grupId)).toBe("DIPROSES");
@@ -524,7 +526,7 @@ describe.skipIf(!URL_ADMIN)("T-040 picking & daftar antar (PostgreSQL nyata)", (
     const g = await grupTerkunciUji(fx, slot, [{}, {}, {}], { antarRumah: [0] });
     await kirimOutboxPicking({
       inventory: inventoriUji(),
-      repo: buatRepoOutboxPicking(db),
+      repo: buatRepoOutboxPicking(db, { sumberStok: "local" }),
       sekarang: () => nanti(),
     });
     const ubah = async (paketId: string, ke: string, versi?: string, totpLolos?: boolean) => {
@@ -639,7 +641,7 @@ describe.skipIf(!URL_ADMIN)("T-040 picking & daftar antar (PostgreSQL nyata)", (
     const g = await grupTerkunciUji(fx, slot, [{}, {}]);
     await kirimOutboxPicking({
       inventory: inventoriUji(),
-      repo: buatRepoOutboxPicking(db),
+      repo: buatRepoOutboxPicking(db, { sumberStok: "local" }),
       sekarang: () => nanti(),
     });
     const versiDari = async (paketId: string) =>
@@ -751,7 +753,7 @@ describe.skipIf(!URL_ADMIN)("T-040 picking & daftar antar (PostgreSQL nyata)", (
     const g = await grupTerkunciUji(fx, slotA, [{}, {}, {}]);
     await kirimOutboxPicking({
       inventory: inventoriUji(),
-      repo: buatRepoOutboxPicking(db),
+      repo: buatRepoOutboxPicking(db, { sumberStok: "local" }),
       sekarang: () => nanti(),
     });
     const [p] = await paketGrup(g.grupId);
