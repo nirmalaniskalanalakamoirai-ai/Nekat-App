@@ -36,7 +36,7 @@ import {
 } from "./logika";
 import { KUNCI_QUERY_ALAMAT, PilihCaraTerima } from "./PilihCaraTerima";
 import "../checkout/checkout.css";
-import "./beli-sendiri.css";
+import "../alamat/alamat.css";
 
 export function HalamanBeliSendiri() {
   const zona = useZonaTerpilih();
@@ -74,6 +74,18 @@ export function HalamanBeliSendiri() {
   });
   // Antar rumah tanpa alamat sah → tidak ada pratinjau (data lama dari tujuan lain tidak dipakai).
   const p = tujuan ? q.data : undefined;
+  // AL-02: ketersediaan antar rumah di zona ini (dari pratinjau terakhir zona yang sama; null = belum tahu).
+  const [infoAntar, setInfoAntar] = useState<{ zona: string; tersedia: boolean } | null>(null);
+  const tersediaBaru = p?.tujuan.antarRumahTersedia;
+  // Pola "keadaan turunan saat render" (tanpa efek): simpan nilai terakhir yang diketahui per zona.
+  if (
+    zona &&
+    tersediaBaru !== undefined &&
+    (infoAntar?.zona !== zona.zonaKode || infoAntar.tersedia !== tersediaBaru)
+  ) {
+    setInfoAntar({ zona: zona.zonaKode, tersedia: tersediaBaru });
+  }
+  const antarTersedia = zona && infoAntar?.zona === zona.zonaKode ? infoAntar.tersedia : null;
   const opsi = p ? opsiMetode(p, rupiah) : [];
   const [metodePilih, setMetode] = useState<MetodeBayar | null>(null);
   const metode = metodeSah(metodePilih, opsi);
@@ -208,6 +220,7 @@ export function HalamanBeliSendiri() {
           setAlamatPilih(id);
           setPesanGalat(null);
         }}
+        antarTersedia={antarTersedia}
       />
       {cara === "ANTAR_RUMAH" && qAlamat.data && alamatId === null && (
         <p className="checkout__catatan">{T_ALAMAT.pilihDulu}</p>

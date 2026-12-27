@@ -313,11 +313,22 @@ describe.skipIf(!URL_ADMIN)("engine grup T-022a (PostgreSQL nyata)", () => {
     const r2 = await gabung(lain, kode, { jenis: "ALAMAT", alamatId: alamatLuar });
     expect(r2.status).toBe(422);
     expect(r2.json["kode"]).toBe("TUJUAN_TIDAK_VALID");
-    // Alamat milik sendiri di zona yang sama → boleh.
+    // Alamat milik sendiri di zona yang sama: AL-02 — ongkir minimum zona kosong → 422 ANTAR_RUMAH_TIDAK_TERSEDIA
+    // (tanpa bergabung); setelah diisi pemilik (0 = tanpa batas bawah, data uji) → boleh.
     const alamatDalam = await satu(
       `INSERT INTO alamat (akun_id, zona_id, label) VALUES ('${lain}', '${v("zona1")}', 'Rumah') RETURNING id`,
     );
-    expect((await gabung(lain, kode, { jenis: "ALAMAT", alamatId: alamatDalam })).status).toBe(200);
+    const tanpaMin = await gabung(lain, kode, { jenis: "ALAMAT", alamatId: alamatDalam });
+    expect(tanpaMin.status).toBe(422);
+    expect(tanpaMin.json["kode"]).toBe("ANTAR_RUMAH_TIDAK_TERSEDIA");
+    await q(`UPDATE zona SET ongkir_minimum_rp = 0 WHERE id = '${v("zona1")}'`);
+    try {
+      expect((await gabung(lain, kode, { jenis: "ALAMAT", alamatId: alamatDalam })).status).toBe(
+        200,
+      );
+    } finally {
+      await q(`UPDATE zona SET ongkir_minimum_rp = NULL WHERE id = '${v("zona1")}'`);
+    }
   });
 
   it("TC-GO-48: S&K belum disetujui / akun dibekukan / body memuat akunId → ditolak", async () => {

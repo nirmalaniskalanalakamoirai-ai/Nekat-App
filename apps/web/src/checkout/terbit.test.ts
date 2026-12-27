@@ -279,7 +279,7 @@ describe("modelCta (konfirmasi terbit di dalam bilah CTA)", () => {
         online: true,
         tujuanBelumDisimpan: true,
       }),
-    ).toMatchObject({ aktif: false, alasan: "Simpan tempat ambil dulu sebelum lanjut." });
+    ).toMatchObject({ aktif: false, alasan: "Simpan cara kirim dulu sebelum lanjut." });
     const st = statusTerbit(host, pHost, "HOST", false);
     expect(
       modelCta({

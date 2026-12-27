@@ -62,6 +62,13 @@ const HalamanDetailBeliSendiri = lazy(() =>
     default: m.HalamanDetailBeliSendiri,
   })),
 );
+// T-071: H-13 Akun & H-12 Saldo (baca saja), lazy.
+const HalamanAkun = lazy(() =>
+  import("./akun/HalamanAkun").then((m) => ({ default: m.HalamanAkun })),
+);
+const HalamanSaldo = lazy(() =>
+  import("./akun/HalamanSaldo").then((m) => ({ default: m.HalamanSaldo })),
+);
 const memuat = (
   <p className="l-container" role="status">
     Memuat…
@@ -130,6 +137,17 @@ const HALAMAN_JADI: Record<string, ReactElement> = {
   "/pesanan/:id": (
     <Suspense fallback={memuat}>
       <HalamanDetailPesanan />
+    </Suspense>
+  ),
+  // T-071: H-13 Akun (W-05, N-10, SK-08 c) & H-12 Saldo (baca saja).
+  "/akun": (
+    <Suspense fallback={memuat}>
+      <HalamanAkun />
+    </Suspense>
+  ),
+  "/saldo": (
+    <Suspense fallback={memuat}>
+      <HalamanSaldo />
     </Suspense>
   ),
 };

@@ -20,6 +20,9 @@ export const T_ALAMAT = {
   ambilDpKet: "Tanpa ongkir antar.",
   antar: "Antar ke rumah",
   antarKet: "Ongkir dihitung dari jarak gudang ke titik rumahmu.",
+  // T-071 AL-02: ongkir minimum zona belum diisi pemilik.
+  antarTidakTersedia:
+    "Antar ke rumah belum tersedia di zona ini. Pilih ambil sendiri di drop point.",
   pilihAlamat: "Alamat antar",
   memuatAlamat: "Memuat alamat…",
   belumAdaAlamat: "Belum ada alamat di zona ini. Tambahkan alamat rumahmu dulu.",

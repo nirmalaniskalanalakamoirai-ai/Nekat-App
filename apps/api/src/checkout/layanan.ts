@@ -11,6 +11,7 @@ import {
   GalatCheckout,
   galatGrup,
   hitungOngkir,
+  terapkanOngkirMinimum,
   kunciTerbitBawaan,
   rangkumMuatanGrup,
   sidikCheckout,
@@ -74,6 +75,8 @@ export type HasilPratinjau = {
   readonly susun: HasilSusunTagihan;
   readonly saldoRp: number;
   readonly akunId: string;
+  /** T-071: perkiraan kapasitas slot gagal (SLOT_PENUH / BERAT_BELUM_DIISI); tidak menghalangi Siap. */
+  readonly peringatan?: GalatCheckout | null;
 } | null;
 
 /** Batas percobaan ulang satu permintaan terbit (teknis). */
@@ -142,15 +145,22 @@ export function ongkirDariMuatan(
   muatan: readonly MuatanPesertaAntar[],
   armada: readonly KonfigArmada[],
   namaSumberJarak: string,
+  /** AL-02: `zona.ongkir_minimum_rp` zona tujuan; null = belum diisi → ONGKIR_MINIMUM_KOSONG. */
+  ongkirMinimumRp: number | null,
 ): OngkirGrup {
   const r = rangkumMuatanGrup(muatan);
   if (r === null) return tolakOngkir("INPUT_TIDAK_VALID");
   const h = hitungOngkir({ caraKirim: "ANTAR_RUMAH", ...r, armada });
   if (!h.ok) return tolakOngkir(h.kode);
   if (h.caraKirim !== "ANTAR_RUMAH") return tolakOngkir("INPUT_TIDAK_VALID");
+  const m = terapkanOngkirMinimum(h.ongkirRp, ongkirMinimumRp);
+  if (!m.ok) return tolakOngkir(m.kode);
   return {
-    ongkirRp: h.ongkirRp,
+    ongkirRp: m.ongkirRp,
     audit: {
+      ongkirHitungRp: h.ongkirRp,
+      ongkirMinimumRp,
+      tambahanMinimumRp: m.tambahanRp,
       pesertaAntar: muatan.length,
       sumberJarak: namaSumberJarak,
       beratGram: h.beratGram,
@@ -210,7 +220,7 @@ export class LayananCheckout {
       });
     }
     if (muatan.length !== antar.size) tolak("TUJUAN_TIDAK_VALID");
-    return ongkirDariMuatan(muatan, d.armada, this.#o.jarak.nama);
+    return ongkirDariMuatan(muatan, d.armada, this.#o.jarak.nama, d.ongkirMinimumRp);
   }
 
   async #susun(
@@ -261,7 +271,26 @@ export class LayananCheckout {
       if (!(e instanceof GalatCheckout)) throw e;
       susun = { ok: false, galat: e };
     }
-    return { data, susun, saldoRp: await this.#o.repo.saldo(akunId), akunId };
+    // T-071: kapasitas slot (CD-06/BS-04) diperkirakan di pratinjau agar host tahu lebih awal; TIDAK
+    // menghalangi Siap (terbit tetap memeriksa ulang di dalam kunci).
+    let peringatan: GalatCheckout | null = null;
+    if (susun.ok && data.grup.tagihanDiterbitkanPada === null) {
+      try {
+        await this.#o.repo.perkiraanKapasitas(
+          data.grup.slot.id,
+          susun.rencana.peserta.flatMap((p) => p.baris),
+        );
+      } catch (e) {
+        if (
+          !(e instanceof GalatCheckout) ||
+          (e.kode !== "SLOT_PENUH" && e.kode !== "BERAT_BELUM_DIISI")
+        ) {
+          throw e;
+        }
+        peringatan = e;
+      }
+    }
+    return { data, susun, saldoRp: await this.#o.repo.saldo(akunId), akunId, peringatan };
   }
 
   tagihanSaya(grupId: string, akunId: string) {

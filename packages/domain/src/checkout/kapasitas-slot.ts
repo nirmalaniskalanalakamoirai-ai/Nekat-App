@@ -7,7 +7,11 @@
 // - Muatan slot = Σ berat × qty semua baris BARANG aktif dari tagihan hidup (DITERBITKAN/LUNAS) di slot itu,
 //   antar rumah DAN drop point (barang drop point juga diangkut dari gudang). Dihitung ulang dari baris (bukan
 //   counter), sehingga peserta keluar / baris batal / tagihan kedaluwarsa otomatis membebaskan kapasitas.
-// - Berat satuan 0 (belum diisi) dihitung 0 (antrean BERAT_KOSONG ditangani T-038).
+// - BS-04 (DIPUTUSKAN 25 Des 2026 sementara, keputusan-terbuka.md BS-04): berat di-SNAPSHOT ke baris tagihan saat
+//   terbit (`baris_invoice.berat_gram_snapshot`, migrasi 0034) dan muatan slot dihitung dari snapshot (baris lama
+//   tanpa snapshot: berat satuan saat ini). Barang BARU tanpa berat (0 / tidak diketahui / tidak tayang) DITOLAK
+//   di slot berkapasitas (`BERAT_BELUM_DIISI`, rincian = id satuan jual). Slot tanpa kapasitas tidak berubah.
+//   Muatan baris yang SUDAH terbit dengan berat 0 tetap dihitung 0 (tidak membatalkan tagihan lama).
 import { GalatCheckout } from "./tipe.js";
 
 export interface MasukanKapasitasSlot {
@@ -35,18 +39,32 @@ export function cekKapasitasSlot(m: MasukanKapasitasSlot): void {
   }
 }
 
-/** Σ berat × qty (gram). Berat tidak diketahui → 0 (lihat catatan modul). Hasil di luar batas aman → SLOT_PENUH. */
+/** Berat satuan yang dianggap "belum diisi": tidak diketahui, 0 (T-038 BERAT_KOSONG), atau rusak. */
+export const beratTidakDiketahui = (g: number | null | undefined): boolean =>
+  g === null || g === undefined || !Number.isSafeInteger(g) || g <= 0;
+
+/**
+ * Σ berat × qty (gram) untuk baris BARU di slot berkapasitas (BS-04). Satuan tanpa berat → `BERAT_BELUM_DIISI`
+ * dengan rincian semua id satuan jual yang beratnya belum diisi (urut, unik). Qty rusak / di luar batas aman →
+ * SLOT_PENUH (gagal tertutup).
+ */
 export function beratMuatan(
   baris: readonly { readonly satuanJualId: string; readonly qty: number }[],
   beratPerSatuan: ReadonlyMap<string, number | null>,
 ): number {
+  const tanpaBerat = new Set<string>();
   let total = 0n;
   for (const b of baris) {
-    const g = beratPerSatuan.get(b.satuanJualId) ?? 0;
-    if (!gramSah(g) || !Number.isSafeInteger(b.qty) || b.qty < 0) {
-      throw new GalatCheckout("SLOT_PENUH");
+    if (!Number.isSafeInteger(b.qty) || b.qty < 0) throw new GalatCheckout("SLOT_PENUH");
+    const g = beratPerSatuan.get(b.satuanJualId);
+    if (beratTidakDiketahui(g)) {
+      tanpaBerat.add(b.satuanJualId);
+      continue;
     }
-    total += BigInt(g) * BigInt(b.qty);
+    total += BigInt(g ?? 0) * BigInt(b.qty);
+  }
+  if (tanpaBerat.size > 0) {
+    throw new GalatCheckout("BERAT_BELUM_DIISI", { satuanJualIds: [...tanpaBerat].sort() });
   }
   if (total > BigInt(Number.MAX_SAFE_INTEGER)) throw new GalatCheckout("SLOT_PENUH");
   return Number(total);

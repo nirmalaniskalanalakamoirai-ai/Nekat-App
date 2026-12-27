@@ -3,6 +3,8 @@
 //   GET   /api/admin/ongkir                       daftar armada + versi tarif ADMIN yang berlaku
 //   PATCH /api/admin/ongkir/armada/:kode          kapasitas / aktif (kunci optimistik `versiSebelum`) + TOTP
 //   POST  /api/admin/ongkir/armada/:kode/tarif    versi tarif baru (append-only, kunci `tarifIdSebelum`) + TOTP
+//   PATCH /api/admin/ongkir/zona/:kode            T-071 AL-02: ongkir minimum antar rumah zona (angka PEMILIK;
+//                                                 null = kosong → antar rumah zona itu nonaktif) + TOTP
 //
 // Izin `ongkir.ubah` (seed T-013). Alasan WAJIB. Setiap perubahan → log_admin + log_audit (repo).
 // T-057 (CWE-308): mutasi WAJIB TOTP ulang sekali pakai `kodeTotp`; prasyarat (armada ada, versi/tarif
@@ -65,6 +67,19 @@ const skemaTarif = z.strictObject({
   kodeTotp,
 });
 
+const kodeZona = z
+  .string()
+  .max(64)
+  .regex(/^[a-z0-9]+(-[a-z0-9]+)*$/);
+
+// AL-02: angka pemilik; null = kosongkan (antar rumah zona itu nonaktif). Wajib dikirim (tanpa bawaan).
+const skemaUbahZona = z.strictObject({
+  ongkirMinimumRp: z.number().int().min(0).max(BATAS_TEKNIS_ONGKIR.tarifRpMaks).nullable(),
+  versiSebelum: z.string().regex(/^\d{1,20}$/),
+  alasan: alasanWajib,
+  kodeTotp,
+});
+
 const skemaDaftar = z.object({
   armada: z.array(
     z.object({
@@ -86,6 +101,16 @@ const skemaDaftar = z.object({
         .nullable(),
       /** Aktif + kapasitas + tarif lengkap → dipakai kalkulator. */
       siapDipakai: z.boolean(),
+    }),
+  ),
+  /** AL-02: ongkir minimum antar rumah per zona (null = belum diisi → antar rumah zona itu nonaktif). */
+  zona: z.array(
+    z.object({
+      kode: z.string(),
+      namaKelurahan: z.string(),
+      aktif: z.boolean(),
+      ongkirMinimumRp: z.number().int().nullable(),
+      versi: z.string(),
     }),
   ),
   batas: z.object({ kapasitasGramMaks: z.number(), tarifRpMaks: z.number() }),
@@ -137,6 +162,7 @@ export function daftarRuteOngkirAdmin(r: Router, dep: DepRuteOngkirAdmin): void 
           },
           siapDipakai: a.aktif && a.kapasitasGram !== null && tarifLengkap(a.tarif),
         })),
+        zona: await o.daftarZonaOngkir(),
         batas: { ...BATAS_TEKNIS_ONGKIR },
       };
     },
@@ -179,6 +205,39 @@ export function daftarRuteOngkirAdmin(r: Router, dep: DepRuteOngkirAdmin): void 
           ...(b.kapasitasGram !== undefined ? { kapasitasGram: b.kapasitasGram } : {}),
           ...(b.aktif !== undefined ? { aktif: b.aktif } : {}),
         },
+        b.versiSebelum,
+        dep.konteks(req, O, b.alasan),
+      );
+      return reply.code(204).send();
+    },
+  );
+
+  r.patch(
+    "/ongkir/zona/:kode",
+    {
+      config: { izinAdmin: O },
+      schema: { params: z.object({ kode: kodeZona }), body: skemaUbahZona },
+    },
+    async (req, reply) => {
+      const o = repo();
+      if (!o) return reply.code(503).send(GALAT_BELUM_SIAP);
+      const b = req.body;
+      // Prasyarat sebelum TOTP dipakai (repo mengulang di bawah kunci baris).
+      const z0 = (await o.daftarZonaOngkir()).find((x) => x.kode === req.params.kode);
+      if (!z0) throw new GalatRepoAdmin("TIDAK_ADA", "Zona tidak ditemukan.");
+      if (z0.versi !== b.versiSebelum) {
+        throw new GalatRepoAdmin(
+          "KONFLIK",
+          "Zona sudah diubah orang lain. Muat ulang lalu coba lagi.",
+        );
+      }
+      if (z0.ongkirMinimumRp === b.ongkirMinimumRp) {
+        throw new GalatRepoAdmin("DITOLAK", "Tidak ada perubahan.");
+      }
+      if (!(await totpLolos(req, reply, b.kodeTotp))) return reply;
+      await o.ubahOngkirMinimumZona(
+        req.params.kode,
+        b.ongkirMinimumRp,
         b.versiSebelum,
         dep.konteks(req, O, b.alasan),
       );

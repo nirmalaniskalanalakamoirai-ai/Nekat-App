@@ -1,0 +1,89 @@
+/* H-12 Saldo & H-13 Akun (T-071). Semua warna lewat token T-007; mobile first (320 px). */
+.akun {
+  padding-block: var(--space-4) var(--space-8);
+}
+.akun h1 {
+  font-size: var(--text-2xl);
+  line-height: var(--leading-tight);
+  margin: 0;
+}
+.akun h2 {
+  font-size: var(--text-lg);
+  margin: 0;
+}
+.akun p {
+  margin: 0;
+}
+.akun__info,
+.akun__galat {
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--color-warning-soft);
+  color: var(--color-text);
+}
+.akun__saklar {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  min-height: 44px;
+}
+.akun__saklar input {
+  width: 24px;
+  height: 24px;
+  flex: 0 0 auto;
+  margin-top: 2px;
+  accent-color: var(--color-primary);
+}
+.akun__tebal {
+  font-weight: 600;
+}
+.akun__catatan {
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+.akun__pilihan {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 44px;
+}
+.akun__tema {
+  border: 0;
+}
+.akun__tautan,
+.akun__riwayat {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.akun__tautan a {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+}
+.akun__riwayat > li {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding-block: var(--space-2);
+  border-bottom: 1px solid var(--color-border);
+}
+.akun__riwayat > li:last-child {
+  border-bottom: 0;
+}
+.akun__nominal {
+  text-align: end;
+  flex: 0 0 auto;
+}
+.akun__saldo {
+  font-size: var(--text-2xl);
+  font-weight: 700;
+}
+.akun__mutasi--masuk {
+  color: var(--color-success);
+}
+.akun__skeleton {
+  height: 8rem;
+  border-radius: var(--radius-lg);
+}

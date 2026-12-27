@@ -493,8 +493,13 @@ export function buatRepoPascaKirim(db: Db, o: OpsiRepoPascaKirim): RepoPascaKiri
           if (!asal) throw new GalatRepoAdmin("TIDAK_ADA", "Slot pesanan tidak ditemukan.");
           if (!tujuan) throw new GalatRepoAdmin("TIDAK_ADA", "Slot baru tidak ditemukan.");
           // 2. Baris barang aktif + satuan_jual FOR SHARE (berat tetap), lalu kapasitas slot tujuan (CD-06).
-          const br = await tx.execute<{ satuan_jual_id: string; qty: number }>(sql`
-            SELECT b.satuan_jual_id, COALESCE(b.qty_teralokasi, b.qty)::int AS qty
+          const br = await tx.execute<{
+            satuan_jual_id: string;
+            qty: number;
+            berat: number | null;
+          }>(sql`
+            SELECT b.satuan_jual_id, COALESCE(b.qty_teralokasi, b.qty)::int AS qty,
+                   NULLIF(b.berat_gram_snapshot, 0) AS berat
               FROM baris_invoice b
              WHERE b.invoice_id = ${m.invoiceId} AND b.jenis = 'BARANG' AND NOT b.dibatalkan
                AND b.satuan_jual_id IS NOT NULL`);
@@ -506,7 +511,12 @@ export function buatRepoPascaKirim(db: Db, o: OpsiRepoPascaKirim): RepoPascaKiri
           await kunciDanCekKapasitasSlot(
             tx,
             m.slotTujuanId,
-            br.rows.map((b) => ({ satuanJualId: b.satuan_jual_id, qty: b.qty })),
+            // BS-04: berat snapshot baris (baris lama tanpa snapshot → berat satuan saat ini).
+            br.rows.map((b) => ({
+              satuanJualId: b.satuan_jual_id,
+              qty: b.qty,
+              beratSnapshotGram: b.berat,
+            })),
           );
           // 3. invoice → pesanan_individu → paket.
           const t = await kunciPesanan(tx, m.invoiceId, m.versiSebelum);
@@ -579,7 +589,9 @@ export function buatRepoPascaKirim(db: Db, o: OpsiRepoPascaKirim): RepoPascaKiri
           if (versi === undefined) throw new Error("pesanan_individu hilang di dalam kunci");
           const u = await tx.execute(sql`
             UPDATE paket SET slot_kirim_id = ${tujuan.id}, status = 'DIKEMAS', dikirim_pada = NULL,
-                             jadwal_ulang_ke = jadwal_ulang_ke + 1
+                             jadwal_ulang_ke = jadwal_ulang_ke + 1,
+                             -- AL-02: kunjungan baru → titik diverifikasi ulang oleh kurir.
+                             titik_diverifikasi_pada = NULL, titik_diverifikasi_oleh = NULL
              WHERE id = ${pk.id} AND status = ${pk.status}`);
           if (u.rowCount !== 1) throw new Error("paket berubah di dalam kunci");
           // 5. WA ke pembeli (jadwal baru dibaca pengirim dari slot pesanan saat kirim). Basi = awal slot baru.

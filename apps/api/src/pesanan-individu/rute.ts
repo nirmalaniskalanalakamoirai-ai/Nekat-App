@@ -25,7 +25,7 @@ import {
 } from "fastify-type-provider-zod";
 import { z } from "zod";
 import { BatasLaju } from "../admin/http-util.js";
-import { STATUS_GALAT_CHECKOUT } from "../checkout/rute.js";
+import { pesanGalatCheckout, STATUS_GALAT_CHECKOUT } from "../checkout/rute.js";
 import { skemaTujuan as skemaTujuanGrup } from "../grup/rute.js";
 import { GalatKatalogCheckout } from "../checkout/layanan.js";
 import {
@@ -137,6 +137,8 @@ const skemaPratinjau = z.object({
   tujuan: z.object({
     caraKirim: z.enum(["ANTAR_RUMAH", "DROP_POINT"]),
     label: z.string().nullable(),
+    /** AL-02: zona tujuan punya ongkir minimum → antar rumah boleh dipilih (false = hanya drop point). */
+    antarRumahTersedia: z.boolean(),
   }),
   rincian: z
     .object({
@@ -244,8 +246,13 @@ const PESAN_INDIVIDU: Partial<Record<GalatCheckout["kode"], string>> = {
   ONGKIR_TIDAK_TERSEDIA: "Ongkir antar ke rumah belum bisa dihitung. Pilih ambil di drop point.",
   CHECKOUT_BERUBAH: "Harga atau ongkir baru saja berubah. Periksa rincian terbaru lalu coba lagi.",
   SLOT_PENUH: "Jadwal kirim ini sudah penuh. Pilih jadwal lain atau kurangi jumlah barang.",
+  BERAT_BELUM_DIISI:
+    "Berat beberapa barang belum tercatat, jadi belum bisa dikirim di jadwal ini (muatannya dibatasi). Pilih jadwal lain atau hapus barang itu dari keranjang.",
 };
-const pesanIndividu = (g: GalatCheckout) => PESAN_INDIVIDU[g.kode] ?? g.message;
+const pesanIndividu = (g: GalatCheckout) =>
+  g.kode === "ONGKIR_TIDAK_TERSEDIA" && g.rincian.kodeOngkir === "ONGKIR_MINIMUM_KOSONG"
+    ? pesanGalatCheckout(g)
+    : (PESAN_INDIVIDU[g.kode] ?? g.message);
 
 const iso = (d: Date | null) => (d === null ? null : d.toISOString());
 const keSlot = (s: PesananIndividuRingkas["slot"]) => ({

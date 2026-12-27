@@ -132,8 +132,9 @@ export async function terapkanPickingDiterima(
     unit: string;
   }>(sql`
     SELECT p.id, p.cara_kirim, p.drop_point_id,
-           COALESCE(SUM(b.qty_teralokasi::bigint * sj.berat_gram), 0)::text AS berat,
-           bool_or(sj.berat_gram = 0) AS tidak_lengkap,
+           COALESCE(SUM(b.qty_teralokasi::bigint * COALESCE(b.berat_gram_snapshot, sj.berat_gram)), 0)::text
+             AS berat,
+           bool_or(COALESCE(b.berat_gram_snapshot, sj.berat_gram) = 0) AS tidak_lengkap,
            COALESCE(SUM(b.qty_teralokasi), 0)::text AS unit
       FROM peserta_grup p
       LEFT JOIN baris_invoice b ON b.peserta_id = p.id AND b.jenis = 'BARANG' AND NOT b.dibatalkan
@@ -289,10 +290,10 @@ export async function terapkanPickingIndividuDiterima(
     INSERT INTO paket (invoice_id, slot_kirim_id, nomor, cara_kirim, drop_point_id, berat_gram,
                        berat_tidak_lengkap, jumlah_unit)
     SELECT pi.invoice_id, pi.slot_kirim_id, 1, pi.cara_kirim, pi.drop_point_id,
-           COALESCE((SELECT SUM(b.qty::bigint * sj.berat_gram) FROM baris_invoice b
+           COALESCE((SELECT SUM(b.qty::bigint * COALESCE(b.berat_gram_snapshot, sj.berat_gram)) FROM baris_invoice b
                        JOIN satuan_jual sj ON sj.id = b.satuan_jual_id
                       WHERE b.invoice_id = pi.invoice_id AND b.jenis = 'BARANG' AND NOT b.dibatalkan), 0),
-           COALESCE((SELECT bool_or(sj.berat_gram = 0) FROM baris_invoice b
+           COALESCE((SELECT bool_or(COALESCE(b.berat_gram_snapshot, sj.berat_gram) = 0) FROM baris_invoice b
                        JOIN satuan_jual sj ON sj.id = b.satuan_jual_id
                       WHERE b.invoice_id = pi.invoice_id AND b.jenis = 'BARANG' AND NOT b.dibatalkan), false),
            COALESCE((SELECT SUM(b.qty) FROM baris_invoice b
@@ -645,6 +646,11 @@ export interface PaketAdmin {
   readonly beratTidakLengkap: boolean;
   readonly jumlahUnit: number;
   readonly versi: string;
+  /**
+   * AL-02 (keputusan.md §17): titik antar sudah diverifikasi kurir saat antar (waktu ISO); null = belum.
+   * Hanya bermakna untuk ANTAR_RUMAH.
+   */
+  readonly titikDiverifikasiPada: string | null;
   readonly statusBerikut: readonly StatusPaket[];
   /**
    * T-062: keadaan kode ambil (TANPA kode/sandi/hmac). null = belum ada (pembeli belum membuka halaman pesanan
@@ -708,6 +714,11 @@ export interface BarisUnduhAntar {
    * Hanya jumlah (tanpa total/saldo), ada di unduhan dengan maupun tanpa kontak. Selain itu null.
    */
   readonly bayarTunaiRp: number | null;
+  /**
+   * AL-02: antar rumah (belum gagal) → "PERLU" (kurir memverifikasi titik saat antar) atau "SUDAH"; drop point /
+   * antar gagal → null.
+   */
+  readonly verifikasiTitik: "PERLU" | "SUDAH" | null;
   /** kontak=false → null; drop point / antar gagal → nama samaran; antar rumah → nama panggilan. */
   readonly penerima: string | null;
   readonly hp: string | null;
@@ -774,6 +785,19 @@ export interface RepoAdminPengiriman {
     readonly log: KonteksLog & { readonly alasan: string };
     readonly sekarang?: Date;
   }): Promise<HasilSerahKode>;
+  /**
+   * AL-02 (DIPUTUSKAN 24 Des 2026 sementara, keputusan.md §17): kurir menandai titik antar sudah diverifikasi
+   * di lokasi (atau membatalkan tanda). Hanya paket ANTAR_RUMAH milik slot di URL; kunci optimistik `versi`;
+   * tercatat di log_admin (sebelum/sesudah) + log_audit. Nilai sama → tanpa perubahan (idempoten).
+   */
+  ubahVerifikasiTitik(m: {
+    readonly slotId: string;
+    readonly paketId: string;
+    readonly terverifikasi: boolean;
+    readonly versiSebelum: string;
+    readonly log: KonteksLog;
+    readonly sekarang?: Date;
+  }): Promise<{ readonly versi: string; readonly titikDiverifikasiPada: string | null }>;
 }
 
 export type HasilSerahKode =
@@ -1428,6 +1452,7 @@ export function buatRepoAdminPengiriman(
         berat_tidak_lengkap: boolean;
         jumlah_unit: number;
         versi: string;
+        titik_diverifikasi_pada: Date | string | null;
         ka_ada: boolean;
         ka_dipakai: boolean | null;
         ka_terkunci: Date | string | null;
@@ -1437,7 +1462,7 @@ export function buatRepoAdminPengiriman(
                p.invoice_id, i.metode_bayar, i.status AS status_invoice, i.sisa_bayar_rp::text AS sisa_bayar_rp,
                p.cara_kirim, dp.nama AS drop_point, p.status,
                p.antar_gagal, p.berat_gram::text, p.berat_tidak_lengkap, p.jumlah_unit,
-               ${VERSI(sql`p.diubah_pada`)} AS versi,
+               ${VERSI(sql`p.diubah_pada`)} AS versi, p.titik_diverifikasi_pada,
                ka.paket_id IS NOT NULL AS ka_ada, ka.dipakai_pada IS NOT NULL AS ka_dipakai,
                CASE WHEN ka.terkunci_sampai > now() THEN ka.terkunci_sampai END AS ka_terkunci,
                ka.gagal_total AS ka_gagal_total
@@ -1481,6 +1506,7 @@ export function buatRepoAdminPengiriman(
           beratTidakLengkap: b.berat_tidak_lengkap,
           jumlahUnit: b.jumlah_unit,
           versi: b.versi,
+          titikDiverifikasiPada: tgl(b.titik_diverifikasi_pada)?.toISOString() ?? null,
           statusBerikut: statusBerikutPaket(b.cara_kirim, b.status),
           kodeAmbil: b.ka_ada
             ? {
@@ -1535,13 +1561,15 @@ export function buatRepoAdminPengiriman(
           status: string;
           berat_gram: string;
           jumlah_unit: number;
+          titik_diverifikasi: boolean;
           nama_panggilan: string | null;
           nomor_hp_e164: string | null;
           alamat_snapshot: unknown;
         }>(sql`
           SELECT st.unit_ke, st.armada_kode, st.urutan, ${KODE_PAKET} AS kode, p.cara_kirim, p.antar_gagal,
                  i.metode_bayar, i.status AS status_invoice, i.sisa_bayar_rp::text AS sisa_bayar_rp,
-                 dp.nama AS drop_point, p.status, p.berat_gram::text, p.jumlah_unit, ${kontak}
+                 dp.nama AS drop_point, p.status, p.berat_gram::text, p.jumlah_unit,
+                 p.titik_diverifikasi_pada IS NOT NULL AS titik_diverifikasi, ${kontak}
             FROM daftar_antar_stop st
             JOIN paket p ON p.id = st.paket_id
             LEFT JOIN grup g ON g.id = p.grup_id
@@ -1569,6 +1597,7 @@ export function buatRepoAdminPengiriman(
             beratGram: angka(b.berat_gram),
             jumlahUnit: b.jumlah_unit,
             bayarTunaiRp: bayarTunai(b),
+            verifikasiTitik: keRumah ? (b.titik_diverifikasi ? "SUDAH" : "PERLU") : null,
             penerima: !o.kontak
               ? null
               : keRumah
@@ -1591,6 +1620,66 @@ export function buatRepoAdminPengiriman(
           data: { ...catatan, adminId: log.adminId },
         });
         return { versi: d.versi, baris };
+      });
+    },
+
+    async ubahVerifikasiTitik(m) {
+      const sekarang = m.sekarang ?? new Date();
+      return db.transaction(async (tx) => {
+        const a = await tx.execute<{
+          slot_kirim_id: string;
+          cara_kirim: string;
+          status: string;
+          titik_diverifikasi_pada: Date | string | null;
+          versi: string;
+        }>(sql`
+          SELECT p.slot_kirim_id, p.cara_kirim, p.status, p.titik_diverifikasi_pada,
+                 ${VERSI(sql`p.diubah_pada`)} AS versi
+            FROM paket p WHERE p.id = ${m.paketId} FOR UPDATE OF p`);
+        const pk = a.rows[0];
+        // IDOR: paket wajib milik slot di URL (sama dengan ubahStatusPaket).
+        if (pk?.slot_kirim_id !== m.slotId)
+          throw new GalatRepoAdmin("TIDAK_ADA", "Paket tidak ditemukan.");
+        if (pk.cara_kirim !== "ANTAR_RUMAH") {
+          throw new GalatRepoAdmin("DITOLAK", "Verifikasi titik hanya untuk paket antar ke rumah.");
+        }
+        // Hanya selama paket belum sampai (dikemas / sedang diantar); sesudahnya tanda dibekukan.
+        if (pk.status !== "DIKEMAS" && pk.status !== "DIKIRIM") {
+          throw new GalatRepoAdmin(
+            "DITOLAK",
+            "Verifikasi titik hanya untuk paket yang masih dikemas atau sedang diantar.",
+          );
+        }
+        const lama = tgl(pk.titik_diverifikasi_pada);
+        if ((lama !== null) === m.terverifikasi) {
+          return { versi: pk.versi, titikDiverifikasiPada: lama?.toISOString() ?? null };
+        }
+        if (pk.versi !== m.versiSebelum) {
+          throw new GalatRepoAdmin("KONFLIK", "Paket sudah berubah. Muat ulang lalu coba lagi.");
+        }
+        const baru = m.terverifikasi ? sekarang : null;
+        const u = await tx.execute<{ versi: string }>(sql`
+          UPDATE paket
+             SET titik_diverifikasi_pada = ${baru},
+                 titik_diverifikasi_oleh = ${m.terverifikasi ? m.log.adminId : null}
+           WHERE id = ${m.paketId}
+          RETURNING ${VERSI(sql`diubah_pada`)} AS versi`);
+        await catatAdmin(
+          tx,
+          m.log,
+          "paket",
+          m.paketId,
+          { titikDiverifikasi: lama !== null },
+          { titikDiverifikasi: m.terverifikasi },
+        );
+        await tx.execute(sql`
+          INSERT INTO log_audit (jenis, aktor, ref_jenis, ref_id, data)
+          VALUES ('PAKET_VERIFIKASI_TITIK', 'ADMIN', 'paket', ${m.paketId},
+                  ${JSON.stringify({ terverifikasi: m.terverifikasi, adminId: m.log.adminId })}::jsonb)`);
+        return {
+          versi: u.rows[0]?.versi ?? pk.versi,
+          titikDiverifikasiPada: baru?.toISOString() ?? null,
+        };
       });
     },
 

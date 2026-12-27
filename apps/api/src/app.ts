@@ -7,6 +7,7 @@ import {
 import { z } from "zod";
 import { tentukanZona } from "@nekat/domain";
 import { ruteAdmin, type OpsiRuteAdmin } from "./admin/rute.js";
+import { ruteAkun, type OpsiRuteAkun } from "./akun/rute.js";
 import { ruteAlamat, type OpsiRuteAlamat } from "./alamat/rute.js";
 import { ruteCheckout, type OpsiRuteCheckout } from "./checkout/rute.js";
 import { ruteCod, type OpsiRuteCod } from "./cod/rute.js";
@@ -196,6 +197,11 @@ export interface OpsiApp {
    * autentikasi. Config lokasi diambil dari `lokasi` (zona alamat ditentukan server).
    */
   readonly alamat?: Omit<OpsiRuteAlamat, "lokasi"> | null;
+  /**
+   * T-071 pengaturan akun H-13 (W-05/N-10) + ringkasan aturan H-08 (SK-08 d). Tanpa `autentikasi` rute selalu
+   * 401. Tanpa repo: 503 setelah lolos autentikasi.
+   */
+  readonly akun?: OpsiRuteAkun | null;
 }
 
 const skemaGalat = z.object({ kode: z.string(), pesan: z.string() });
@@ -417,6 +423,9 @@ export function buatApp(opsi: OpsiApp = {}) {
 
   // T-052a alamat pembeli (antar rumah / COD dari web). Ditolak 401 sampai login pembeli.
   void app.register(ruteAlamat, { ...(opsi.alamat ?? { repo: null }), lokasi });
+
+  // T-071 pengaturan akun (H-13) & ringkasan aturan H-08. Ditolak 401 sampai login pembeli.
+  void app.register(ruteAkun, opsi.akun ?? { repo: null });
 
   return app;
 }

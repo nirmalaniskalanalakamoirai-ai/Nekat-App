@@ -6,7 +6,7 @@
 // T-057: setiap simpan wajib kode authenticator baru (TOTP ulang, tindakan yang memengaruhi uang).
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { apiAdmin, GalatAdmin, nilaiForm, type ArmadaOngkir } from "./api";
+import { apiAdmin, GalatAdmin, nilaiForm, type ArmadaOngkir, type ZonaOngkirWeb } from "./api";
 import { InputKodeTotp } from "./KodeTotp";
 import { bacaAngkaAtauKosong, menonaktifkanTerakhir, pratinjauKg, tampilAngka } from "./ongkir";
 import { GalatKodeTotp, kodeTotpDariForm, kosongkanKodeTotp } from "./totp";
@@ -47,7 +47,117 @@ export function HalamanOngkir() {
       {data.data?.armada.map((a) => (
         <KartuArmada key={a.kode} a={a} batas={data.data.batas} daftar={data.data.armada} />
       ))}
+      {data.data?.zona && data.data.zona.length > 0 && (
+        <section className="card l-stack adm-kartu" aria-labelledby="judul-ongkir-min">
+          <h2 id="judul-ongkir-min">Ongkir minimum antar rumah per zona</h2>
+          <p className="adm-catatan">
+            Ongkir antar rumah tidak pernah di bawah angka ini (titik rumah bisa digeser mendekati
+            gudang). Kosong = belum diisi: antar rumah di zona itu TIDAK tersedia, pembeli hanya
+            bisa ambil di drop point. Isi 0 bila zona tanpa batas bawah.
+          </p>
+          {data.data.zona.map((z) => (
+            <FormOngkirMinimum
+              key={`${z.kode}:${z.versi}`}
+              z={z}
+              maks={data.data.batas.tarifRpMaks}
+            />
+          ))}
+        </section>
+      )}
     </section>
+  );
+}
+
+/** T-071 AL-02: ongkir minimum zona (angka pemilik). Kosong dikirim null, tidak pernah diganti angka. */
+function FormOngkirMinimum({ z, maks }: { z: ZonaOngkirWeb; maks: number }) {
+  const qc = useQueryClient();
+  const [nilai, setNilai] = useState(z.ongkirMinimumRp === null ? "" : String(z.ongkirMinimumRp));
+  const [galat, setGalat] = useState<string | null>(null);
+  const ubah = useMutation({
+    mutationFn: (d: Parameters<typeof apiAdmin.ubahOngkirMinimumZona>[1]) =>
+      apiAdmin.ubahOngkirMinimumZona(z.kode, d),
+    onSuccess: () => qc.invalidateQueries({ queryKey: KUNCI }),
+  });
+  const idGalat = `galat-zona-${z.kode}`;
+  return (
+    <form
+      className="l-cluster"
+      aria-label={`Ongkir minimum ${z.namaKelurahan}`}
+      aria-describedby={galat ? idGalat : undefined}
+      onSubmit={(e) => {
+        e.preventDefault();
+        const form = e.currentTarget;
+        const f = new FormData(form);
+        const h = bacaAngkaAtauKosong(nilai, maks);
+        if (!h.ok) {
+          setGalat(`Ongkir minimum: ${h.pesan}`);
+          return;
+        }
+        let kodeTotp: string;
+        try {
+          kodeTotp = kodeTotpDariForm(f);
+        } catch (err) {
+          setGalat(err instanceof GalatKodeTotp ? err.message : "Isian tidak valid.");
+          return;
+        }
+        setGalat(null);
+        ubah.mutate(
+          {
+            ongkirMinimumRp: h.nilai,
+            versiSebelum: z.versi,
+            alasan: nilaiForm(f, "alasan"),
+            kodeTotp,
+          },
+          {
+            onSuccess: () => {
+              kosongkanKodeTotp(form);
+            },
+          },
+        );
+      }}
+    >
+      <span className="adm-field">
+        <strong>{z.namaKelurahan}</strong>
+        <span className="adm-catatan">
+          {z.kode}
+          {z.aktif ? "" : " · zona nonaktif"} · {tampilAngka(z.ongkirMinimumRp, "rupiah")}
+        </span>
+      </span>
+      <label className="adm-field">
+        <span>Ongkir minimum (Rp)</span>
+        <input
+          className="input adm-angka"
+          name="ongkirMinimum"
+          inputMode="numeric"
+          value={nilai}
+          onChange={(e) => {
+            setNilai(e.target.value);
+          }}
+          placeholder="Kosong"
+        />
+      </label>
+      <input
+        className="input"
+        name="alasan"
+        required
+        minLength={3}
+        maxLength={500}
+        placeholder="Alasan perubahan"
+        aria-label={`Alasan ubah ongkir minimum ${z.namaKelurahan}`}
+      />
+      <InputKodeTotp />
+      <button className="btn btn--secondary" disabled={ubah.isPending}>
+        Simpan
+      </button>
+      <span role="status" aria-live="polite" className="adm-catatan">
+        {ubah.isSuccess ? "Tersimpan." : ""}
+      </span>
+      {(galat ?? ubah.error) && (
+        <span id={idGalat} className="adm-galat" role="alert">
+          {galat ?? pesanGalat(ubah.error, "Gagal menyimpan.")}
+        </span>
+      )}
+    </form>
   );
 }
 

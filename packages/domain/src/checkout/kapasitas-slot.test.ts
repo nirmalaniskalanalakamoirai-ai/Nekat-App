@@ -36,24 +36,55 @@ describe("cekKapasitasSlot (CD-06)", () => {
   });
 });
 
-describe("beratMuatan", () => {
-  it("Σ berat × qty; berat tidak diketahui / 0 = 0", () => {
+describe("beratMuatan (BS-04)", () => {
+  it("Σ berat × qty", () => {
     const berat = new Map<string, number | null>([
       ["a", 250],
-      ["b", null],
-      ["c", 0],
+      ["b", 100],
     ]);
     expect(
       beratMuatan(
         [
           { satuanJualId: "a", qty: 3 },
           { satuanJualId: "b", qty: 5 },
-          { satuanJualId: "c", qty: 2 },
-          { satuanJualId: "x", qty: 1 },
         ],
         berat,
       ),
-    ).toBe(750);
+    ).toBe(1_250);
+  });
+
+  it("berat tidak diketahui / 0 / tidak ada → BERAT_BELUM_DIISI dengan id (urut, unik)", () => {
+    const berat = new Map<string, number | null>([
+      ["a", 250],
+      ["b", null],
+      ["c", 0],
+    ]);
+    let rincian: readonly string[] | undefined;
+    try {
+      beratMuatan(
+        [
+          { satuanJualId: "a", qty: 3 },
+          { satuanJualId: "x", qty: 1 },
+          { satuanJualId: "c", qty: 2 },
+          { satuanJualId: "b", qty: 5 },
+          { satuanJualId: "c", qty: 1 },
+        ],
+        berat,
+      );
+    } catch (e) {
+      if (!(e instanceof GalatCheckout)) throw e;
+      expect(e.kode).toBe("BERAT_BELUM_DIISI");
+      rincian = e.rincian.satuanJualIds;
+    }
+    expect(rincian).toEqual(["b", "c", "x"]);
+  });
+
+  it("qty rusak → SLOT_PENUH", () => {
+    expect(
+      kode(() => {
+        beratMuatan([{ satuanJualId: "a", qty: -1 }], new Map([["a", 1]]));
+      }),
+    ).toBe("SLOT_PENUH");
   });
 
   it("melewati batas aman → SLOT_PENUH", () => {

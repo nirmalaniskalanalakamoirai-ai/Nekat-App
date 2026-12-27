@@ -267,6 +267,8 @@ export const barisInvoice = pgTable(
     ppnFaktorPembilang: integer("ppn_faktor_pembilang"),
     ppnFaktorPenyebut: integer("ppn_faktor_penyebut"),
     promoBatasBawahBp: integer("promo_batas_bawah_bp"),
+    // T-071 (0034, BS-04): berat satuan (gram) saat terbit, sekali tulis; NULL = baris lama / non-BARANG.
+    beratGramSnapshot: integer("berat_gram_snapshot"),
     ...kolomAudit,
   },
   (t) => [

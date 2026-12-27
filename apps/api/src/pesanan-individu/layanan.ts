@@ -58,7 +58,7 @@ export interface StatusCodPratinjau {
 }
 
 export interface HasilPratinjauIndividu {
-  readonly tujuan: Pick<TujuanTerbaca, "caraKirim" | "label">;
+  readonly tujuan: Pick<TujuanTerbaca, "caraKirim" | "label" | "antarRumahTersedia">;
   readonly susun: HasilSusunIndividu;
   readonly saldoRp: number;
   readonly slot: readonly SlotIndividu[];
@@ -126,6 +126,7 @@ export class LayananPesananIndividu {
       [{ pesertaId: "individu", ...muatan }],
       await this.#o.repo.armada(),
       this.#o.jarak.nama,
+      t.ongkirMinimumRp,
     );
   }
 
@@ -217,7 +218,7 @@ export class LayananPesananIndividu {
       this.#o.repo.ttlMenit(),
     ]);
     return {
-      tujuan: { caraKirim: t.caraKirim, label: t.label },
+      tujuan: { caraKirim: t.caraKirim, label: t.label, antarRumahTersedia: t.antarRumahTersedia },
       susun,
       saldoRp,
       slot,

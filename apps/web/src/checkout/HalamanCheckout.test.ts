@@ -70,11 +70,13 @@ describe("HalamanCheckout (render statis)", () => {
     expect(html).toContain("Harga sudah termasuk PPN");
     expect(html).toContain("Rp21.111");
     expect(html).toContain("Siap · Rp21.111");
-    // Tujuan: drop point zona peserta, pusat zona ditandai; antar rumah nonaktif (API alamat belum ada).
+    // Tujuan: drop point zona grup, pusat zona ditandai; antar rumah aktif (CU-03, API alamat T-052a).
     expect(html).toContain("Toko Pusat A");
     expect(html).toContain("Drop point pusat zona");
     expect(html).toMatch(/checked="" value="dp-a-pusat"/);
-    expect(html).toMatch(/disabled="" name="[^"]+" value="__antar_rumah__"/);
+    expect(html).toMatch(
+      /<input type="radio" class="pilihan__radio" name="[^"]+" value="__antar_rumah__"/,
+    );
     // Anggota tidak melihat pilihan host.
     expect(html).not.toContain("Siapa yang bayar?");
     expect(html).not.toContain("Terbitkan tagihan");
@@ -166,10 +168,51 @@ describe("HalamanCheckout (render statis)", () => {
 
   it("tempat ambil: tanpa perubahan tidak ada tombol simpan; radio tidak dinonaktifkan", () => {
     const html = render(pratinjauContoh());
-    expect(html).not.toContain("Simpan tempat ambil");
+    expect(html).not.toContain("Simpan cara kirim");
     expect(html).toMatch(
       /<input type="radio" class="pilihan__radio" name="[^"]+" checked="" value="dp-a-pusat"\/>/,
     );
+  });
+
+  it("CU-03: antar ke rumah bisa dipilih (bukan lagi 'Segera hadir'); tujuan antar tersimpan → opsi antar terpilih + daftar alamat", () => {
+    const dp = render(pratinjauContoh());
+    expect(dp).toContain("Antar ke rumah");
+    expect(dp).not.toContain("Segera hadir");
+    expect(dp).toMatch(/value="__antar_rumah__"/);
+    expect(dp).not.toMatch(/disabled=""[^>]*value="__antar_rumah__"/);
+    const antar = render(
+      pratinjauContoh({
+        tujuanSaya: {
+          caraKirim: "ANTAR_RUMAH",
+          dropPoint: null,
+          alamat: { id: "0190a0b0-0000-7000-8000-00000000a001", label: "Rumah" },
+        },
+      }),
+    );
+    expect(antar).toMatch(/checked="" value="__antar_rumah__"/);
+    expect(antar).toContain("Alamat antar");
+    // Server lama tanpa zona grup → antar rumah tetap nonaktif (gagal tertutup).
+    const lama = render(pratinjauContoh({ grup: { ...pratinjauContoh().grup, zonaKode: null } }));
+    expect(lama).toContain("Segera hadir");
+  });
+
+  it("T-071: peringatan kapasitas slot dari server tampil tanpa menghalangi Siap", () => {
+    const html = render(
+      pratinjauContoh({
+        peringatan: { kode: "SLOT_PENUH", pesan: "Jadwal kirim grup ini sudah penuh." },
+      }),
+    );
+    expect(html).toContain("Jadwal kirim grup ini sudah penuh.");
+    expect(html).toContain("Siap · Rp21.111");
+  });
+
+  it("AL-02: ongkir minimum zona belum diisi → opsi antar nonaktif + pesan jelas, tanpa daftar alamat", () => {
+    const html = render(
+      pratinjauContoh({ grup: { ...pratinjauContoh().grup, antarRumahTersedia: false } }),
+    );
+    expect(html).toMatch(/disabled=""[^>]*value="__antar_rumah__"/);
+    expect(html).toContain("Antar ke rumah belum tersedia di zona ini");
+    expect(html).not.toContain("Alamat antar");
   });
 
   it("saldo tersedia: toggle Pakai Saldo NEKAT tanpa angka hitungan klien", () => {

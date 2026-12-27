@@ -7,6 +7,7 @@ export {
   hitungOngkirUnit,
   siapkanKandidat,
   tentukanPenerimaSisa,
+  terapkanOngkirMinimum,
 } from "./hitung.js";
 export {
   jarakGarisLurusMeter,

@@ -20,7 +20,11 @@ import {
 } from "./repo/fixture-grup-admin.test-util.js";
 import { SUMBER_KPI_COD_INDIVIDU } from "./repo/kpi-cod.js";
 import { buatRepoPascaKirim } from "./repo/pasca-kirim.js";
-import { kunciInvoicePicking, terapkanPickingIndividuDiterima } from "./repo/pengiriman.js";
+import {
+  buatRepoAdminPengiriman,
+  kunciInvoicePicking,
+  terapkanPickingIndividuDiterima,
+} from "./repo/pengiriman.js";
 import { buatRepoPesananIndividuSiap } from "./repo/pesanan-individu-siap.js";
 import { jalankanSeed } from "./seed.js";
 
@@ -353,6 +357,86 @@ describe.skipIf(!URL_ADMIN)("T-063 pasca-terbit pesanan individu (PostgreSQL nya
         }),
       );
       expect(k).toMatchObject({ batalSetelahKirim: 1, gagalLain: 0 });
+    });
+
+    it("T-071 BS-04/AL-02: berat 0 saat terbit (snapshot NULL) lalu diisi → picking & jadwal ulang memakai berat baru; tanda verifikasi titik direset saat jadwal ulang", async () => {
+      const s1 = await fx.buatSlot();
+      const sKap = await fx.buatSlot({ kapasitasGram: 1000 });
+      const sBesar = await fx.buatSlot({ kapasitasGram: 1_300 });
+      // Fixture tidak menulis snapshot = seperti terbit dengan berat 0 (snapshot NULL).
+      const pk = await pesanan({ slotId: s1, metode: "COD", beratGram: 0 });
+      await q(`UPDATE satuan_jual SET berat_gram = 600 WHERE sku_id = $1`, [pk.sku]);
+      // Picking: berat paket = 2 × 600 g (berat baru), bukan 0, dan tidak ditandai belum lengkap.
+      await db.transaction(async (tx) => {
+        const inv = await kunciInvoicePicking(tx, pk.invoiceId, { stokLokal: false });
+        return terapkanPickingIndividuDiterima(tx, pk.invoiceId, inv, new Date(), {
+          stokLokal: false,
+        });
+      });
+      expect(
+        (
+          await q(
+            `SELECT berat_gram::int AS b, berat_tidak_lengkap AS t FROM paket WHERE invoice_id = $1`,
+            [pk.invoiceId],
+          )
+        )[0],
+      ).toEqual({ b: 1_200, t: false });
+
+      const p = await pesanan({ slotId: s1, metode: "COD", beratGram: 0 });
+      await q(`UPDATE satuan_jual SET berat_gram = 600 WHERE sku_id = $1`, [p.sku]);
+      const paket = await paketkan(p, s1);
+      await q(
+        `UPDATE paket SET titik_diverifikasi_pada = now(), titik_diverifikasi_oleh = $2 WHERE id = $1`,
+        [paket, admin1],
+      );
+      expect((await gagalAntar(p)).statusInvoice).toBe("DITERBITKAN");
+      const jadwal = async (slotTujuanId: string) =>
+        pasca().jadwalUlang({
+          invoiceId: p.invoiceId,
+          versiSebelum: await versi(p.invoiceId),
+          slotTujuanId,
+          log: log("cod.jadwal_ulang"),
+        });
+      // Jadwal ulang: muatan = 1.200 g (berat baru) > 1.000 → penuh; 1.300 → muat.
+      expect(await galat(jadwal(sKap))).toMatch(/penuh/);
+      expect((await jadwal(sBesar)).statusPaket).toBe("DIKEMAS");
+      expect(
+        (
+          await q(
+            `SELECT titik_diverifikasi_pada AS t, titik_diverifikasi_oleh AS o FROM paket WHERE id = $1`,
+            [paket],
+          )
+        )[0],
+      ).toEqual({ t: null, o: null });
+      // Verifikasi titik hanya selama DIKEMAS / DIKIRIM; sesudah DITERIMA ditolak.
+      const kirim = buatRepoAdminPengiriman(db);
+      const v = async () =>
+        String(
+          (
+            await q(
+              `SELECT (extract(epoch from diubah_pada) * 1000000)::bigint::text AS v FROM paket WHERE id = $1`,
+              [paket],
+            )
+          )[0]?.["v"],
+        );
+      const tandai = async () =>
+        kirim.ubahVerifikasiTitik({
+          slotId: sBesar,
+          paketId: paket,
+          terverifikasi: true,
+          versiSebelum: await v(),
+          log: log("pengiriman.ubah_status"),
+        });
+      expect((await tandai()).titikDiverifikasiPada).not.toBeNull();
+      await q(`UPDATE paket SET status = 'DIKIRIM', dikirim_pada = now() WHERE id = $1`, [paket]);
+      await q(`UPDATE paket SET status = 'DITERIMA', diterima_pada = now() WHERE id = $1`, [paket]);
+      await q(
+        `UPDATE paket SET titik_diverifikasi_pada = NULL, titik_diverifikasi_oleh = NULL WHERE id = $1`,
+        [paket],
+      );
+      expect(await galat(tandai())).toMatch(
+        /^DITOLAK: Verifikasi titik hanya untuk paket yang masih/,
+      );
     });
 
     it("dua admin menjadwalkan ulang bersamaan dengan versi sama → satu berhasil, satu KONFLIK", async () => {

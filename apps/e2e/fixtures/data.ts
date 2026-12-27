@@ -47,6 +47,8 @@ export async function siapkanKonfigurasiGlobal(): Promise<void> {
      SELECT 'MOTOR', 5000, 1000, 2000, 'ADMIN', now() - interval '1 minute'
       WHERE NOT EXISTS (SELECT 1 FROM tarif_armada WHERE armada_kode = 'MOTOR')`,
   );
+  // AL-02 (T-071): ongkir minimum zona diisi 0 (fiktif, tanpa batas bawah); kosong = antar rumah nonaktif.
+  await q(`UPDATE zona SET ongkir_minimum_rp = 0 WHERE ongkir_minimum_rp IS NULL`);
 }
 
 // ---------------------------------------------------------------------------------------------------------

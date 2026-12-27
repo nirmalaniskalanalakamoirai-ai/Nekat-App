@@ -9,6 +9,7 @@ import {
   jarakGarisLurusMeter,
   siapkanKandidat,
   tentukanPenerimaSisa,
+  terapkanOngkirMinimum,
   type HasilOngkir,
   type KonfigArmada,
 } from "../index.js";
@@ -351,5 +352,32 @@ describe("jarakGarisLurusMeter", () => {
     expect(d).toBeGreaterThan(1_100);
     expect(d).toBeLessThan(1_115);
     expect(() => jarakGarisLurusMeter(a, { lat: Number.NaN, lng: 0 })).toThrow(RangeError);
+  });
+});
+
+describe("terapkanOngkirMinimum (AL-02)", () => {
+  it("kosong → ONGKIR_MINIMUM_KOSONG (gagal tertutup); 0 = tanpa batas bawah", () => {
+    expect(terapkanOngkirMinimum(7_000, null)).toEqual({
+      ok: false,
+      kode: "ONGKIR_MINIMUM_KOSONG",
+    });
+    expect(terapkanOngkirMinimum(7_000, 0)).toEqual({ ok: true, ongkirRp: 7_000, tambahanRp: 0 });
+  });
+  it("di bawah minimum dinaikkan; di atas tetap", () => {
+    expect(terapkanOngkirMinimum(3_000, 5_000)).toEqual({
+      ok: true,
+      ongkirRp: 5_000,
+      tambahanRp: 2_000,
+    });
+    expect(terapkanOngkirMinimum(9_000, 5_000)).toEqual({
+      ok: true,
+      ongkirRp: 9_000,
+      tambahanRp: 0,
+    });
+  });
+  it("angka rusak → galat", () => {
+    expect(terapkanOngkirMinimum(1, -1)).toEqual({ ok: false, kode: "TARIF_TIDAK_VALID" });
+    expect(terapkanOngkirMinimum(1, 1.5)).toEqual({ ok: false, kode: "TARIF_TIDAK_VALID" });
+    expect(terapkanOngkirMinimum(-1, 1)).toEqual({ ok: false, kode: "INPUT_TIDAK_VALID" });
   });
 });

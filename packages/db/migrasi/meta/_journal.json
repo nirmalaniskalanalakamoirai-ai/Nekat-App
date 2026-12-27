@@ -239,6 +239,13 @@
       "when": 1798600000000,
       "tag": "0033_admin_cod_masuk_t072",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1798700000000,
+      "tag": "0034_checkout_web_t071",
+      "breakpoints": true
     }
   ]
 }

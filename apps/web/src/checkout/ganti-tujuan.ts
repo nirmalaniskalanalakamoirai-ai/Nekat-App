@@ -2,8 +2,49 @@
 // Memilih radio TIDAK langsung menyimpan: pilihan disimpan lokal sebagai draf, lalu dikirim lewat tombol
 // "Simpan tempat ambil". Server mencabut Siap SEMUA anggota saat tujuan diganti (T-033b §3a), jadi bila ada
 // yang sudah Siap (termasuk diri sendiri) pengguna diminta konfirmasi dulu.
+// CU-03 (DIPUTUSKAN 24 Des 2026 sementara, keputusan.md §17): antar ke rumah memakai alamat tersimpan. Nilai
+// pilihan satu string: kode drop point, `alamat:{id}` (alamat antar), atau `NILAI_ANTAR_RUMAH` (antar dipilih,
+// alamat belum) — sehingga draf/konfirmasi/simpan tetap satu alur untuk dua jenis tujuan.
+import type { TujuanKirim } from "../grup/api";
+import { NILAI_ANTAR_RUMAH } from "../grup/tujuan";
 import type { Pratinjau } from "./api";
 import { T } from "./teks";
+
+// ---- Nilai pilihan tujuan ----
+
+const AWALAN_ALAMAT = "alamat:";
+
+export const nilaiAlamat = (alamatId: string): string => `${AWALAN_ALAMAT}${alamatId}`;
+
+/** Id alamat dari nilai `alamat:{id}`; selain itu null. */
+export function alamatDariNilai(v: string | null): string | null {
+  return v !== null && v.startsWith(AWALAN_ALAMAT) && v.length > AWALAN_ALAMAT.length
+    ? v.slice(AWALAN_ALAMAT.length)
+    : null;
+}
+
+/** Nilai radio cara kirim: semua nilai antar (dengan / tanpa alamat) → opsi "Antar ke rumah". */
+export function radioDariNilai(v: string | null): string | null {
+  if (v === NILAI_ANTAR_RUMAH || alamatDariNilai(v) !== null) return NILAI_ANTAR_RUMAH;
+  return v;
+}
+
+/** Nilai tujuan tersimpan di server. Antar rumah tanpa alamat (dihapus) → opsi antar tanpa alamat. */
+export function nilaiTujuanServer(p: Pick<Pratinjau, "tujuanSaya">): string | null {
+  const t = p.tujuanSaya;
+  if (t.caraKirim === "DROP_POINT") return t.dropPoint?.kode ?? null;
+  if (t.caraKirim === "ANTAR_RUMAH") return t.alamat ? nilaiAlamat(t.alamat.id) : NILAI_ANTAR_RUMAH;
+  return null;
+}
+
+/** Body `tujuan` dari nilai pilihan; null = belum lengkap (antar tanpa alamat / kosong). */
+export function tujuanDariNilai(v: string | null): TujuanKirim | null {
+  if (v === null || v === "" || v === NILAI_ANTAR_RUMAH) return null;
+  const alamatId = alamatDariNilai(v);
+  if (alamatId !== null) return { jenis: "ALAMAT", alamatId };
+  if (v.startsWith(AWALAN_ALAMAT)) return null;
+  return { jenis: "DROP_POINT", dropPointKode: v };
+}
 
 // ---- Draf pilihan ----
 
@@ -91,6 +132,7 @@ export function tekanSimpanTujuan(
   risiko: RisikoGantiTujuan | null,
 ): HasilSimpanTujuan {
   if (!tujuanBelumDisimpan(d, kodeServer)) return "ABAIKAN";
+  if (tujuanDariNilai(d.kode) === null) return "ABAIKAN";
   // Server mencabut Siap semua setiap nilai tujuan berubah (termasuk pilihan pertama dari kosong).
   return risiko ? "KONFIRMASI" : "KIRIM";
 }
@@ -121,12 +163,14 @@ export function modelTujuan(m: {
   if (!belum && m.kodeDikirim === null) {
     return { terpilih, belumDisimpan: false, simpan: null, konfirmasi: null };
   }
+  // CU-03: antar ke rumah dipilih tetapi alamat belum → belum bisa disimpan.
+  const lengkap = m.kodeDikirim !== null || tujuanDariNilai(terpilih) !== null;
   return {
     terpilih,
     belumDisimpan: belum,
     simpan: {
-      aktif: m.online && !m.sibuk,
-      alasan: m.online ? null : T.offlineAksi,
+      aktif: m.online && !m.sibuk && lengkap,
+      alasan: !m.online ? T.offlineAksi : lengkap ? null : T.pilihAlamatDulu,
     },
     konfirmasi:
       m.draf.konfirmasi && belum

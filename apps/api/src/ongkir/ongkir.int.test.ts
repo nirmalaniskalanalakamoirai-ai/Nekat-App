@@ -113,6 +113,8 @@ describe.skipIf(!URL_ADMIN)("ongkir T-031 (PostgreSQL nyata)", () => {
       VALUES ('z-int-ongkir-2', 'Kelurahan Uji 2', '${v("g")}') RETURNING id`);
     id["dp2"] = await satu(`INSERT INTO drop_point (kode_konfig, zona_id, gudang_id, nama)
       VALUES ('dp-int-ongkir-2', '${v("zona2")}', '${v("g")}', 'DP Uji 2') RETURNING id`);
+    // AL-02: ongkir minimum zona diisi 0 (data uji = tanpa batas bawah); kosong = antar rumah nonaktif.
+    await q(`UPDATE zona SET ongkir_minimum_rp = 0`);
     await q(
       `UPDATE zona SET drop_point_pusat_id = '${v("dp2")}', aktif = true WHERE id = '${v("zona2")}'`,
     );
@@ -325,6 +327,28 @@ describe.skipIf(!URL_ADMIN)("ongkir T-031 (PostgreSQL nyata)", () => {
       beratGram: 10_000,
       armada: [{ kode: "MOTOR", jumlahUnit: 1 }],
     });
+    // AL-02: ongkir minimum zona (angka uji FIKTIF). Di atas ongkir hitung → dinaikkan; kosong → 503 gagal
+    // tertutup (antar rumah zona ini nonaktif), drop point tetap boleh.
+    const dihitung = r.json<{ ongkirRp: number }>().ongkirRp;
+    try {
+      await q(
+        `UPDATE zona SET ongkir_minimum_rp = ${String(dihitung + 1_234)} WHERE id = '${v("zona")}'`,
+      );
+      expect((await pratinjau(keAlamat(2))).json<{ ongkirRp: number }>().ongkirRp).toBe(
+        dihitung + 1_234,
+      );
+      await q(
+        `UPDATE zona SET ongkir_minimum_rp = ${String(dihitung - 1)} WHERE id = '${v("zona")}'`,
+      );
+      expect((await pratinjau(keAlamat(2))).json<{ ongkirRp: number }>().ongkirRp).toBe(dihitung);
+      await q(`UPDATE zona SET ongkir_minimum_rp = NULL WHERE id = '${v("zona")}'`);
+      const kosong = await pratinjau(keAlamat(2));
+      expect(kosong.statusCode).toBe(503);
+      expect(kosong.json()).toMatchObject({ kode: "ONGKIR_MINIMUM_KOSONG" });
+      expect(kosong.json<{ pesan: string }>().pesan).toMatch(/drop point/);
+    } finally {
+      await q(`UPDATE zona SET ongkir_minimum_rp = 0 WHERE id = '${v("zona")}'`);
+    }
     // 5 × 5 kg = 25 kg > 20 kg motor (satu-satunya armada aktif) → 1 unit penuh 20 kg + 1 unit 5 kg.
     const besar = await pratinjau(keAlamat(5));
     expect(besar.json<{ armada: unknown }>().armada).toEqual([
@@ -381,5 +405,62 @@ describe.skipIf(!URL_ADMIN)("ongkir T-031 (PostgreSQL nyata)", () => {
     });
     expect(log.statusCode).toBe(200);
     expect(log.json<{ log: unknown[] }>().log).toHaveLength(2);
+  });
+
+  it("AL-02 panel: ongkir minimum zona diisi lewat PATCH (TOTP, alasan) → pratinjau memakainya; dikosongkan → 503; tercatat", async () => {
+    const zonaDaftar = async () =>
+      (await app.inject({ method: "GET", url: "/api/admin/ongkir", headers: h })).json<{
+        zona: { kode: string; ongkirMinimumRp: number | null; versi: string }[];
+      }>().zona;
+    const z = (await zonaDaftar()).find((x) => x.kode === "z-int-ongkir");
+    expect(z?.ongkirMinimumRp).toBe(0);
+    const ubah = await app.inject({
+      method: "PATCH",
+      url: "/api/admin/ongkir/zona/z-int-ongkir",
+      headers: h,
+      payload: {
+        ongkirMinimumRp: 999_999,
+        versiSebelum: z?.versi,
+        alasan: "Minimum zona uji",
+        kodeTotp: totp(),
+      },
+    });
+    expect(ubah.statusCode).toBe(204);
+    expect((await pratinjau(keAlamat(1))).json<{ ongkirRp: number }>().ongkirRp).toBe(999_999);
+    const z2 = (await zonaDaftar()).find((x) => x.kode === "z-int-ongkir");
+    const kosong = await app.inject({
+      method: "PATCH",
+      url: "/api/admin/ongkir/zona/z-int-ongkir",
+      headers: h,
+      payload: {
+        ongkirMinimumRp: null,
+        versiSebelum: z2?.versi,
+        alasan: "Kosongkan minimum uji",
+        kodeTotp: totp(),
+      },
+    });
+    expect(kosong.statusCode).toBe(204);
+    expect((await pratinjau(keAlamat(1))).statusCode).toBe(503);
+    const la = await q(
+      `SELECT alasan, sebelum, sesudah FROM log_admin WHERE entitas_jenis = 'zona' ORDER BY id`,
+    );
+    expect(la).toEqual([
+      {
+        alasan: "Minimum zona uji",
+        sebelum: { ongkirMinimumRp: 0 },
+        sesudah: { ongkirMinimumRp: 999_999 },
+      },
+      {
+        alasan: "Kosongkan minimum uji",
+        sebelum: { ongkirMinimumRp: 999_999 },
+        sesudah: { ongkirMinimumRp: null },
+      },
+    ]);
+    expect(
+      await q(
+        `SELECT count(*)::int AS n FROM log_audit WHERE jenis = 'ONGKIR_MINIMUM_ZONA_DIUBAH'`,
+      ),
+    ).toEqual([{ n: 2 }]);
+    await q(`UPDATE zona SET ongkir_minimum_rp = 0 WHERE kode_konfig = 'z-int-ongkir'`);
   });
 });

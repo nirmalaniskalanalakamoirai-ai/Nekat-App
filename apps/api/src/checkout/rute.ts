@@ -13,6 +13,7 @@ import {
   GalatCheckout,
   GalatGrup,
   normalisasiKodeGrup,
+  PESAN_GALAT_ONGKIR,
   POLA_KUNCI_TERBIT,
 } from "@nekat/domain";
 import type { KodeGalatCheckout, RincianPeserta } from "@nekat/domain";
@@ -86,14 +87,34 @@ export const STATUS_GALAT_CHECKOUT: Record<KodeGalatCheckout, 403 | 409 | 422 | 
   KUNCI_DIPAKAI: 409,
   COD_LUNAS_DENGAN_SALDO: 422,
   SLOT_PENUH: 409,
+  BERAT_BELUM_DIISI: 422,
 };
+
+/**
+ * AL-02: ongkir minimum zona belum diisi pemilik → pesan jelas "antar rumah belum tersedia di zona ini" (bukan
+ * "ongkir belum bisa dihitung"). Kode tetap ONGKIR_TIDAK_TERSEDIA (+ rincian.kodeOngkir) untuk klien lama.
+ */
+export function pesanGalatCheckout(g: GalatCheckout): string {
+  if (g.kode === "ONGKIR_TIDAK_TERSEDIA" && g.rincian.kodeOngkir === "ONGKIR_MINIMUM_KOSONG") {
+    return PESAN_GALAT_ONGKIR.ONGKIR_MINIMUM_KOSONG;
+  }
+  return g.message;
+}
 
 // ---- Skema masukan (ketat) ----
 
 const skemaKode = z.string().min(6).max(6);
 const skemaParamKode = z.object({ kode: skemaKode });
 /** R-1 (K-32): rincian per anggota "bayar semua" hanya atas permintaan eksplisit host. */
-const skemaQueryPratinjau = z.strictObject({ mode: z.enum(["HOST"]).optional() });
+/**
+ * CU-05 (DIPUTUSKAN 24 Des 2026 sementara, keputusan.md §17): `pakaiSaldo=1` meminta perkiraan saldo dipakai /
+ * sisa bayar dihitung dengan saldo SEBELUM menekan Siap. Hanya literal "1" (nilai lain → 400). Tidak mengubah
+ * pilihan tersimpan (PUT /siap tetap satu-satunya penulis); perkiraan, angka final dihitung di kunci saldo.
+ */
+const skemaQueryPratinjau = z.strictObject({
+  mode: z.enum(["HOST"]).optional(),
+  pakaiSaldo: z.literal("1").optional(),
+});
 const skemaBodyTujuan = z.strictObject({ tujuan: skemaTujuan });
 const rpMasukan = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 /**
@@ -162,6 +183,10 @@ const skemaPratinjau = z.object({
     tagihanTerbit: z.boolean(),
     peranSaya: z.enum(["HOST", "ANGGOTA"]),
     cutOffPada: z.string(),
+    /** CU-03: kode zona grup (publik, sama dengan GET /api/zona) — alamat antar wajib di zona ini. */
+    zonaKode: z.string(),
+    /** AL-02: false = ongkir minimum zona belum diisi → antar rumah tidak bisa dipilih (PUT tujuan 422). */
+    antarRumahTersedia: z.boolean(),
   }),
   tujuanSaya: z.object({
     caraKirim: z.enum(["ANTAR_RUMAH", "DROP_POINT"]).nullable(),
@@ -223,6 +248,13 @@ const skemaPratinjau = z.object({
   /** Tagihan yang sudah terbit untuk akun sesi (setelah K-22). */
   tagihan: z.array(skemaTagihanRingkas),
   masalah: z.object({ kode: z.string(), pesan: z.string(), rincian: skemaRincianGalat }).nullable(),
+  /**
+   * T-071: perkiraan kapasitas slot (SLOT_PENUH / BERAT_BELUM_DIISI) — informasi dini, tidak menghalangi Siap;
+   * penerbitan tetap memeriksa ulang.
+   */
+  peringatan: z
+    .object({ kode: z.string(), pesan: z.string(), rincian: skemaRincianGalat })
+    .nullable(),
 });
 
 const skemaHasilTerbit = z.object({
@@ -339,7 +371,7 @@ export const ruteCheckout: FastifyPluginCallbackZod<OpsiRuteCheckout> = (r, opsi
     if (err instanceof GalatCheckout) {
       return reply
         .code(STATUS_GALAT_CHECKOUT[err.kode])
-        .send({ kode: err.kode, pesan: err.message, rincian: err.rincian });
+        .send({ kode: err.kode, pesan: pesanGalatCheckout(err), rincian: err.rincian });
     }
     if (err instanceof GalatGrup) {
       return reply.code(STATUS_GALAT_GRUP[err.kode]).send({ kode: err.kode, pesan: err.message });
@@ -428,6 +460,7 @@ export const ruteCheckout: FastifyPluginCallbackZod<OpsiRuteCheckout> = (r, opsi
       const h = await s.layanan.pratinjau(sesi.akunId, s.kode);
       if (h?.data.tujuanSaya == null) return reply.code(404).send(GALAT.TIDAK_DITEMUKAN);
       const { data, susun, saldoRp } = h;
+      const peringatan = h.peringatan ?? null;
       const saya = data.peserta.find((p) => p.akunId === sesi.akunId);
       const host = data.grup.hostAkunId === sesi.akunId;
       const rincianSaya = susun.ok
@@ -441,6 +474,8 @@ export const ruteCheckout: FastifyPluginCallbackZod<OpsiRuteCheckout> = (r, opsi
           tagihanTerbit: terbit,
           peranSaya: host ? ("HOST" as const) : ("ANGGOTA" as const),
           cutOffPada: data.grup.slot.cutOffPada.toISOString(),
+          zonaKode: data.grup.zonaKode,
+          antarRumahTersedia: data.grup.antarRumahTersedia,
         },
         tujuanSaya: data.tujuanSaya,
         siap: {
@@ -463,7 +498,11 @@ export const ruteCheckout: FastifyPluginCallbackZod<OpsiRuteCheckout> = (r, opsi
           : null,
         tagihanSaya:
           rincianSaya && !terbit
-            ? keTagihanSaya(rincianSaya, saldoRp, saya?.pakaiSaldo ?? false)
+            ? keTagihanSaya(
+                rincianSaya,
+                saldoRp,
+                req.query.pakaiSaldo === "1" || (saya?.pakaiSaldo ?? false),
+              )
             : null,
         bayarSemua:
           susun.ok && host && !terbit && req.query.mode === "HOST"
@@ -484,8 +523,16 @@ export const ruteCheckout: FastifyPluginCallbackZod<OpsiRuteCheckout> = (r, opsi
           !susun.ok && !terbit
             ? {
                 kode: susun.galat.kode,
-                pesan: susun.galat.message,
+                pesan: pesanGalatCheckout(susun.galat),
                 rincian: rincianAman(susun.galat.rincian, host, saya?.baris ?? []),
+              }
+            : null,
+        peringatan:
+          peringatan && !terbit
+            ? {
+                kode: peringatan.kode,
+                pesan: pesanGalatCheckout(peringatan),
+                rincian: rincianAman(peringatan.rincian, host, saya?.baris ?? []),
               }
             : null,
       };

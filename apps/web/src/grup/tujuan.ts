@@ -13,6 +13,9 @@ export interface OpsiDropPoint {
   readonly bawaan: string | null;
 }
 
+/** Nilai opsi "Antar ke rumah" di daftar tempat ambil (bukan kode drop point). */
+export const NILAI_ANTAR_RUMAH = "__antar_rumah__";
+
 const KOSONG: OpsiDropPoint = { opsi: [], bawaan: null };
 
 /**

@@ -188,6 +188,14 @@ export interface TarifArmada {
   sumber: string;
 }
 
+export interface ZonaOngkirWeb {
+  kode: string;
+  namaKelurahan: string;
+  aktif: boolean;
+  ongkirMinimumRp: number | null;
+  versi: string;
+}
+
 export interface ArmadaOngkir {
   kode: string;
   nama: string;
@@ -334,8 +342,20 @@ export const apiAdmin = {
   ongkir: () =>
     minta<{
       armada: ArmadaOngkir[];
+      /** T-071 AL-02: ongkir minimum antar rumah per zona (null = belum diisi → antar rumah nonaktif). */
+      zona?: ZonaOngkirWeb[];
       batas: { kapasitasGramMaks: number; tarifRpMaks: number };
     }>("GET", "/ongkir"),
+  /** T-071 AL-02: isi / kosongkan (null) ongkir minimum zona. TOTP ulang + alasan. */
+  ubahOngkirMinimumZona: (
+    kode: string,
+    data: {
+      ongkirMinimumRp: number | null;
+      versiSebelum: string;
+      alasan: string;
+      kodeTotp: string;
+    },
+  ) => minta<undefined>("PATCH", `/ongkir/zona/${encodeURIComponent(kode)}`, data),
   ubahArmada: (
     kode: string,
     data: {
@@ -653,6 +673,7 @@ export const LABEL_ENTITAS: Record<string, string> = {
   stok_lokasi: "Stok",
   armada: "Armada",
   tarif_armada: "Tarif ongkir",
+  zona: "Ongkir minimum zona",
   aturan_diskon: "Aturan diskon",
   aturan_gratis_ongkir: "Aturan gratis ongkir",
   konfigurasi: "Konfigurasi",
@@ -728,6 +749,8 @@ export interface PaketWeb {
   beratTidakLengkap: boolean;
   jumlahUnit: number;
   versi: string;
+  /** AL-02: titik antar sudah diverifikasi kurir (ISO) / null. Hanya antar rumah. */
+  titikDiverifikasiPada: string | null;
   statusBerikut: string[];
   /** T-062: keadaan kode ambil (tanpa kode). null = pembeli belum membuka kode / bukan drop point. */
   kodeAmbil: { dipakai: boolean; terkunciSampai: string | null; diblokir: boolean } | null;
@@ -781,6 +804,8 @@ export interface BarisAntarCetak {
   jumlahUnit: number;
   /** T-052c: "Bayar tunai Rp X" untuk kurir (hanya jumlah); null bila tidak ada tagihan tunai. */
   bayarTunaiRp: number | null;
+  /** AL-02: antar rumah → PERLU / SUDAH (kurir memverifikasi titik); drop point null. */
+  verifikasiTitik: "PERLU" | "SUDAH" | null;
   penerima: string | null;
   hp: string | null;
   alamat: string | null;
@@ -819,6 +844,17 @@ export const apiPengiriman = {
     minta<{ status: string; grupSelesai: boolean }>(
       "POST",
       `/pengiriman/slot/${slotId}/paket/${paketId}/status`,
+      d,
+    ),
+  /** T-071 AL-02: tandai / lepas tanda "titik sudah diverifikasi" kurir (tercatat di server). */
+  verifikasiTitik: (
+    slotId: string,
+    paketId: string,
+    d: { terverifikasi: boolean; versiSebelum: string },
+  ) =>
+    minta<{ versi: string; titikDiverifikasiPada: string | null }>(
+      "POST",
+      `/pengiriman/slot/${slotId}/paket/${paketId}/verifikasi-titik`,
       d,
     ),
   /** T-072 AG-06: kontak penuh penerima satu paket (pii.lihat + alasan + kode authenticator; tercatat). */

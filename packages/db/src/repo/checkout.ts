@@ -58,10 +58,10 @@ import {
   reservasiStok,
   STATUS_PESERTA_NONAKTIF,
 } from "../skema/index.js";
-import { cabutSiapSemua, KUNCI_KONFIG_GRUP, selesaikanTujuan } from "./grup.js";
+import { cabutSiapSemua, cekAntarTersedia, KUNCI_KONFIG_GRUP, selesaikanTujuan } from "./grup.js";
 import { debitCheckout, kunciLedgerBatch, type Tx } from "./ledger-saldo.js";
 import { bacaModalEfektifTerkunci } from "./modal-efektif.js";
-import { bacaKonfigArmada } from "./ongkir.js";
+import { angkaMinimum, bacaKonfigArmada } from "./ongkir.js";
 import {
   bacaAturanPromoAktif,
   bacaKonfigPromo,
@@ -119,6 +119,10 @@ export interface GrupCheckout {
   readonly caraBayar: string;
   readonly minAkun: number;
   readonly zonaId: string;
+  /** `zona.kode_konfig` zona grup (CU-03: web memuat alamat & drop point zona grup). */
+  readonly zonaKode: string;
+  /** AL-02: `zona.ongkir_minimum_rp` zona grup sudah diisi → antar rumah bisa dipilih. */
+  readonly antarRumahTersedia: boolean;
   readonly gudangId: string;
   readonly hostAkunId: string;
   readonly slot: { readonly id: string; readonly status: string; readonly cutOffPada: Date };
@@ -162,6 +166,8 @@ export interface DataOngkirGrup {
   readonly gudangKode: string | null;
   readonly peserta: readonly PesertaOngkir[];
   readonly armada: readonly KonfigArmada[];
+  /** AL-02: `zona.ongkir_minimum_rp` zona grup; null = belum diisi → antar rumah tidak tersedia. */
+  readonly ongkirMinimumRp: number | null;
 }
 
 export interface DataPromoCheckout {
@@ -236,6 +242,14 @@ export interface RepoCheckout {
   dataOngkir(grupId: string): Promise<DataOngkirGrup>;
   promo(akunIds: readonly string[]): Promise<DataPromoCheckout>;
   saldo(akunId: string): Promise<number>;
+  /**
+   * T-071: perkiraan kapasitas slot untuk PRATINJAU (tanpa kunci advisory, tanpa efek). `SLOT_PENUH` /
+   * `BERAT_BELUM_DIISI` dilempar seperti saat terbit; terbit tetap memeriksa ulang di dalam kunci.
+   */
+  perkiraanKapasitas(
+    slotId: string,
+    baris: readonly { readonly satuanJualId: string; readonly qty: number }[],
+  ): Promise<void>;
   ubahTujuan(m: {
     readonly akunId: string;
     readonly kode: string;
@@ -307,6 +321,8 @@ interface BarisGrupMentah extends Record<string, unknown> {
   cara_bayar: string;
   min_akun: number;
   zona_id: string;
+  zona_kode: string;
+  antar_tersedia: boolean;
   gudang_id: string;
   host_akun_id: string;
   slot_id: string;
@@ -316,8 +332,11 @@ async function bacaGrup(tx: Pembaca, kode: string, kunci: boolean): Promise<Grup
   // Kunci: grup FOR UPDATE dulu, lalu slot FOR SHARE (dua pernyataan, urutan global).
   const r = await tx.execute<BarisGrupMentah>(sql`
     SELECT g.id, g.kode_link, g.status, g.tagihan_diterbitkan_pada, g.cara_bayar, g.min_akun, g.zona_id,
-           g.gudang_id, g.host_akun_id, g.slot_kirim_id AS slot_id
-      FROM grup g WHERE g.kode_link = ${kode} ${kunci ? sql`FOR UPDATE` : sql``}`);
+           g.gudang_id, g.host_akun_id, g.slot_kirim_id AS slot_id,
+           (SELECT z.kode_konfig FROM zona z WHERE z.id = g.zona_id) AS zona_kode,
+           COALESCE((SELECT z.ongkir_minimum_rp IS NOT NULL FROM zona z WHERE z.id = g.zona_id), false)
+             AS antar_tersedia
+      FROM grup g WHERE g.kode_link = ${kode} ${kunci ? sql`FOR UPDATE OF g` : sql``}`);
   const g = r.rows[0];
   if (!g) return null;
   const s = await tx.execute<{ status: string; cut_off_pada: Date | string }>(sql`
@@ -333,6 +352,8 @@ async function bacaGrup(tx: Pembaca, kode: string, kunci: boolean): Promise<Grup
     caraBayar: g.cara_bayar,
     minAkun: g.min_akun,
     zonaId: g.zona_id,
+    zonaKode: g.zona_kode,
+    antarRumahTersedia: g.antar_tersedia,
     gudangId: g.gudang_id,
     hostAkunId: g.host_akun_id,
     slot: { id: g.slot_id, status: slot.status, cutOffPada: waktu(slot.cut_off_pada) },
@@ -546,6 +567,8 @@ async function tulisBarisPeserta(
     gudangId: string;
     batasBawahBp: number | null;
     versiHarga: (kanonik: string) => string;
+    /** BS-04: berat satuan terkunci (gram) untuk snapshot baris. */
+    berat: ReadonlyMap<string, number>;
   },
 ): Promise<void> {
   const { r } = m;
@@ -573,6 +596,7 @@ async function tulisBarisPeserta(
         ppnFaktorPembilang: b.phi.pembilang,
         ppnFaktorPenyebut: b.phi.penyebut,
         promoBatasBawahBp: pakaiPromo ? m.batasBawahBp : null,
+        beratGramSnapshot: snapshotBerat(m.berat.get(b.satuanJualId)),
       })
       .returning({ id: barisInvoice.id });
     if (!baris) throw new Error("insert baris tanpa id");
@@ -864,7 +888,8 @@ async function terbitkanDalam(tx: Tx, m: PerintahTerbit, o: OpsiRepoCheckout) {
   );
 
   // 3c. CD-06: kapasitas slot (antar rumah + drop point), setelah stok & modal, sebelum peserta/invoice.
-  await kunciDanCekKapasitasSlot(
+  // BS-04: berat yang dibaca di sini (satuan_jual FOR SHARE) di-snapshot ke baris tagihan.
+  const beratTerkunci = await kunciDanCekKapasitasSlot(
     tx,
     g.slot.id,
     rencana.peserta.flatMap((p) => p.baris),
@@ -910,6 +935,7 @@ async function terbitkanDalam(tx: Tx, m: PerintahTerbit, o: OpsiRepoCheckout) {
         gudangId: g.gudangId,
         batasBawahBp: m.batasBawahBp,
         versiHarga: m.versiHarga,
+        berat: beratTerkunci,
       });
       tagihanBaru.push({
         id: t.id,
@@ -978,6 +1004,7 @@ async function terbitkanDalam(tx: Tx, m: PerintahTerbit, o: OpsiRepoCheckout) {
         gudangId: g.gudangId,
         batasBawahBp: m.batasBawahBp,
         versiHarga: m.versiHarga,
+        berat: beratTerkunci,
       });
     }
     // Reservasi lama dianggap milik tagihan gabungan (rantai K-37): panggilan ini idempoten (baru: false).
@@ -1168,30 +1195,55 @@ export async function cekModalTerkiniBaris(
 export async function kunciDanCekKapasitasSlot(
   tx: Tx,
   slotId: string,
-  baris: readonly { readonly satuanJualId: string; readonly qty: number }[],
-): Promise<void> {
+  baris: readonly {
+    readonly satuanJualId: string;
+    readonly qty: number;
+    /**
+     * BS-04: berat snapshot baris yang SUDAH terbit (jadwal ulang pesanan, T-063). `undefined`/null = baca
+     * berat satuan saat ini (baris baru / baris lama tanpa snapshot).
+     */
+    readonly beratSnapshotGram?: number | null;
+  }[],
+  /** `kunci: false` = perkiraan pratinjau (tanpa advisory lock). Bawaan true (penerbitan). */
+  opsi: { readonly kunci?: boolean } = {},
+): Promise<ReadonlyMap<string, number>> {
+  // BS-04: berat satuan dibaca DI DALAM transaksi (pemanggil memegang `satuan_jual` FOR SHARE) — nilai yang
+  // sama dipakai untuk cek kapasitas dan snapshot baris tagihan.
+  const berat = await bacaBeratSatuan(
+    tx,
+    baris.map((b) => b.satuanJualId),
+  );
   const k = await tx.execute<{ kapasitas: string | null }>(
     sql`SELECT kapasitas_gram::text AS kapasitas FROM slot_kirim WHERE id = ${slotId}`,
   );
   const kapasitas = k.rows[0]?.kapasitas ?? null;
-  if (kapasitas === null) return;
-  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`slot-kapasitas:${slotId}`}))`);
-  const ids = [...new Set(baris.map((b) => b.satuanJualId))];
-  const berat = new Map<string, number | null>();
-  if (ids.length > 0) {
-    const r = await tx.execute<{ id: string; berat_gram: number | null }>(sql`
-      SELECT id, berat_gram FROM satuan_jual
-       WHERE id IN (${sql.join(
-         ids.map((x) => sql`${x}::uuid`),
-         sql`, `,
-       )})`);
-    for (const x of r.rows) berat.set(x.id, x.berat_gram);
+  if (kapasitas === null) return berat;
+  // BS-04: barang tanpa berat ditolak SEBELUM kunci slot (tidak menahan penerbit lain).
+  const beratBaris = new Map<string, number | null>();
+  const barisCek = baris.map((b, i) => {
+    const kunci = `${String(i)}:${b.satuanJualId}`;
+    beratBaris.set(kunci, b.beratSnapshotGram ?? berat.get(b.satuanJualId) ?? null);
+    return { satuanJualId: kunci, qty: b.qty };
+  });
+  let tambahanGram: number;
+  try {
+    tambahanGram = beratMuatan(barisCek, beratBaris);
+  } catch (e) {
+    if (e instanceof GalatCheckout && e.kode === "BERAT_BELUM_DIISI") {
+      const ids = new Set((e.rincian.satuanJualIds ?? []).map((x) => x.slice(x.indexOf(":") + 1)));
+      throw new GalatCheckout("BERAT_BELUM_DIISI", { satuanJualIds: [...ids].sort() });
+    }
+    throw e;
+  }
+  if (opsi.kunci !== false) {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`slot-kapasitas:${slotId}`}))`);
   }
   // Muatan hidup slot: baris BARANG aktif dari tagihan DITERBITKAN/LUNAS — grup di slot (kecuali BATAL/GAGAL)
-  // dan pesanan individu di slot. qty teralokasi (setelah cut-off) bila sudah ada.
+  // dan pesanan individu di slot. qty teralokasi (setelah cut-off) bila sudah ada. Berat = snapshot baris
+  // (BS-04); baris lama tanpa snapshot memakai berat satuan saat ini.
   const t = await tx.execute<{ gram: string }>(sql`
     SELECT COALESCE(sum(x.gram), 0)::text AS gram FROM (
-      SELECT sj.berat_gram::bigint * COALESCE(b.qty_teralokasi, b.qty) AS gram
+      SELECT COALESCE(b.berat_gram_snapshot, sj.berat_gram)::bigint * COALESCE(b.qty_teralokasi, b.qty) AS gram
         FROM grup g
         JOIN invoice i ON i.grup_id = g.id
         JOIN baris_invoice b ON b.invoice_id = i.id
@@ -1199,7 +1251,7 @@ export async function kunciDanCekKapasitasSlot(
        WHERE g.slot_kirim_id = ${slotId} AND g.status NOT IN ('BATAL', 'GAGAL')
          AND i.status IN ('DITERBITKAN', 'LUNAS') AND b.jenis = 'BARANG' AND NOT b.dibatalkan
       UNION ALL
-      SELECT sj.berat_gram::bigint * COALESCE(b.qty_teralokasi, b.qty) AS gram
+      SELECT COALESCE(b.berat_gram_snapshot, sj.berat_gram)::bigint * COALESCE(b.qty_teralokasi, b.qty) AS gram
         FROM pesanan_individu p
         JOIN invoice i ON i.id = p.invoice_id
         JOIN baris_invoice b ON b.invoice_id = i.id
@@ -1211,8 +1263,31 @@ export async function kunciDanCekKapasitasSlot(
   cekKapasitasSlot({
     kapasitasGram: Number(kapasitas),
     terpakaiGram: terpakai,
-    tambahanGram: beratMuatan(baris, berat),
+    tambahanGram,
   });
+  return berat;
+}
+
+/** BS-04: berat ≤ 0 / tidak diketahui = "belum diisi" → snapshot NULL (pembaca memakai berat terkini). */
+export const snapshotBerat = (g: number | undefined): number | null =>
+  g !== undefined && Number.isSafeInteger(g) && g > 0 ? g : null;
+
+/** Berat satuan jual saat ini (gram) — dibaca di transaksi pemanggil (BS-04 snapshot). */
+export async function bacaBeratSatuan(
+  tx: Tx,
+  satuanJualIds: readonly string[],
+): Promise<ReadonlyMap<string, number>> {
+  const ids = [...new Set(satuanJualIds)];
+  const berat = new Map<string, number>();
+  if (ids.length === 0) return berat;
+  const r = await tx.execute<{ id: string; berat_gram: number | string }>(sql`
+    SELECT id, berat_gram FROM satuan_jual
+     WHERE id IN (${sql.join(
+       ids.map((x) => sql`${x}::uuid`),
+       sql`, `,
+     )})`);
+  for (const x of r.rows) berat.set(x.id, Number(x.berat_gram));
+  return berat;
 }
 
 async function kunciPesertaSaya(tx: Tx, kode: string, akunId: string, sekarang: Date) {
@@ -1319,6 +1394,13 @@ export function buatRepoCheckout(db: Db, o: OpsiRepoCheckout): RepoCheckout {
           };
         }),
         armada: await bacaKonfigArmada(db),
+        ongkirMinimumRp: angkaMinimum(
+          (
+            await db.execute<{ m: string | null }>(sql`
+              SELECT z.ongkir_minimum_rp::text AS m FROM grup g JOIN zona z ON z.id = g.zona_id
+               WHERE g.id = ${grupId}`)
+          ).rows[0]?.m ?? null,
+        ),
       };
     },
 
@@ -1348,6 +1430,11 @@ export function buatRepoCheckout(db: Db, o: OpsiRepoCheckout): RepoCheckout {
       };
     },
 
+    perkiraanKapasitas: (slotId, baris) =>
+      db.transaction(async (tx) => {
+        await kunciDanCekKapasitasSlot(tx, slotId, baris, { kunci: false });
+      }),
+
     async saldo(akunId) {
       const r = await db.execute<{ saldo: string }>(
         sql`SELECT saldo_rp::text AS saldo FROM akun_saldo WHERE akun_id = ${akunId}`,
@@ -1362,6 +1449,8 @@ export function buatRepoCheckout(db: Db, o: OpsiRepoCheckout): RepoCheckout {
         // §6a T-031 / §8.1: tujuan milik akun sesi dan zona == zona grup (cek ulang di server).
         const t = await selesaikanTujuan(tx, m.akunId, m.tujuan);
         cekZona(t.zonaId, g.zonaId);
+        // AL-02: zona tanpa ongkir minimum → antar rumah ditolak (422) tanpa mencabut Siap.
+        cekAntarTersedia(t);
         // Nilai sama → tanpa efek (tidak mencabut Siap siapa pun; idempoten).
         if (
           p.caraKirim === t.kolom.caraKirim &&

@@ -18,6 +18,7 @@ import {
   buatRepoAdminGrup,
   buatRepoAdminHarga,
   buatRepoAlamat,
+  buatRepoPengaturanAkun,
   buatRepoAdminCod,
   buatRepoAdminKatalog,
   buatRepoAdminLaporan,
@@ -648,6 +649,11 @@ describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQ
         ...auth,
         batas: { permintaanPerAkunPerMenit: 10_000, ubahPerAkunPerMenit: 10_000 },
       },
+      akun: {
+        repo: buatRepoPengaturanAkun(db),
+        ...auth,
+        batas: { permintaanPerAkunPerMenit: 10_000, ubahPerAkunPerMenit: 10_000 },
+      },
       admin: {
         auth: new LayananAuthAdmin({
           repo: repoAuth,
@@ -912,6 +918,8 @@ describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQ
       "/api/persetujuan",
       "/api/saya",
       "/api/cod/saya",
+      "/api/akun/pengaturan",
+      "/api/akun/ringkasan-aturan",
     ]) {
       const r = await minta(B, "GET", url);
       expect(r.status, url).toBe(200);
@@ -919,6 +927,69 @@ describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQ
     }
     // Kontrol: daftar milik A memang memuat kode grupnya.
     expect((await minta(A, "GET", "/api/grup/saya")).body).toContain(milikA.kodeTerbuka);
+  });
+
+  it("TC-G12-17 (T-071, W-05/N-10): pengaturan akun hanya milik sesi — B mencabut opt-in / mematikan pengingat tidak mengubah A; akunId di body → 400; tercatat di log", async () => {
+    const status = async (akunId: string) =>
+      (
+        await q(
+          `SELECT (wa_optin_pada IS NOT NULL AND (wa_optin_dicabut_pada IS NULL
+                   OR wa_optin_dicabut_pada < wa_optin_pada)) AS optin, pengingat_ajak
+             FROM akun_notifikasi WHERE akun_id = $1`,
+          [akunId],
+        )
+      )[0] ?? null;
+    // A opt-in (seperti centang di layar OTP).
+    await q(
+      `INSERT INTO akun_notifikasi (akun_id, wa_optin_pada, wa_optin_sumber) VALUES ($1, now(), 'LOGIN_OTP')
+       ON CONFLICT (akun_id) DO UPDATE SET wa_optin_pada = now(), wa_optin_sumber = 'LOGIN_OTP',
+         wa_optin_dicabut_pada = NULL, pengingat_ajak = true`,
+      [A.akunId],
+    );
+    const sebelumA = JSON.stringify(await status(A.akunId));
+    expect(
+      (await minta(B, "PUT", "/api/akun/pengaturan", { akunId: A.akunId, waOptin: false })).status,
+    ).toBe(400);
+    const r = await minta(B, "PUT", "/api/akun/pengaturan", {
+      waOptin: false,
+      pengingatAjak: false,
+    });
+    expect(r.status).toBe(200);
+    expect(r.json).toEqual({ waOptin: false, pengingatAjak: false });
+    expect(JSON.stringify(await status(A.akunId))).toBe(sebelumA);
+    expect((await minta(A, "GET", "/api/akun/pengaturan")).json).toEqual({
+      waOptin: true,
+      pengingatAjak: true,
+    });
+    // Tanpa CSRF → 403, tanpa efek.
+    expect(
+      (await minta({ cookie: A.cookie }, "PUT", "/api/akun/pengaturan", { waOptin: false })).status,
+    ).toBe(403);
+    expect(JSON.stringify(await status(A.akunId))).toBe(sebelumA);
+    // A mencabut sendiri (W-05: hanya lewat Pengaturan) lalu opt-in ulang; idempoten tanpa log ganda.
+    expect((await minta(A, "PUT", "/api/akun/pengaturan", { waOptin: false })).json).toEqual({
+      waOptin: false,
+      pengingatAjak: true,
+    });
+    expect((await minta(A, "PUT", "/api/akun/pengaturan", { waOptin: false })).status).toBe(200);
+    const log = await q(
+      `SELECT jenis, data->>'sumber' AS sumber FROM log_audit
+        WHERE ref_jenis = 'akun' AND ref_id = $1 AND jenis IN ('WA_OPTIN', 'WA_OPTIN_DICABUT')
+        ORDER BY id`,
+      [A.akunId],
+    );
+    expect(log.filter((x) => x["jenis"] === "WA_OPTIN_DICABUT")).toEqual([
+      { jenis: "WA_OPTIN_DICABUT", sumber: "PENGATURAN" },
+    ]);
+    expect((await minta(A, "PUT", "/api/akun/pengaturan", { waOptin: true })).json).toEqual({
+      waOptin: true,
+      pengingatAjak: true,
+    });
+    expect(
+      (
+        await q(`SELECT wa_optin_sumber AS s FROM akun_notifikasi WHERE akun_id = $1`, [A.akunId])
+      )[0]?.["s"],
+    ).toBe("PENGATURAN");
   });
 
   it("TC-G12-16b (T-051): id alamat milik A di body pesanan individu B → identik dengan id tidak ada; tanpa efek", async () => {

@@ -195,6 +195,21 @@ export interface TujuanTerselesaikan {
     readonly alamatId: string | null;
     readonly dropPointId: string | null;
   };
+  /**
+   * AL-02: antar rumah boleh dipilih di zona tujuan (`zona.ongkir_minimum_rp` sudah diisi pemilik). Drop point
+   * selalu true. Diperiksa pemanggil SETELAH cek zona lewat `cekAntarTersedia`.
+   */
+  readonly antarTersedia: boolean;
+}
+
+/**
+ * AL-02 (keputusan.md §17): ongkir minimum zona kosong → antar rumah zona itu tidak tersedia. Ditolak SEBELUM
+ * tujuan peserta ditulis (tanpa mencabut Siap siapa pun).
+ */
+export function cekAntarTersedia(t: TujuanTerselesaikan): void {
+  if (t.kolom.caraKirim === "ANTAR_RUMAH" && !t.antarTersedia) {
+    throw galatGrup("ANTAR_RUMAH_TIDAK_TERSEDIA");
+  }
 }
 
 /**
@@ -236,9 +251,16 @@ export async function selesaikanTujuan(
     zonaId = d.zonaId;
     kolom = { caraKirim: "DROP_POINT", alamatId: null, dropPointId: d.id };
   }
-  if (zonaId === null) return { zonaId: null, kolom };
-  const [z] = await tx.select({ aktif: zona.aktif }).from(zona).where(eq(zona.id, zonaId));
-  return { zonaId: z?.aktif ? zonaId : null, kolom };
+  if (zonaId === null) return { zonaId: null, kolom, antarTersedia: false };
+  const [z] = await tx
+    .select({ aktif: zona.aktif, ongkirMinimumRp: zona.ongkirMinimumRp })
+    .from(zona)
+    .where(eq(zona.id, zonaId));
+  return {
+    zonaId: z?.aktif ? zonaId : null,
+    kolom,
+    antarTersedia: kolom.caraKirim === "DROP_POINT" || (z?.ongkirMinimumRp ?? null) !== null,
+  };
 }
 
 /**
@@ -446,6 +468,7 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
         if (!s) throw galatGrup("SLOT_TIDAK_DITEMUKAN");
         const tujuan = await selesaikanTujuan(tx, m.akunId, m.tujuan);
         cekZona(tujuan.zonaId, s.zonaId);
+        cekAntarTersedia(tujuan);
         cekSlotBolehGabung(s, m.sekarang, m.konfig);
         await kunciAkunSlot(tx, m.akunId, s.id);
         if (await punyaGrupDiSlot(tx, m.akunId, s.id)) throw galatGrup("SUDAH_PUNYA_GRUP_DI_SLOT");
@@ -493,6 +516,7 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
         cekSlotBolehGabung(s, m.sekarang, m.konfig);
         const tujuan = await selesaikanTujuan(tx, m.akunId, m.tujuan);
         cekZona(tujuan.zonaId, g.zonaId);
+        cekAntarTersedia(tujuan);
         await kunciAkunSlot(tx, m.akunId, s.id);
         if (await kunciPesertaSaya(tx, g.id, m.akunId)) throw galatGrup("SUDAH_ANGGOTA");
         if (await punyaGrupDiSlot(tx, m.akunId, s.id)) throw galatGrup("SUDAH_PUNYA_GRUP_DI_SLOT");
@@ -753,6 +777,10 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
           );
         } catch (e) {
           if (e instanceof GalatCheckout && e.kode === "SLOT_PENUH") throw galatGrup("SLOT_PENUH");
+          // T-071 BS-04: barang tanpa berat tidak boleh masuk slot berkapasitas.
+          if (e instanceof GalatCheckout && e.kode === "BERAT_BELUM_DIISI") {
+            throw galatGrup("BERAT_BELUM_DIISI");
+          }
           throw e;
         }
         // 5. Peserta host FOR UPDATE (peran diperiksa ulang) → akun host FOR SHARE (AKTIF).

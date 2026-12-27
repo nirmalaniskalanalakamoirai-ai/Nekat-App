@@ -229,3 +229,23 @@ export function tentukanPenerimaSisa(
   );
   return urut[0]?.pesertaId ?? null;
 }
+
+/**
+ * AL-02 (DIPUTUSKAN 24 Des 2026 sementara, keputusan.md §17): ongkir minimum per zona untuk antar rumah, agar
+ * titik yang digeser mendekati gudang tidak menurunkan ongkir di bawah batas zona. Angka DIISI PEMILIK
+ * (`zona.ongkir_minimum_rp`); null = belum diisi → `ONGKIR_MINIMUM_KOSONG` (antar rumah zona itu tidak
+ * tersedia, gagal tertutup). 0 = diisi tanpa batas bawah. Hasil = max(ongkir, minimum); `tambahanRp` dicatat.
+ * Untuk grup: diterapkan pada ongkir satu kiriman grup (O-03) sebelum dibagi (K-44).
+ */
+export function terapkanOngkirMinimum(
+  ongkirRp: number,
+  minimumRp: number | null,
+):
+  | { readonly ok: true; readonly ongkirRp: number; readonly tambahanRp: number }
+  | { readonly ok: false; readonly kode: KodeGalatOngkir } {
+  if (minimumRp === null) return { ok: false, kode: "ONGKIR_MINIMUM_KOSONG" };
+  if (!bulatAman(minimumRp)) return { ok: false, kode: "TARIF_TIDAK_VALID" };
+  if (!bulatAman(ongkirRp)) return { ok: false, kode: "INPUT_TIDAK_VALID" };
+  const hasil = Math.max(ongkirRp, minimumRp);
+  return { ok: true, ongkirRp: hasil, tambahanRp: hasil - ongkirRp };
+}

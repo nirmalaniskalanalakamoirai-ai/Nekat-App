@@ -59,6 +59,9 @@ export const paket = pgTable(
     tidakDiambilPada: ts("tidak_diambil_pada"),
     kembaliPada: ts("kembali_pada"),
     jadwalUlangKe: smallint("jadwal_ulang_ke").notNull().default(0),
+    // T-071 (0034, AL-02): verifikasi titik antar oleh kurir; diisi/dikosongkan bersama, hanya ANTAR_RUMAH.
+    titikDiverifikasiPada: ts("titik_diverifikasi_pada"),
+    titikDiverifikasiOleh: uuid("titik_diverifikasi_oleh"),
     ...kolomAudit,
   },
   (t) => [

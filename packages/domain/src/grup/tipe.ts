@@ -99,13 +99,17 @@ export type KodeGalatGrup =
   | "KERANJANG_PENUH"
   | "KONFIGURASI_TIDAK_VALID"
   | "KODE_GAGAL_DIBUAT"
+  // T-071 AL-02: ongkir minimum zona belum diisi → antar rumah zona itu tidak tersedia.
+  | "ANTAR_RUMAH_TIDAK_TERSEDIA"
   // O-09 (T-068): host memindah slot sebelum tagihan terbit.
   | "BUKAN_HOST"
   | "SLOT_SAMA"
   | "SLOT_TUJUAN_TIDAK_VALID"
   | "BATAS_PINDAH_SLOT"
   | "SLOT_PENUH"
-  | "ANGGOTA_PUNYA_GRUP_DI_SLOT";
+  | "ANGGOTA_PUNYA_GRUP_DI_SLOT"
+  // T-071 BS-04: pindah ke slot berkapasitas dengan barang yang beratnya belum diisi.
+  | "BERAT_BELUM_DIISI";
 
 /** Galat use case grup. Pesan aman ditampilkan (Bahasa Indonesia, tanpa data internal). */
 export class GalatGrup extends Error {
@@ -137,6 +141,8 @@ export const PESAN_GALAT_GRUP: Readonly<Record<KodeGalatGrup, string>> = {
   KERANJANG_PENUH: "Keranjang grup sudah penuh. Hapus barang lain dulu.",
   KONFIGURASI_TIDAK_VALID: "Grup sedang tidak bisa dipakai. Coba lagi nanti.",
   KODE_GAGAL_DIBUAT: "Grup gagal dibuat. Coba lagi.",
+  ANTAR_RUMAH_TIDAK_TERSEDIA:
+    "Antar ke rumah belum tersedia di zona ini. Pilih ambil sendiri di drop point.",
   BUKAN_HOST: "Hanya host yang bisa memindah jadwal kirim grup.",
   SLOT_SAMA: "Grup sudah di jadwal ini. Pilih jadwal lain.",
   SLOT_TUJUAN_TIDAK_VALID: "Jadwal kirim tujuan tidak ditemukan. Pilih jadwal lain.",
@@ -145,6 +151,8 @@ export const PESAN_GALAT_GRUP: Readonly<Record<KodeGalatGrup, string>> = {
   SLOT_PENUH: "Jadwal kirim itu sudah penuh. Pilih jadwal lain.",
   ANGGOTA_PUNYA_GRUP_DI_SLOT:
     "Ada anggota yang sudah punya grup lain di jadwal itu. Pilih jadwal lain.",
+  BERAT_BELUM_DIISI:
+    "Berat beberapa barang belum tercatat, jadi grup belum bisa dipindah ke jadwal yang muatannya dibatasi. Pilih jadwal lain atau hapus barang itu.",
 };
 
 export function galatGrup(kode: KodeGalatGrup): GalatGrup {

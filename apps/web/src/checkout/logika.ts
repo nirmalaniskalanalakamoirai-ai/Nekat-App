@@ -169,6 +169,23 @@ export function statusTerbit(
   return { boleh: true, totalRp: wajibTotal ? total : null };
 }
 
+/**
+ * Perkiraan saldo dari server hanya ditampilkan bila server menghitungnya DENGAN saldo dipakai (CU-05):
+ * bayar semua (host) dengan saldo, pilihan Siap tersimpan dengan saldo, atau pratinjau yang diminta dengan
+ * `?pakaiSaldo=1` dan datanya memang hasil permintaan itu (bukan data lama sementara memuat).
+ */
+export function saldoDihitungServer(m: {
+  readonly host: boolean;
+  readonly caraBayar: CaraBayar;
+  readonly pakaiSaldo: boolean;
+  readonly tersimpanPakaiSaldo: boolean;
+  readonly dimintaDenganSaldo: boolean;
+}): boolean {
+  if (!m.pakaiSaldo) return false;
+  if (m.host && m.caraBayar === "HOST") return true;
+  return m.tersimpanPakaiSaldo || m.dimintaDenganSaldo;
+}
+
 /** Body POST tagihan. `totalDisetujuiRp` hanya bila diwajibkan kontrak (HOST atau pakai saldo). */
 export function bodyTerbit(
   caraBayar: CaraBayar,
@@ -246,6 +263,7 @@ export function pesanGalatCheckout(g: GalatRingkas): PesanGalatCheckout {
       return p(T.csrf, "MUAT_ULANG");
     case "STOK_KURANG":
     case "PRODUK_TIDAK_TAYANG":
+    case "BERAT_BELUM_DIISI":
     case "KURANG_AKUN":
       return p(g.pesan, "KE_GRUP");
     case "TAGIHAN_SUDAH_TERBIT":

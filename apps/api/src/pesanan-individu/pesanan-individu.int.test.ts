@@ -443,6 +443,8 @@ describe.skipIf(!URL_ADMIN)("pesanan individu T-051 (PostgreSQL nyata)", () => {
     await q(`INSERT INTO konfigurasi (kunci, nilai) VALUES
       ('invoice.ttl_menit', '60'), ('pembayaran.tenggang_detik', '0')`);
     await q(`UPDATE armada SET kapasitas_gram = 100000, aktif = true WHERE kode = 'MOTOR'`);
+    // AL-02: ongkir minimum zona diisi 0 (data uji = tanpa batas bawah); kosong = antar rumah nonaktif.
+    await q(`UPDATE zona SET ongkir_minimum_rp = 0`);
     await q(`INSERT INTO tarif_armada (armada_kode, tarif_dasar_rp, tarif_per_kg_rp, tarif_per_km_rp,
                sumber_adapter, berlaku_mulai) VALUES ('MOTOR', 5000, 1000, 2000, 'ADMIN', now() - interval '1 minute')`);
 
@@ -1640,6 +1642,116 @@ describe.skipIf(!URL_ADMIN)("pesanan individu T-051 (PostgreSQL nyata)", () => {
     const total = await totalPratinjau(akun[0] ?? "", dp());
     const hasil = await Promise.all(akun.map((x) => terbit(x, { slot: "slotKap2", total })));
     expect(hasil.map((r) => r.status).sort()).toEqual([201, 409, 409]);
+  });
+
+  it("BS-04: berat di-snapshot ke baris pesanan individu; kapasitas memakai snapshot; tanpa berat → 422 BERAT_BELUM_DIISI di slot berkapasitas saja", async () => {
+    const slotBs = await satu(
+      `INSERT INTO slot_kirim (zona_id, tanggal, mulai, selesai, cut_off_pada, kapasitas_gram)
+       VALUES ($1, '2099-01-05', '09:00', '23:00', '2099-01-04T00:00:00Z', 1000) RETURNING id`,
+      [v("zona1")],
+    );
+    id["slotBs"] = slotBs;
+    const a = await buatAkun();
+    const b = await buatAkun();
+    // sj1 = 500 g × 2 = 1.000 g = kapasitas.
+    const r = await terbit(a, { slot: "slotBs" });
+    expect(r.status).toBe(201);
+    const inv = pesanan(r).invoiceId;
+    expect(
+      (
+        await q(
+          `SELECT berat_gram_snapshot AS berat FROM baris_invoice WHERE invoice_id = $1 AND jenis = 'BARANG'`,
+          [inv],
+        )
+      ).map((x) => x["berat"]),
+    ).toEqual([500]);
+    await q(`UPDATE satuan_jual SET berat_gram = 0 WHERE id = $1`, [v("sj1")]);
+    try {
+      // Berat kini 0: slot berkapasitas menolak barang tanpa berat (sebelum menghitung muatan).
+      const tolak = await terbit(b, {
+        slot: "slotBs",
+        baris: [{ satuanJualId: v("sj1"), qty: 1 }],
+      });
+      expect(tolak.status).toBe(422);
+      expect(tolak.json).toMatchObject({
+        kode: "BERAT_BELUM_DIISI",
+        rincian: { satuanJualIds: [v("sj1")] },
+      });
+      expect(String(tolak.json["pesan"])).toMatch(/Berat beberapa barang/);
+      // Slot tanpa kapasitas (dibuat baru, kapasitas diisi nanti) tetap boleh; berat 0 = belum diisi →
+      // snapshot NULL.
+      const slotNanti = await satu(
+        `INSERT INTO slot_kirim (zona_id, tanggal, mulai, selesai, cut_off_pada)
+         VALUES ($1, '2099-01-06', '09:00', '23:00', '2099-01-05T00:00:00Z') RETURNING id`,
+        [v("zona1")],
+      );
+      id["slotNanti"] = slotNanti;
+      const bebas = await terbit(b, {
+        slot: "slotNanti",
+        baris: [{ satuanJualId: v("sj1"), qty: 1 }],
+      });
+      expect(bebas.status).toBe(201);
+      expect(
+        (
+          await q(
+            `SELECT berat_gram_snapshot AS v FROM baris_invoice WHERE invoice_id = $1 AND jenis = 'BARANG'`,
+            [pesanan(bebas).invoiceId],
+          )
+        )[0]?.["v"],
+      ).toBeNull();
+    } finally {
+      await q(`UPDATE satuan_jual SET berat_gram = 500 WHERE id = $1`, [v("sj1")]);
+    }
+    // Berat diisi belakangan (500 g): baris tanpa snapshot memakai berat baru. Kapasitas 600 g: 500 (baris lama,
+    // berat baru) + 500 = 1.000 > 600 → SLOT_PENUH (bila baris lama dihitung 0, pesanan ini akan lolos).
+    await q(`UPDATE slot_kirim SET kapasitas_gram = 600 WHERE id = $1`, [id["slotNanti"]]);
+    expect(
+      (await terbit(b, { slot: "slotNanti", baris: [{ satuanJualId: v("sj1"), qty: 1 }] })).json[
+        "kode"
+      ],
+    ).toBe("SLOT_PENUH");
+    // Snapshot lama 500 g tetap dihitung: slot sudah penuh.
+    const penuh = await terbit(b, { slot: "slotBs", baris: [{ satuanJualId: v("sj1"), qty: 1 }] });
+    expect(penuh.json["kode"]).toBe("SLOT_PENUH");
+  });
+
+  it("AL-02: ongkir minimum zona tujuan menaikkan ongkir antar rumah; kosong → antar rumah ditolak (ONGKIR_MINIMUM_KOSONG), drop point tetap boleh", async () => {
+    const MIN = 876_543; // angka uji FIKTIF
+    const a = await buatAkun();
+    const tujuan = { jenis: "ALAMAT", alamatId: await alamat(a) };
+    try {
+      await q(`UPDATE zona SET ongkir_minimum_rp = $1 WHERE id = $2`, [MIN, v("zona1")]);
+      const p = await pratinjau(a, tujuan);
+      expect(p.status).toBe(200);
+      expect(p.json["tujuan"]).toMatchObject({ antarRumahTersedia: true });
+      expect((await pratinjau(a, dp())).json["tujuan"]).toMatchObject({ antarRumahTersedia: true });
+      expect((p.json["rincian"] as { ongkirRp: number }).ongkirRp).toBe(MIN);
+      const r = await terbit(a, { tujuan });
+      expect(r.status).toBe(201);
+      expect(
+        await angka(
+          `SELECT nilai_rp AS v FROM baris_invoice WHERE invoice_id = $1 AND jenis = 'ONGKIR'`,
+          [pesanan(r).invoiceId],
+        ),
+      ).toBe(MIN);
+      await q(`UPDATE zona SET ongkir_minimum_rp = NULL WHERE id = $1`, [v("zona1")]);
+      const kosong = await pratinjau(a, tujuan);
+      expect(kosong.status).toBe(200);
+      expect(kosong.json["masalah"]).toMatchObject({
+        kode: "ONGKIR_TIDAK_TERSEDIA",
+        rincian: { kodeOngkir: "ONGKIR_MINIMUM_KOSONG" },
+      });
+      const tolak = await terbit(a, { tujuan, total: 1 });
+      expect(tolak.status).toBe(503);
+      expect(tolak.json).toMatchObject({ rincian: { kodeOngkir: "ONGKIR_MINIMUM_KOSONG" } });
+      expect(String(tolak.json["pesan"])).toMatch(/belum tersedia di zona ini/);
+      const dpKosong = await pratinjau(a, dp());
+      expect(dpKosong.status).toBe(200);
+      // AL-02: web menonaktifkan opsi antar rumah dari flag ini (pratinjau drop point zona yang sama).
+      expect(dpKosong.json["tujuan"]).toMatchObject({ antarRumahTersedia: false });
+    } finally {
+      await q(`UPDATE zona SET ongkir_minimum_rp = 0 WHERE id = $1`, [v("zona1")]);
+    }
   });
 
   it("CD-07: promo diskon berlaku untuk pesanan individu (tampil terpisah, kuota direservasi), tanpa biaya admin", async () => {

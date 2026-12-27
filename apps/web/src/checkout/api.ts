@@ -81,6 +81,10 @@ export interface Pratinjau {
     readonly tagihanTerbit: boolean;
     readonly peranSaya: "HOST" | "ANGGOTA";
     readonly cutOffPada: string;
+    /** CU-03: kode zona grup; null = server lama tanpa field (antar rumah tidak ditawarkan). */
+    readonly zonaKode: string | null;
+    /** AL-02: false = ongkir minimum zona belum diisi (antar rumah nonaktif). Tidak ada → false (gagal tertutup). */
+    readonly antarRumahTersedia: boolean;
   };
   readonly tujuanSaya: {
     readonly caraKirim: CaraKirim | null;
@@ -109,6 +113,8 @@ export interface Pratinjau {
   readonly bayarSemua: BayarSemua | null;
   readonly tagihan: readonly TagihanRingkas[];
   readonly masalah: MasalahCheckout | null;
+  /** T-071: perkiraan kapasitas slot (SLOT_PENUH / BERAT_BELUM_DIISI); informasi, tidak menghalangi Siap. */
+  readonly peringatan: MasalahCheckout | null;
 }
 
 export interface HasilTerbit {
@@ -234,11 +240,22 @@ export function kePratinjau(x: unknown): Pratinjau {
     throw rusak();
   }
   const m = x["masalah"];
+  const w = x["peringatan"];
+  const dasar = x as unknown as Pratinjau;
   return {
-    ...(x as unknown as Pratinjau),
+    ...dasar,
+    grup: {
+      ...dasar.grup,
+      zonaKode: isStr(g["zonaKode"]) ? g["zonaKode"] : null,
+      antarRumahTersedia: g["antarRumahTersedia"] === true,
+    },
     masalah:
       isObj(m) && isStr(m["kode"]) && isStr(m["pesan"])
         ? { kode: m["kode"], pesan: m["pesan"] }
+        : null,
+    peringatan:
+      isObj(w) && isStr(w["kode"]) && isStr(w["pesan"])
+        ? { kode: w["kode"], pesan: w["pesan"] }
         : null,
   };
 }
@@ -272,13 +289,22 @@ export interface BodyTerbit {
   readonly totalDisetujuiRp?: number;
 }
 
+/** Path pratinjau: `?mode=HOST` (R-1) dan/atau `?pakaiSaldo=1` (CU-05), hanya bila diminta. */
+export function pathPratinjau(modeHost: boolean, pakaiSaldo: boolean): string {
+  const q = [modeHost ? "mode=HOST" : null, pakaiSaldo ? "pakaiSaldo=1" : null].filter(
+    (x): x is string => x !== null,
+  );
+  return q.length > 0 ? `/checkout?${q.join("&")}` : "/checkout";
+}
+
 export const apiCheckout = {
-  pratinjau: async (kode: string, modeHost = false) =>
+  /**
+   * `pakaiSaldo` (CU-05): minta server menghitung perkiraan saldo dipakai / sisa bayar SEBELUM Siap
+   * (`?pakaiSaldo=1`). Klien tidak pernah menghitung saldo sendiri.
+   */
+  pratinjau: async (kode: string, modeHost = false, pakaiSaldo = false) =>
     kePratinjau(
-      await mintaGrup<unknown>(
-        "GET",
-        pathApiGrup(kode, modeHost ? "/checkout?mode=HOST" : "/checkout"),
-      ),
+      await mintaGrup<unknown>("GET", pathApiGrup(kode, pathPratinjau(modeHost, pakaiSaldo))),
     ),
   ubahTujuan: (kode: string, tujuan: TujuanKirim) =>
     mintaGrup<null>("PUT", pathApiGrup(kode, "/tujuan"), { tujuan }),

@@ -298,7 +298,17 @@ describe.skipIf(!URL_ADMIN)("repo ongkir (PostgreSQL nyata)", () => {
       zonaAktif: true,
       gudangKode: "g-ongkir",
       titik: { lat: -6.21, lng: 106.6 },
+      // AL-02: ongkir minimum zona belum diisi → null (antar rumah gagal tertutup di layanan).
+      ongkirMinimumRp: null,
     });
+    await q(`UPDATE zona SET ongkir_minimum_rp = 1234 WHERE kode_konfig = 'z-ongkir'`);
+    try {
+      expect(await r.tujuan(v("akun"), { jenis: "ALAMAT", alamatId: v("alamat") })).toMatchObject({
+        ongkirMinimumRp: 1234,
+      });
+    } finally {
+      await q(`UPDATE zona SET ongkir_minimum_rp = NULL WHERE kode_konfig = 'z-ongkir'`);
+    }
     expect(
       await r.tujuan(v("akun"), { jenis: "ALAMAT", alamatId: v("alamatTanpaTitik") }),
     ).toMatchObject({ titik: null });

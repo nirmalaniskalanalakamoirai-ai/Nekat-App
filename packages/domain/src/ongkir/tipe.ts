@@ -50,7 +50,9 @@ export type KodeGalatOngkir =
   /** Hasil melewati bilangan bulat aman (tidak mungkin ditagihkan). */
   | "ONGKIR_TERLALU_BESAR"
   /** bagiOngkir: penerima sisa bukan peserta antar rumah. */
-  | "PENERIMA_SISA_TIDAK_VALID";
+  | "PENERIMA_SISA_TIDAK_VALID"
+  /** AL-02: ongkir minimum zona belum diisi pemilik → antar rumah zona itu tidak tersedia (gagal tertutup). */
+  | "ONGKIR_MINIMUM_KOSONG";
 
 export const PESAN_GALAT_ONGKIR: Readonly<Record<KodeGalatOngkir, string>> = {
   ARMADA_KOSONG: "Antar ke rumah belum tersedia. Ambil sendiri di drop point.",
@@ -63,6 +65,7 @@ export const PESAN_GALAT_ONGKIR: Readonly<Record<KodeGalatOngkir, string>> = {
   INPUT_TIDAK_VALID: "Permintaan tidak valid.",
   ONGKIR_TERLALU_BESAR: "Pesanan terlalu besar untuk dihitung ongkirnya. Hubungi admin NEKAT.",
   PENERIMA_SISA_TIDAK_VALID: "Pembagian ongkir tidak valid.",
+  ONGKIR_MINIMUM_KOSONG: "Antar ke rumah belum tersedia di zona ini. Ambil sendiri di drop point.",
 };
 
 /** Satu kelompok unit armada sejenis dengan muatan sama (§4.3: n × armada terbesar + sisa). */

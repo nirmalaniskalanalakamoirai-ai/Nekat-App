@@ -74,6 +74,10 @@ export const INVENTARIS_RUTE: Readonly<Record<string, KelasRute>> = {
   // T-052a alamat pembeli: daftar & tambah selalu milik akun sesi.
   "GET /api/alamat": { jenis: "PEMBELI" },
   "POST /api/alamat": { jenis: "PEMBELI" },
+  // T-071 pengaturan akun H-13 (W-05, N-10) & ringkasan aturan H-08: selalu milik akun sesi, tanpa id.
+  "GET /api/akun/pengaturan": { jenis: "PEMBELI" },
+  "PUT /api/akun/pengaturan": { jenis: "PEMBELI" },
+  "GET /api/akun/ringkasan-aturan": { jenis: "PEMBELI" },
 
   // ---- Pembeli ber-id (anti-IDOR) ----
   "POST /api/tagihan/:id/bayar": { jenis: "PEMBELI_ID", sumber: "TAGIHAN" },
@@ -133,6 +137,8 @@ export const INVENTARIS_RUTE: Readonly<Record<string, KelasRute>> = {
   "GET /api/admin/ongkir": izin("ongkir.ubah"),
   "PATCH /api/admin/ongkir/armada/:kode": izin("ongkir.ubah"),
   "POST /api/admin/ongkir/armada/:kode/tarif": izin("ongkir.ubah"),
+  // T-071 AL-02: ongkir minimum antar rumah per zona (angka pemilik).
+  "PATCH /api/admin/ongkir/zona/:kode": izin("ongkir.ubah"),
   "GET /api/admin/promo": izin("promo.ubah"),
   "PUT /api/admin/promo/konfigurasi": izin("konfigurasi.ubah"),
   "POST /api/admin/promo/diskon/pratinjau": izin("promo.ubah"),
@@ -166,6 +172,9 @@ export const INVENTARIS_RUTE: Readonly<Record<string, KelasRute>> = {
   "POST /api/admin/pengiriman/slot/:id/picking/unduh": izin("pengiriman.lihat"),
   "POST /api/admin/pengiriman/slot/:id/antar/unduh": izin("pengiriman.lihat"),
   "POST /api/admin/pengiriman/slot/:slotId/paket/:paketId/status": izin("pengiriman.ubah_status"),
+  // T-071 AL-02: verifikasi titik antar oleh kurir (kotak centang, tercatat).
+  "POST /api/admin/pengiriman/slot/:slotId/paket/:paketId/verifikasi-titik":
+    izin("pengiriman.ubah_status"),
   "POST /api/admin/pengiriman/slot/:slotId/paket/:paketId/kontak": izin("pii.lihat"),
   "POST /api/admin/pengiriman/slot/:slotId/paket/:paketId/serah-kode":
     izin("pengiriman.serah_kode"),

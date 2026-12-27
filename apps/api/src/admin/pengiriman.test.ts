@@ -47,6 +47,7 @@ const BARIS: BarisUnduhAntar = {
   beratGram: 1000,
   jumlahUnit: 1,
   bayarTunaiRp: null,
+  verifikasiTitik: "PERLU",
   penerima: '=HYPERLINK("x")',
   hp: "+6281234567890",
   alamat: "Jl. Contoh, No. 1",
@@ -105,6 +106,17 @@ function repoPalsu(
       return galat
         ? Promise.reject(galat)
         : Promise.resolve({ status: "DIKIRIM", grupSelesai: false });
+    },
+    ubahVerifikasiTitik: (m) => {
+      panggilan.push(
+        `titik:${m.slotId}:${m.paketId}:${String(m.terverifikasi)}:${m.versiSebelum}:${m.log.izinKode}`,
+      );
+      return galat
+        ? Promise.reject(galat)
+        : Promise.resolve({
+            versi: "124",
+            titikDiverifikasiPada: m.terverifikasi ? "2026-12-27T07:00:00.000Z" : null,
+          });
     },
     serahDenganKode: (m) => {
       panggilan.push(
@@ -299,6 +311,40 @@ describe("panel picking & antar T-040: izin & body", () => {
     ]);
   });
 
+  it("AL-02 verifikasi titik: izin ubah status, body ketat, repo dipanggil dengan izin tercatat", async () => {
+    const url = `/api/admin/pengiriman/slot/${SLOT}/paket/${PAKET}/verifikasi-titik`;
+    const lihat = await siapkan({ peran: "kirim_lihat" });
+    expect(
+      (
+        await lihat.app.inject({
+          method: "POST",
+          url,
+          headers: lihat.h,
+          payload: { terverifikasi: true, versiSebelum: "123" },
+        })
+      ).statusCode,
+    ).toBe(403);
+    const rp = repoPalsu();
+    const l = await siapkan({ peran: "kirim_status", repo: rp });
+    for (const payload of [
+      { terverifikasi: "ya", versiSebelum: "123" },
+      { terverifikasi: true },
+      { terverifikasi: true, versiSebelum: "123", adminId: "x" },
+    ]) {
+      const r = await l.app.inject({ method: "POST", url, headers: l.h, payload });
+      expect(r.statusCode, JSON.stringify(payload)).toBe(400);
+    }
+    const ok = await l.app.inject({
+      method: "POST",
+      url,
+      headers: l.h,
+      payload: { terverifikasi: true, versiSebelum: "123" },
+    });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json()).toEqual({ versi: "124", titikDiverifikasiPada: "2026-12-27T07:00:00.000Z" });
+    expect(rp.panggilan).toContain(`titik:${SLOT}:${PAKET}:true:123:pengiriman.ubah_status`);
+  });
+
   it("galat repo → 404 / 409 / 422; repo kosong → 503", async () => {
     for (const [kode, http] of [
       ["TIDAK_ADA", 404],
@@ -375,6 +421,9 @@ describe("CSV picking & antar", () => {
     expect(dengan.split("\r\n")[0]).toContain("penerima,hp,alamat");
     expect(dengan).toContain(`"'=HYPERLINK(""x"")"`);
     expect(dengan).toContain(`"Jl. Contoh, No. 1"`);
+    // AL-02: kolom verifikasi titik untuk kurir.
+    expect(tanpa.split("\r\n")[0]).toMatch(/,bayar_tunai_rp,verifikasi_titik$/);
+    expect(tanpa.split("\r\n")[1]).toMatch(/,PERLU$/);
     expect(csvPicking([]).split("\r\n")[0]).toBe(
       "kode_sku,nama_barang,satuan_dasar,qty_total,kode_paket,qty_paket,cara_kirim,drop_point",
     );
