@@ -1,5 +1,11 @@
 # Progress
 
+**Update 27 Des WIB (malam, sesi interaktif):**
+- #95 T-068 di-merge (migrasi 0032).
+- PR baru: **#96 T-072** admin/COD/login (migrasi 0033; CS tidak bisa unduh kontak massal) dan **#97 T-071** checkout & web pembeli (migrasi 0034, ditumpuk di atas #96). Reviewer + Auditor LULUS setelah perbaikan.
+- ⚠️ #97: antar rumah mati di semua zona sampai owner mengisi ongkir minimum per zona (AL-02 gagal tertutup).
+- Urutan merge: #96 → #97. Berikutnya: T-069 terbit otomatis J-04, T-070 cut-off per peserta + akuntansi ongkir.
+
 **Update 27 Des WIB (sesi interaktif):**
 - #92 (T-063), #93 (T-066), #94 (T-067) sudah di-merge. #95 T-068: sedang digabung dengan main + migrasi dinomori ulang 0030 → 0032.
 - **Sedang dikerjakan sesi ini (hindari duplikasi oleh run terjadwal):** T-071 checkout & web pembeli (BS-04, AL-02, CU-03, CU-05, K-49, W-05/N-10/SK-08) dan T-072 admin/COD/login (AG-06, AG-01, K-53, K-54, W-06, AL-04).
