@@ -3,6 +3,7 @@
 // (nama/HP/alamat tidak dipilih; K-32). Nominal tagihan hanya untuk pembayar.
 import { sql } from "drizzle-orm";
 import type { Db } from "../koneksi.js";
+import { bacaInfoSlotDipindah, type InfoSlotDipindah } from "./minta-batal-anggota.js";
 
 export interface BarisPesananMentah {
   readonly pesertaId: string;
@@ -44,12 +45,14 @@ export interface DetailPesananMentah extends BarisPesananMentah {
     readonly dibatalkan: boolean;
   }[];
   readonly kreditSaldoRp: number;
+  /** T-067 (AG-09): grup dipindah slot F-21 → info minta batal; null = tidak terdampak. */
+  readonly slotDipindah: InfoSlotDipindah | null;
 }
 
 export interface RepoStatusPesanan {
   daftar(akunId: string, batas: number): Promise<BarisPesananMentah[]>;
   /** null = tidak ada / bukan milik akun (404 yang sama, tanpa membedakan). */
-  detail(akunId: string, pesertaId: string): Promise<DetailPesananMentah | null>;
+  detail(akunId: string, pesertaId: string, sekarang?: Date): Promise<DetailPesananMentah | null>;
 }
 
 type Mentah = Record<string, unknown>;
@@ -124,7 +127,7 @@ export function buatRepoStatusPesanan(db: Db): RepoStatusPesanan {
       return r.rows.map((b) => keBaris(b, akunId));
     },
 
-    async detail(akunId, pesertaId) {
+    async detail(akunId, pesertaId, sekarang = new Date()) {
       const r = await db.execute<Mentah>(sql`
         SELECT ${KOLOM}, dp.nama AS nama_drop_point ${DARI}
           LEFT JOIN drop_point dp ON dp.id = p.drop_point_id
@@ -180,6 +183,13 @@ export function buatRepoStatusPesanan(db: Db): RepoStatusPesanan {
           dibatalkan: x.dibatalkan,
         })),
         kreditSaldoRp: Number(kredit.rows[0]?.jumlah ?? 0),
+        slotDipindah: await bacaInfoSlotDipindah(db, {
+          akunId,
+          pesertaId,
+          statusPeserta: dasar.statusPeserta,
+          grupId: dasar.grupId,
+          sekarang,
+        }),
       };
     },
   };

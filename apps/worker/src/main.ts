@@ -127,7 +127,7 @@ try {
   process.exit(1);
 }
 const repoSinkron = buatRepoSinkronInventori(db);
-const repoOutbox = buatRepoOutboxPicking(db);
+const repoOutbox = buatRepoOutboxPicking(db, { sumberStok: konfigurasi.inventory.sumber });
 
 const boss = buatWorker(konfigurasi, { buatSkema: await perluBuatSkemaPgBoss(db) });
 console.info(`[worker] sumber inventori: ${konfigurasi.inventory.sumber}`);
@@ -163,6 +163,7 @@ const pemegangCutoff = `${hostname()}:${String(process.pid)}:${randomBytes(4).to
 const portStokCutoff = buatPortStokCutoff({
   inventory,
   repo: repoCutoff,
+  sumberStok: konfigurasi.inventory.sumber,
   maksUmurDataMenit: konfigurasi.inventory.maksUmurDataMenit,
 });
 // Batas usia modal P-10 diturunkan di dalam port dari `sumber` + `maksUmurDataMenit` (`batasUsiaModalP10`,

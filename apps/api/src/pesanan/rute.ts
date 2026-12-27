@@ -1,15 +1,24 @@
 // Rute status pesanan pembeli (T-035, T-007 H-11):
 //   GET /api/pesanan       → daftar pesanan milik akun sesi (terbaru dulu, maks 100)
 //   GET /api/pesanan/:id   → detail satu pesanan (`peserta_grup.id`) milik akun sesi
+//   POST /api/pesanan/:id/minta-batal → T-067 (AG-09): anggota minta batal setelah jadwal grup dipindah F-21.
+//     CSRF lewat hook autentikasi (mutasi); idempoten (permintaan ulang → 200 hasil yang sama).
 // AUTENTIKASI: `hookAutentikasi` bersama (sesi login OTP T-016). `akunId` HANYA dari sesi. Pesanan akun lain
 // dan id yang tidak ada → 404 yang SAMA (tanpa IDOR, tanpa membedakan). Tanpa PII anggota lain (K-32):
 // repo tidak membaca nama/HP/alamat; nominal tagihan hanya untuk pembayarnya. `Cache-Control: no-store`.
-import type { BarisPesananMentah, DetailPesananMentah, RepoStatusPesanan } from "@nekat/db";
-import { statusPesanan } from "@nekat/domain";
+import type {
+  BarisPesananMentah,
+  DetailPesananMentah,
+  KodeTolakMintaBatal,
+  RepoMintaBatalAnggota,
+  RepoStatusPesanan,
+} from "@nekat/db";
+import { statusPesanan, TEKS_HALANGAN_MINTA_BATAL } from "@nekat/domain";
 import {
   keRupiah,
   daftarPesananSchema,
   detailPesananSchema,
+  hasilMintaBatalSchema,
   type DetailPesanan,
   type RingkasanPesanan,
 } from "@nekat/shared";
@@ -29,6 +38,8 @@ import {
 export interface OpsiRutePesanan {
   /** null = DB belum dikonfigurasi (503 setelah lolos autentikasi). */
   readonly repo: RepoStatusPesanan | null;
+  /** T-067: null/tidak ada = minta batal belum dikonfigurasi (503 setelah autentikasi). */
+  readonly mintaBatal?: RepoMintaBatalAnggota | null;
   readonly autentikasi?: AutentikasiPembeli;
   readonly jam?: () => Date;
 }
@@ -42,7 +53,26 @@ const GALAT = {
   TIDAK_DITEMUKAN: { kode: "PESANAN_TIDAK_DITEMUKAN", pesan: "Pesanan tidak ditemukan." },
   BELUM_SIAP: { kode: "PESANAN_BELUM_SIAP", pesan: "Layanan sedang gangguan. Coba lagi nanti." },
   INTERNAL: { kode: "INTERNAL", pesan: "Terjadi kesalahan. Coba lagi nanti." },
+  PERLU_CS: {
+    kode: "BATAL_PERLU_CS",
+    pesan: "Pembatalan belum bisa diproses otomatis. Hubungi CS NEKAT dan sebutkan pesanan ini.",
+  },
+  PEMBAYAR_TIDAK_AKTIF: {
+    kode: "PEMBAYAR_TIDAK_AKTIF",
+    pesan: "Akun pembayar tagihan ini sedang tidak aktif. Hubungi CS NEKAT untuk pembatalan.",
+  },
 } as const;
+
+/** Galat minta batal (T-067): kode stabil + teks Indonesia. */
+export function galatMintaBatal(kode: Exclude<KodeTolakMintaBatal, "TIDAK_DITEMUKAN">): {
+  kode: string;
+  pesan: string;
+} {
+  if (kode === "PEMBAYAR_TIDAK_AKTIF") return GALAT.PEMBAYAR_TIDAK_AKTIF;
+  return { kode: `BATAL_${kode}`, pesan: TEKS_HALANGAN_MINTA_BATAL[kode] };
+}
+
+const POLA_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 function ringkas(b: BarisPesananMentah, sekarang: Date) {
   const inv = b.invoice;
@@ -80,6 +110,23 @@ function ringkas(b: BarisPesananMentah, sekarang: Date) {
   return { ringkasan, langkah: s.langkah, status: s.status };
 }
 
+function keSlotDipindah(d: DetailPesananMentah): DetailPesanan["slotDipindah"] {
+  const s = d.slotDipindah;
+  if (!s) return null;
+  const batal = s.dibatalkan;
+  const dana = batal ? batal.jumlahRp : s.danaRp;
+  return {
+    dipindahPada: s.dipindahPada.toISOString(),
+    batasBatalPada: s.batasPada.toISOString(),
+    bisaBatal: batal === null && s.halangan === null && s.danaRp !== null,
+    alasanTidakBisa: batal === null && s.halangan ? TEKS_HALANGAN_MINTA_BATAL[s.halangan] : null,
+    danaKembaliRp:
+      s.sayaPembayar && dana !== null && Number.isSafeInteger(dana) ? keRupiah(dana) : null,
+    keSaldoHost: s.pembayarAkunId !== null && !s.sayaPembayar,
+    dibatalkanPada: batal ? batal.pada.toISOString() : null,
+  };
+}
+
 export function keDetailPesanan(d: DetailPesananMentah, sekarang: Date): DetailPesanan {
   const { ringkasan, langkah, status } = ringkas(d, sekarang);
   const inv = d.invoice;
@@ -112,6 +159,7 @@ export function keDetailPesanan(d: DetailPesananMentah, sekarang: Date): DetailP
       : null,
     barang: d.barang.filter((x) => x.qty > 0),
     kreditSaldoRp: keRupiah(d.kreditSaldoRp),
+    slotDipindah: keSlotDipindah(d),
     langkah: [...langkah],
     waktuServer: sekarang.toISOString(),
   };
@@ -178,12 +226,65 @@ export const rutePesanan: FastifyPluginCallbackZod<OpsiRutePesanan> = (r, opsi, 
       if (!sesi) return reply.code(401).send(GALAT_BELUM_MASUK);
       if (!opsi.repo) return reply.code(503).send(GALAT.BELUM_SIAP);
       const id = req.params.id.toLowerCase();
-      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)) {
+      if (!POLA_UUID.test(id)) {
         return reply.code(404).send(GALAT.TIDAK_DITEMUKAN);
       }
-      const d = await opsi.repo.detail(sesi.akunId, id);
+      const sekarang = jam();
+      const d = await opsi.repo.detail(sesi.akunId, id, sekarang);
       if (!d) return reply.code(404).send(GALAT.TIDAK_DITEMUKAN);
-      return reply.send(keDetailPesanan(d, jam()));
+      return reply.send(keDetailPesanan(d, sekarang));
+    },
+  );
+
+  r.post(
+    "/api/pesanan/:id/minta-batal",
+    {
+      schema: {
+        params: z.object({ id: z.string().max(64) }),
+        // Tanpa isi: nominal & tujuan dana dihitung server di dalam kunci (tidak pernah dari klien).
+        body: z.strictObject({}).optional(),
+        response: {
+          200: hasilMintaBatalSchema,
+          400: skemaGalat,
+          401: skemaGalat,
+          403: skemaGalat,
+          404: skemaGalat,
+          409: skemaGalat,
+          503: skemaGalat,
+        },
+      },
+    },
+    async (req, reply) => {
+      const sesi = req.akunSesi;
+      if (!sesi) return reply.code(401).send(GALAT_BELUM_MASUK);
+      if (!opsi.mintaBatal) return reply.code(503).send(GALAT.BELUM_SIAP);
+      const id = req.params.id.toLowerCase();
+      if (!POLA_UUID.test(id)) return reply.code(404).send(GALAT.TIDAK_DITEMUKAN);
+      const h = await opsi.mintaBatal.minta({
+        akunId: sesi.akunId,
+        pesertaId: id,
+        sekarang: jam(),
+      });
+      if (!h.ok) {
+        if (h.kode === "TIDAK_DITEMUKAN") return reply.code(404).send(GALAT.TIDAK_DITEMUKAN);
+        // Pembayar tidak aktif: status akun pembayar lain tidak dibuka ke anggota (pesan umum CS).
+        if (h.kode === "PEMBAYAR_TIDAK_AKTIF" && h.sayaPembayar !== true) {
+          return reply.code(409).send(GALAT.PERLU_CS);
+        }
+        return reply.code(409).send(galatMintaBatal(h.kode));
+      }
+      // Log hanya kode & id (tanpa nominal/PII).
+      req.log.info(
+        { pesertaId: id, duplikat: h.duplikat, grupBatal: h.grupBatal },
+        "minta batal anggota",
+      );
+      return reply.send({
+        dibatalkan: true as const,
+        sudahSebelumnya: h.duplikat,
+        danaKembaliRp: h.keSaldoPembayarLain ? null : keRupiah(h.jumlahRp),
+        keSaldoHost: h.keSaldoPembayarLain,
+        dibatalkanPada: h.dibatalkanPada.toISOString(),
+      });
     },
   );
   selesai();

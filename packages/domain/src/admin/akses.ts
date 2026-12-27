@@ -71,6 +71,15 @@ export const IZIN = {
   COD_TUNAI_SETUJUI: "cod.tunai_setujui",
   /** Catat gagal antar / penolakan pesanan COD (§10.3). */
   COD_ANTAR_CATAT: "cod.antar_catat",
+  // T-063 (keputusan.md §17 sementara): izin terpisah per tindakan (TOTP ulang + alasan).
+  /** IND-04: jadwalkan ulang paket COD yang gagal antar ke slot lain (CD-09: tanpa jadwal ulang otomatis). */
+  COD_JADWAL_ULANG: "cod.jadwal_ulang",
+  /** IND-05/PK-04: catat barang pesanan individu yang batal kembali ke gudang (paket KEMBALI + retur stok). */
+  PENGIRIMAN_RETUR: "pengiriman.retur",
+  /** AC-02: catat selisih tunai COD (piutang/kerugian) — menunggu persetujuan owner lain. */
+  COD_SELISIH_CATAT: "cod.selisih_catat",
+  /** AC-02: setujui/tolak catatan selisih tunai admin LAIN (seed: hanya owner). */
+  COD_SELISIH_SETUJUI: "cod.selisih_setujui",
   // T-065 (migrasi 0026→0029 saat merge): operasi pembayaran four-eyes (TT-04/AG-02/AG-03, DIPUTUSKAN 2026-12-24
   // sementara). Pengaju: owner & admin. Pemutus: hanya owner (setara `saldo.setujui`, karena memindah uang ke
   // saldo); pemutus wajib admin LAIN dari pengaju (CHECK DB).

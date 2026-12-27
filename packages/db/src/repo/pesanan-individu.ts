@@ -134,7 +134,13 @@ export interface PesananIndividuRingkas {
     readonly siapDiambilPada: Date | null;
     readonly diterimaPada: Date | null;
     readonly tidakDiambilPada: Date | null;
+    /** T-063 IND-05: barang kembali ke gudang (status KEMBALI). */
+    readonly kembaliPada: Date | null;
   } | null;
+  /** T-063 IND-04: berapa kali pengantaran dijadwalkan ulang (0 = belum pernah). */
+  readonly jumlahJadwalUlang: number;
+  /** T-063 IND-08: alasan pesanan dibatalkan NEKAT (SLOT_BATAL) — Xendit LUNAS tetap LUNAS, dana ke saldo. */
+  readonly alasanBatal: string | null;
   readonly baris: readonly {
     readonly nama: string;
     readonly qty: number;
@@ -313,6 +319,9 @@ async function bacaRingkas(
     siap_diambil_pada: Date | string | null;
     diterima_pada: Date | string | null;
     tidak_diambil_pada: Date | string | null;
+    kembali_pada: Date | string | null;
+    jumlah_jadwal_ulang: number;
+    alasan_batal: string | null;
   }>(sql`
     SELECT i.id, i.nomor, i.status, i.metode_bayar, p.cara_kirim, i.total_rp::text AS total_rp,
            i.ongkir_rp::text AS ongkir_rp, i.potongan_rp::text AS potongan_rp,
@@ -320,7 +329,8 @@ async function bacaRingkas(
            i.sisa_bayar_rp::text AS sisa_bayar_rp, i.diterbitkan_pada, i.kedaluwarsa_pada, i.lunas_pada,
            s.id AS slot_id, s.tanggal::text AS tanggal, s.mulai::text AS mulai, s.selesai::text AS selesai,
            s.cut_off_pada, pk.status AS paket_status, pk.dibuat_pada AS paket_dibuat_pada, pk.dikirim_pada,
-           pk.siap_diambil_pada, pk.diterima_pada, pk.tidak_diambil_pada
+           pk.siap_diambil_pada, pk.diterima_pada, pk.tidak_diambil_pada, pk.kembali_pada,
+           p.jumlah_jadwal_ulang, p.alasan_batal
       FROM pesanan_individu p
       JOIN invoice i ON i.id = p.invoice_id
       JOIN slot_kirim s ON s.id = p.slot_kirim_id
@@ -388,7 +398,10 @@ async function bacaRingkas(
             siapDiambilPada: waktuAtauNull(x.siap_diambil_pada),
             diterimaPada: waktuAtauNull(x.diterima_pada),
             tidakDiambilPada: waktuAtauNull(x.tidak_diambil_pada),
+            kembaliPada: waktuAtauNull(x.kembali_pada),
           },
+    jumlahJadwalUlang: x.jumlah_jadwal_ulang,
+    alasanBatal: x.alasan_batal,
     baris: perInvoice.get(x.id) ?? [],
   }));
 }

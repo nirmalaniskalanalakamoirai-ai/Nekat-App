@@ -1,13 +1,14 @@
 // H-11 Status pesanan — detail `/pesanan/:id` (T-007 §5 H-11, T-035). Urutan: status besar → garis waktu →
 // kartu aksi → barang → tagihan → kredit Poin NEKAT → bantuan. Garis waktu = daftar berurutan dengan
 // langkah aktif `aria-current="step"`; status tidak hanya warna.
-import { useQuery } from "@tanstack/react-query";
-import type { DetailPesanan } from "@nekat/shared";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { DetailPesanan, SlotDipindahPesanan } from "@nekat/shared";
+import { useState } from "react";
 import { Link, Navigate, useLocation, useParams } from "react-router";
 import { useOnline } from "../jaringan/online";
 import { tujuanBilaBelumMasuk } from "../masuk/tujuan";
 import { rupiah } from "../tagihan/format";
-import { ambilDetailPesanan, GalatPesanan } from "./api";
+import { ambilDetailPesanan, GalatPesanan, mintaBatalPesanan } from "./api";
 import { KartuKodeAmbil } from "./KartuKodeAmbil";
 import {
   jamSlot,
@@ -15,7 +16,9 @@ import {
   nadaStatus,
   T,
   tanggalSlot,
+  teksSlotDipindah,
   teksStatus,
+  TS,
   waktuSingkat,
 } from "./teks";
 import "./pesanan.css";
@@ -91,12 +94,14 @@ function Detail({ d, online }: { d: DetailPesanan; online: boolean }) {
 
       <div className={`card pesanan__status-besar pesanan__status-besar--${nada || "netral"}`}>
         <p className="pesanan__status-teks" role="status">
-          {teksStatus(r.status, {
-            kedaluwarsaPada: r.kedaluwarsaPada,
-            cutOffPada: r.slot.cutOffPada,
-            kreditSaldoRp: d.kreditSaldoRp,
-            namaDropPoint: d.namaDropPoint,
-          })}
+          {d.slotDipindah?.dibatalkanPada
+            ? TS.statusBatal
+            : teksStatus(r.status, {
+                kedaluwarsaPada: r.kedaluwarsaPada,
+                cutOffPada: r.slot.cutOffPada,
+                kreditSaldoRp: d.kreditSaldoRp,
+                namaDropPoint: d.namaDropPoint,
+              })}
         </p>
         <p className="pesanan__jadwal">
           {T.jadwal}: {tanggalSlot(r.slot.tanggal)} · {jamSlot(r.slot.mulai, r.slot.selesai)} WIB
@@ -109,6 +114,8 @@ function Detail({ d, online }: { d: DetailPesanan; online: boolean }) {
               : ""}
         </p>
       </div>
+
+      {d.slotDipindah && <KartuSlotDipindah pesertaId={r.id} s={d.slotDipindah} online={online} />}
 
       {/* T-062: kode ambil drop point (hanya pemilik paket; server yang memutuskan) */}
       {r.status === "SIAP_DIAMBIL" && (
@@ -224,6 +231,101 @@ function Detail({ d, online }: { d: DetailPesanan; online: boolean }) {
       )}
 
       <p className="pesanan__catatan">{T.bantuan}</p>
+    </section>
+  );
+}
+
+/**
+ * T-067 (AG-09): tujuan tombol WA-16 "Pilih tetap kirim atau batalkan di aplikasi". "Tetap kirim" tidak
+ * mengirim apa pun ke server (pesanan memang tetap dikirim); "Batalkan pesanan" minta konfirmasi dulu, lalu
+ * POST idempoten (tombol dikunci selama memproses; ketuk ganda tetap aman di server).
+ */
+function KartuSlotDipindah({
+  pesertaId,
+  s,
+  online,
+}: {
+  pesertaId: string;
+  s: SlotDipindahPesanan;
+  online: boolean;
+}) {
+  const qc = useQueryClient();
+  const [tahap, setTahap] = useState<"pilih" | "konfirmasi" | "tetap">("pilih");
+  const m = useMutation({
+    mutationFn: () => mintaBatalPesanan(pesertaId),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: ["pesanan"] });
+    },
+  });
+  const t = teksSlotDipindah(s);
+  return (
+    <section className="card l-stack pesanan__pindah" aria-labelledby="judul-slot-dipindah">
+      <h2 id="judul-slot-dipindah">{t.judul}</h2>
+      <p>{t.isi}</p>
+      {t.dana && <p className="pesanan__catatan">{t.dana}</p>}
+      {m.isSuccess && (
+        <p className="pesanan__info" role="status">
+          {TS.berhasil}
+        </p>
+      )}
+      {m.isError && (
+        <p className="pesanan__galat" role="alert">
+          {m.error instanceof GalatPesanan ? m.error.message : T.gangguan}
+        </p>
+      )}
+      {s.bisaBatal && !m.isSuccess && tahap === "pilih" && (
+        <div className="l-stack">
+          <button
+            type="button"
+            className="btn btn--secondary btn--block"
+            onClick={() => {
+              setTahap("tetap");
+            }}
+          >
+            {TS.tetapKirim}
+          </button>
+          <button
+            type="button"
+            className="btn btn--ghost btn--block"
+            onClick={() => {
+              setTahap("konfirmasi");
+            }}
+          >
+            {TS.batalkan}
+          </button>
+        </div>
+      )}
+      {s.bisaBatal && tahap === "tetap" && (
+        <p className="pesanan__info" role="status">
+          {TS.tetapKirimInfo}
+        </p>
+      )}
+      {s.bisaBatal && !m.isSuccess && tahap === "konfirmasi" && (
+        <div className="l-stack" role="group" aria-labelledby="judul-konfirmasi-batal">
+          <h3 id="judul-konfirmasi-batal">{TS.konfirmasiJudul}</h3>
+          <p>{TS.konfirmasiIsi}</p>
+          <button
+            type="button"
+            className="btn btn--primary btn--block"
+            disabled={m.isPending || !online}
+            onClick={() => {
+              m.mutate();
+            }}
+          >
+            {m.isPending ? TS.memproses : TS.yaBatalkan}
+          </button>
+          <button
+            type="button"
+            className="btn btn--ghost btn--block"
+            disabled={m.isPending}
+            onClick={() => {
+              setTahap("pilih");
+            }}
+          >
+            {TS.kembali}
+          </button>
+        </div>
+      )}
     </section>
   );
 }

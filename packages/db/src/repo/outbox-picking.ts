@@ -2,7 +2,7 @@
 // InventorySource, retry berjenjang sampai 6 jam, lalu GAGAL + antrean tinjauan admin.
 // Payload = PermintaanPicking (tanpa nama/HP/alamat; divalidasi skema ketat sebelum disimpan).
 import type { EntriOutboxPicking, KlaimOutbox, RepoOutboxPicking } from "@nekat/domain";
-import { permintaanPickingSchema } from "@nekat/shared";
+import { permintaanPickingSchema, type NamaSumberInventory } from "@nekat/shared";
 import { and, eq, sql } from "drizzle-orm";
 import type { Db } from "../koneksi.js";
 import { antreanTinjauan, logAudit, outbox } from "../skema/index.js";
@@ -25,7 +25,16 @@ function milikKlaim(k: KlaimOutbox) {
   return and(eq(outbox.id, k.id), eq(outbox.status, "MENUNGGU"), eq(outbox.percobaan, k.percobaan));
 }
 
-export function buatRepoOutboxPicking(db: Db): RepoOutboxPicking {
+export interface OpsiRepoOutboxPicking {
+  /**
+   * INVENTORY_SOURCE aktif (T-066). `local` → picking diterima mengurangi `stok_lokasi.tersedia` di transaksi
+   * yang sama; `gudang` → stok tetap snapshot Gudang (tidak disentuh).
+   */
+  readonly sumberStok: NamaSumberInventory;
+}
+
+export function buatRepoOutboxPicking(db: Db, opsi: OpsiRepoOutboxPicking): RepoOutboxPicking {
+  const stok = { stokLokal: opsi.sumberStok === "local" };
   return {
     async antrekan(p) {
       const r = permintaanPickingSchema.parse(p);
@@ -64,7 +73,10 @@ export function buatRepoOutboxPicking(db: Db): RepoOutboxPicking {
                    SELECT 1 FROM invoice i
                     WHERE i.id = outbox.invoice_id
                       AND ((i.metode_bayar = 'COD' AND i.status IN ('DITERBITKAN', 'LUNAS'))
-                           OR (i.metode_bayar = 'XENDIT' AND i.status = 'LUNAS'))))
+                           OR (i.metode_bayar = 'XENDIT' AND i.status = 'LUNAS'))
+                      -- T-063 IND-08: pesanan yang slotnya batal tidak dipicking.
+                      AND NOT EXISTS (SELECT 1 FROM pesanan_individu pi WHERE pi.invoice_id = i.id
+                                       AND pi.dibatalkan_pada IS NOT NULL)))
            ORDER BY kirim_setelah
            LIMIT ${batas}
            FOR UPDATE SKIP LOCKED
@@ -86,13 +98,15 @@ export function buatRepoOutboxPicking(db: Db): RepoOutboxPicking {
         // T-052c: picking pesanan individu (outbox.invoice_id) → reservasi_stok invoice FOR UPDATE → invoice
         // FOR SHARE (urutan pembayaran.md §3.5, sama dengan pembatalan COD) → outbox → paket individu.
         // Hanya pemegang klaim yang menang (milikKlaim) → transisi & paket tepat sekali walau dua worker.
+        // T-066 (mode lokal): stok_lokasi dikunci sesudah grup (di terapkanPickingDiterima, sebelum peserta) /
+        // sebelum reservasi invoice (kunciInvoicePicking), lalu dikurangi hanya bila transisi terjadi.
         const asal = await tx.execute<{ grup_id: string | null; invoice_id: string | null }>(
           sql`SELECT grup_id, invoice_id FROM outbox WHERE id = ${klaim.id}`,
         );
         const grupId = asal.rows[0]?.grup_id ?? null;
         const invoiceId = asal.rows[0]?.invoice_id ?? null;
         const statusGrup = grupId ? await kunciGrupPicking(tx, grupId) : null;
-        const inv = invoiceId ? await kunciInvoicePicking(tx, invoiceId) : null;
+        const inv = invoiceId ? await kunciInvoicePicking(tx, invoiceId, stok) : null;
         const r = await tx
           .update(outbox)
           .set({ status: "TERKIRIM", terkirimPada: sekarang, galatTerakhir: null })
@@ -106,8 +120,8 @@ export function buatRepoOutboxPicking(db: Db): RepoOutboxPicking {
           refId: invoiceId ?? hasil.grupId,
           data: { status: hasil.status, referensiSumber: hasil.referensiSumber },
         });
-        if (grupId) await terapkanPickingDiterima(tx, grupId, statusGrup, sekarang);
-        if (invoiceId) await terapkanPickingIndividuDiterima(tx, invoiceId, inv, sekarang);
+        if (grupId) await terapkanPickingDiterima(tx, grupId, statusGrup, sekarang, stok);
+        if (invoiceId) await terapkanPickingIndividuDiterima(tx, invoiceId, inv, sekarang, stok);
         return true;
       });
     },

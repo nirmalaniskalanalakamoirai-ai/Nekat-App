@@ -276,6 +276,8 @@ describe.skipIf(!URL_ADMIN)("T-023 cut-off grup J-05 (PostgreSQL nyata)", () => 
       },
       repo,
       maksUmurDataMenit: 15,
+      // Konfirmasi tiruan (bukan LocalInventory) → jalur CO-06 biasa.
+      sumberStok: "gudang",
       tidur: () => Promise.resolve(),
     }),
     harga: portHarga,
@@ -636,6 +638,8 @@ describe.skipIf(!URL_ADMIN)("T-023 cut-off grup J-05 (PostgreSQL nyata)", () => 
           },
           repo,
           maksUmurDataMenit: 15,
+          // Konfirmasi tiruan (bukan LocalInventory) → jalur CO-06 biasa.
+          sumberStok: "gudang",
           tidur: () => Promise.resolve(),
         }),
       }),
@@ -1002,6 +1006,8 @@ describe.skipIf(!URL_ADMIN)("T-023 cut-off grup J-05 (PostgreSQL nyata)", () => 
       },
       repo,
       maksUmurDataMenit: 15,
+      // Konfirmasi tiruan (bukan LocalInventory) → jalur CO-06 biasa.
+      sumberStok: "gudang",
     });
     const slotA = await buatSlot();
     const A = await buatGrup(slotA, [{ qty: 3 }, { qty: 3 }, { qty: 3 }]);
@@ -1126,6 +1132,8 @@ describe.skipIf(!URL_ADMIN)("T-023 cut-off grup J-05 (PostgreSQL nyata)", () => 
       },
       repo,
       maksUmurDataMenit: 15,
+      // Konfirmasi tiruan (bukan LocalInventory) → jalur CO-06 biasa.
+      sumberStok: "gudang",
     });
     for (let i = 0; i < 4; i++) {
       await jalankanCutoff(opsi(waktuUji(), { stok: gagal }));

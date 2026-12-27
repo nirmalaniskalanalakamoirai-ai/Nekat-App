@@ -395,6 +395,37 @@ export function DetailGrup() {
         </table>
       )}
 
+      {(g.batalAnggota ?? []).length > 0 && (
+        <>
+          <h2>Anggota minta batal (jadwal dipindah)</h2>
+          <table className="adm-tabel">
+            <thead>
+              <tr>
+                <th scope="col">Peserta</th>
+                <th scope="col">Dana kembali ke</th>
+                <th scope="col">Nominal</th>
+                <th scope="col">Waktu</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(g.batalAnggota ?? []).map((b) => (
+                <tr key={`${b.peserta}-${b.dibuatPada}`}>
+                  <td data-label="Peserta">{b.peserta}</td>
+                  <td data-label="Dana kembali ke">Saldo {b.penerimaDana}</td>
+                  <td data-label="Nominal">{rupiah(b.jumlahRp)}</td>
+                  <td data-label="Waktu">{waktu(b.dibuatPada)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="adm-catatan">
+            Peserta ini tidak dibuatkan paket. Permintaan picking yang belum pernah dikirim sudah
+            disesuaikan; bila sudah pernah dicoba kirim ke gudang sebelum pembatalan (lihat log),
+            barangnya perlu dikeluarkan dari picking secara manual.
+          </p>
+        </>
+      )}
+
       <h2>Tinjauan & evaluasi ulang</h2>
       <ul className="l-stack adm-daftar">
         {g.tinjauan.map((t) => (
