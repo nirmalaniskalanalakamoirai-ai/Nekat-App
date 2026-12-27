@@ -138,6 +138,22 @@ describe("HalamanCheckout (render statis)", () => {
     expect(html).toMatch(/aria-disabled="true"[^>]*>Terbitkan tagihan</);
   });
 
+  it("T-069 N-06: host bisa Siap sebagai cadangan terbit otomatis; sudah Siap → batal Siap", () => {
+    const html = render(sebagaiHost(pratinjauContoh()));
+    expect(html).toContain("Bila tagihan tidak sempat kamu terbitkan");
+    expect(html).toContain(">Saya Siap · Rp21.111</button>");
+    const siap = render(
+      sebagaiHost(
+        pratinjauContoh({
+          siap: { saya: true, pakaiSaldo: false, belumSiap: 1, totalDisetujuiRp: 21_111 },
+        }),
+      ),
+    );
+    expect(siap).toContain("Kamu sudah Siap");
+    expect(siap).toContain(">Batal Siap</button>");
+    expect(siap).not.toContain("Saya Siap · Rp");
+  });
+
   it("host: semua Siap, SENDIRI tanpa saldo → tombol terbitkan aktif TANPA nominal (CK-14)", () => {
     const html = render(
       sebagaiHost(

@@ -272,7 +272,7 @@ describe("rencanaPersiapan (di batas)", () => {
     expect(r.dikeluarkan).toEqual([]);
     expect(r.batalK11).toEqual([host.pesertaId, batal.pesertaId].sort());
     expect(r.hostBaru).toEqual({ pesertaId: lanjut.pesertaId, akunId: lanjut.akunId });
-    void belum;
+    expect(r.dikeluarkan).not.toContain(belum.pesertaId);
   });
 
   it("host anggota LANJUT tetap host pada grup lanjut harga satuan", () => {

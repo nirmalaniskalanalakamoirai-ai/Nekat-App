@@ -602,6 +602,15 @@ function IsiCheckout({ kode }: { kode: string | null }) {
       {host ? (
         <>
           <p className="checkout__catatan">{T.peringatanTerbit}</p>
+          <BagianHostSiap
+            aksi={aksi}
+            sibuk={sibuk}
+            online={online}
+            onSiap={kirimSiap}
+            onBatalSiap={() => {
+              siapM.mutate({ siap: false, pakaiSaldo: false });
+            }}
+          />
         </>
       ) : (
         <BagianAnggota
@@ -1012,6 +1021,62 @@ function BagianHost({
           pHost?.masalah && <p className="checkout__catatan">{pHost.masalah.pesan}</p>
         ))}
     </div>
+  );
+}
+
+/**
+ * T-069 (N-06): host menandai Siap sebagai cadangan bila tagihan tidak sempat ia terbitkan — J-04 menerbitkan
+ * otomatis di batas dan host berbarang yang belum Siap dikeluarkan. Total yang disetujui = total yang tampil.
+ */
+function BagianHostSiap({
+  aksi,
+  sibuk,
+  online,
+  onSiap,
+  onBatalSiap,
+}: {
+  aksi: ReturnType<typeof aksiAnggota>;
+  sibuk: boolean;
+  online: boolean;
+  onSiap: (totalRp: number) => void;
+  onBatalSiap: () => void;
+}) {
+  const judulId = useId();
+  if (aksi.jenis !== "BISA_SIAP" && aksi.jenis !== "SUDAH_SIAP") return null;
+  return (
+    <section className="card l-stack l-stack--sm" aria-labelledby={judulId}>
+      <h2 id={judulId}>{T.hostSiapJudul}</h2>
+      <p className="checkout__catatan">{T.hostSiapIsi}</p>
+      {aksi.jenis === "SUDAH_SIAP" ? (
+        <>
+          <p className="checkout__tebal" role="status">
+            ✓ {T.sudahSiap}
+          </p>
+          {aksi.totalDisetujuiRp !== null && (
+            <p className="num">{T.sudahSiapTotal(aksi.totalDisetujuiRp)}</p>
+          )}
+          <button
+            type="button"
+            className="btn btn--secondary btn--block"
+            onClick={onBatalSiap}
+            disabled={sibuk || !online}
+          >
+            {T.batalSiap}
+          </button>
+        </>
+      ) : (
+        <button
+          type="button"
+          className="btn btn--secondary btn--block"
+          onClick={() => {
+            onSiap(aksi.totalRp);
+          }}
+          disabled={sibuk || !online}
+        >
+          {T.hostSiapTombol(aksi.totalRp)}
+        </button>
+      )}
+    </section>
   );
 }
 
