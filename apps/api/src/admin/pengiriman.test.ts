@@ -25,7 +25,14 @@ const SLOT = "0190f1a2-0000-7000-8000-0000000004b1";
 const PAKET = "0190f1a2-0000-7000-8000-0000000004c1";
 
 IZIN_PERAN["kirim_lihat"] = ["pengiriman.lihat"];
-IZIN_PERAN["kirim_semua"] = ["pengiriman.lihat", "pengiriman.ubah_status", "pii.lihat"];
+IZIN_PERAN["kirim_semua"] = [
+  "pengiriman.lihat",
+  "pengiriman.ubah_status",
+  "pii.lihat",
+  "pengiriman.unduh_kontak",
+];
+// T-072: pii.lihat tanpa unduh massal (seperti peran cs) → unduh berkontak 403.
+IZIN_PERAN["kirim_cs"] = ["pengiriman.lihat", "pii.lihat"];
 IZIN_PERAN["kirim_status"] = ["pengiriman.lihat", "pengiriman.ubah_status"];
 IZIN_PERAN["kirim_serah"] = ["pengiriman.lihat", "pengiriman.serah_kode"];
 
@@ -54,6 +61,20 @@ function repoPalsu(
   const panggilan: string[] = [];
   return {
     panggilan,
+    paketMilikSlot: () => Promise.resolve(true),
+    kontakPaket: (slotId, paketId, log) => {
+      panggilan.push(`kontak:${slotId}:${paketId}:${log.izinKode}`);
+      return galat
+        ? Promise.reject(galat)
+        : Promise.resolve({
+            nama: "Budi",
+            hp: "+6281200000001",
+            caraKirim: "ANTAR_RUMAH",
+            alamat: "Jl. Fiktif 1",
+            patokan: null,
+            catatanKurir: null,
+          });
+    },
     daftarSlot: () => Promise.resolve({ isi: [], total: 0 }),
     detailSlot: () => Promise.resolve(null),
     unduhPicking: (_s, log: KonteksLog) => {
@@ -305,7 +326,24 @@ describe("panel picking & antar T-040: izin & body", () => {
     expect(r.statusCode).toBe(503);
   });
 
-  it("dengan pii.lihat: kontak tercatat dengan izin pii.lihat; data cetak JSON", async () => {
+  it("T-072: pii.lihat tanpa pengiriman.unduh_kontak (cs) → unduh/cetak berkontak 403 tanpa memanggil repo", async () => {
+    const l = await siapkan({ peran: "kirim_cs" });
+    for (const format of ["csv", "cetak"]) {
+      const r = await l.app.inject({
+        method: "POST",
+        url: `/api/admin/pengiriman/slot/${SLOT}/antar/unduh`,
+        headers: l.h,
+        payload: { format, kontak: true, kodeTotp: "123456" },
+      });
+      expect(r.statusCode).toBe(403);
+      expect(r.json<{ kode: string }>().kode).toBe("TANPA_IZIN");
+    }
+    expect(
+      (l.repo as ReturnType<typeof repoPalsu>).panggilan.filter((x) => x.startsWith("antar")),
+    ).toEqual([]);
+  });
+
+  it("dengan pii.lihat + pengiriman.unduh_kontak: kontak tercatat dengan izin unduh_kontak; data cetak JSON", async () => {
     const l = await siapkan({ peran: "kirim_semua" });
     const r = await l.app.inject({
       method: "POST",
@@ -323,7 +361,7 @@ describe("panel picking & antar T-040: izin & body", () => {
     });
     expect(p.body.split("\r\n")[1]).toBe("GA-1,Gula Pasir,pcs,3,AB23CD-1,3,DROP_POINT,DP Uji");
     expect((l.repo as ReturnType<typeof repoPalsu>).panggilan).toEqual([
-      "antar:true:cetak:pii.lihat",
+      "antar:true:cetak:pengiriman.unduh_kontak",
       "picking:pengiriman.lihat",
     ]);
   });
@@ -383,7 +421,7 @@ describe("TOTP ulang T-040: unduhan berkontak & tidak diambil (F-28)", () => {
       payload: { format: "csv", kontak: true, kodeTotp: kode },
     });
     expect(ulang.statusCode).toBe(403);
-    expect(panggilanDari(l.repo)).toEqual(["antar:true:csv:pii.lihat"]);
+    expect(panggilanDari(l.repo)).toEqual(["antar:true:csv:pengiriman.unduh_kontak"]);
   });
 
   it("unduh tanpa kontak tidak butuh TOTP; kodeTotp berformat salah → 400", async () => {

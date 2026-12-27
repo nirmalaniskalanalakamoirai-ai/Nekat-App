@@ -3,15 +3,23 @@
 //   pnpm --filter @nekat/api admin:buat --peran owner      (nama & nomor HP ditanyakan)
 //   node dist/cli-admin.js buat [--nama "Nama"] [--hp +628…] [--peran owner|admin]
 //   node dist/cli-admin.js buka-kunci [--hp +628…]           (break-glass: lepas penguncian akun)
+//   node dist/cli-admin.js peran [--hp +628…] --peran operasional_senior[,cs…] [--oleh "Nama operator"]
+//                                                            (T-072 AG-01: ganti peran; operator = --oleh atau user OS,
+//                                                            dicatat di log_audit)
+//
+// Peran (AG-01, keputusan.md §17 sementara): owner | admin | operasional_senior | cs. `grup.batalkan` &
+// `slot.batalkan` hanya owner + operasional_senior; cs baca saja + kontak penuh tercatat (AG-06). Belum ada UI
+// kelola admin di panel → ganti peran lewat CLI ini (tercatat log_audit; owner terakhir tidak bisa dilepas).
 //
 // Nama & nomor HP sebaiknya diketik saat ditanya (tidak tersimpan di riwayat shell / daftar proses).
 // Kata sandi diketik tersembunyi (2x) bila terminal interaktif; tanpa TTY dibaca dari stdin per baris:
 // [nama bila tak diberi] [hp bila tak diberi] kata sandi, kode authenticator. Rahasia TOTP & kode pemulihan
 // DITAMPILKAN SEKALI dan tidak disimpan dalam bentuk terbaca. Env: DATABASE_URL, ADMIN_TOTP_KUNCI,
 // ADMIN_HMAC_KUNCI (lihat .env.example).
+import { userInfo } from "node:os";
 import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
-import { buatDb, buatRepoAuthAdmin } from "@nekat/db";
+import { buatDb, buatRepoAuthAdmin, GalatGantiPeran, gantiPeranAdmin } from "@nekat/db";
 import { buatAdminBaru, GalatBuatAdmin, PERAN_ADMIN, type PeranAdmin } from "./admin/buat-admin.js";
 import { bacaKonfigAdmin } from "./admin/konfig.js";
 import { base32, buatRahasiaTotp, uriOtpauth } from "./admin/kripto.js";
@@ -80,19 +88,30 @@ const { positionals, values } = parseArgs({
   options: {
     nama: { type: "string" },
     hp: { type: "string" },
-    peran: { type: "string", default: "owner" },
+    // Tanpa nilai bawaan untuk `peran` (perintah ganti peran wajib menyebut peran secara eksplisit).
+    peran: { type: "string" },
+    oleh: { type: "string" },
   },
 });
 
 const perintah = positionals[0];
-if (perintah !== "buat" && perintah !== "buka-kunci") {
+if (perintah !== "buat" && perintah !== "buka-kunci" && perintah !== "peran") {
   keluarGalat(
-    "Pemakaian: cli-admin.js buat [--nama N] [--hp +62…] [--peran owner|admin] | buka-kunci [--hp +62…]",
+    `Pemakaian: cli-admin.js buat [--nama N] [--hp +62…] [--peran ${PERAN_ADMIN.join("|")}] | buka-kunci [--hp +62…] | peran [--hp +62…] --peran p1[,p2]`,
   );
 }
-const peran = values.peran;
-if (!(PERAN_ADMIN as readonly string[]).includes(peran)) {
-  keluarGalat("--peran wajib owner atau admin.");
+if (perintah === "peran" && values.peran === undefined) keluarGalat("--peran wajib diisi.");
+const peran = values.peran ?? "owner";
+const daftarPeran = peran
+  .split(",")
+  .map((p) => p.trim())
+  .filter((p) => p !== "");
+if (
+  daftarPeran.length === 0 ||
+  !daftarPeran.every((p) => (PERAN_ADMIN as readonly string[]).includes(p)) ||
+  (perintah === "buat" && daftarPeran.length !== 1)
+) {
+  keluarGalat(`--peran wajib salah satu dari: ${PERAN_ADMIN.join(", ")}.`);
 }
 
 const url = process.env["DATABASE_URL"];
@@ -128,6 +147,31 @@ if (perintah === "buka-kunci") {
   await repo.resetGagal(a.id);
   await repo.catatAudit("ADMIN_BUKA_KUNCI_CLI", { gagalSebelum: a.gagalBeruntun }, a.id);
   console.log(`Penguncian admin ${a.id} dilepas (tercatat di log_audit).`);
+  await db.$client.end();
+  selesaiStdin();
+  process.exit(0);
+}
+
+if (perintah === "peran") {
+  const hp = values.hp ?? (await mintaTerlihat("Nomor HP admin (+62…): "));
+  const a = await repo.cariUntukMasuk(hp);
+  if (!a) {
+    await db.$client.end();
+    selesaiStdin();
+    keluarGalat("Admin tidak ditemukan.");
+  }
+  try {
+    const oleh = values.oleh ?? `os:${userInfo().username}`;
+    const h = await gantiPeranAdmin(db, { adminId: a.id, peran: daftarPeran, oleh });
+    console.log(
+      `Peran admin ${a.id}: ${h.sebelum.join(",") || "-"} → ${h.sesudah.join(",")} (tercatat di log_audit).`,
+    );
+  } catch (err) {
+    await db.$client.end();
+    selesaiStdin();
+    if (err instanceof GalatGantiPeran) keluarGalat(err.message);
+    throw err;
+  }
   await db.$client.end();
   selesaiStdin();
   process.exit(0);

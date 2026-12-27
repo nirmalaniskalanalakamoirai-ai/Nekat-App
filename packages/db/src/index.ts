@@ -17,7 +17,17 @@ export {
   type EntriJurnal,
   type OpsiDb,
 } from "./koneksi.js";
-export { jalankanSeed, SEED_KATEGORI, SEED_ARMADA, KATA_TERLARANG } from "./seed.js";
+export {
+  jalankanSeed,
+  pasanganPeranIzinSeed,
+  SEED_ARMADA,
+  SEED_IZIN,
+  SEED_IZIN_CS,
+  SEED_IZIN_PERAN_KHUSUS,
+  SEED_KATEGORI,
+  SEED_PERAN,
+  KATA_TERLARANG,
+} from "./seed.js";
 // T-016c: tutup pool dengan aman (teardown tes / shutdown).
 export { tutupDb, periksaSetelanPeran, GalatSetelanPeran, OPSI_SESI_DB } from "./koneksi.js";
 export { buatRepoInventoriLokal } from "./repo/inventori-lokal.js";
@@ -43,6 +53,8 @@ export {
 } from "./sinkron-lokasi.js";
 export {
   buatRepoAuthAdmin,
+  gantiPeranAdmin,
+  GalatGantiPeran,
   type AdminUntukMasuk,
   type DataAdminBaru,
   type RepoAuthAdmin,
@@ -269,6 +281,8 @@ export {
   type RepoCheckout,
   type TagihanRingkas,
 } from "./repo/checkout.js";
+// T-072 AG-06: kontak penuh peserta/paket lewat tombol tercatat.
+export { type KontakPenuhAdmin } from "./repo/kontak-admin.js";
 // T-039: admin grup & pesanan (bacaan tersamar, batal slot F-21, tinjauan) + jalan keluar DITAHAN (G7/G8, J-10).
 export {
   buatRepoAdminGrup,
@@ -416,6 +430,8 @@ export {
 } from "./repo/pesanan-individu.js";
 export {
   buatRepoPenyelesaianCod,
+  bolehBatalManualCod,
+  PESAN_BATAL_MANUAL_SUDAH_KIRIM,
   type DetailPesananCodAdmin,
   type HasilTindakanCod,
   type KejadianAntarAdmin,
@@ -456,3 +472,12 @@ export {
   SKEMA_ANTREAN_BAWAAN,
   type OpsiPeran,
 } from "./peran.js";
+// T-072: job pembersihan harian (AL-04 alamat terhapus, W-06 penghitung gagal OTP per IP).
+export {
+  buatRepoPembersihan,
+  BATCH_PEMBERSIHAN,
+  RETENSI_ALAMAT_TERHAPUS_HARI,
+  RETENSI_OTP_GAGAL_IP_HARI,
+  type HasilPembersihanAlamat,
+  type RepoPembersihan,
+} from "./repo/pembersihan.js";

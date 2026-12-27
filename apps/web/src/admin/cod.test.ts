@@ -1,6 +1,13 @@
 // Tes fungsi murni panel COD (T-034).
 import { describe, expect, it } from "vitest";
-import { bpDariIsian, hitunganDariIsian, persenTampil } from "./cod";
+import {
+  bpDariIsian,
+  hitunganDariIsian,
+  KATEGORI_COD_WEB,
+  LABEL_KATEGORI_COD,
+  LABEL_LOG_COD,
+  persenTampil,
+} from "./cod";
 
 describe("panel COD", () => {
   it("persen basis poin ↔ isian", () => {
@@ -19,5 +26,20 @@ describe("panel COD", () => {
     expect(hitunganDariIsian("0")).toBe(0);
     expect(hitunganDariIsian("2")).toBe(2);
     for (const x of ["1001", "1.5", "-1", ""]) expect(hitunganDariIsian(x)).toBeNull();
+  });
+});
+
+describe("T-072 K-53 blokir COD (label)", () => {
+  it("kategori DIBLOKIR & log BLOKIR/BUKA_BLOKIR berlabel; kategori web = kategori server", () => {
+    expect(KATEGORI_COD_WEB).toEqual([
+      "LAYAK",
+      "BERJALAN",
+      "DIBLOKIR",
+      "DICABUT_MANUAL",
+      "BELUM_LAYAK",
+    ]);
+    expect(LABEL_KATEGORI_COD.DIBLOKIR).toBe("Diblokir COD");
+    expect(LABEL_LOG_COD["BLOKIR"]).toBe("Blokir COD");
+    expect(LABEL_LOG_COD["BUKA_BLOKIR"]).toBe("Blokir COD dilepas");
   });
 });

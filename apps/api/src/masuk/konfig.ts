@@ -16,6 +16,11 @@ export interface KonfigMasuk {
   /** HMAC token CSRF & ip_hmac pembeli. */
   readonly kunciSesi: Buffer;
   readonly kebijakan: KebijakanOtp;
+  /**
+   * W-06 (T-072): captcha diminta bila pemakaian anggaran OTP global ≥ persen ini (env OTP_CAPTCHA_AMBANG_PERSEN,
+   * bawaan 70). Hanya berlaku bila penyedia captcha terpasang (belum ada → gagal terbuka ke jeda bertahap).
+   */
+  readonly captchaAmbangPersen?: number;
   /** Umur absolut sesi pembeli (hari). */
   readonly sesiHari: number;
   /** Sesi berakhir bila tidak dipakai selama ini (hari). */
@@ -119,6 +124,23 @@ export function bacaKonfigMasuk(env: Env): KonfigMasuk | null {
     ),
     maksKirimPerHari: bulat(env, "OTP_MAKS_KIRIM_PER_HARI", B.maksKirimPerHari, 1, 50, salah),
     maksGagalPerHari: bulat(env, "OTP_MAKS_GAGAL_PER_HARI", B.maksGagalPerHari, 1, 100, salah),
+    jedaGagalMulai: bulat(env, "OTP_JEDA_GAGAL_MULAI", B.jedaGagalMulai, 1, 100, salah),
+    jedaGagalDasarDetik: bulat(
+      env,
+      "OTP_JEDA_GAGAL_DASAR_DETIK",
+      B.jedaGagalDasarDetik,
+      1,
+      3_600,
+      salah,
+    ),
+    jedaGagalMaksDetik: bulat(
+      env,
+      "OTP_JEDA_GAGAL_MAKS_DETIK",
+      B.jedaGagalMaksDetik,
+      1,
+      86_400,
+      salah,
+    ),
     maksKirimPerIpPerJam: bulat(
       env,
       "OTP_MAKS_KIRIM_PER_IP_PER_JAM",
@@ -138,6 +160,7 @@ export function bacaKonfigMasuk(env: Env): KonfigMasuk | null {
     anggaranPerJam: bulat(env, "OTP_ANGGARAN_JAM", B.anggaranPerJam, 0, 1_000_000, salah),
     anggaranPerHari: bulat(env, "OTP_ANGGARAN_HARI", B.anggaranPerHari, 0, 10_000_000, salah),
   };
+  const captchaAmbangPersen = bulat(env, "OTP_CAPTCHA_AMBANG_PERSEN", 70, 1, 100, salah);
   const sesiHari = bulat(env, "SESI_PEMBELI_HARI", 30, 1, 180, salah);
   const sesiIdleHari = bulat(env, "SESI_PEMBELI_IDLE_HARI", 14, 1, 180, salah);
 
@@ -161,6 +184,7 @@ export function bacaKonfigMasuk(env: Env): KonfigMasuk | null {
     kunciKodeVersi,
     kunciSesi: kSesi,
     kebijakan,
+    captchaAmbangPersen,
     sesiHari,
     sesiIdleHari,
     originDiizinkan,

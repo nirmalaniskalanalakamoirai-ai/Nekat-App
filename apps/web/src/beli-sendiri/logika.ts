@@ -91,6 +91,9 @@ export const T_BELI_SENDIRI = {
   slotBatalDana:
     "Jadwal kirim pesanan ini dibatalkan. Dana yang sudah kamu bayar masuk ke Poin NEKAT dan bisa dipakai belanja lagi.",
   slotBatal: "Jadwal kirim pesanan ini dibatalkan. Kamu bisa memesan lagi di aplikasi.",
+  // T-072 K-54: pesanan COD dibatalkan manual oleh NEKAT (alasan internal tidak ditampilkan).
+  batalAdmin:
+    "Pesanan ini dibatalkan oleh NEKAT. Bila kamu memakai Poin NEKAT, poinnya sudah dikembalikan. Hubungi CS NEKAT bila ada pertanyaan.",
   tunaiDisiapkan: (sisa: string) => `Siapkan uang tunai ${sisa} saat pesanan diantar.`,
   tidakDitemukan: "Pesanan tidak ditemukan.",
   gangguan: "Pesanan belum bisa dimuat. Coba lagi.",
@@ -335,6 +338,7 @@ export function catatanStatusIndividu(
   if (p.alasanBatal === "SLOT_BATAL") {
     return p.status === "LUNAS" ? T_BELI_SENDIRI.slotBatalDana : T_BELI_SENDIRI.slotBatal;
   }
+  if (p.alasanBatal === "ADMIN_COD") return T_BELI_SENDIRI.batalAdmin;
   if (p.status === "DITERBITKAN" && (p.jumlahJadwalUlang ?? 0) > 0)
     return T_BELI_SENDIRI.jadwalUlang;
   return null;

@@ -29,6 +29,7 @@ import {
   kunciWaStatusCod,
   mingguEvaluasiBawaan,
   mingguMulaiDariLabel,
+  tahanLolosKarenaBlokir,
   waktuPemilihanAmbangKpiCod,
   BASI_WA_STATUS_COD_MS,
   MENTAH_KPI_COD_KOSONG,
@@ -206,6 +207,8 @@ export type HasilEvaluasiAkunKpi =
       readonly alasanGagal: readonly AlasanGagalKpiCod[];
       /** Lolos, tetapi minggu berakhir sebelum cabut manual → tidak dihitung (K-53 DEFAULT). */
       readonly sebelumCabutManual: boolean;
+      /** Lolos, tetapi akun diblokir COD (atau minggu masih masa blokir) → tidak dihitung (K-53, T-072). */
+      readonly ditahanBlokir: boolean;
       /** WA-20/21 masuk outbox (false: tanpa perubahan, akun beku, atau WA-21 minggu susulan lama). */
       readonly waDiantre: boolean;
     }
@@ -358,8 +361,12 @@ export function buatRepoKpiCod(
               aktif: boolean;
               minggu: number;
               dicabut_manual_pada: Date | string | null;
+              blokir_cod: boolean;
+              blokir_diubah_pada: Date | string | null;
             }>(sql`
-              SELECT aktif, minggu_lolos_berturut AS minggu, dicabut_manual_pada FROM status_cod
+              SELECT aktif, minggu_lolos_berturut AS minggu, dicabut_manual_pada, blokir_cod,
+                     blokir_diubah_pada
+                FROM status_cod
                WHERE akun_id = ${akunId} FOR UPDATE`)
           ).rows[0];
         let baris = await bacaStatus();
@@ -387,8 +394,21 @@ export function buatRepoKpiCod(
             ? null
             : new Date(baris.dicabut_manual_pada);
         const sebelumCabut = dicabutPada !== null && r.akhir.getTime() <= dicabutPada.getTime();
+        // K-53 (T-072): akun diblokir COD tidak pernah naik / aktif lewat KPI; minggu yang berakhir sebelum blokir
+        // dilepas juga tidak dihitung. Minggu gagal tetap diproses (hitungan sudah 0 karena blokir mereset).
+        const tahanBlokir = tahanLolosKarenaBlokir(
+          {
+            blokirCod: baris?.blokir_cod === true,
+            blokirDiubahPada:
+              baris?.blokir_diubah_pada === null || baris?.blokir_diubah_pada === undefined
+                ? null
+                : new Date(baris.blokir_diubah_pada),
+          },
+          r.akhir,
+          kpi.lolos,
+        );
         const t =
-          kpi.lolos && sebelumCabut
+          kpi.lolos && (sebelumCabut || tahanBlokir)
             ? { sesudah: sebelum, diaktifkan: false, dicabutOtomatis: false }
             : evaluasiMingguCod(baris ? sebelum : null, kpi.lolos);
         // 5. Riwayat KPI (PK menjaga rerun paralel: yang kalah tidak menulis apa pun).
@@ -470,6 +490,7 @@ export function buatRepoKpiCod(
           sesudah: t.sesudah,
           alasanGagal: kpi.alasanGagal,
           sebelumCabutManual: kpi.lolos && sebelumCabut,
+          ditahanBlokir: tahanBlokir,
           waDiantre: kirimWa,
         };
       }),

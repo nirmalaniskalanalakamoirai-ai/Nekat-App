@@ -128,6 +128,8 @@ export interface ResponsDetailCod {
   bolehRetur?: boolean;
   bolehCatatSelisih?: boolean;
   bolehPutuskanSelisih?: boolean;
+  /** T-072 K-54 (opsional: server lama tidak mengirim → tombol tidak tampil). */
+  bolehBatalkan?: boolean;
 }
 
 export interface HasilTindakanCodWeb {
@@ -163,6 +165,9 @@ export const apiCodPesanan = {
     minta<HasilTindakanCodWeb>("POST", `/cod/pesanan/${encodeURIComponent(id)}/tunai/putuskan`, d),
   catatAntar: (id: string, d: TindakanDasar & { jenis: JenisKejadianAntar }) =>
     minta<HasilTindakanCodWeb>("POST", `/cod/pesanan/${encodeURIComponent(id)}/antar`, d),
+  /** T-072 K-54: batal manual pesanan COD (alasan + kode authenticator baru). */
+  batalkan: (id: string, d: TindakanDasar) =>
+    minta<HasilTindakanCodWeb>("POST", `/cod/pesanan/${encodeURIComponent(id)}/batalkan`, d),
   // T-063
   perluRetur: () =>
     minta<{

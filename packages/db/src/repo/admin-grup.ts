@@ -25,6 +25,7 @@ import type { Db } from "../koneksi.js";
 import { logAdmin, logAudit, outbox } from "../skema/index.js";
 import { GalatRepoAdmin, type Halaman, type KonteksLog } from "./admin-katalog.js";
 import type { Tx } from "./ledger-saldo.js";
+import { pesertaMilikGrup, tampilkanKontakPeserta, type KontakPenuhAdmin } from "./kontak-admin.js";
 import { daftarBatalAnggotaGrup } from "./minta-batal-anggota.js";
 import { batalkanPesananIndividuSlotDalamTx, type HasilBatalSlotIndividu } from "./pasca-kirim.js";
 
@@ -241,6 +242,17 @@ export interface HasilBatalSlot {
 }
 
 export interface RepoAdminGrup {
+  /**
+   * AG-06 (T-072): kontak penuh (nama, HP, alamat) satu peserta, dicatat log_admin + log_audit. Peserta wajib milik
+   * grup (selain itu TIDAK_ADA). Izin `pii.lihat` + TOTP ulang dicek rute.
+   */
+  kontakPeserta(
+    grupId: string,
+    pesertaId: string,
+    log: KonteksLog & { readonly alasan: string },
+  ): Promise<KontakPenuhAdmin>;
+  /** AG-06: peserta milik grup (prasyarat sebelum TOTP dipakai). */
+  pesertaMilikGrup(grupId: string, pesertaId: string): Promise<boolean>;
   /** Zona untuk filter panel (id + nama kelurahan). */
   daftarZona(): Promise<{ readonly id: string; readonly nama: string }[]>;
   daftarGrup(
@@ -444,6 +456,9 @@ const jadwal = (s: { tanggal: string; mulai: string; selesai: string }) =>
 
 export function buatRepoAdminGrup(db: Db): RepoAdminGrup {
   return {
+    kontakPeserta: (grupId, pesertaId, log) => tampilkanKontakPeserta(db, grupId, pesertaId, log),
+    pesertaMilikGrup: (grupId, pesertaId) => pesertaMilikGrup(db, grupId, pesertaId),
+
     async daftarZona() {
       const r = await db.execute<{ id: string; nama: string }>(
         sql`SELECT id, nama_kelurahan AS nama FROM zona ORDER BY nama_kelurahan, id`,

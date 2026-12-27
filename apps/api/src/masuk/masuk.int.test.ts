@@ -105,12 +105,14 @@ describe.skipIf(!URL_UJI)("login OTP pembeli (PostgreSQL nyata)", () => {
       kode: string,
       extra: Record<string, unknown> = {},
       cookie?: string,
+      ip = "203.0.113.10",
     ) =>
       app.inject({
         method: "POST",
         url: "/api/masuk/verifikasi",
         headers: { ...JSON_H, ...(cookie ? { cookie: `${COOKIE_SESI_PEMBELI}=${cookie}` } : {}) },
         payload: { nomorHp, kode, ...extra },
+        remoteAddress: ip,
       });
     const kode = (n: string) => gw.ambilKodeTerakhir(n) ?? "";
     return { app, gw, layanan, minta, verif, kode };
@@ -252,7 +254,8 @@ describe.skipIf(!URL_UJI)("login OTP pembeli (PostgreSQL nyata)", () => {
   });
 
   it("maks percobaan per kode → hangus; kode benar sesudahnya ditolak", async () => {
-    const t = rakit({ maksPercobaan: 3 });
+    // Jeda bertahap W-06 dimatikan: tes ini tentang jatah percobaan PER KODE.
+    const t = rakit({ maksPercobaan: 3, jedaGagalMulai: 100 });
     const nomor = nomorBaru();
     await t.minta(nomor);
     const kode = t.kode(nomor);
@@ -267,7 +270,7 @@ describe.skipIf(!URL_UJI)("login OTP pembeli (PostgreSQL nyata)", () => {
   });
 
   it("tebakan PARALEL tidak melebihi jatah percobaan", async () => {
-    const t = rakit({ maksPercobaan: 5, maksGagalPerHari: 100 });
+    const t = rakit({ maksPercobaan: 5, maksGagalPerHari: 100, jedaGagalMulai: 100 });
     const nomor = nomorBaru();
     await t.minta(nomor);
     const kode = t.kode(nomor);
@@ -348,7 +351,12 @@ describe.skipIf(!URL_UJI)("login OTP pembeli (PostgreSQL nyata)", () => {
   });
 
   it("PARALEL kirim ulang + verifikasi untuk nomor yang sama → tanpa deadlock / 500 (30 ronde)", async () => {
-    const t = rakit({ maksKirimPerHari: 50, maksGagalPerHari: 100, maksPercobaan: 10 });
+    const t = rakit({
+      maksKirimPerHari: 50,
+      maksGagalPerHari: 100,
+      maksPercobaan: 10,
+      jedaGagalMulai: 100,
+    });
     const nomor = nomorBaru();
     const status: number[] = [];
     for (let ronde = 0; ronde < 30; ronde++) {
@@ -369,7 +377,7 @@ describe.skipIf(!URL_UJI)("login OTP pembeli (PostgreSQL nyata)", () => {
     expect(status.filter((s) => s >= 500)).toEqual([]);
   });
 
-  it("gagal harian sudah ≥ batas → kirim ditolak tanpa WA", async () => {
+  it("gagal harian (nomor, IP) sudah ≥ batas → kirim dari IP itu ditolak tanpa WA", async () => {
     const t = rakit({ maksGagalPerHari: 2 });
     const nomor = nomorBaru();
     await t.minta(nomor);
@@ -381,6 +389,73 @@ describe.skipIf(!URL_UJI)("login OTP pembeli (PostgreSQL nyata)", () => {
     const r = await t.minta(nomor);
     expect(r.statusCode).toBe(429);
     expect(t.gw.jumlahTerkirim).toBe(sebelum);
+  });
+
+  it("W-06: penyerang yang tahu nomor korban tidak bisa mengunci korban (gagal dihitung per (nomor, IP))", async () => {
+    const t = rakit({ maksGagalPerHari: 3, jedaGagalMulai: 100 });
+    const nomor = nomorBaru();
+    const penyerang = "198.51.100.66";
+    const korban = "203.0.113.77";
+    await t.minta(nomor, korban);
+    const kode = t.kode(nomor);
+    // Penyerang menghabiskan jatah gagal (nomor, IP penyerang).
+    for (let i = 0; i < 3; i++) {
+      expect((await t.verif(nomor, salahDari(kode), {}, undefined, penyerang)).statusCode).toBe(
+        401,
+      );
+    }
+    const r = await t.verif(nomor, kode, {}, undefined, penyerang);
+    expect(r.statusCode).toBe(429);
+    expect(r.json()).toMatchObject({ kode: "TERLALU_SERING" });
+    // Kirim ulang dari IP penyerang ditolak tanpa WA; dari IP korban tetap terkirim.
+    jam = new Date(jam.getTime() + 61_000);
+    const sebelum = t.gw.jumlahTerkirim;
+    expect((await t.minta(nomor, penyerang)).statusCode).toBe(429);
+    expect(t.gw.jumlahTerkirim).toBe(sebelum);
+    expect((await t.minta(nomor, korban)).statusCode).toBe(200);
+    expect(t.gw.jumlahTerkirim).toBe(sebelum + 1);
+    // Korban tetap bisa masuk dari IP-nya sendiri.
+    const ok = await t.verif(nomor, t.kode(nomor), {}, undefined, korban);
+    expect(ok.statusCode).toBe(200);
+    // Penghitung per nomor tetap tercatat (pemantauan), per (nomor, IP) menyimpan HMAC IP (bukan IP mentah).
+    const baris = await q(
+      "SELECT gagal, encode(ip_hmac, 'hex') AS ip FROM otp_gagal_ip_harian WHERE gagal > 0",
+    );
+    expect(baris.some((b) => b["gagal"] === 3)).toBe(true);
+    for (const b of baris) expect(String(b["ip"])).not.toContain("198.51");
+  });
+
+  it("W-06: jeda bertahap per (nomor, IP) — percobaan dalam jeda ditolak tanpa memakai jatah kode", async () => {
+    const t = rakit({
+      maksPercobaan: 10,
+      maksGagalPerHari: 100,
+      jedaGagalMulai: 2,
+      jedaGagalDasarDetik: 30,
+      jedaGagalMaksDetik: 120,
+    });
+    const nomor = nomorBaru();
+    await t.minta(nomor);
+    const kode = t.kode(nomor);
+    expect((await t.verif(nomor, salahDari(kode))).statusCode).toBe(401);
+    expect((await t.verif(nomor, salahDari(kode))).statusCode).toBe(401);
+    // gagal = 2 → jeda 30 dtk.
+    const r = await t.verif(nomor, kode);
+    expect(r.statusCode).toBe(429);
+    expect(r.json<{ tungguDetik: number }>().tungguDetik).toBe(30);
+    expect(r.headers["retry-after"]).toBe("30");
+    const [o] = await q("SELECT percobaan FROM otp_permintaan ORDER BY dibuat_pada DESC LIMIT 1");
+    expect(o?.["percobaan"]).toBe(2);
+    // IP lain tidak terkena jeda (salah → 401, bukan 429).
+    expect((await t.verif(nomor, salahDari(kode), {}, undefined, "198.51.100.9")).statusCode).toBe(
+      401,
+    );
+    // Setelah jeda lewat → boleh; gagal ke-3 → jeda 60 dtk (bertahap).
+    jam = new Date(jam.getTime() + 31_000);
+    expect((await t.verif(nomor, salahDari(kode))).statusCode).toBe(401);
+    const r2 = await t.verif(nomor, kode);
+    expect(r2.json<{ tungguDetik: number }>().tungguDetik).toBe(60);
+    jam = new Date(jam.getTime() + 61_000);
+    expect((await t.verif(nomor, kode)).statusCode).toBe(200);
   });
 
   it("galat DB tidak membocorkan nomor HP ke log", async () => {

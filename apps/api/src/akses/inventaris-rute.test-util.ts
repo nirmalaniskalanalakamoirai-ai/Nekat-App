@@ -147,6 +147,8 @@ export const INVENTARIS_RUTE: Readonly<Record<string, KelasRute>> = {
   "GET /api/admin/grup/:id": izin("grup.lihat"),
   "POST /api/admin/grup/:id/lepas-tahan": izin("grup.lepas_tahan"),
   "POST /api/admin/grup/:id/batalkan": izin("grup.batalkan"),
+  // T-072 AG-06: kontak penuh per peserta (TOTP + alasan, tercatat).
+  "POST /api/admin/grup/:id/peserta/:pesertaId/kontak": izin("pii.lihat"),
   "GET /api/admin/slot": izin("grup.lihat"),
   "POST /api/admin/slot/:id/batalkan": izin("slot.batalkan"),
   "GET /api/admin/tinjauan": izin("grup.lihat"),
@@ -164,6 +166,7 @@ export const INVENTARIS_RUTE: Readonly<Record<string, KelasRute>> = {
   "POST /api/admin/pengiriman/slot/:id/picking/unduh": izin("pengiriman.lihat"),
   "POST /api/admin/pengiriman/slot/:id/antar/unduh": izin("pengiriman.lihat"),
   "POST /api/admin/pengiriman/slot/:slotId/paket/:paketId/status": izin("pengiriman.ubah_status"),
+  "POST /api/admin/pengiriman/slot/:slotId/paket/:paketId/kontak": izin("pii.lihat"),
   "POST /api/admin/pengiriman/slot/:slotId/paket/:paketId/serah-kode":
     izin("pengiriman.serah_kode"),
   // T-038 impor CSV produk (kolom harga/produk juga diperiksa per baris: harga.ubah / produk.ubah, IC-08).
@@ -180,6 +183,7 @@ export const INVENTARIS_RUTE: Readonly<Record<string, KelasRute>> = {
   "POST /api/admin/cod/cari": izin("cod.lihat"),
   "GET /api/admin/cod/akun/:id": izin("cod.lihat"),
   "POST /api/admin/cod/akun/:id/cabut": izin("cod.cabut"),
+  "POST /api/admin/cod/akun/:id/blokir": izin("cod.blokir"),
   "GET /api/admin/cod/ambang": izin("cod.lihat"),
   "POST /api/admin/cod/ambang": izin("cod.ambang_ubah"),
   // T-051 penyelesaian pesanan COD (TOTP ulang per tindakan; four-eyes K-60 di repo & CHECK DB).
@@ -188,6 +192,7 @@ export const INVENTARIS_RUTE: Readonly<Record<string, KelasRute>> = {
   "POST /api/admin/cod/pesanan/:id/tunai": izin("cod.tunai_catat"),
   "POST /api/admin/cod/pesanan/:id/tunai/putuskan": izin("cod.tunai_setujui"),
   "POST /api/admin/cod/pesanan/:id/antar": izin("cod.antar_catat"),
+  "POST /api/admin/cod/pesanan/:id/batalkan": izin("cod.batal_pesanan"),
   // T-063 (keputusan.md §17 sementara): jadwal ulang, barang kembali, selisih tunai (owner four-eyes).
   "GET /api/admin/cod/retur": izin("cod.lihat"),
   "POST /api/admin/cod/pesanan/:id/jadwal-ulang": izin("cod.jadwal_ulang"),

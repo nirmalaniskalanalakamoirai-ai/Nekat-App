@@ -37,6 +37,7 @@ import type { Db } from "../koneksi.js";
 import { logAdmin, logAudit, outbox } from "../skema/index.js";
 import { GalatRepoAdmin, type Halaman, type KonteksLog } from "./admin-katalog.js";
 import type { PenyandiKodeAmbil } from "./kode-ambil.js";
+import { paketMilikSlot, tampilkanKontakPaket, type KontakPenuhAdmin } from "./kontak-admin.js";
 import type { Tx } from "./ledger-saldo.js";
 import {
   kunciStokLokal,
@@ -721,6 +722,17 @@ export interface HasilUbahStatusPaket {
 }
 
 export interface RepoAdminPengiriman {
+  /**
+   * AG-06 / O-12 (T-072): kontak penuh penerima satu paket, dicatat log_admin + log_audit. Paket wajib milik slot
+   * (selain itu TIDAK_ADA). Izin `pii.lihat` + TOTP ulang dicek rute.
+   */
+  kontakPaket(
+    slotId: string,
+    paketId: string,
+    log: KonteksLog & { readonly alasan: string },
+  ): Promise<KontakPenuhAdmin>;
+  /** AG-06: paket milik slot (prasyarat sebelum TOTP dipakai). */
+  paketMilikSlot(slotId: string, paketId: string): Promise<boolean>;
   daftarSlot(
     f: FilterSlotPengiriman,
     halaman: number,
@@ -1338,6 +1350,8 @@ export function buatRepoAdminPengiriman(
 ): RepoAdminPengiriman {
   const penyandi = opsi.kodeAmbil ?? null;
   return {
+    kontakPaket: (slotId, paketId, log) => tampilkanKontakPaket(db, slotId, paketId, log),
+    paketMilikSlot: (slotId, paketId) => paketMilikSlot(db, slotId, paketId),
     async daftarSlot(f, halaman, perHalaman) {
       const syarat: SQL[] = [
         sql`(EXISTS (SELECT 1 FROM grup g WHERE g.slot_kirim_id = s.id AND g.status IN ${STATUS_GRUP_PENGIRIMAN})

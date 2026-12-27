@@ -167,10 +167,13 @@ describe.skipIf(!URL_ADMIN)("T-065 operasi pembayaran lewat HTTP (PostgreSQL nya
         ('tagihan.tutup_ajukan','tagihan.tutup_setujui','dana.lepas_ajukan','dana.lepas_setujui') ORDER BY 2, 1`,
     );
     expect(izin).toEqual([
+      // T-072 AG-01: operasional_senior = izin admin (mengajukan, tidak memutus).
       { peran_kode: "admin", izin_kode: "dana.lepas_ajukan" },
+      { peran_kode: "operasional_senior", izin_kode: "dana.lepas_ajukan" },
       { peran_kode: "owner", izin_kode: "dana.lepas_ajukan" },
       { peran_kode: "owner", izin_kode: "dana.lepas_setujui" },
       { peran_kode: "admin", izin_kode: "tagihan.tutup_ajukan" },
+      { peran_kode: "operasional_senior", izin_kode: "tagihan.tutup_ajukan" },
       { peran_kode: "owner", izin_kode: "tagihan.tutup_ajukan" },
       { peran_kode: "owner", izin_kode: "tagihan.tutup_setujui" },
     ]);

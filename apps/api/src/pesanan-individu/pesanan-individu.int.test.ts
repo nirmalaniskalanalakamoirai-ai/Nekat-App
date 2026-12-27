@@ -553,6 +553,10 @@ describe.skipIf(!URL_ADMIN)("pesanan individu T-051 (PostgreSQL nyata)", () => {
       "admin:cod.antar_catat",
       "admin:cod.tunai_catat",
       "admin:cod.tunai_setujui",
+      // T-072 AG-01: operasional_senior = izin admin.
+      "operasional_senior:cod.antar_catat",
+      "operasional_senior:cod.tunai_catat",
+      "operasional_senior:cod.tunai_setujui",
       "owner:cod.antar_catat",
       "owner:cod.tunai_catat",
       "owner:cod.tunai_setujui",
@@ -1283,6 +1287,54 @@ describe.skipIf(!URL_ADMIN)("pesanan individu T-051 (PostgreSQL nyata)", () => {
     await expect(
       q(`DELETE FROM kejadian_antar_cod WHERE invoice_id = $1`, [p.invoiceId]),
     ).rejects.toThrow(/append-only/);
+    expect(await cariSelisihSaldo(db)).toEqual([]);
+  });
+
+  it("T-072 K-54: admin batal manual → DIBATALKAN + SALDO_BALIK + reservasi dilepas, tanpa ongkir & tanpa KPI; COD akun tetap", async () => {
+    const layak = await akunLayak();
+    await isiSaldo(layak, 1_000);
+    const p = pesanan(
+      await terbit(layak, {
+        metode: "COD",
+        pakaiSaldo: true,
+        tujuan: { jenis: "ALAMAT", alamatId: await alamat(layak) },
+      }),
+    );
+    const d = (await admin(adm, "GET", `/api/admin/cod/pesanan/${p.invoiceId}`)).json<{
+      pesanan: { versi: string };
+      bolehBatalkan: boolean;
+    }>();
+    expect(d.bolehBatalkan).toBe(true);
+    const r = await admin(adm, "POST", `/api/admin/cod/pesanan/${p.invoiceId}/batalkan`, {
+      versiSebelum: d.pesanan.versi,
+      alasan: "permintaan pembeli lewat CS",
+      kodeTotp: totp(rahasiaAdmin),
+    });
+    expect(r.statusCode).toBe(200);
+    expect(r.json()).toMatchObject({ statusInvoice: "DIBATALKAN", saldoBalikRp: 1000 });
+    expect(await angka(`SELECT saldo_rp AS v FROM akun_saldo WHERE akun_id = $1`, [layak])).toBe(
+      1000,
+    );
+    expect(
+      await angka(
+        `SELECT count(*)::int AS v FROM reservasi_stok r JOIN baris_invoice b ON b.id = r.baris_invoice_id
+          WHERE b.invoice_id = $1 AND r.status = 'AKTIF'`,
+        [p.invoiceId],
+      ),
+    ).toBe(0);
+    expect(
+      await angka(`SELECT count(*)::int AS v FROM kejadian_antar_cod WHERE invoice_id = $1`, [
+        p.invoiceId,
+      ]),
+    ).toBe(0);
+    // Pembeli melihat alasan ADMIN_COD (web menampilkan teks "dibatalkan oleh NEKAT"), tanpa alasan internal.
+    const lihat = await minta(layak, "GET", `/api/pesanan-individu/${p.invoiceId}`);
+    expect(lihat.json).toMatchObject({ status: "DIBATALKAN", alasanBatal: "ADMIN_COD" });
+    expect(JSON.stringify(lihat.json)).not.toContain("permintaan pembeli lewat CS");
+    // Status COD akun tidak berubah (K-54: pembatalan pesanan bukan pencabutan COD).
+    expect(
+      (await q(`SELECT aktif FROM status_cod WHERE akun_id = $1`, [layak]))[0]?.["aktif"],
+    ).toBe(true);
     expect(await cariSelisihSaldo(db)).toEqual([]);
   });
 

@@ -6,6 +6,7 @@ import { useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 import { apiGrup, LABEL_JENIS_TINJAUAN, LABEL_STATUS_GRUP, nilaiForm } from "./api";
 import { FormTindakanUang, jadwalSlot, pesanGalat, rupiah, waktu } from "./GrupUmum";
+import { KontakPenuh } from "./KontakPenuh";
 import { Paginasi } from "./Paginasi";
 
 export function ChipStatusGrup({ status }: { status: string }) {
@@ -188,7 +189,7 @@ export function DetailGrup() {
       </p>
     );
   }
-  const { grup: g, bolehLepasTahan, bolehBatalkan } = q.data;
+  const { grup: g, bolehLepasTahan, bolehBatalkan, bolehKontakPenuh } = q.data;
   const menunggu = g.permintaanLepasTahan.some((p) => p.status === "MENUNGGU");
 
   return (
@@ -289,6 +290,12 @@ export function DetailGrup() {
                     {" "}
                     · {p.namaSamaran} {p.hpSamaran ?? ""}
                   </span>
+                )}
+                {bolehKontakPenuh === true && (
+                  <KontakPenuh
+                    id={`kontak-${p.id}`}
+                    muat={(d) => apiGrup.kontakPeserta(g.id, p.id, d)}
+                  />
                 )}
               </td>
               <td data-label="Status">

@@ -208,7 +208,8 @@ describe.skipIf(!URL_ADMIN)("kode ambil drop point T-062 (PostgreSQL nyata)", ()
     const izin = await fx.q(
       `SELECT peran_kode FROM peran_izin WHERE izin_kode = 'pengiriman.serah_kode' ORDER BY 1`,
     );
-    expect(izin.map((r) => r["peran_kode"])).toEqual(["admin", "owner"]);
+    // T-072 AG-01: operasional_senior = izin admin.
+    expect(izin.map((r) => r["peran_kode"])).toEqual(["admin", "operasional_senior", "owner"]);
   });
 
   it("sebelum SIAP_DIAMBIL: status tampil, kode null, tidak ada baris kode", async () => {

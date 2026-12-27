@@ -543,6 +543,16 @@ export function qs(o: Record<string, string | number | undefined | null>): strin
   return s ? `?${s}` : "";
 }
 
+/** T-072 AG-06: kontak penuh satu penerima (hanya lewat tombol tercatat; null = tidak ada). */
+export interface KontakPenuhWeb {
+  nama: string | null;
+  hp: string | null;
+  caraKirim: string | null;
+  alamat: string | null;
+  patokan: string | null;
+  catatanKurir: string | null;
+}
+
 export const apiGrup = {
   opsi: () =>
     minta<{ zona: { id: string; nama: string }[]; statusGrup: string[]; statusSlot: string[] }>(
@@ -552,10 +562,16 @@ export const apiGrup = {
   daftar: (f: Record<string, string | number | undefined>) =>
     minta<{ total: number; grup: GrupRingkasAdmin[] }>("GET", `/grup${qs(f)}`),
   detail: (id: string) =>
-    minta<{ grup: DetailGrupAdmin; bolehLepasTahan: boolean; bolehBatalkan: boolean }>(
-      "GET",
-      `/grup/${id}`,
-    ),
+    minta<{
+      grup: DetailGrupAdmin;
+      bolehLepasTahan: boolean;
+      bolehBatalkan: boolean;
+      /** T-072 AG-06 (opsional untuk server lama). */
+      bolehKontakPenuh?: boolean;
+    }>("GET", `/grup/${id}`),
+  /** T-072 AG-06: kontak penuh satu peserta (pii.lihat + alasan + kode authenticator; tercatat). */
+  kontakPeserta: (grupId: string, pesertaId: string, d: { alasan: string; kodeTotp: string }) =>
+    minta<{ kontak: KontakPenuhWeb }>("POST", `/grup/${grupId}/peserta/${pesertaId}/kontak`, d),
   lepasTahan: (id: string, d: TindakanUangGrup) =>
     minta<{ permintaanId: string }>("POST", `/grup/${id}/lepas-tahan`, d),
   batalkan: (id: string, d: TindakanUangGrup) =>
@@ -745,7 +761,10 @@ export interface DetailPengirimanWeb {
     tanpaArmada: (StopWeb & { alasan: string })[];
   } | null;
   bolehUbahStatus: boolean;
+  /** Unduh/cetak daftar antar berkontak (pii.lihat + pengiriman.unduh_kontak, T-072). */
   bolehKontak: boolean;
+  /** T-072 AG-06: tombol kontak penuh per paket (pii.lihat; opsional untuk server lama). */
+  bolehKontakPerPaket?: boolean;
   /** T-062: izin pengiriman.serah_kode DAN kode ambil aktif di server. */
   bolehSerahKode: boolean;
 }
@@ -800,6 +819,13 @@ export const apiPengiriman = {
     minta<{ status: string; grupSelesai: boolean }>(
       "POST",
       `/pengiriman/slot/${slotId}/paket/${paketId}/status`,
+      d,
+    ),
+  /** T-072 AG-06: kontak penuh penerima satu paket (pii.lihat + alasan + kode authenticator; tercatat). */
+  kontakPaket: (slotId: string, paketId: string, d: { alasan: string; kodeTotp: string }) =>
+    minta<{ kontak: KontakPenuhWeb }>(
+      "POST",
+      `/pengiriman/slot/${slotId}/paket/${paketId}/kontak`,
       d,
     ),
   /** T-062: serah di drop point dengan kode ambil dari layar pembeli (422 salah, 423 terkunci). */

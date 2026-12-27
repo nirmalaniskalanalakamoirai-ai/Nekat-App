@@ -107,6 +107,26 @@ export const otpGagalHarian = pgTable(
   ],
 );
 
+/**
+ * T-072 (0033, W-06): gagal verifikasi OTP per (nomor, IP, hari WIB) + waktu gagal terakhir untuk jeda bertahap.
+ * Menggantikan pemblokiran per nomor saja (penyerang yang tahu nomor korban tidak bisa mengunci korban).
+ */
+export const otpGagalIpHarian = pgTable(
+  "otp_gagal_ip_harian",
+  {
+    hpHmac: bytea("hp_hmac").notNull(),
+    ipHmac: bytea("ip_hmac").notNull(),
+    tanggal: date("tanggal").notNull(), // WIB
+    gagal: integer("gagal").notNull().default(0),
+    gagalTerakhirPada: ts("gagal_terakhir_pada"),
+  },
+  (t) => [
+    primaryKey({ name: "otp_gagal_ip_harian_pk", columns: [t.hpHmac, t.ipHmac, t.tanggal] }),
+    check("otp_gagal_ip_nonneg", sql`gagal >= 0`),
+    index("otp_gagal_ip_harian_tanggal_idx").on(t.tanggal),
+  ],
+);
+
 export const STATUS_ADMIN = ["AKTIF", "NONAKTIF"] as const;
 
 export const admin = pgTable(
@@ -239,6 +259,8 @@ export const alamat = pgTable(
     lat: numeric("lat", { precision: 9, scale: 6 }), // [PII]
     lng: numeric("lng", { precision: 9, scale: 6 }), // [PII]
     dihapusPada: ts("dihapus_pada"),
+    /** T-072 (0033, AL-04): kolom PII alamat terhapus yang masih dirujuk FK dikosongkan job pembersihan. */
+    dianonimkanPada: ts("dianonimkan_pada"),
     ...kolomAudit,
   },
   (t) => [
