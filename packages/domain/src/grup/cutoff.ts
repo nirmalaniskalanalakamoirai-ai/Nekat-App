@@ -193,8 +193,11 @@ export interface PesertaFinal {
   readonly refundAlokasiRp: number;
   /** A8 (semua baris a = 0): ongkir bersih peserta dikembalikan (`refund_ongkir:`), 0 bila tidak ada. */
   readonly refundOngkirRp: number;
-  /** A8: biaya admin peserta yang TIDAK otomatis kembali (CO-04) — dicatat untuk keuangan. */
-  readonly biayaAdminTertahanRp: number;
+  /**
+   * A8: biaya admin peserta (BIAYA_ADMIN + BIAYA_ADMIN_PAGAR) yang ikut dikembalikan (CO-04, DIPUTUSKAN
+   * 2026-12-24 sementara; kunci `refund:{peserta}:BIAYA_ADMIN_A8:{grup}`). 0 bila bukan A8.
+   */
+  readonly refundBiayaAdminRp: number;
   readonly statusBaru: "TERKUNCI" | "DIREFUND";
   readonly adaTakTeralokasi: boolean;
 }
@@ -848,9 +851,12 @@ function kunciHarga(
         if (b.jenis === "ONGKIR" || b.jenis === "SUBSIDI_ONGKIR") ongkir += big(b.nilaiRp);
         if (b.jenis === "BIAYA_ADMIN" || b.jenis === "BIAYA_ADMIN_PAGAR") admin += big(b.nilaiRp);
       }
-      if (ongkir < 0n) return ditahan(d, "DATA_TIDAK_KONSISTEN", lunas);
+      if (ongkir < 0n || admin < 0n) return ditahan(d, "DATA_TIDAK_KONSISTEN", lunas);
     }
-    perInvoiceKredit.set(i.id, (perInvoiceKredit.get(i.id) ?? 0n) + selisih + refund + ongkir);
+    perInvoiceKredit.set(
+      i.id,
+      (perInvoiceKredit.get(i.id) ?? 0n) + selisih + refund + ongkir + admin,
+    );
     pesertaFinal.push({
       id: p.id,
       akunId: p.akunId,
@@ -859,7 +865,7 @@ function kunciHarga(
       selisihRp: keAman(selisih),
       refundAlokasiRp: keAman(refund),
       refundOngkirRp: keAman(ongkir),
-      biayaAdminTertahanRp: keAman(admin),
+      refundBiayaAdminRp: keAman(admin),
       statusBaru: a8 ? "DIREFUND" : "TERKUNCI",
       adaTakTeralokasi: milik.some((b) => b.qtyTeralokasi < b.qtyPesan),
     });
@@ -912,7 +918,8 @@ function kunciHarga(
   const perAkun = new Map<string, { kredit: bigint; parsial: boolean }>();
   for (const p of pesertaFinal) {
     const pb = perAkun.get(p.pembayarAkunId) ?? { kredit: 0n, parsial: false };
-    pb.kredit += big(p.selisihRp) + big(p.refundAlokasiRp) + big(p.refundOngkirRp);
+    pb.kredit +=
+      big(p.selisihRp) + big(p.refundAlokasiRp) + big(p.refundOngkirRp) + big(p.refundBiayaAdminRp);
     pb.parsial ||= p.adaTakTeralokasi;
     perAkun.set(p.pembayarAkunId, pb);
     if (!perAkun.has(p.akunId)) perAkun.set(p.akunId, { kredit: 0n, parsial: false });

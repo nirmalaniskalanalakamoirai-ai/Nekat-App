@@ -478,7 +478,7 @@ describe("evaluasiCutoff — kunci harga", () => {
     expect(h.totalTeralokasi).toBe(5);
   });
 
-  it("A8 (semua baris a = 0): barang + ongkir bersih kembali; biaya admin dicatat (CO-04)", () => {
+  it("A8 (semua baris a = 0): barang + ongkir bersih + biaya admin kembali (CO-04)", () => {
     const xs = tiga({ qty: 2, admin: 300, ongkir: 500, subsidi: 100 });
     const h = kunci(evaluasiCutoff(grup(xs), eks({ stok: 0, harga: null })));
     for (const p of h.peserta) {
@@ -486,12 +486,20 @@ describe("evaluasiCutoff — kunci harga", () => {
         statusBaru: "DIREFUND",
         refundAlokasiRp: 2_000,
         refundOngkirRp: 400,
-        biayaAdminTertahanRp: 300,
+        refundBiayaAdminRp: 300,
         selisihRp: 0,
       });
     }
+    // WA-11 memuat seluruh kredit peserta (barang + ongkir bersih + biaya admin).
+    for (const p of h.pesan) expect(p).toMatchObject({ nominalRp: 2_700 });
     expect(h.totalTeralokasi).toBe(0);
     expect(h.picking).toHaveLength(0);
+  });
+
+  it("CO-04: bukan A8 (sebagian teralokasi) → biaya admin tidak dikembalikan", () => {
+    const xs = tiga({ qty: 2, admin: 300 });
+    const h = kunci(evaluasiCutoff(grup(xs), eks({ stok: 5 })));
+    for (const p of h.peserta) expect(p.refundBiayaAdminRp).toBe(0);
   });
 
   it("satuan isi > 1: alokasi unit utuh (⌊sisa / isi⌋) dan picking dalam satuan dasar", () => {

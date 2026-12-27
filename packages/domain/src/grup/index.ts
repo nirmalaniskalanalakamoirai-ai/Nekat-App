@@ -7,6 +7,7 @@ export {
   cekAkunBolehIkut,
   cekBolehUbahKeranjang,
   cekGrupMasihMengumpulkan,
+  cekPindahSlotHost,
   cekSlotBolehGabung,
   cekUbahBaris,
   cekZona,
