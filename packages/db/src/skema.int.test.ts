@@ -143,13 +143,13 @@ describe.skipIf(!URL_ADMIN)("skema database T-013a (PostgreSQL nyata)", () => {
       );
     });
 
-    it("T-072 AG-01: migrasi 0032 pada DB lama (admin memegang grup/slot.batalkan) mencabut hak admin & mengisi peran baru", async () => {
-      // Simulasi DB lama: hak admin seperti sebelum 0032, peran baru belum punya izin.
+    it("T-072 AG-01: migrasi 0033 pada DB lama (admin memegang grup/slot.batalkan) mencabut hak admin & mengisi peran baru", async () => {
+      // Simulasi DB lama: hak admin seperti sebelum 0033, peran baru belum punya izin.
       await q(`DELETE FROM peran_izin WHERE peran_kode IN ('operasional_senior', 'cs')`);
       await q(
         `INSERT INTO peran_izin (peran_kode, izin_kode) VALUES ('admin', 'grup.batalkan'), ('admin', 'slot.batalkan')`,
       );
-      const isi = readFileSync(join(FOLDER_MIGRASI, "0032_admin_cod_masuk_t072.sql"), "utf8");
+      const isi = readFileSync(join(FOLDER_MIGRASI, "0033_admin_cod_masuk_t072.sql"), "utf8");
       const pernyataan = isi
         .split("--> statement-breakpoint")
         .filter((s) => /"peran_izin"|INSERT INTO "peran"|INSERT INTO "izin"/.test(s));

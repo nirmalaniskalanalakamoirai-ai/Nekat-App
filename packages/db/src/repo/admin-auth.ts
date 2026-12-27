@@ -338,7 +338,7 @@ export function buatRepoAuthAdmin(db: Db): RepoAuthAdmin {
 
 export class GalatGantiPeran extends Error {
   constructor(
-    readonly kode: "TIDAK_ADA" | "OWNER_TERAKHIR" | "PERAN_KOSONG",
+    readonly kode: "TIDAK_ADA" | "OWNER_TERAKHIR" | "PERAN_KOSONG" | "OPERATOR_KOSONG",
     pesan: string,
   ) {
     super(pesan);
@@ -354,10 +354,20 @@ export class GalatGantiPeran extends Error {
  */
 export async function gantiPeranAdmin(
   db: Db,
-  m: { readonly adminId: string; readonly peran: readonly string[] },
+  m: {
+    readonly adminId: string;
+    readonly peran: readonly string[];
+    /** Operator yang menjalankan CLI (--oleh atau user OS); dicatat di log_audit. */
+    readonly oleh: string;
+  },
 ): Promise<{ readonly sebelum: readonly string[]; readonly sesudah: readonly string[] }> {
   const sesudah = [...new Set(m.peran)].sort();
   if (sesudah.length === 0) throw new GalatGantiPeran("PERAN_KOSONG", "Peran wajib diisi.");
+  const oleh = m.oleh.trim();
+  // eslint-disable-next-line no-control-regex
+  if (oleh.length < 1 || oleh.length > 100 || /[\u0000-\u001F\u007F]/.test(oleh)) {
+    throw new GalatGantiPeran("OPERATOR_KOSONG", "Nama operator (--oleh) wajib 1–100 karakter.");
+  }
   return db.transaction(async (tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('admin-peran'))`);
     const a = await tx.execute<{ id: string }>(
@@ -384,7 +394,7 @@ export async function gantiPeranAdmin(
       aktor: "SISTEM",
       refJenis: "admin",
       refId: m.adminId,
-      data: { sebelum, sesudah },
+      data: { sebelum, sesudah, oleh },
     });
     return { sebelum, sesudah };
   });

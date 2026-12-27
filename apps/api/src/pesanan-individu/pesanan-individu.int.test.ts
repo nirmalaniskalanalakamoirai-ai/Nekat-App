@@ -1327,6 +1327,10 @@ describe.skipIf(!URL_ADMIN)("pesanan individu T-051 (PostgreSQL nyata)", () => {
         p.invoiceId,
       ]),
     ).toBe(0);
+    // Pembeli melihat alasan ADMIN_COD (web menampilkan teks "dibatalkan oleh NEKAT"), tanpa alasan internal.
+    const lihat = await minta(layak, "GET", `/api/pesanan-individu/${p.invoiceId}`);
+    expect(lihat.json).toMatchObject({ status: "DIBATALKAN", alasanBatal: "ADMIN_COD" });
+    expect(JSON.stringify(lihat.json)).not.toContain("permintaan pembeli lewat CS");
     // Status COD akun tidak berubah (K-54: pembatalan pesanan bukan pencabutan COD).
     expect(
       (await q(`SELECT aktif FROM status_cod WHERE akun_id = $1`, [layak]))[0]?.["aktif"],

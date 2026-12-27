@@ -430,6 +430,8 @@ export {
 } from "./repo/pesanan-individu.js";
 export {
   buatRepoPenyelesaianCod,
+  bolehBatalManualCod,
+  PESAN_BATAL_MANUAL_SUDAH_KIRIM,
   type DetailPesananCodAdmin,
   type HasilTindakanCod,
   type KejadianAntarAdmin,

@@ -184,7 +184,7 @@ export type KategoriCod = (typeof KATEGORI_COD)[number];
 
 /**
  * Kategori tampilan: DIBLOKIR (K-53, T-072) › LAYAK (aktif) › BERJALAN (hitungan > 0) › DICABUT_MANUAL (jejak
- * cabut) › BELUM_LAYAK. Akun diblokir tidak pernah aktif/berjalan (CHECK + trigger 0032).
+ * cabut) › BELUM_LAYAK. Akun diblokir tidak pernah aktif/berjalan (CHECK + trigger 0033).
  */
 export function kategoriCod(s: {
   aktif: boolean;

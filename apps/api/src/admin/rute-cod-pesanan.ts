@@ -20,15 +20,17 @@
 // kosong = semua) menunggu persetujuan admin lain; pencatat tidak bisa memutus sendiri. K-55: tidak ada
 // tindakan "tagih ongkir". "Tunai diterima" tetap wajib = sisa bayar; tunai KURANG dicatat lewat /selisih (AC-02:
 // piutang/kerugian, LUNAS hanya setelah owner lain menyetujui). CD-09: tidak ada jadwal ulang otomatis.
-import type {
-  DetailPascaKirim,
-  DetailPesananCodAdmin,
-  KonfirmasiTunaiAdmin,
-  KonteksLog,
-  PesananCodAdmin,
-  RepoPascaKirim,
-  RepoPenyelesaianCod,
-  SelisihTunaiAdmin,
+import {
+  bolehBatalManualCod,
+  PESAN_BATAL_MANUAL_SUDAH_KIRIM,
+  type DetailPascaKirim,
+  type DetailPesananCodAdmin,
+  type KonfirmasiTunaiAdmin,
+  type KonteksLog,
+  type PesananCodAdmin,
+  type RepoPascaKirim,
+  type RepoPenyelesaianCod,
+  type SelisihTunaiAdmin,
 } from "@nekat/db";
 import {
   cekJadwalUlangCod,
@@ -75,11 +77,7 @@ const GALAT = {
     kode: "KONFLIK",
     pesan: "Tunai pesanan ini sudah dicatat dan menunggu persetujuan admin lain.",
   },
-  SUDAH_DITERIMA: {
-    kode: "KONFLIK",
-    pesan:
-      "Barang pesanan ini sudah diterima pembeli. Catat tunai atau selisih tunai, bukan pembatalan.",
-  },
+  SUDAH_DITERIMA: { kode: "KONFLIK", pesan: PESAN_BATAL_MANUAL_SUDAH_KIRIM },
   TANPA_KONFIRMASI: {
     kode: "DITOLAK",
     pesan: "Tidak ada konfirmasi tunai yang menunggu untuk pesanan ini.",
@@ -321,11 +319,11 @@ export function daftarRuteCodPesananAdmin(r: Router, dep: DepRuteCodPesanan): vo
           d.konfirmasiMenunggu.dicatatOlehId !== saya &&
           punyaIzin(izin, IZIN.COD_TUNAI_SETUJUI),
         bolehCatatAntar: terbuka && tanpaTunaiMenunggu && punyaIzin(izin, IZIN.COD_ANTAR_CATAT),
-        // K-54 (T-072): batal manual; paket DITERIMA → tidak bisa (repo mengulang di kunci).
+        // K-54 (T-072, sementara): batal manual hanya sebelum barang berangkat (repo mengulang di kunci).
         bolehBatalkan:
           terbuka &&
           tanpaTunaiMenunggu &&
-          pk?.paket?.status !== "DITERIMA" &&
+          bolehBatalManualCod(pk?.paket?.status ?? null) &&
           punyaIzin(izin, IZIN.COD_BATAL_PESANAN),
       };
     },
@@ -455,7 +453,9 @@ export function daftarRuteCodPesananAdmin(r: Router, dep: DepRuteCodPesanan): vo
       if (!d) return reply;
       if (d.konfirmasiMenunggu !== null) return reply.code(409).send(GALAT.ADA_KONFIRMASI);
       const pk = dep.pascaKirim ? await dep.pascaKirim.detail(req.params.id) : null;
-      if (pk?.paket?.status === "DITERIMA") return reply.code(409).send(GALAT.SUDAH_DITERIMA);
+      if (!bolehBatalManualCod(pk?.paket?.status ?? null)) {
+        return reply.code(409).send(GALAT.SUDAH_DITERIMA);
+      }
       if (pk?.selisihMenunggu) return reply.code(409).send(GALAT.ADA_KONFIRMASI);
       if (!(await totpLolos(req, reply, b.kodeTotp))) return reply;
       const log = { ...dep.konteks(req, IZIN.COD_BATAL_PESANAN, b.alasan), alasan: b.alasan };

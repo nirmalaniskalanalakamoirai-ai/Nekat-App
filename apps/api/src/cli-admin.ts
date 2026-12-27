@@ -3,7 +3,9 @@
 //   pnpm --filter @nekat/api admin:buat --peran owner      (nama & nomor HP ditanyakan)
 //   node dist/cli-admin.js buat [--nama "Nama"] [--hp +628…] [--peran owner|admin]
 //   node dist/cli-admin.js buka-kunci [--hp +628…]           (break-glass: lepas penguncian akun)
-//   node dist/cli-admin.js peran [--hp +628…] --peran operasional_senior[,cs…]   (T-072 AG-01: ganti peran)
+//   node dist/cli-admin.js peran [--hp +628…] --peran operasional_senior[,cs…] [--oleh "Nama operator"]
+//                                                            (T-072 AG-01: ganti peran; operator = --oleh atau user OS,
+//                                                            dicatat di log_audit)
 //
 // Peran (AG-01, keputusan.md §17 sementara): owner | admin | operasional_senior | cs. `grup.batalkan` &
 // `slot.batalkan` hanya owner + operasional_senior; cs baca saja + kontak penuh tercatat (AG-06). Belum ada UI
@@ -14,6 +16,7 @@
 // [nama bila tak diberi] [hp bila tak diberi] kata sandi, kode authenticator. Rahasia TOTP & kode pemulihan
 // DITAMPILKAN SEKALI dan tidak disimpan dalam bentuk terbaca. Env: DATABASE_URL, ADMIN_TOTP_KUNCI,
 // ADMIN_HMAC_KUNCI (lihat .env.example).
+import { userInfo } from "node:os";
 import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
 import { buatDb, buatRepoAuthAdmin, GalatGantiPeran, gantiPeranAdmin } from "@nekat/db";
@@ -87,6 +90,7 @@ const { positionals, values } = parseArgs({
     hp: { type: "string" },
     // Tanpa nilai bawaan untuk `peran` (perintah ganti peran wajib menyebut peran secara eksplisit).
     peran: { type: "string" },
+    oleh: { type: "string" },
   },
 });
 
@@ -157,7 +161,8 @@ if (perintah === "peran") {
     keluarGalat("Admin tidak ditemukan.");
   }
   try {
-    const h = await gantiPeranAdmin(db, { adminId: a.id, peran: daftarPeran });
+    const oleh = values.oleh ?? `os:${userInfo().username}`;
+    const h = await gantiPeranAdmin(db, { adminId: a.id, peran: daftarPeran, oleh });
     console.log(
       `Peran admin ${a.id}: ${h.sebelum.join(",") || "-"} → ${h.sesudah.join(",")} (tercatat di log_audit).`,
     );

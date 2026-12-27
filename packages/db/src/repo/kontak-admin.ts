@@ -59,6 +59,8 @@ async function catat(
       ["nama", k.nama],
       ["hp", k.hp],
       ["alamat", k.alamat],
+      ["patokan", k.patokan],
+      ["catatanKurir", k.catatanKurir],
     ] as const
   )
     .filter(([, v]) => v !== null)
@@ -95,7 +97,8 @@ export function tampilkanKontakPeserta(
              COALESCE(p.alamat_snapshot,
                       (SELECT jsonb_build_object('alamatTeks', al.alamat_teks, 'patokan', al.patokan,
                                                  'catatanKurir', al.catatan_kurir)
-                         FROM alamat al WHERE al.id = p.alamat_id AND al.dianonimkan_pada IS NULL)) AS alamat
+                         FROM alamat al WHERE al.id = p.alamat_id AND al.dihapus_pada IS NULL
+                          AND al.dianonimkan_pada IS NULL)) AS alamat
         FROM peserta_grup p JOIN akun a ON a.id = p.akun_id
        WHERE p.id = ${pesertaId} AND p.grup_id = ${grupId}`);
     const b = r.rows[0];
@@ -128,4 +131,24 @@ export function tampilkanKontakPaket(
     await catat(tx, log, "paket", paketId, k);
     return k;
   });
+}
+
+/** AG-06: peserta milik grup? (dicek rute SEBELUM kode TOTP dipakai; diulang di transaksi tampil). */
+export async function pesertaMilikGrup(
+  db: Db,
+  grupId: string,
+  pesertaId: string,
+): Promise<boolean> {
+  const r = await db.execute(
+    sql`SELECT 1 FROM peserta_grup WHERE id = ${pesertaId} AND grup_id = ${grupId}`,
+  );
+  return r.rows.length > 0;
+}
+
+/** AG-06: paket milik slot? (dicek rute SEBELUM kode TOTP dipakai; diulang di transaksi tampil). */
+export async function paketMilikSlot(db: Db, slotId: string, paketId: string): Promise<boolean> {
+  const r = await db.execute(
+    sql`SELECT 1 FROM paket WHERE id = ${paketId} AND slot_kirim_id = ${slotId}`,
+  );
+  return r.rows.length > 0;
 }

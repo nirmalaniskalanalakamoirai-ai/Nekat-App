@@ -1,5 +1,10 @@
 # Progress
 
+**Update 27 Des WIB (sesi interaktif):**
+- #92 (T-063), #93 (T-066), #94 (T-067) sudah di-merge. #95 T-068: sedang digabung dengan main + migrasi dinomori ulang 0030 → 0032.
+- **Sedang dikerjakan sesi ini (hindari duplikasi oleh run terjadwal):** T-071 checkout & web pembeli (BS-04, AL-02, CU-03, CU-05, K-49, W-05/N-10/SK-08) dan T-072 admin/COD/login (AG-06, AG-01, K-53, K-54, W-06, AL-04).
+- Menyusul setelah #95: T-069 terbit otomatis J-04 (CO-01, GR-02, N-06, N-07, O-08, CK-12) dan T-070 cut-off per peserta + akuntansi ongkir (CO-05, L-02, BS-02, PK-14/O-13/LH-03).
+
 **Update 26 Des WIB (sore):**
 - Manusia: #89 (kode ambil), #90 (UX katalog & grup), #91 (operasi pembayaran) di-merge.
 - PR terbuka berurutan (tumpuk): **#92 T-063** (migrasi 0030) → **#93 T-066** → **#94 T-067** minta batal anggota (migrasi 0031). Semua Reviewer + Auditor LULUS; image-deploy #93 sempat gagal karena port 443 runner terpakai (di-re-run, hijau).

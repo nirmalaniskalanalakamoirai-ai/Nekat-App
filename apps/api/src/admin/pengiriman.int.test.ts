@@ -52,6 +52,8 @@ describe.skipIf(!URL_ADMIN)("panel picking & antar T-040 (PostgreSQL nyata)", ()
   let app: ReturnType<typeof buatApp>;
   const rahasiaOwner = buatRahasiaTotp();
   const rahasiaAdmin = buatRahasiaTotp();
+  const rahasiaCs = buatRahasiaTotp();
+  let cs: Record<string, string> = {};
   type Header = Record<string, string>;
   let owner: Header = {};
   let adm: Header = {};
@@ -112,6 +114,7 @@ describe.skipIf(!URL_ADMIN)("panel picking & antar T-040 (PostgreSQL nyata)", ()
     for (const [hp, peran, rahasia] of [
       ["+6281300000840", "owner", rahasiaOwner],
       ["+6281300000841", "admin", rahasiaAdmin],
+      ["+6281300000842", "cs", rahasiaCs],
     ] as const) {
       await buatAdminBaru(
         buatRepoAuthAdmin(db),
@@ -153,6 +156,7 @@ describe.skipIf(!URL_ADMIN)("panel picking & antar T-040 (PostgreSQL nyata)", ()
     });
     owner = await masuk("+6281300000840", rahasiaOwner);
     adm = await masuk("+6281300000841", rahasiaAdmin);
+    cs = await masuk("+6281300000842", rahasiaCs);
   }, 60_000);
 
   afterAll(async () => {
@@ -172,16 +176,19 @@ describe.skipIf(!URL_ADMIN)("panel picking & antar T-040 (PostgreSQL nyata)", ()
       "admin:pengiriman.retur",
       "admin:pengiriman.serah_kode",
       "admin:pengiriman.ubah_status",
+      "admin:pengiriman.unduh_kontak",
       // T-072 AG-01: cs hanya lihat; operasional_senior = izin admin.
       "cs:pengiriman.lihat",
       "operasional_senior:pengiriman.lihat",
       "operasional_senior:pengiriman.retur",
       "operasional_senior:pengiriman.serah_kode",
       "operasional_senior:pengiriman.ubah_status",
+      "operasional_senior:pengiriman.unduh_kontak",
       "owner:pengiriman.lihat",
       "owner:pengiriman.retur",
       "owner:pengiriman.serah_kode",
       "owner:pengiriman.ubah_status",
+      "owner:pengiriman.unduh_kontak",
     ]);
     const r = await app.inject({
       method: "GET",
@@ -250,7 +257,7 @@ describe.skipIf(!URL_ADMIN)("panel picking & antar T-040 (PostgreSQL nyata)", ()
     );
     expect(log).toEqual([
       { izin_kode: "pengiriman.lihat", kontak: "false" },
-      { izin_kode: "pii.lihat", kontak: "true" },
+      { izin_kode: "pengiriman.unduh_kontak", kontak: "true" },
     ]);
     // Log tidak menyimpan isi kontak.
     expect(JSON.stringify(await fx.q(`SELECT sesudah FROM log_admin`))).not.toContain(
@@ -309,10 +316,70 @@ describe.skipIf(!URL_ADMIN)("panel picking & antar T-040 (PostgreSQL nyata)", ()
     expect(log.map((l) => l["entitas_id"])).toEqual([rumah?.["id"], dp?.["id"]]);
     expect(log[0]).toMatchObject({
       izin_kode: "pii.lihat",
-      sesudah: { tindakan: "KONTAK_PENUH_DITAMPILKAN", kolom: ["nama", "hp", "alamat"] },
+      sesudah: {
+        tindakan: "KONTAK_PENUH_DITAMPILKAN",
+        kolom: ["nama", "hp", "alamat", "patokan", "catatanKurir"],
+      },
     });
     expect(JSON.stringify(log)).not.toContain(k.hp.slice(3));
     expect(JSON.stringify(log)).not.toContain(ALAMAT_UJI.alamatTeks);
+  });
+
+  it("T-072 review: cs (pii.lihat tanpa pengiriman.unduh_kontak) → unduh/cetak berkontak 403; tombol per paket 200", async () => {
+    const d = await app.inject({
+      method: "GET",
+      url: `/api/admin/pengiriman/slot/${slotA}`,
+      headers: cs,
+    });
+    expect(d.json<{ bolehKontak: boolean; bolehKontakPerPaket: boolean }>()).toMatchObject({
+      bolehKontak: false,
+      bolehKontakPerPaket: true,
+    });
+    for (const format of ["csv", "cetak"] as const) {
+      const r = await app.inject({
+        method: "POST",
+        url: `/api/admin/pengiriman/slot/${slotA}/antar/unduh`,
+        headers: cs,
+        payload: { format, kontak: true, kodeTotp: totp(rahasiaCs) },
+      });
+      expect(r.statusCode).toBe(403);
+      expect(r.json<{ kode: string }>().kode).toBe("TANPA_IZIN");
+      expect(r.body).not.toContain(ALAMAT_UJI.alamatTeks);
+    }
+    // Tanpa kontak tetap boleh (pengiriman.lihat).
+    const tanpa = await app.inject({
+      method: "POST",
+      url: `/api/admin/pengiriman/slot/${slotA}/antar/unduh`,
+      headers: cs,
+      payload: { format: "csv" },
+    });
+    expect(tanpa.statusCode).toBe(200);
+    expect(tanpa.body).not.toContain(ALAMAT_UJI.alamatTeks);
+    const rumah = (await paket(grupA)).find((x) => x["cara_kirim"] === "ANTAR_RUMAH");
+    const satu = await app.inject({
+      method: "POST",
+      url: `/api/admin/pengiriman/slot/${slotA}/paket/${String(rumah?.["id"])}/kontak`,
+      headers: cs,
+      payload: { alasan: "Pembeli menelepon CS", kodeTotp: totp(rahasiaCs) },
+    });
+    expect(satu.statusCode).toBe(200);
+    expect(satu.json<{ kontak: { alamat: string } }>().kontak.alamat).toBe(ALAMAT_UJI.alamatTeks);
+    // IDOR per paket: 404 SEBELUM kode TOTP dipakai → kode yang sama masih sah setelahnya.
+    const kode = totp(rahasiaCs);
+    const idor = await app.inject({
+      method: "POST",
+      url: `/api/admin/pengiriman/slot/${slotB}/paket/${String(rumah?.["id"])}/kontak`,
+      headers: cs,
+      payload: { alasan: "uji idor", kodeTotp: kode },
+    });
+    expect(idor.statusCode).toBe(404);
+    const lagi = await app.inject({
+      method: "POST",
+      url: `/api/admin/pengiriman/slot/${slotA}/paket/${String(rumah?.["id"])}/kontak`,
+      headers: cs,
+      payload: { alasan: "uji kode belum terpakai", kodeTotp: kode },
+    });
+    expect(lagi.statusCode).toBe(200);
   });
 
   it("IDOR: paket slot A lewat URL slot B → 404 tanpa efek; slot tak dikenal → 404", async () => {

@@ -68,6 +68,8 @@ export interface GrupAnggota {
     peranSaya: "HOST" | "ANGGOTA";
     slot: SlotGrup;
     syarat: SyaratGrup;
+    /** T-064: kode zona grup (pilihan slot O-09); bisa null/absen. */
+    zonaKode?: string | null;
   };
   keranjang: {
     baris: BarisKeranjangGrup[];
@@ -311,6 +313,11 @@ export const apiGrup = {
   /** T-033c: buat grup (host = akun sesi). Slot dari `slotKirim`, tujuan = drop point (LG-01). */
   buat: (slotKirimId: string, tujuan: TujuanKirim) =>
     mintaGrup<Omit<GrupAnggota, "jenis">>("POST", "/api/grup", { slotKirimId, tujuan }),
+  /** O-09 (T-068): host memindah jadwal kirim grup sebelum tagihan terbit. */
+  pindahSlot: (kode: string, slotKirimId: string) =>
+    mintaGrup<Omit<GrupAnggota, "jenis">>("POST", pathApiGrup(kode, "/pindah-slot"), {
+      slotKirimId,
+    }),
   /** T-033c: slot yang masih bisa dipakai membuat grup di zona itu. */
   slotKirim: async (zonaKode: string) =>
     keDaftarSlot(

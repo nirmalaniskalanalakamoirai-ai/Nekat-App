@@ -368,7 +368,7 @@ export const statusCod = pgTable(
     /** T-034 (0021): id log_status_cod terakhir yang dipakai perubahan (diisi trigger; satu log per perubahan). */
     logTerakhirId: bigint("log_terakhir_id", { mode: "number" }),
     /**
-     * T-072 (0032, K-53): akun ditandai "blokir COD" oleh admin → COD tidak pernah aktif (CHECK) dan hitungan minggu
+     * T-072 (0033, K-53): akun ditandai "blokir COD" oleh admin → COD tidak pernah aktif (CHECK) dan hitungan minggu
      * tidak naik (trigger) sampai blokir dilepas. Jejak blokir/lepas terakhir: waktu, admin, alasan.
      */
     blokirCod: boolean("blokir_cod").notNull().default(false),
@@ -394,7 +394,7 @@ export const statusCod = pgTable(
 export const JENIS_LOG_STATUS_COD = [
   "EVALUASI_MINGGUAN",
   "CABUT_MANUAL",
-  // T-072 (0032, K-53)
+  // T-072 (0033, K-53)
   "BLOKIR",
   "BUKA_BLOKIR",
 ] as const;

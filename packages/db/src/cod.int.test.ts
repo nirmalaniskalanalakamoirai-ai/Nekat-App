@@ -615,7 +615,7 @@ describe.skipIf(!URL_ADMIN)("COD T-034 (PostgreSQL nyata)", () => {
     });
   });
 
-  describe("T-072 K-53 blokir COD (migrasi 0032)", () => {
+  describe("T-072 K-53 blokir COD (migrasi 0033)", () => {
     const logB = (alasan: string) => ({ ...log(alasan), izinKode: "cod.blokir" });
 
     it("blokir akun LAYAK: ikut dicabut (hitungan 0), log CABUT_MANUAL + BLOKIR, log_admin & log_audit; kelayakan ditolak", async () => {
@@ -718,6 +718,15 @@ describe.skipIf(!URL_ADMIN)("COD T-034 (PostgreSQL nyata)", () => {
               VALUES ('${b}', 'BLOKIR', false, false, 0, 0);`),
         ),
       ).toMatch(/log_status_cod_blokir_admin/);
+      // Alasan blokir 3–500 karakter (log & jejak).
+      for (const alasan of ["ab", "x".repeat(501)]) {
+        expect(
+          await gagal(
+            tx(`INSERT INTO log_status_cod (akun_id, jenis, aktif_sebelum, aktif_sesudah, minggu_sebelum, minggu_sesudah, admin_id, alasan)
+                VALUES ('${b}', 'BLOKIR', false, false, 0, 0, '${adminId}', '${alasan}');`),
+          ),
+        ).toMatch(/log_status_cod_blokir_admin/);
+      }
     });
 
     it("lepas blokir: status tetap nonaktif/0 (3 minggu baru, admin tidak memberi COD); akun tanpa baris status_cod bisa diblokir", async () => {

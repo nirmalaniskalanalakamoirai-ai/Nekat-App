@@ -59,7 +59,7 @@ export const IZIN = {
   /** Daftar picking & daftar antar per slot (tanpa kontak/alamat), termasuk unduh/cetak tanpa kontak. */
   PENGIRIMAN_LIHAT: "pengiriman.lihat",
   /**
-   * T-072 (migrasi 0032): unduh/cetak daftar antar BERKONTAK (nama, HP, alamat semua penerima satu slot) — wajib
+   * T-072 (migrasi 0033): unduh/cetak daftar antar BERKONTAK (nama, HP, alamat semua penerima satu slot) — wajib
    * bersama `pii.lihat` + TOTP ulang. owner, admin, operasional_senior; BUKAN cs (cs hanya tombol per paket AG-06).
    */
   PENGIRIMAN_UNDUH_KONTAK: "pengiriman.unduh_kontak",
@@ -85,7 +85,7 @@ export const IZIN = {
   COD_CABUT: "cod.cabut",
   /** Simpan versi baru nilai KPI COD (keputusan §2: bisa diubah admin): alasan wajib, TOTP ulang. */
   COD_AMBANG_UBAH: "cod.ambang_ubah",
-  // T-072 (migrasi 0032): K-53 blokir COD & K-54 pembatalan manual pesanan COD (TOTP ulang + alasan).
+  // T-072 (migrasi 0033): K-53 blokir COD & K-54 pembatalan manual pesanan COD (TOTP ulang + alasan).
   /** K-53: tandai / lepas "blokir COD" akun (blokir → COD tidak pernah aktif lagi lewat KPI sampai dilepas). */
   COD_BLOKIR: "cod.blokir",
   /** K-54: batalkan pesanan COD terbuka secara manual (saldo kembali, reservasi dilepas, tanpa ongkir K-55). */

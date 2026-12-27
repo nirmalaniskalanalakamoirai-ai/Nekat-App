@@ -7,6 +7,8 @@
 //   PUT    /api/grup/:kode/keranjang/:satuanJualId     { qty } absolut, idempoten → KonteksBelanja
 //   DELETE /api/grup/:kode/keranjang/:satuanJualId     hapus baris → KonteksBelanja
 //   POST   /api/grup/:kode/keluar                      keluar grup (host → K-33)
+//   POST   /api/grup/:kode/pindah-slot                 { slotKirimId } host pindah jadwal sebelum tagihan
+//                                                       terbit (O-09, T-068) → KonteksBelanja
 //
 // Semua di belakang hook autentikasi pembeli: server.ts menyuntikkan `buatAutentikasiPembeli` T-016
 // (sesi cookie + CSRF pada mutasi; gagal → 401); tanpa login terkonfigurasi bawaan menolak 401.
@@ -50,6 +52,8 @@ export interface BatasGrup {
   readonly permintaanPerIpPerMenit: number;
   /** POST /api/grup per akun per jam. */
   readonly buatPerAkunPerJam: number;
+  /** O-09 (T-068): POST /api/grup/:kode/pindah-slot per akun per jam (teknis). */
+  readonly pindahSlotPerAkunPerJam: number;
 }
 
 export const BATAS_GRUP_BAWAAN: BatasGrup = {
@@ -58,6 +62,7 @@ export const BATAS_GRUP_BAWAAN: BatasGrup = {
   permintaanPerAkunPerMenit: 120,
   permintaanPerIpPerMenit: 600,
   buatPerAkunPerJam: 20,
+  pindahSlotPerAkunPerJam: 10,
 };
 
 const skemaGalat = z.object({ kode: z.string(), pesan: z.string() });
@@ -85,7 +90,7 @@ const GALAT = {
   INTERNAL: { kode: "INTERNAL", pesan: "Terjadi kesalahan. Coba lagi nanti." },
 } as const;
 
-export const STATUS_GALAT_GRUP: Record<KodeGalatGrup, 403 | 404 | 409 | 422 | 503> = {
+export const STATUS_GALAT_GRUP: Record<KodeGalatGrup, 403 | 404 | 409 | 422 | 429 | 503> = {
   GRUP_TIDAK_DITEMUKAN: 404,
   SLOT_TIDAK_DITEMUKAN: 404,
   SLOT_DITUTUP: 409,
@@ -104,6 +109,12 @@ export const STATUS_GALAT_GRUP: Record<KodeGalatGrup, 403 | 404 | 409 | 422 | 50
   KERANJANG_PENUH: 422,
   KONFIGURASI_TIDAK_VALID: 503,
   KODE_GAGAL_DIBUAT: 503,
+  BUKAN_HOST: 403,
+  SLOT_SAMA: 409,
+  SLOT_TUJUAN_TIDAK_VALID: 422,
+  BATAS_PINDAH_SLOT: 429,
+  SLOT_PENUH: 409,
+  ANGGOTA_PUNYA_GRUP_DI_SLOT: 409,
 };
 
 // ---- Skema masukan (ketat: field tak dikenal → 400) ----
@@ -122,6 +133,7 @@ export const skemaTujuan = z.union([
 ]);
 const skemaBodyBuat = z.strictObject({ slotKirimId: z.uuid(), tujuan: skemaTujuan });
 const skemaBodyGabung = z.strictObject({ tujuan: skemaTujuan });
+const skemaBodyPindahSlot = z.strictObject({ slotKirimId: z.uuid() });
 const skemaBodyQty = z.strictObject({ qty: z.number().int().min(1).max(2_147_483_647) });
 const skemaKode = z.string().min(6).max(6);
 const skemaQuerySlot = z.strictObject({ zona: kodeKonfig });
@@ -369,6 +381,7 @@ export const ruteGrup: FastifyPluginCallbackZod<OpsiRuteGrup> = (r, opsi, selesa
   const batasUmum = new BatasLaju({ maks: b.permintaanPerAkunPerMenit, jendelaMs: MENIT });
   const batasUmumIp = new BatasLaju({ maks: b.permintaanPerIpPerMenit, jendelaMs: MENIT });
   const batasBuat = new BatasLaju({ maks: b.buatPerAkunPerJam, jendelaMs: 60 * MENIT });
+  const batasPindah = new BatasLaju({ maks: b.pindahSlotPerAkunPerJam, jendelaMs: 60 * MENIT });
   const pakaiKode = (url: string | undefined) => url?.includes(":kode") === true;
 
   r.setErrorHandler((err, req, reply) => {
@@ -436,6 +449,13 @@ export const ruteGrup: FastifyPluginCallbackZod<OpsiRuteGrup> = (r, opsi, selesa
     }
     if (req.method === "POST" && req.routeOptions.url === "/api/grup" && !batasBuat.ambil(ka)) {
       return tolak(reply, batasBuat.sisaDetik(ka));
+    }
+    if (
+      req.method === "POST" &&
+      req.routeOptions.url === "/api/grup/:kode/pindah-slot" &&
+      !batasPindah.ambil(ka)
+    ) {
+      return tolak(reply, batasPindah.sisaDetik(ka));
     }
   });
   r.addHook("onResponse", async (req, reply) => {
@@ -585,6 +605,31 @@ export const ruteGrup: FastifyPluginCallbackZod<OpsiRuteGrup> = (r, opsi, selesa
       const sesi = req.akunSesi;
       if (!sesi) return reply.code(401).send(GALAT_BELUM_MASUK_GRUP);
       return ubah(sesi.akunId, req.params, 0, reply);
+    },
+  );
+
+  r.post(
+    "/api/grup/:kode/pindah-slot",
+    {
+      schema: {
+        params: skemaParamKode,
+        body: skemaBodyPindahSlot,
+        response: respons(skemaKonteks),
+      },
+    },
+    async (req, reply) => {
+      const sesi = req.akunSesi;
+      if (!sesi) return reply.code(401).send(GALAT_BELUM_MASUK_GRUP);
+      if (!opsi.layanan) return reply.code(503).send(GALAT.BELUM_SIAP);
+      const kode = await kodeDari(req.params.kode, reply);
+      if (kode === null) return reply;
+      const k = await opsi.layanan.pindahSlot(
+        sesi.akunId,
+        kode,
+        req.body.slotKirimId.toLowerCase(),
+      );
+      if (!k) return reply.code(404).send(GALAT.TIDAK_DITEMUKAN);
+      return keKonteks(k);
     },
   );
 

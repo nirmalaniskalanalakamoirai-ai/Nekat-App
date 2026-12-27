@@ -108,7 +108,7 @@ export const otpGagalHarian = pgTable(
 );
 
 /**
- * T-072 (0032, W-06): gagal verifikasi OTP per (nomor, IP, hari WIB) + waktu gagal terakhir untuk jeda bertahap.
+ * T-072 (0033, W-06): gagal verifikasi OTP per (nomor, IP, hari WIB) + waktu gagal terakhir untuk jeda bertahap.
  * Menggantikan pemblokiran per nomor saja (penyerang yang tahu nomor korban tidak bisa mengunci korban).
  */
 export const otpGagalIpHarian = pgTable(
@@ -259,7 +259,7 @@ export const alamat = pgTable(
     lat: numeric("lat", { precision: 9, scale: 6 }), // [PII]
     lng: numeric("lng", { precision: 9, scale: 6 }), // [PII]
     dihapusPada: ts("dihapus_pada"),
-    /** T-072 (0032, AL-04): kolom PII alamat terhapus yang masih dirujuk FK dikosongkan job pembersihan. */
+    /** T-072 (0033, AL-04): kolom PII alamat terhapus yang masih dirujuk FK dikosongkan job pembersihan. */
     dianonimkanPada: ts("dianonimkan_pada"),
     ...kolomAudit,
   },

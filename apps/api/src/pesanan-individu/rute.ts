@@ -216,7 +216,8 @@ const skemaPesanan = z.object({
     .nullable(),
   // T-063: jadwal ulang antar (IND-04) & batal karena slot dibatalkan NEKAT (IND-08).
   jumlahJadwalUlang: z.number().int().nonnegative(),
-  alasanBatal: z.enum(["SLOT_BATAL"]).nullable(),
+  // T-063 IND-08 SLOT_BATAL; T-072 K-54 ADMIN_COD (batal manual NEKAT; alasan internal tidak dikirim).
+  alasanBatal: z.enum(["SLOT_BATAL", "ADMIN_COD"]).nullable(),
   baris: z.array(
     z.object({
       nama: z.string(),
@@ -269,7 +270,8 @@ const kePesanan = (p: PesananIndividuRingkas) => ({
           tidakDiambilPada: iso(p.paket.tidakDiambilPada),
           kembaliPada: iso(p.paket.kembaliPada),
         },
-  alasanBatal: p.alasanBatal === "SLOT_BATAL" ? ("SLOT_BATAL" as const) : null,
+  alasanBatal:
+    p.alasanBatal === "SLOT_BATAL" || p.alasanBatal === "ADMIN_COD" ? p.alasanBatal : null,
   baris: p.baris.map((b) => ({ ...b })),
 });
 

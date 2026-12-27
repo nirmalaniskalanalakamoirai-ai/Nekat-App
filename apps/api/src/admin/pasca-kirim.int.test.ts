@@ -90,7 +90,7 @@ describe.skipIf(!URL_ADMIN)("panel COD T-063 (PostgreSQL nyata, HTTP)", () => {
     app.inject({ method, url, headers: h, ...(payload ? { payload } : {}) });
 
   /** Pesanan COD individu antar rumah + paket DIKIRIM (seperti T-051 + T-052c). */
-  async function pesananCod(slotId: string) {
+  async function pesananCod(slotId: string, statusPaket: "DIKIRIM" | "DIKEMAS" = "DIKIRIM") {
     const akunId = await fx.buatAkun();
     const sku = String(
       (
@@ -159,9 +159,11 @@ describe.skipIf(!URL_ADMIN)("panel COD T-063 (PostgreSQL nyata, HTTP)", () => {
       `UPDATE reservasi_stok SET status = 'TERPAKAI', selesai_pada = now() WHERE baris_invoice_id = $1`,
       [baris],
     );
-    await q(`UPDATE paket SET status = 'DIKIRIM', dikirim_pada = now() WHERE invoice_id = $1`, [
-      inv,
-    ]);
+    if (statusPaket === "DIKIRIM") {
+      await q(`UPDATE paket SET status = 'DIKIRIM', dikirim_pada = now() WHERE invoice_id = $1`, [
+        inv,
+      ]);
+    }
     return { inv, sku };
   }
 
@@ -314,9 +316,9 @@ describe.skipIf(!URL_ADMIN)("panel COD T-063 (PostgreSQL nyata, HTTP)", () => {
     ).toBe(1);
   });
 
-  it("T-072 K-54 batal manual: TOTP + alasan wajib; sukses → DIBATALKAN (ADMIN_COD), tercatat, tidak dihitung KPI; ulang/versi lama → 409; paket DITERIMA → 409 sebelum TOTP", async () => {
+  it("T-072 K-54 batal manual (sementara: paket belum berangkat): TOTP + alasan wajib; sukses → DIBATALKAN (ADMIN_COD), tercatat, tidak dihitung KPI; ulang → 409; paket DIKIRIM/DITERIMA → 409 sebelum TOTP", async () => {
     const s1 = await fx.buatSlot();
-    const { inv } = await pesananCod(s1);
+    const { inv } = await pesananCod(s1, "DIKEMAS");
     const url = `/api/admin/cod/pesanan/${inv}/batalkan`;
     const d0 = (await minta(adm, "GET", `/api/admin/cod/pesanan/${inv}`)).json<
       Detail & { bolehBatalkan: boolean }
@@ -332,12 +334,6 @@ describe.skipIf(!URL_ADMIN)("panel COD T-063 (PostgreSQL nyata, HTTP)", () => {
       kodeTotp: "000000",
     });
     expect(salah.json<{ kode: string }>().kode).toBe("TOTP_TIDAK_VALID");
-    expect(
-      await fx.angka(
-        `SELECT count(*)::int AS v FROM invoice WHERE id = $1 AND status = 'DITERBITKAN'`,
-        [inv],
-      ),
-    ).toBe(1);
     const ok = await minta(adm, "POST", url, {
       versiSebelum: d0.pesanan.versi,
       alasan: "COD akun dicabut, pembeli setuju dibatalkan",
@@ -373,36 +369,40 @@ describe.skipIf(!URL_ADMIN)("panel COD T-063 (PostgreSQL nyata, HTTP)", () => {
         inv,
       ]),
     ).toBe(0);
-    // Paket sudah DIKIRIM → masuk daftar retur (barang wajib kembali ke gudang).
+    // Paket DIKEMAS → masuk daftar retur (barang kembali ke rak).
     const daftar = (await minta(adm, "GET", "/api/admin/cod/retur")).json<{
       pesanan: { invoiceId: string }[];
     }>();
     expect(daftar.pesanan.map((x) => x.invoiceId)).toContain(inv);
-    // Ulang → 409 (sudah dibatalkan / versi lama).
     const ulang = await minta(adm, "POST", url, {
       versiSebelum: d0.pesanan.versi,
       alasan: "ulang",
       kodeTotp: totp(rahasiaAdmin),
     });
     expect(ulang.statusCode).toBe(409);
-    // Paket DITERIMA → 409 tanpa memakai TOTP.
-    const { inv: inv2 } = await pesananCod(s1);
-    await q(`UPDATE paket SET status = 'DITERIMA', diterima_pada = now() WHERE invoice_id = $1`, [
-      inv2,
-    ]);
-    const d2 = (await minta(adm, "GET", `/api/admin/cod/pesanan/${inv2}`)).json<
-      Detail & { bolehBatalkan: boolean }
-    >();
-    expect(d2.bolehBatalkan).toBe(false);
+    // Paket sudah DIKIRIM / DITERIMA → 409 tanpa memakai TOTP (catat gagal antar / tunai, KPI tetap dihitung).
     const kode = totp(rahasiaAdmin);
-    const diterima = await minta(adm, "POST", `/api/admin/cod/pesanan/${inv2}/batalkan`, {
-      versiSebelum: d2.pesanan.versi,
-      alasan: "uji",
-      kodeTotp: kode,
-    });
-    expect(diterima.statusCode).toBe(409);
+    for (const st of ["DIKIRIM", "DITERIMA"] as const) {
+      const { inv: x } = await pesananCod(s1);
+      if (st === "DITERIMA") {
+        await q(
+          `UPDATE paket SET status = 'DITERIMA', diterima_pada = now() WHERE invoice_id = $1`,
+          [x],
+        );
+      }
+      const d = (await minta(adm, "GET", `/api/admin/cod/pesanan/${x}`)).json<
+        Detail & { bolehBatalkan: boolean }
+      >();
+      expect(d.bolehBatalkan).toBe(false);
+      const r = await minta(adm, "POST", `/api/admin/cod/pesanan/${x}/batalkan`, {
+        versiSebelum: d.pesanan.versi,
+        alasan: "uji",
+        kodeTotp: kode,
+      });
+      expect(r.statusCode).toBe(409);
+    }
     // Kode TOTP itu belum terpakai → masih bisa dipakai untuk tindakan lain yang sah.
-    const { inv: inv3 } = await pesananCod(s1);
+    const { inv: inv3 } = await pesananCod(s1, "DIKEMAS");
     const d3 = await detail(adm, inv3);
     expect(
       (

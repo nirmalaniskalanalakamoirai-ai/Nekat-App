@@ -608,7 +608,7 @@ function FormBatalManual({ p, onSelesai, onGagal }: PropsTindakan & { p: DetailP
       id="cod-batal-manual"
       judul="Batalkan pesanan COD"
       bahaya
-      penjelasan={`Pesanan DIBATALKAN oleh NEKAT, stok dilepas.${saldo} Ongkir tidak ditagih dan tidak dihitung ke KPI COD pembeli. Bila barang sudah dikirim, catat barang kembali lewat daftar retur. Alasan tercatat di log.`}
+      penjelasan={`Pesanan DIBATALKAN oleh NEKAT, stok dilepas.${saldo} Ongkir tidak ditagih dan tidak dihitung ke KPI COD pembeli. Hanya sebelum barang berangkat; sesudah dikirim, catat gagal antar / penolakan. Alasan tercatat di log.`}
       labelTombol="Batalkan pesanan"
       sibuk={m.isPending}
       galat={m.error ? pesanGalat(m.error, "Gagal membatalkan pesanan.") : null}

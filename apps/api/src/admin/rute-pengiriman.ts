@@ -431,6 +431,10 @@ export function daftarRutePengirimanAdmin(r: Router, dep: DepRutePengirimanAdmin
     async (req, reply) => {
       const o = repo(reply);
       if (!o) return reply;
+      // IDOR & prasyarat SEBELUM kode TOTP dipakai (repo mengulang di transaksi tampil).
+      if (!(await o.paketMilikSlot(req.params.slotId, req.params.paketId))) {
+        return reply.code(404).send({ kode: "TIDAK_ADA", pesan: "Paket tidak ditemukan." });
+      }
       if (!(await totpLolos(req, reply, req.body.kodeTotp))) return reply;
       const log = { ...dep.konteks(req, IZIN.PII_LIHAT, req.body.alasan), alasan: req.body.alasan };
       return { kontak: await o.kontakPaket(req.params.slotId, req.params.paketId, log) };

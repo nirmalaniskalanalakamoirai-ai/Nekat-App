@@ -134,7 +134,7 @@ export const SEED_IZIN: readonly (readonly [
     false,
   ],
   ["pengiriman.ubah_status", "Ubah status kirim paket (alasan wajib, tercatat)", false],
-  // T-072 (migrasi 0032): unduh massal daftar antar berkontak (+ pii.lihat + TOTP); bukan peran cs.
+  // T-072 (migrasi 0033): unduh massal daftar antar berkontak (+ pii.lihat + TOTP); bukan peran cs.
   [
     "pengiriman.unduh_kontak",
     "Unduh/cetak daftar antar berisi nama, HP & alamat penerima (+ pii.lihat, TOTP, tercatat)",
@@ -153,7 +153,7 @@ export const SEED_IZIN: readonly (readonly [
   ["cod.cabut", "Cabut COD akun secara manual (alasan wajib, TOTP, tercatat)", false],
   // CD-01 (DIPUTUSKAN 24 Des 2026 sementara; migrasi 0026): ubah nilai KPI COD hanya owner.
   ["cod.ambang_ubah", "Ubah nilai KPI COD (versi baru, alasan wajib, TOTP, tercatat)", true],
-  // T-072 (migrasi 0032): K-53 blokir COD & K-54 pembatalan manual pesanan COD.
+  // T-072 (migrasi 0033): K-53 blokir COD & K-54 pembatalan manual pesanan COD.
   ["cod.blokir", "Blokir / lepas blokir COD akun (K-53: alasan wajib, TOTP, tercatat)", false],
   [
     "cod.batal_pesanan",
@@ -229,7 +229,7 @@ export const SEED_PERAN: readonly (readonly [kode: string, nama: string])[] = [
 /**
  * T-072 AG-01 (DIPUTUSKAN 24 Des 2026 sementara): izin yang TIDAK mengikuti aturan bawaan (owner + admin +
  * operasional_senior, atau owner saja bila `hanyaOwner`). `grup.batalkan` & `slot.batalkan` hanya owner +
- * operasional senior (migrasi 0032 mencabut hak peran admin di DB lama).
+ * operasional senior (migrasi 0033 mencabut hak peran admin di DB lama).
  */
 export const SEED_IZIN_PERAN_KHUSUS: Readonly<Record<string, readonly string[]>> = {
   "grup.batalkan": ["owner", "operasional_senior"],

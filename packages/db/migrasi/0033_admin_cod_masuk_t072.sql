@@ -4,19 +4,22 @@
 -- lama dipertahankan, aturan blokir ditambahkan). Tidak ada kolom/tabel yang dihapus.
 --   1. AG-01: peran `operasional_senior` & `cs`. `grup.batalkan` & `slot.batalkan` HANYA owner + operasional_senior
 --      (hak peran `admin` dicabut). operasional_senior = izin admin + dua izin itu. cs = baca saja (grup, pesanan,
---      COD, pengiriman) + `pii.lihat` (kontak penuh lewat tombol tercatat AG-06); TANPA `pesanan.ekspor`.
+--      COD, pengiriman) + `pii.lihat` (kontak penuh per peserta/paket lewat tombol tercatat AG-06); TANPA
+--      `pesanan.ekspor` dan TANPA `pengiriman.unduh_kontak`. Izin baru `pengiriman.unduh_kontak`: unduh/cetak daftar
+--      antar BERKONTAK (massal, + pii.lihat + TOTP) untuk owner, admin, operasional_senior.
 --      DB baru: peran dibuat di sini, pemetaan peran `admin` oleh seed (`seed.ts`, sumber kebenaran pemetaan).
 --   2. K-53: `status_cod.blokir_cod` (+ jejak siapa/kapan/alasan). Blokir → COD tidak pernah aktif (CHECK) dan
 --      hitungan minggu tidak naik (trigger) sampai blokir dilepas. Perubahan blokir wajib log_status_cod BLOKIR /
 --      BUKA_BLOKIR dari transaksi yang sama (trigger, pola 0021). Izin baru `cod.blokir`.
 --   3. K-54: pembatalan manual pesanan COD oleh admin → `pesanan_individu.alasan_batal = 'ADMIN_COD'`. Izin baru
---      `cod.batal_pesanan`.
+--      `cod.batal_pesanan`. Aturan SEMENTARA (kode): hanya sebelum barang berangkat (paket belum ada / DIKEMAS);
+--      sesudah dikirim / ditolak lewat catat antar agar KPI COD tetap menghitungnya.
 --   4. W-06: penghitung gagal OTP per (nomor, IP, hari WIB) `otp_gagal_ip_harian` + waktu gagal terakhir (jeda
 --      bertahap dihitung di API). Penghitung per nomor `otp_gagal_harian.gagal` tetap dicatat (pemantauan) tetapi
 --      tidak lagi memblokir nomor (penyerang yang tahu nomor korban tidak bisa mengunci korban).
 --   5. AL-04: `alamat.dianonimkan_pada` — job harian menghapus alamat terhapus yang tidak dirujuk, atau
 --      mengosongkan kolom PII alamat terhapus yang masih dirujuk FK (pesanan menyimpan salinan F-25 sendiri).
--- NOMOR: 0032 di branch ini (PR #95 & T-071 juga 0032 → diganti nomor saat merge). `when` 1798400000000.
+-- NOMOR: 0033 (setelah 0032 T-068 siklus grup di main). `when` 1798600000000 > 0032 (1798400000000).
 
 -- 1. AG-01 peran & izin ---------------------------------------------------------------------------------------
 INSERT INTO "peran" ("kode", "nama") VALUES
@@ -26,7 +29,9 @@ INSERT INTO "peran" ("kode", "nama") VALUES
 --> statement-breakpoint
 INSERT INTO "izin" ("kode", "keterangan") VALUES
   ('cod.blokir', 'Blokir / lepas blokir COD akun (K-53: alasan wajib, TOTP, tercatat)'),
-  ('cod.batal_pesanan', 'Batalkan pesanan COD secara manual (K-54: alasan wajib, TOTP, tercatat)')
+  ('cod.batal_pesanan', 'Batalkan pesanan COD secara manual (K-54: alasan wajib, TOTP, tercatat)'),
+  ('pengiriman.unduh_kontak',
+   'Unduh/cetak daftar antar berisi nama, HP & alamat penerima (+ pii.lihat, TOTP, tercatat)')
   ON CONFLICT DO NOTHING;
 --> statement-breakpoint
 DELETE FROM "peran_izin"
@@ -47,7 +52,7 @@ INSERT INTO "peran_izin" ("peran_kode", "izin_kode")
 --> statement-breakpoint
 INSERT INTO "peran_izin" ("peran_kode", "izin_kode")
   SELECT p.kode, i.kode FROM "peran" p
-    CROSS JOIN (VALUES ('cod.blokir'), ('cod.batal_pesanan')) AS i(kode)
+    CROSS JOIN (VALUES ('cod.blokir'), ('cod.batal_pesanan'), ('pengiriman.unduh_kontak')) AS i(kode)
    WHERE p.kode IN ('owner', 'admin', 'operasional_senior')
   ON CONFLICT DO NOTHING;
 --> statement-breakpoint
@@ -74,7 +79,7 @@ ALTER TABLE "status_cod" ADD CONSTRAINT "status_cod_blokir_nonaktif" CHECK (NOT 
 ALTER TABLE "status_cod" ADD CONSTRAINT "status_cod_blokir_lengkap" CHECK (
   (NOT blokir_cod AND blokir_diubah_pada IS NULL AND blokir_oleh IS NULL AND alasan_blokir IS NULL)
   OR (blokir_diubah_pada IS NOT NULL AND blokir_oleh IS NOT NULL AND alasan_blokir IS NOT NULL
-      AND char_length(btrim(alasan_blokir)) > 0));
+      AND char_length(btrim(alasan_blokir)) BETWEEN 3 AND 500));
 --> statement-breakpoint
 ALTER TABLE "log_status_cod" DROP CONSTRAINT "log_status_cod_jenis";
 --> statement-breakpoint
@@ -84,8 +89,8 @@ ALTER TABLE "log_status_cod" ADD CONSTRAINT "log_status_cod_jenis" CHECK (
 -- BLOKIR/BUKA_BLOKIR tidak mengubah aktif/minggu sendiri (pencabutan saat memblokir dicatat CABUT_MANUAL terpisah).
 ALTER TABLE "log_status_cod" ADD CONSTRAINT "log_status_cod_blokir_admin" CHECK (
   jenis NOT IN ('BLOKIR', 'BUKA_BLOKIR')
-  OR (admin_id IS NOT NULL AND alasan IS NOT NULL AND aktif_sebelum = aktif_sesudah
-      AND minggu_sebelum = minggu_sesudah));
+  OR (admin_id IS NOT NULL AND alasan IS NOT NULL AND char_length(btrim(alasan)) BETWEEN 3 AND 500
+      AND aktif_sebelum = aktif_sesudah AND minggu_sebelum = minggu_sesudah));
 --> statement-breakpoint
 CREATE OR REPLACE FUNCTION status_cod_jaga() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$

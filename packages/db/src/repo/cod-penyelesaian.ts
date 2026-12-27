@@ -113,7 +113,7 @@ export interface RepoPenyelesaianCod {
   /**
    * K-54 (T-072): admin membatalkan pesanan COD terbuka secara manual (alasan wajib). Efek sama dengan pembatalan
    * gagal antar: saldo kembali, reservasi dilepas, tanpa ongkir (K-55). Tidak dihitung KPI COD (batal karena NEKAT,
-   * K-52). Paket sudah DITERIMA / catatan tunai atau selisih hidup → DITOLAK/KONFLIK.
+   * K-52). Hanya bila paket belum ada / DIKEMAS (aturan sementara); catatan tunai atau selisih hidup → KONFLIK.
    */
   batalkanManual(m: {
     readonly invoiceId: string;
@@ -284,6 +284,14 @@ async function selisihHidup(tx: Tx, invoiceId: string): Promise<boolean> {
                      AND status IN ('MENUNGGU_PERSETUJUAN', 'DISETUJUI')) AS ada`);
   return r.rows[0]?.ada === true;
 }
+
+/** K-54 (sementara): batal manual hanya bila paket belum ada atau masih DIKEMAS (barang belum berangkat). */
+export function bolehBatalManualCod(statusPaket: string | null): boolean {
+  return statusPaket === null || statusPaket === "DIKEMAS";
+}
+
+export const PESAN_BATAL_MANUAL_SUDAH_KIRIM =
+  "Barang pesanan ini sudah berangkat atau diterima. Catat gagal antar / penolakan, atau tunai, bukan pembatalan manual.";
 
 /**
  * Efek pembatalan pesanan COD (dipakai gagal antar/ditolak §10.3 dan pembatalan manual admin K-54). Pemanggil WAJIB
@@ -583,15 +591,14 @@ export function buatRepoPenyelesaianCod(db: Db): RepoPenyelesaianCod {
               "Selisih tunai pesanan ini sudah dicatat dan menunggu persetujuan owner. Putuskan dulu.",
             );
           }
-          // Barang sudah diterima pembeli → tidak bisa dibatalkan (selesaikan lewat catat tunai / selisih).
+          // ATURAN SEMENTARA K-54 (review T-072): hanya sebelum barang berangkat (paket belum ada / DIKEMAS).
+          // Sesudah dikirim, gagal antar / ditolak dicatat lewat catatAntar agar KPI COD menghitungnya (K-52);
+          // barang diterima → catat tunai / selisih.
           const pk = await tx.execute<{ status: string }>(sql`
             SELECT status FROM paket WHERE invoice_id = ${m.invoiceId} FOR UPDATE`);
           const statusPaket = pk.rows[0]?.status ?? null;
-          if (statusPaket === "DITERIMA") {
-            throw new GalatPenyelesaianCod(
-              "TIDAK_TERBUKA",
-              "Barang pesanan ini sudah diterima pembeli. Catat tunai atau selisih tunai, bukan pembatalan.",
-            );
+          if (!bolehBatalManualCod(statusPaket)) {
+            throw new GalatPenyelesaianCod("TIDAK_TERBUKA", PESAN_BATAL_MANUAL_SUDAH_KIRIM);
           }
           const saldoBalikRp = await batalkanInvoiceCodTx(
             tx,

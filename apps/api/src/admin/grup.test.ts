@@ -37,6 +37,7 @@ function repoPalsu(galat?: GalatRepoAdmin): RepoAdminGrup & { panggilan: string[
   const tolak = <T>(v: T) => (galat ? Promise.reject(galat) : Promise.resolve(v));
   return {
     panggilan,
+    pesertaMilikGrup: () => Promise.resolve(true),
     kontakPeserta: (grupId, pesertaId, log) => {
       panggilan.push(`kontak:${grupId}:${pesertaId}:${log.izinKode}:${log.alasan}`);
       return tolak({

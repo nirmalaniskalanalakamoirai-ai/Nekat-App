@@ -479,7 +479,10 @@ describe.skipIf(!URL_ADMIN)("panel grup & pesanan T-039 (PostgreSQL nyata)", () 
       {
         izin_kode: "pii.lihat",
         alasan: "Pembeli minta dihubungi kurir",
-        sesudah: { tindakan: "KONTAK_PENUH_DITAMPILKAN", kolom: ["nama", "hp", "alamat"] },
+        sesudah: {
+          tindakan: "KONTAK_PENUH_DITAMPILKAN",
+          kolom: ["nama", "hp", "alamat", "patokan"],
+        },
         ip: true,
       },
     ]);
@@ -509,6 +512,15 @@ describe.skipIf(!URL_ADMIN)("panel grup & pesanan T-039 (PostgreSQL nyata)", () 
         [p.pesertaId],
       ),
     ).toBe(2);
+    // Alamat hidup yang sudah dihapus pembeli tidak ditampilkan lagi (tanpa salinan F-25 → kosong).
+    await fx.q(`UPDATE alamat SET dihapus_pada = now() WHERE id = $1`, [alamatId]);
+    const sesudahHapus = await app.inject({
+      method: "POST",
+      url,
+      headers: owner,
+      payload: { alasan: "Setelah alamat dihapus", kodeTotp: totp(rahasiaOwner) },
+    });
+    expect(sesudahHapus.json<{ kontak: { alamat: string | null } }>().kontak.alamat).toBeNull();
   });
 
   it("daftar & ekspor pesanan tanpa PII; ekspor tercatat; izin ekspor terpisah", async () => {

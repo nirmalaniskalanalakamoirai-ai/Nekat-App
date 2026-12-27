@@ -332,6 +332,10 @@ export function daftarRuteGrupAdmin(r: Router, dep: DepRuteGrupAdmin): void {
     async (req, reply) => {
       const o = repo(reply);
       if (!o) return reply;
+      // IDOR & prasyarat SEBELUM kode TOTP dipakai (repo mengulang di transaksi tampil).
+      if (!(await o.pesertaMilikGrup(req.params.id, req.params.pesertaId))) {
+        return reply.code(404).send({ kode: "TIDAK_ADA", pesan: "Peserta tidak ditemukan." });
+      }
       if (!(await totpLolos(req, reply, req.body.kodeTotp))) return reply;
       const log = { ...dep.konteks(req, IZIN.PII_LIHAT, req.body.alasan), alasan: req.body.alasan };
       return { kontak: await o.kontakPeserta(req.params.id, req.params.pesertaId, log) };
