@@ -11,6 +11,7 @@ import {
   GalatCheckout,
   galatGrup,
   hitungOngkir,
+  terapkanOngkirMinimum,
   kunciTerbitBawaan,
   rangkumMuatanGrup,
   sidikCheckout,
@@ -142,15 +143,22 @@ export function ongkirDariMuatan(
   muatan: readonly MuatanPesertaAntar[],
   armada: readonly KonfigArmada[],
   namaSumberJarak: string,
+  /** AL-02: `zona.ongkir_minimum_rp` zona tujuan; null = belum diisi → ONGKIR_MINIMUM_KOSONG. */
+  ongkirMinimumRp: number | null,
 ): OngkirGrup {
   const r = rangkumMuatanGrup(muatan);
   if (r === null) return tolakOngkir("INPUT_TIDAK_VALID");
   const h = hitungOngkir({ caraKirim: "ANTAR_RUMAH", ...r, armada });
   if (!h.ok) return tolakOngkir(h.kode);
   if (h.caraKirim !== "ANTAR_RUMAH") return tolakOngkir("INPUT_TIDAK_VALID");
+  const m = terapkanOngkirMinimum(h.ongkirRp, ongkirMinimumRp);
+  if (!m.ok) return tolakOngkir(m.kode);
   return {
-    ongkirRp: h.ongkirRp,
+    ongkirRp: m.ongkirRp,
     audit: {
+      ongkirHitungRp: h.ongkirRp,
+      ongkirMinimumRp,
+      tambahanMinimumRp: m.tambahanRp,
       pesertaAntar: muatan.length,
       sumberJarak: namaSumberJarak,
       beratGram: h.beratGram,
@@ -210,7 +218,7 @@ export class LayananCheckout {
       });
     }
     if (muatan.length !== antar.size) tolak("TUJUAN_TIDAK_VALID");
-    return ongkirDariMuatan(muatan, d.armada, this.#o.jarak.nama);
+    return ongkirDariMuatan(muatan, d.armada, this.#o.jarak.nama, d.ongkirMinimumRp);
   }
 
   async #susun(

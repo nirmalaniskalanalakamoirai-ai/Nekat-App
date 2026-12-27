@@ -487,6 +487,8 @@ describe.skipIf(!URL_ADMIN)("checkout T-033b (PostgreSQL nyata)", () => {
       ('pembayaran.tenggang_detik', '0')`);
     // Armada uji: kapasitas & tarif fiktif (tarif panel ADMIN, append-only).
     await q(`UPDATE armada SET kapasitas_gram = 100000, aktif = true WHERE kode = 'MOTOR'`);
+    // AL-02: ongkir minimum zona diisi 0 (data uji = tanpa batas bawah); kosong = antar rumah nonaktif.
+    await q(`UPDATE zona SET ongkir_minimum_rp = 0`);
     await q(`INSERT INTO tarif_armada (armada_kode, tarif_dasar_rp, tarif_per_kg_rp, tarif_per_km_rp,
                sumber_adapter, berlaku_mulai) VALUES ('MOTOR', 5000, 1000, 2000, 'ADMIN', now() - interval '1 minute')`);
 
@@ -1711,5 +1713,48 @@ describe.skipIf(!URL_ADMIN)("checkout T-033b (PostgreSQL nyata)", () => {
     );
     expect(a1 + a2).toBe(total);
     await periksaInvarian(grupId);
+  });
+
+  it("AL-02: ongkir minimum zona grup menaikkan ongkir satu kiriman sebelum dibagi; kosong → antar rumah ditolak (ONGKIR_MINIMUM_KOSONG), drop point tetap terbit", async () => {
+    const MIN = 987_654; // angka uji FIKTIF, jauh di atas ongkir hitung
+    try {
+      await q(`UPDATE zona SET ongkir_minimum_rp = $1 WHERE id = $2`, [MIN, v("zona1")]);
+      const { kode, grupId, akun, host } = await grupSiap({ antar: [1, 2] });
+      const p = await minta(akun[1] ?? "", "GET", `/api/grup/${kode}/checkout`);
+      // Pratinjau: ongkir perkiraan sudah memakai minimum (dibagi dua anggota antar rumah).
+      const bagian = (p.json["tagihanSaya"] as { ongkirRp: number }).ongkirRp;
+      expect([Math.floor(MIN / 2), MIN - Math.floor(MIN / 2)]).toContain(bagian);
+      expect((await terbit(host, kode)).status).toBe(201);
+      const [audit] = await q(
+        `SELECT data FROM log_audit WHERE jenis = 'CHECKOUT_TAGIHAN_TERBIT' AND ref_id = $1`,
+        [grupId],
+      );
+      const o = (
+        audit?.["data"] as {
+          ongkir?: { grupRp?: number; ongkirMinimumRp?: number; tambahanMinimumRp?: number };
+        }
+      ).ongkir;
+      expect(o?.grupRp).toBe(MIN);
+      expect(o?.ongkirMinimumRp).toBe(MIN);
+      expect(Number(o?.tambahanMinimumRp)).toBeGreaterThan(0);
+      await periksaInvarian(grupId);
+
+      await q(`UPDATE zona SET ongkir_minimum_rp = NULL WHERE id = $1`, [v("zona1")]);
+      const kosong = await grupSiap({ antar: [1], siap: false });
+      const pk = await minta(kosong.akun[1] ?? "", "GET", `/api/grup/${kosong.kode}/checkout`);
+      expect(pk.json["masalah"]).toMatchObject({
+        kode: "ONGKIR_TIDAK_TERSEDIA",
+        rincian: { kodeOngkir: "ONGKIR_MINIMUM_KOSONG" },
+      });
+      const r = await terbit(kosong.host, kosong.kode);
+      expect(r.status).toBe(503);
+      expect(r.json).toMatchObject({ rincian: { kodeOngkir: "ONGKIR_MINIMUM_KOSONG" } });
+      expect(String(r.json["pesan"])).toMatch(/belum tersedia di zona ini/);
+      // Tanpa anggota antar rumah: minimum tidak dibaca, tetap terbit.
+      const dp = await grupSiap({});
+      expect((await terbit(dp.host, dp.kode)).status).toBe(201);
+    } finally {
+      await q(`UPDATE zona SET ongkir_minimum_rp = 0 WHERE id = $1`, [v("zona1")]);
+    }
   });
 });

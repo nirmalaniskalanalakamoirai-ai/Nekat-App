@@ -188,6 +188,14 @@ export interface TarifArmada {
   sumber: string;
 }
 
+export interface ZonaOngkirWeb {
+  kode: string;
+  namaKelurahan: string;
+  aktif: boolean;
+  ongkirMinimumRp: number | null;
+  versi: string;
+}
+
 export interface ArmadaOngkir {
   kode: string;
   nama: string;
@@ -334,8 +342,20 @@ export const apiAdmin = {
   ongkir: () =>
     minta<{
       armada: ArmadaOngkir[];
+      /** T-071 AL-02: ongkir minimum antar rumah per zona (null = belum diisi → antar rumah nonaktif). */
+      zona?: ZonaOngkirWeb[];
       batas: { kapasitasGramMaks: number; tarifRpMaks: number };
     }>("GET", "/ongkir"),
+  /** T-071 AL-02: isi / kosongkan (null) ongkir minimum zona. TOTP ulang + alasan. */
+  ubahOngkirMinimumZona: (
+    kode: string,
+    data: {
+      ongkirMinimumRp: number | null;
+      versiSebelum: string;
+      alasan: string;
+      kodeTotp: string;
+    },
+  ) => minta<undefined>("PATCH", `/ongkir/zona/${encodeURIComponent(kode)}`, data),
   ubahArmada: (
     kode: string,
     data: {
@@ -637,6 +657,7 @@ export const LABEL_ENTITAS: Record<string, string> = {
   stok_lokasi: "Stok",
   armada: "Armada",
   tarif_armada: "Tarif ongkir",
+  zona: "Ongkir minimum zona",
   aturan_diskon: "Aturan diskon",
   aturan_gratis_ongkir: "Aturan gratis ongkir",
   konfigurasi: "Konfigurasi",

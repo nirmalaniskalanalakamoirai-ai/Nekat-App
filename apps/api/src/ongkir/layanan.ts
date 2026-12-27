@@ -8,6 +8,7 @@
 // - Koordinat rumah tidak pernah masuk log / respons.
 import {
   hitungOngkir,
+  terapkanOngkirMinimum,
   type KodeGalatOngkir,
   type SumberJarak,
   QTY_MAKS_TEKNIS,
@@ -159,10 +160,13 @@ export class LayananOngkir {
     });
     if (!h.ok) return gagal(h.kode);
     if (h.caraKirim !== "ANTAR_RUMAH") return gagal("INPUT_TIDAK_VALID");
+    // AL-02: ongkir minimum zona (angka pemilik); kosong → antar rumah zona ini tidak tersedia.
+    const m = terapkanOngkirMinimum(h.ongkirRp, tujuan.ongkirMinimumRp);
+    if (!m.ok) return gagal(m.kode);
     return {
       ok: true,
       caraKirim: "ANTAR_RUMAH",
-      ongkirRp: h.ongkirRp,
+      ongkirRp: m.ongkirRp,
       beratGram: h.beratGram,
       armada: h.muatan.map((m) => ({ kode: m.armadaKode, jumlahUnit: m.jumlahUnit })),
     };

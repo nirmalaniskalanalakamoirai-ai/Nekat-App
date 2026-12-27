@@ -68,6 +68,7 @@ function repoPalsu(o: OpsiPalsu = {}) {
                 zonaAktif: true,
                 gudangKode: "gudang-uji",
                 titik: { lat: -6.21, lng: 106.6 },
+                ongkirMinimumRp: 0,
               }
             : null,
         );
@@ -263,6 +264,7 @@ describe("POST /api/ongkir/pratinjau — hasil", () => {
             zonaAktif: false,
             gudangKode: null,
             titik: null,
+            ongkirMinimumRp: 0,
           },
         },
         { tujuan: { jenis: "ALAMAT", alamatId: ALAMAT }, keranjang: KERANJANG },
@@ -287,6 +289,7 @@ describe("POST /api/ongkir/pratinjau — hasil", () => {
             zonaAktif: true,
             gudangKode: "gudang-uji",
             titik: null,
+            ongkirMinimumRp: 0,
           },
         },
         { tujuan: { jenis: "ALAMAT", alamatId: ALAMAT }, keranjang: KERANJANG },
@@ -301,11 +304,28 @@ describe("POST /api/ongkir/pratinjau — hasil", () => {
             zonaAktif: true,
             gudangKode: "gudang-hilang",
             titik: { lat: -6.2, lng: 106.6 },
+            ongkirMinimumRp: 0,
           },
         },
         { tujuan: { jenis: "ALAMAT", alamatId: ALAMAT }, keranjang: KERANJANG },
         503,
         "ZONA_BELUM_DIATUR",
+      ],
+      // AL-02: ongkir minimum zona belum diisi pemilik → antar rumah zona ini tidak tersedia.
+      [
+        {
+          tujuan: {
+            jenis: "ALAMAT",
+            zonaKode: "zona-uji",
+            zonaAktif: true,
+            gudangKode: "gudang-uji",
+            titik: { lat: -6.21, lng: 106.6 },
+            ongkirMinimumRp: null,
+          },
+        },
+        { tujuan: { jenis: "ALAMAT", alamatId: ALAMAT }, keranjang: KERANJANG },
+        503,
+        "ONGKIR_MINIMUM_KOSONG",
       ],
       [
         {},

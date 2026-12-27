@@ -97,6 +97,26 @@ export interface RepoAdminOngkir {
     tarifIdSebelum: string | null,
     log: KonteksLog,
   ): Promise<string>;
+  /** AL-02: zona + ongkir minimum antar rumah (angka pemilik; null = belum diisi → antar rumah nonaktif). */
+  daftarZonaOngkir(): Promise<ZonaOngkirAdmin[]>;
+  /**
+   * AL-02: isi / kosongkan ongkir minimum zona. Kunci optimistik `versiSebelum` (beda → KONFLIK); nilai sama →
+   * DITOLAK. Tercatat log_admin + log_audit (ONGKIR_MINIMUM_ZONA_DIUBAH).
+   */
+  ubahOngkirMinimumZona(
+    kode: string,
+    ongkirMinimumRp: number | null,
+    versiSebelum: string,
+    log: KonteksLog,
+  ): Promise<void>;
+}
+
+export interface ZonaOngkirAdmin {
+  readonly kode: string;
+  readonly namaKelurahan: string;
+  readonly aktif: boolean;
+  readonly ongkirMinimumRp: number | null;
+  readonly versi: string;
 }
 
 export type TujuanPratinjauMasukan =
@@ -115,6 +135,8 @@ export type TujuanPratinjau =
       readonly gudangKode: string | null;
       /** [PII] koordinat rumah; null = belum dipin. */
       readonly titik: { readonly lat: number; readonly lng: number } | null;
+      /** AL-02: `zona.ongkir_minimum_rp`; null = belum diisi → antar rumah tidak tersedia. */
+      readonly ongkirMinimumRp: number | null;
     }
   | {
       readonly jenis: "DROP_POINT";
@@ -198,7 +220,7 @@ export async function bacaKonfigArmada(db: Db): Promise<KonfigArmada[]> {
 async function tulisLog(
   tx: Tx,
   log: KonteksLog,
-  entitasJenis: "armada" | "tarif_armada",
+  entitasJenis: "armada" | "tarif_armada" | "zona",
   entitasId: string,
   sebelum: Record<string, unknown> | null,
   sesudah: Record<string, unknown>,
@@ -217,7 +239,12 @@ async function tulisLog(
   });
   // Jejak audit lintas sistem (tanpa PII; alasan teks bebas hanya di log_admin).
   await tx.insert(logAudit).values({
-    jenis: entitasJenis === "armada" ? "ONGKIR_ARMADA_DIUBAH" : "ONGKIR_TARIF_DIUBAH",
+    jenis:
+      entitasJenis === "armada"
+        ? "ONGKIR_ARMADA_DIUBAH"
+        : entitasJenis === "zona"
+          ? "ONGKIR_MINIMUM_ZONA_DIUBAH"
+          : "ONGKIR_TARIF_DIUBAH",
     aktor: "ADMIN",
     refJenis: entitasJenis,
     refId: entitasId,
@@ -261,6 +288,55 @@ export function buatRepoAdminOngkir(db: Db): RepoAdminOngkir {
         tarifTerbaru(db),
       ]);
       return daftar.map((a) => ({ ...a, tarif: tarif.get(a.kode) ?? null }));
+    },
+
+    async daftarZonaOngkir() {
+      const r = await db.execute<{
+        kode: string;
+        nama: string;
+        aktif: boolean;
+        minimum: string | null;
+        versi: string;
+      }>(sql`
+        SELECT kode_konfig AS kode, nama_kelurahan AS nama, aktif, ongkir_minimum_rp::text AS minimum,
+               (extract(epoch from diubah_pada) * 1000000)::bigint::text AS versi
+          FROM zona ORDER BY kode_konfig`);
+      return r.rows.map((z) => ({
+        kode: z.kode,
+        namaKelurahan: z.nama,
+        aktif: z.aktif,
+        ongkirMinimumRp: angkaMinimum(z.minimum),
+        versi: z.versi,
+      }));
+    },
+
+    async ubahOngkirMinimumZona(kode, nilai, versiSebelum, log) {
+      await db.transaction(async (tx) => {
+        const r = await tx.execute<{ id: string; minimum: string | null; versi: string }>(sql`
+          SELECT id, ongkir_minimum_rp::text AS minimum,
+                 (extract(epoch from diubah_pada) * 1000000)::bigint::text AS versi
+            FROM zona WHERE kode_konfig = ${kode} FOR UPDATE`);
+        const z = r.rows[0];
+        if (!z) throw new GalatRepoAdmin("TIDAK_ADA", "Zona tidak ditemukan.");
+        if (z.versi !== versiSebelum) {
+          throw new GalatRepoAdmin(
+            "KONFLIK",
+            "Zona sudah diubah orang lain. Muat ulang lalu coba lagi.",
+          );
+        }
+        const lama = angkaMinimum(z.minimum);
+        if (lama === nilai) throw new GalatRepoAdmin("DITOLAK", "Tidak ada perubahan.");
+        await tx.execute(sql`
+          UPDATE zona SET ongkir_minimum_rp = ${nilai}, diubah_pada = clock_timestamp() WHERE id = ${z.id}`);
+        await tulisLog(
+          tx,
+          log,
+          "zona",
+          kode,
+          { ongkirMinimumRp: lama },
+          { ongkirMinimumRp: nilai },
+        );
+      });
     },
 
     async ubahArmada(kode, ubah, versiSebelum, log) {
@@ -357,6 +433,13 @@ const keAngka = (v: string | null): number | null => {
   return Number.isFinite(n) ? n : null;
 };
 
+/** `zona.ongkir_minimum_rp` (bigint teks) → angka aman; null / rusak → null (gagal tertutup, AL-02). */
+export function angkaMinimum(v: string | null): number | null {
+  if (v === null) return null;
+  const n = Number(v);
+  return Number.isSafeInteger(n) && n >= 0 ? n : null;
+}
+
 export function buatRepoPratinjauOngkir(db: Db): RepoPratinjauOngkir {
   return {
     bacaArmada: () => bacaKonfigArmada(db),
@@ -370,6 +453,7 @@ export function buatRepoPratinjauOngkir(db: Db): RepoPratinjauOngkir {
             gudangKode: gudang.kodeKonfig,
             lat: alamat.lat,
             lng: alamat.lng,
+            ongkirMinimum: sql<string | null>`${zona.ongkirMinimumRp}::text`,
           })
           .from(alamat)
           .leftJoin(zona, eq(zona.id, alamat.zonaId))
@@ -386,6 +470,7 @@ export function buatRepoPratinjauOngkir(db: Db): RepoPratinjauOngkir {
           zonaAktif: a.zonaAktif === true,
           gudangKode: a.gudangKode,
           titik: lat !== null && lng !== null ? { lat, lng } : null,
+          ongkirMinimumRp: angkaMinimum(a.ongkirMinimum),
         };
       }
       const [d] = await db

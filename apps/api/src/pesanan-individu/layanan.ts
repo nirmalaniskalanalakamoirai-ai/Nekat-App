@@ -126,6 +126,7 @@ export class LayananPesananIndividu {
       [{ pesertaId: "individu", ...muatan }],
       await this.#o.repo.armada(),
       this.#o.jarak.nama,
+      t.ongkirMinimumRp,
     );
   }
 

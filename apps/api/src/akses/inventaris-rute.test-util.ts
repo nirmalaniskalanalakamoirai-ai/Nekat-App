@@ -136,6 +136,8 @@ export const INVENTARIS_RUTE: Readonly<Record<string, KelasRute>> = {
   "GET /api/admin/ongkir": izin("ongkir.ubah"),
   "PATCH /api/admin/ongkir/armada/:kode": izin("ongkir.ubah"),
   "POST /api/admin/ongkir/armada/:kode/tarif": izin("ongkir.ubah"),
+  // T-071 AL-02: ongkir minimum antar rumah per zona (angka pemilik).
+  "PATCH /api/admin/ongkir/zona/:kode": izin("ongkir.ubah"),
   "GET /api/admin/promo": izin("promo.ubah"),
   "PUT /api/admin/promo/konfigurasi": izin("konfigurasi.ubah"),
   "POST /api/admin/promo/diskon/pratinjau": izin("promo.ubah"),

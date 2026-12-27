@@ -59,7 +59,7 @@ import {
 import { cekKelayakanCodDalamTx } from "./cod.js";
 import { KUNCI_KONFIG_GRUP } from "./grup.js";
 import { debitCheckout, kunciLedgerBatch, type Tx } from "./ledger-saldo.js";
-import { bacaKonfigArmada } from "./ongkir.js";
+import { angkaMinimum, bacaKonfigArmada } from "./ongkir.js";
 import {
   bacaAturanPromoAktif,
   bacaKonfigPromo,
@@ -99,6 +99,11 @@ export interface TujuanTerbaca {
   readonly titik: { readonly lat: number; readonly lng: number } | null;
   /** Label untuk tampilan (tanpa teks alamat). */
   readonly label: string | null;
+  /**
+   * AL-02: `zona.ongkir_minimum_rp` zona tujuan (diisi pemilik); null = belum diisi → antar rumah tidak
+   * tersedia (gagal tertutup). Drop point tidak memakainya.
+   */
+  readonly ongkirMinimumRp: number | null;
 }
 
 export interface SlotIndividu {
@@ -229,9 +234,10 @@ async function bacaTujuan(
       zona_aktif: boolean | null;
       gudang_id: string | null;
       gudang_kode: string | null;
+      ongkir_minimum: string | null;
     }>(sql`
       SELECT a.id, a.label, a.lat::text AS lat, a.lng::text AS lng, z.id AS zona_id, z.aktif AS zona_aktif,
-             gd.id AS gudang_id, gd.kode_konfig AS gudang_kode
+             gd.id AS gudang_id, gd.kode_konfig AS gudang_kode, z.ongkir_minimum_rp::text AS ongkir_minimum
         FROM alamat a
         LEFT JOIN zona z ON z.id = a.zona_id
         LEFT JOIN gudang gd ON gd.id = z.gudang_id
@@ -248,6 +254,7 @@ async function bacaTujuan(
       gudangKode: aktif ? a.gudang_kode : null,
       titik: Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng } : null,
       label: a.label,
+      ongkirMinimumRp: aktif ? angkaMinimum(a.ongkir_minimum) : null,
       alamatId: a.id,
       dropPointId: null,
     };
@@ -274,6 +281,7 @@ async function bacaTujuan(
     gudangKode: d.zona_aktif ? d.gudang_kode : null,
     titik: null,
     label: d.nama,
+    ongkirMinimumRp: null,
     alamatId: null,
     dropPointId: d.id,
   };
@@ -738,6 +746,7 @@ export function buatRepoPesananIndividu(db: Db, o: OpsiRepoCheckout): RepoPesana
         gudangKode: r.gudangKode,
         titik: r.titik,
         label: r.label,
+        ongkirMinimumRp: r.ongkirMinimumRp,
       };
     },
 

@@ -219,6 +219,7 @@ export {
   KUNCI_KONFIG_ONGKIR,
   SUMBER_TARIF_ADMIN,
   type ArmadaAdmin,
+  type ZonaOngkirAdmin,
   type DataTarifAdmin,
   type RepoAdminOngkir,
   type RepoPratinjauOngkir,

@@ -13,6 +13,7 @@ import {
   GalatCheckout,
   GalatGrup,
   normalisasiKodeGrup,
+  PESAN_GALAT_ONGKIR,
   POLA_KUNCI_TERBIT,
 } from "@nekat/domain";
 import type { KodeGalatCheckout, RincianPeserta } from "@nekat/domain";
@@ -88,6 +89,17 @@ export const STATUS_GALAT_CHECKOUT: Record<KodeGalatCheckout, 403 | 409 | 422 | 
   SLOT_PENUH: 409,
   BERAT_BELUM_DIISI: 422,
 };
+
+/**
+ * AL-02: ongkir minimum zona belum diisi pemilik → pesan jelas "antar rumah belum tersedia di zona ini" (bukan
+ * "ongkir belum bisa dihitung"). Kode tetap ONGKIR_TIDAK_TERSEDIA (+ rincian.kodeOngkir) untuk klien lama.
+ */
+export function pesanGalatCheckout(g: GalatCheckout): string {
+  if (g.kode === "ONGKIR_TIDAK_TERSEDIA" && g.rincian.kodeOngkir === "ONGKIR_MINIMUM_KOSONG") {
+    return PESAN_GALAT_ONGKIR.ONGKIR_MINIMUM_KOSONG;
+  }
+  return g.message;
+}
 
 // ---- Skema masukan (ketat) ----
 
@@ -350,7 +362,7 @@ export const ruteCheckout: FastifyPluginCallbackZod<OpsiRuteCheckout> = (r, opsi
     if (err instanceof GalatCheckout) {
       return reply
         .code(STATUS_GALAT_CHECKOUT[err.kode])
-        .send({ kode: err.kode, pesan: err.message, rincian: err.rincian });
+        .send({ kode: err.kode, pesan: pesanGalatCheckout(err), rincian: err.rincian });
     }
     if (err instanceof GalatGrup) {
       return reply.code(STATUS_GALAT_GRUP[err.kode]).send({ kode: err.kode, pesan: err.message });
@@ -500,7 +512,7 @@ export const ruteCheckout: FastifyPluginCallbackZod<OpsiRuteCheckout> = (r, opsi
           !susun.ok && !terbit
             ? {
                 kode: susun.galat.kode,
-                pesan: susun.galat.message,
+                pesan: pesanGalatCheckout(susun.galat),
                 rincian: rincianAman(susun.galat.rincian, host, saya?.baris ?? []),
               }
             : null,

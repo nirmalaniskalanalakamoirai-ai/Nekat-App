@@ -443,6 +443,8 @@ describe.skipIf(!URL_ADMIN)("pesanan individu T-051 (PostgreSQL nyata)", () => {
     await q(`INSERT INTO konfigurasi (kunci, nilai) VALUES
       ('invoice.ttl_menit', '60'), ('pembayaran.tenggang_detik', '0')`);
     await q(`UPDATE armada SET kapasitas_gram = 100000, aktif = true WHERE kode = 'MOTOR'`);
+    // AL-02: ongkir minimum zona diisi 0 (data uji = tanpa batas bawah); kosong = antar rumah nonaktif.
+    await q(`UPDATE zona SET ongkir_minimum_rp = 0`);
     await q(`INSERT INTO tarif_armada (armada_kode, tarif_dasar_rp, tarif_per_kg_rp, tarif_per_km_rp,
                sumber_adapter, berlaku_mulai) VALUES ('MOTOR', 5000, 1000, 2000, 'ADMIN', now() - interval '1 minute')`);
 
@@ -1639,6 +1641,40 @@ describe.skipIf(!URL_ADMIN)("pesanan individu T-051 (PostgreSQL nyata)", () => {
     // Snapshot lama 500 g tetap dihitung: slot sudah penuh.
     const penuh = await terbit(b, { slot: "slotBs", baris: [{ satuanJualId: v("sj1"), qty: 1 }] });
     expect(penuh.json["kode"]).toBe("SLOT_PENUH");
+  });
+
+  it("AL-02: ongkir minimum zona tujuan menaikkan ongkir antar rumah; kosong → antar rumah ditolak (ONGKIR_MINIMUM_KOSONG), drop point tetap boleh", async () => {
+    const MIN = 876_543; // angka uji FIKTIF
+    const a = await buatAkun();
+    const tujuan = { jenis: "ALAMAT", alamatId: await alamat(a) };
+    try {
+      await q(`UPDATE zona SET ongkir_minimum_rp = $1 WHERE id = $2`, [MIN, v("zona1")]);
+      const p = await pratinjau(a, tujuan);
+      expect(p.status).toBe(200);
+      expect((p.json["rincian"] as { ongkirRp: number }).ongkirRp).toBe(MIN);
+      const r = await terbit(a, { tujuan });
+      expect(r.status).toBe(201);
+      expect(
+        await angka(
+          `SELECT nilai_rp AS v FROM baris_invoice WHERE invoice_id = $1 AND jenis = 'ONGKIR'`,
+          [pesanan(r).invoiceId],
+        ),
+      ).toBe(MIN);
+      await q(`UPDATE zona SET ongkir_minimum_rp = NULL WHERE id = $1`, [v("zona1")]);
+      const kosong = await pratinjau(a, tujuan);
+      expect(kosong.status).toBe(200);
+      expect(kosong.json["masalah"]).toMatchObject({
+        kode: "ONGKIR_TIDAK_TERSEDIA",
+        rincian: { kodeOngkir: "ONGKIR_MINIMUM_KOSONG" },
+      });
+      const tolak = await terbit(a, { tujuan, total: 1 });
+      expect(tolak.status).toBe(503);
+      expect(tolak.json).toMatchObject({ rincian: { kodeOngkir: "ONGKIR_MINIMUM_KOSONG" } });
+      expect(String(tolak.json["pesan"])).toMatch(/belum tersedia di zona ini/);
+      expect((await pratinjau(a, dp())).status).toBe(200);
+    } finally {
+      await q(`UPDATE zona SET ongkir_minimum_rp = 0 WHERE id = $1`, [v("zona1")]);
+    }
   });
 
   it("CD-07: promo diskon berlaku untuk pesanan individu (tampil terpisah, kuota direservasi), tanpa biaya admin", async () => {

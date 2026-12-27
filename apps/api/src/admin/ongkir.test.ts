@@ -5,6 +5,7 @@
 import {
   GalatRepoAdmin,
   type ArmadaAdmin,
+  type ZonaOngkirAdmin,
   type DataTarifAdmin,
   type KonteksLog,
   type RepoAdminOngkir,
@@ -33,6 +34,13 @@ type Panggilan =
       tarif: DataTarifAdmin;
       sebelum: string | null;
       log: KonteksLog;
+    }
+  | {
+      jenis: "ubahZona";
+      kode: string;
+      nilai: number | null;
+      sebelum: string;
+      log: KonteksLog;
     };
 
 function repoOngkirPalsu(galat?: GalatRepoAdmin): RepoAdminOngkir & { panggilan: Panggilan[] } {
@@ -46,9 +54,23 @@ function repoOngkirPalsu(galat?: GalatRepoAdmin): RepoAdminOngkir & { panggilan:
     versi: "1796083200000000",
     tarif: null,
   };
+  let zona: ZonaOngkirAdmin = {
+    kode: "zona-uji",
+    namaKelurahan: "Kelurahan Uji",
+    aktif: true,
+    ongkirMinimumRp: null,
+    versi: "1796083200000000",
+  };
   return {
     panggilan,
     daftarArmada: () => Promise.resolve([motor]),
+    daftarZonaOngkir: () => Promise.resolve([zona]),
+    ubahOngkirMinimumZona(kode, nilai, sebelum, log) {
+      panggilan.push({ jenis: "ubahZona", kode, nilai, sebelum, log });
+      if (galat) return Promise.reject(galat);
+      zona = { ...zona, ongkirMinimumRp: nilai, versi: String(BigInt(zona.versi) + 1n) };
+      return Promise.resolve();
+    },
     ubahArmada(kode, ubah, sebelum, log) {
       panggilan.push({ jenis: "ubahArmada", kode, ubah, sebelum, log });
       if (galat) return Promise.reject(galat);
@@ -241,8 +263,68 @@ describe("panel admin ongkir: isi & validasi", () => {
           siapDipakai: false,
         },
       ],
+      // AL-02: ongkir minimum zona kosong tampil null (bukan 0).
+      zona: [
+        {
+          kode: "zona-uji",
+          namaKelurahan: "Kelurahan Uji",
+          aktif: true,
+          ongkirMinimumRp: null,
+          versi: "1796083200000000",
+        },
+      ],
       batas: { ...BATAS_TEKNIS_ONGKIR },
     });
+  });
+
+  it("AL-02 ongkir minimum zona: TOTP + alasan wajib, null = kosongkan, versi basi 409, tanpa perubahan 422, zona tak dikenal 404, body ketat", async () => {
+    const l = await siapkan();
+    const repo = l.ongkir as ReturnType<typeof repoOngkirPalsu>;
+    const url = "/api/admin/ongkir/zona/zona-uji";
+    const kirim = (payload: Record<string, unknown>, u = url) =>
+      l.app.inject({ method: "PATCH", url: u, headers: l.h, payload });
+    const sah = {
+      ongkirMinimumRp: 5_000,
+      versiSebelum: "1796083200000000",
+      alasan: "Isi minimum uji",
+    };
+    for (const p of [
+      { ...sah, kodeTotp: l.totp(), alasan: "" },
+      { ...sah, kodeTotp: l.totp(), ongkirMinimumRp: -1 },
+      { ...sah, kodeTotp: l.totp(), ongkirMinimumRp: 1.5 },
+      { versiSebelum: sah.versiSebelum, alasan: sah.alasan, kodeTotp: l.totp() },
+      { ...sah, kodeTotp: l.totp(), zonaId: "x" },
+    ]) {
+      expect((await kirim(p)).statusCode, JSON.stringify(p)).toBe(400);
+    }
+    expect(
+      (await kirim({ ...sah, kodeTotp: l.totp() }, "/api/admin/ongkir/zona/ZONA")).statusCode,
+    ).toBe(400);
+    expect(
+      (await kirim({ ...sah, kodeTotp: l.totp() }, "/api/admin/ongkir/zona/tidak-ada")).statusCode,
+    ).toBe(404);
+    expect((await kirim({ ...sah, versiSebelum: "1", kodeTotp: l.totp() })).statusCode).toBe(409);
+    expect((await kirim({ ...sah, ongkirMinimumRp: null, kodeTotp: l.totp() })).statusCode).toBe(
+      422,
+    );
+    expect(repo.panggilan).toEqual([]);
+    expect((await kirim({ ...sah, kodeTotp: l.totp() })).statusCode).toBe(204);
+    expect(
+      (
+        await kirim({
+          ...sah,
+          ongkirMinimumRp: null,
+          versiSebelum: "1796083200000001",
+          kodeTotp: l.totp(),
+        })
+      ).statusCode,
+    ).toBe(204);
+    expect(
+      repo.panggilan.map((p) => p.jenis === "ubahZona" && [p.kode, p.nilai, p.log.izinKode]),
+    ).toEqual([
+      ["zona-uji", 5_000, "ongkir.ubah"],
+      ["zona-uji", null, "ongkir.ubah"],
+    ]);
   });
 
   it("simpan tarif: null diteruskan sebagai kosong (bukan 0), konteks log berisi admin, izin, alasan, ip", async () => {

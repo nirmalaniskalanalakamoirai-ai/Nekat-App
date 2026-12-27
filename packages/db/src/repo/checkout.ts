@@ -61,7 +61,7 @@ import {
 import { cabutSiapSemua, KUNCI_KONFIG_GRUP, selesaikanTujuan } from "./grup.js";
 import { debitCheckout, kunciLedgerBatch, type Tx } from "./ledger-saldo.js";
 import { bacaModalEfektifTerkunci } from "./modal-efektif.js";
-import { bacaKonfigArmada } from "./ongkir.js";
+import { angkaMinimum, bacaKonfigArmada } from "./ongkir.js";
 import {
   bacaAturanPromoAktif,
   bacaKonfigPromo,
@@ -164,6 +164,8 @@ export interface DataOngkirGrup {
   readonly gudangKode: string | null;
   readonly peserta: readonly PesertaOngkir[];
   readonly armada: readonly KonfigArmada[];
+  /** AL-02: `zona.ongkir_minimum_rp` zona grup; null = belum diisi → antar rumah tidak tersedia. */
+  readonly ongkirMinimumRp: number | null;
 }
 
 export interface DataPromoCheckout {
@@ -1370,6 +1372,13 @@ export function buatRepoCheckout(db: Db, o: OpsiRepoCheckout): RepoCheckout {
           };
         }),
         armada: await bacaKonfigArmada(db),
+        ongkirMinimumRp: angkaMinimum(
+          (
+            await db.execute<{ m: string | null }>(sql`
+              SELECT z.ongkir_minimum_rp::text AS m FROM grup g JOIN zona z ON z.id = g.zona_id
+               WHERE g.id = ${grupId}`)
+          ).rows[0]?.m ?? null,
+        ),
       };
     },
 

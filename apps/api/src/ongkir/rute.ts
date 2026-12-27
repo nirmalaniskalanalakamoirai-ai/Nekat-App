@@ -62,6 +62,8 @@ const STATUS: Record<KodeGalatPratinjau, 403 | 422 | 503> = {
   TARIF_TIDAK_VALID: 503,
   ZONA_BELUM_DIATUR: 503,
   JARAK_TIDAK_TERSEDIA: 503,
+  // AL-02: ongkir minimum zona belum diisi pemilik → antar rumah zona ini nonaktif (sama dengan tarif kosong).
+  ONGKIR_MINIMUM_KOSONG: 503,
   ARMADA_TIDAK_CUKUP: 422,
   BERAT_BELUM_DIISI: 422,
   INPUT_TIDAK_VALID: 422,
