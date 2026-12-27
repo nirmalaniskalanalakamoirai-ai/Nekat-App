@@ -395,6 +395,53 @@ describe.skipIf(!URL_ADMIN)("T-042 evaluasi KPI COD mingguan (PostgreSQL nyata)"
     ).toEqual(["cod_aktif"]);
   });
 
+  it("T-072 K-53: akun diblokir COD → minggu lolos tidak dihitung, COD tidak pernah aktif; setelah lepas blokir mulai dari 0", async () => {
+    const admin = buatRepoAdminCod(db);
+    const logB = (alasan: string) => ({ adminId, izinKode: "cod.blokir", ipHmac: null, alasan });
+    const a = await akunAktif();
+    const v0 = String((await status(a.id))?.["versi"]);
+    const b = await admin.ubahBlokir({
+      akunId: a.id,
+      versiSebelum: v0,
+      blokir: true,
+      log: logB("Uji blokir"),
+    });
+    expect(b).toMatchObject({ aktif: false, mingguLolosBerturut: 0, blokirCod: true });
+    for (const n of [3, 4, 5]) {
+      await selesai(f, a, n);
+      expect(await evaluasi(a.id, n)).toMatchObject({
+        jenis: "DIEVALUASI",
+        lolos: true,
+        diaktifkan: false,
+        ditahanBlokir: true,
+        sesudah: { aktif: false, mingguLolosBerturut: 0 },
+        waDiantre: false,
+      });
+    }
+    expect(await status(a.id)).toMatchObject({ aktif: false, minggu: 0 });
+    // Minggu evaluasi tetap tercatat di riwayat KPI (lolos), tanpa perubahan status.
+    expect((await kpi(a.id)).length).toBeGreaterThanOrEqual(6);
+    const v1 = String((await status(a.id))?.["versi"]);
+    await admin.ubahBlokir({ akunId: a.id, versiSebelum: v1, blokir: false, log: logB("Lepas") });
+    await selesai(f, a, 6);
+    expect(await evaluasi(a.id, 6)).toMatchObject({
+      lolos: true,
+      ditahanBlokir: false,
+      sesudah: { aktif: false, mingguLolosBerturut: 1 },
+    });
+    const log = await logCod(a.id);
+    expect(log.map((l) => l["jenis"])).toEqual([
+      "EVALUASI_MINGGUAN",
+      "EVALUASI_MINGGUAN",
+      "EVALUASI_MINGGUAN",
+      "CABUT_MANUAL",
+      "BLOKIR",
+      "BUKA_BLOKIR",
+      "EVALUASI_MINGGUAN",
+    ]);
+    rantaiUtuh(log);
+  });
+
   it("cabut manual (repo nyata) paralel dengan job → salah satu urutan sah; versi basi → KONFLIK", async () => {
     const admin = buatRepoAdminCod(db);
     const logAdmin = { adminId, izinKode: "cod.cabut", ipHmac: null, alasan: "Uji paralel" };

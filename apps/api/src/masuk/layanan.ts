@@ -11,11 +11,17 @@
 // Alur verifikasi: batas laju per IP → repo memesan jatah percobaan ATOMIK lalu membandingkan HMAC kode
 // constant-time → akun dibuat bila belum ada (1 akun per nomor) → sesi baru (ID baru, sesi lama di
 // perangkat ini dicabut).
+//
+// T-072 W-06 (DIPUTUSKAN 24 Des 2026 sementara): gagal dihitung per (nomor, IP) + jeda bertahap (repo), bukan per
+// nomor saja. Captcha: port `PemeriksaCaptcha` diminta saat pemakaian anggaran OTP global ≥ ambang teknis
+// (`OTP_CAPTCHA_AMBANG_PERSEN`, usulan 70). Belum ada penyedia captcha → port null → gagal TERBUKA ke jeda bertahap
+// & batas laju saja (tidak ada rahasia penyedia di kode; penyedia dipasang lewat env saat dipilih).
 import type { RepoMasukPembeli, RingkasanAkunSaya, SesiPembeliAktif } from "@nekat/db";
 import {
   awalHariWib,
   bolehUlangKirimWa,
   nasibGagalWa,
+  perluCaptchaOtp,
   tanggalWib,
   WaGalat,
   type KelasGalatWa,
@@ -38,7 +44,9 @@ export type HasilMintaOtp =
   | { readonly ok: true; readonly kedaluwarsaDetik: number; readonly kirimUlangDetik: number }
   | { readonly ok: false; readonly alasan: "TERLALU_CEPAT" | "BATAS"; readonly tungguDetik: number }
   | { readonly ok: false; readonly alasan: "TIDAK_TERKIRIM" }
-  | { readonly ok: false; readonly alasan: "SIBUK" };
+  | { readonly ok: false; readonly alasan: "SIBUK" }
+  /** W-06: anggaran OTP global melewati ambang dan token captcha tidak ada / tidak sah. */
+  | { readonly ok: false; readonly alasan: "CAPTCHA" };
 
 export type HasilVerifikasi =
   | {
@@ -57,7 +65,7 @@ export type HasilVerifikasi =
 /** Kontrak yang dipakai rute & hook autentikasi (mudah dipalsukan di tes). */
 export interface LayananMasuk {
   readonly sesiHari: number;
-  mintaOtp(nomorE164: string, ip: string): Promise<HasilMintaOtp>;
+  mintaOtp(nomorE164: string, ip: string, captchaToken?: string): Promise<HasilMintaOtp>;
   verifikasi(i: {
     nomorE164: string;
     kode: string;
@@ -92,7 +100,16 @@ export type PeristiwaMasuk =
       readonly kodePenyedia: string | undefined;
       readonly percobaan: number;
     }
-  | { readonly jenis: "OTP_SIBUK" };
+  | { readonly jenis: "OTP_SIBUK" }
+  | { readonly jenis: "OTP_CAPTCHA_DIMINTA"; readonly lolos: boolean };
+
+/**
+ * Port captcha (W-06). Implementasi penyedia (mis. Turnstile/hCaptcha) dipasang saat penyedia dipilih; kunci
+ * rahasia penyedia hanya dari env. `ipHmac` = HMAC IP (bukan IP mentah). Galat → dianggap tidak lolos.
+ */
+export interface PemeriksaCaptcha {
+  periksa(token: string, ipHmac: Buffer): Promise<boolean>;
+}
 
 export interface OpsiLayananMasuk {
   readonly repo: RepoMasukPembeli;
@@ -105,7 +122,12 @@ export interface OpsiLayananMasuk {
   readonly batasKirimMs?: number;
   /** Timeout per panggilan gateway (ms) = WA_TIMEOUT_MS; syarat kirim ulang: sisa > tunda + ini. */
   readonly timeoutKirimMs?: number;
+  /** W-06: null/tidak diisi = belum ada penyedia → captcha tidak pernah diminta (gagal terbuka ke jeda bertahap). */
+  readonly captcha?: PemeriksaCaptcha | null;
 }
+
+/** W-06: ambang captcha bawaan (persen pemakaian anggaran OTP global) bila konfigurasi tidak menyebutnya. */
+const AMBANG_CAPTCHA_BAWAAN = 70;
 
 /** T-010 §3.3a: maks 2 percobaan per request. */
 const MAKS_PERCOBAAN_KIRIM = 2;
@@ -124,8 +146,10 @@ export class LayananMasukPembeli implements LayananMasuk {
   readonly #timeoutKirimMs: number;
   readonly #lajuKirim: BatasLaju;
   readonly #lajuVerifikasi: BatasLaju;
+  readonly #captcha: PemeriksaCaptcha | null;
 
   constructor(o: OpsiLayananMasuk) {
+    this.#captcha = o.captcha ?? null;
     this.#repo = o.repo;
     this.#gw = o.gateway;
     this.#k = o.konfig;
@@ -165,13 +189,40 @@ export class LayananMasukPembeli implements LayananMasuk {
     return hmac(this.#k.kunciSesi, "csrf-pembeli", token).toString("base64url");
   }
 
-  async mintaOtp(nomorE164: string, ip: string): Promise<HasilMintaOtp> {
+  /** W-06: true = boleh lanjut. Tanpa port captcha → selalu true (gagal terbuka). */
+  async #lolosCaptcha(kini: Date, ip: string, token: string | undefined): Promise<boolean> {
+    if (!this.#captcha) return true;
+    const pakai = await this.#repo.pemakaianAnggaran(kini, tanggalWib(kini));
+    if (
+      !perluCaptchaOtp(
+        pakai,
+        this.#k.kebijakan,
+        this.#k.captchaAmbangPersen ?? AMBANG_CAPTCHA_BAWAAN,
+      )
+    )
+      return true;
+    let lolos = false;
+    if (token !== undefined && token !== "") {
+      try {
+        lolos = await this.#captcha.periksa(token, this.#ipHmac(ip));
+      } catch {
+        lolos = false;
+      }
+    }
+    this.#lapor({ jenis: "OTP_CAPTCHA_DIMINTA", lolos });
+    return lolos;
+  }
+
+  async mintaOtp(nomorE164: string, ip: string, captchaToken?: string): Promise<HasilMintaOtp> {
     const kIp = kunciIp(ip);
     if (!this.#lajuKirim.ambil(kIp)) {
       return { ok: false, alasan: "BATAS", tungguDetik: this.#lajuKirim.sisaDetik(kIp) };
     }
     const kini = this.#sekarang();
     const keb = this.#k.kebijakan;
+    if (!(await this.#lolosCaptcha(kini, ip, captchaToken))) {
+      return { ok: false, alasan: "CAPTCHA" };
+    }
     const hpHmac = this.#hpHmac(nomorE164);
     const kode = buatKodeOtp();
     const h = await this.#repo.buatOtp({
@@ -305,6 +356,8 @@ export class LayananMasukPembeli implements LayananMasuk {
       tanggalWib: tanggalWib(kini),
       maksPercobaan: keb.maksPercobaan,
       maksGagalPerHari: keb.maksGagalPerHari,
+      ipHmac: this.#ipHmac(i.ip),
+      jedaGagal: keb,
       sesiBaru: { idHash: sha256(token), kedaluwarsaPada },
       sesiLamaHash: i.tokenLama ? sha256(i.tokenLama) : null,
       waOptin: i.waOptin,
@@ -317,6 +370,9 @@ export class LayananMasukPembeli implements LayananMasuk {
     }
     if (h.alasan === "KODE_SALAH") {
       return { ok: false, alasan: "KODE_SALAH", sisaPercobaan: h.sisaPercobaan };
+    }
+    if (h.alasan === "TUNGGU") {
+      return { ok: false, alasan: "BATAS", tungguDetik: h.tungguDetik };
     }
     if (h.alasan === "BATAS_HARIAN") {
       const besok = awalHariWib(kini).getTime() + 86_400_000;

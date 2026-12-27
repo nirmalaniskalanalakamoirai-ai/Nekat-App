@@ -2,12 +2,20 @@
 // alasan, batas isian); fungsi di sini hanya format & pengurai isian form.
 import { minta, qs, type TindakanUangGrup } from "./api";
 
-export const KATEGORI_COD_WEB = ["LAYAK", "BERJALAN", "DICABUT_MANUAL", "BELUM_LAYAK"] as const;
+export const KATEGORI_COD_WEB = [
+  "LAYAK",
+  "BERJALAN",
+  "DIBLOKIR",
+  "DICABUT_MANUAL",
+  "BELUM_LAYAK",
+] as const;
 export type KategoriCodWeb = (typeof KATEGORI_COD_WEB)[number];
 
 export const LABEL_KATEGORI_COD: Record<KategoriCodWeb, string> = {
   LAYAK: "Layak COD",
   BERJALAN: "Sedang dihitung",
+  // T-072 K-53.
+  DIBLOKIR: "Diblokir COD",
   DICABUT_MANUAL: "Dicabut manual",
   BELUM_LAYAK: "Belum layak",
 };
@@ -15,6 +23,8 @@ export const LABEL_KATEGORI_COD: Record<KategoriCodWeb, string> = {
 export const LABEL_LOG_COD: Record<string, string> = {
   EVALUASI_MINGGUAN: "Evaluasi mingguan",
   CABUT_MANUAL: "Cabut manual",
+  BLOKIR: "Blokir COD",
+  BUKA_BLOKIR: "Blokir COD dilepas",
 };
 
 export interface BarisCodWeb {
@@ -25,6 +35,8 @@ export interface BarisCodWeb {
   aktif: boolean;
   mingguLolosBerturut: number;
   dicabutManualPada: string | null;
+  /** K-53 (T-072). */
+  blokirCod: boolean;
   versi: string;
   diubahPada: string | null;
 }
@@ -45,6 +57,9 @@ export interface LogCodWeb {
 export interface DetailCodWeb extends BarisCodWeb {
   alasanCabut: string | null;
   dicabutOlehNama: string | null;
+  blokirDiubahPada: string | null;
+  blokirOlehNama: string | null;
+  alasanBlokir: string | null;
   log: LogCodWeb[];
 }
 
@@ -73,7 +88,17 @@ export const apiCod = {
       halaman,
     }),
   detail: (akunId: string) =>
-    minta<{ akun: DetailCodWeb; bolehCabut: boolean }>("GET", `/cod/akun/${akunId}`),
+    minta<{ akun: DetailCodWeb; bolehCabut: boolean; bolehBlokir: boolean }>(
+      "GET",
+      `/cod/akun/${akunId}`,
+    ),
+  /** K-53 (T-072): tandai / lepas "blokir COD" (alasan + kode authenticator baru). */
+  blokir: (akunId: string, d: TindakanUangGrup & { blokir: boolean }) =>
+    minta<{ aktif: boolean; mingguLolosBerturut: number; blokirCod: boolean; versi: string }>(
+      "POST",
+      `/cod/akun/${akunId}/blokir`,
+      d,
+    ),
   cabut: (akunId: string, d: TindakanUangGrup) =>
     minta<{ aktif: boolean; mingguLolosBerturut: number; versi: string }>(
       "POST",

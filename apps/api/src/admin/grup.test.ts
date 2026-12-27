@@ -30,12 +30,24 @@ IZIN_PERAN["grup_semua"] = [
   "pesanan.ekspor",
 ];
 IZIN_PERAN["grup_lihat"] = ["grup.lihat"];
+IZIN_PERAN["grup_pii"] = ["grup.lihat", "pii.lihat"];
 
 function repoPalsu(galat?: GalatRepoAdmin): RepoAdminGrup & { panggilan: string[] } {
   const panggilan: string[] = [];
   const tolak = <T>(v: T) => (galat ? Promise.reject(galat) : Promise.resolve(v));
   return {
     panggilan,
+    kontakPeserta: (grupId, pesertaId, log) => {
+      panggilan.push(`kontak:${grupId}:${pesertaId}:${log.izinKode}:${log.alasan}`);
+      return tolak({
+        nama: "Budi",
+        hp: "+6281200000001",
+        caraKirim: "ANTAR_RUMAH",
+        alamat: "Jl. Fiktif 1",
+        patokan: null,
+        catatanKurir: null,
+      });
+    },
     daftarZona: () => Promise.resolve([{ id: "z", nama: "Kel" }]),
     daftarGrup: () => Promise.resolve({ isi: [], total: 0 }),
     detailGrup: (_id, o) => {
@@ -299,6 +311,59 @@ describe("panel grup & pesanan T-039: izin, TOTP, body", () => {
     expect(csv.split("\r\n")[1]).toBe(
       `"'=INV-1",ABCDEF,LUNAS,HARGA_TERKUNCI,"Kel, Uji",2030-01-02,09:00-12:00,1,1000,0,2030-01-01T00:00:00.000Z,`,
     );
+  });
+});
+
+describe("T-072 AG-06 kontak penuh peserta (unit)", () => {
+  const PESERTA = "0190f1a2-0000-7000-8000-0000000000e1";
+  it("tanpa pii.lihat → 403; TOTP salah → 403 tanpa repo; benar → repo dipanggil dengan izin pii.lihat + alasan", async () => {
+    const tanpa = await siapkan({ peran: "grup_lihat" });
+    const url = `/api/admin/grup/${GRUP}/peserta/${PESERTA}/kontak`;
+    const r0 = await tanpa.app.inject({
+      method: "POST",
+      url,
+      headers: tanpa.h,
+      payload: { alasan: "uji", kodeTotp: tanpa.totpBerikut() },
+    });
+    expect(r0.json<{ kode: string }>().kode).toBe("TANPA_IZIN");
+    const l = await siapkan({ peran: "grup_pii" });
+    const salah = await l.app.inject({
+      method: "POST",
+      url,
+      headers: l.h,
+      payload: { alasan: "uji", kodeTotp: "000000" },
+    });
+    expect(salah.statusCode).toBe(403);
+    const repo = l.repo as ReturnType<typeof repoPalsu>;
+    expect(repo.panggilan.filter((x) => x.startsWith("kontak"))).toEqual([]);
+    for (const payload of [
+      { kodeTotp: "123456" },
+      { alasan: "uji", kodeTotp: "1" },
+      { alasan: "uji", kodeTotp: "123456", x: 1 },
+    ]) {
+      expect((await l.app.inject({ method: "POST", url, headers: l.h, payload })).statusCode).toBe(
+        400,
+      );
+    }
+    const ok = await l.app.inject({
+      method: "POST",
+      url,
+      headers: l.h,
+      payload: { alasan: "hubungi pembeli", kodeTotp: l.totpBerikut() },
+    });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json<{ kontak: { hp: string } }>().kontak.hp).toBe("+6281200000001");
+    expect(repo.panggilan).toContain(`kontak:${GRUP}:${PESERTA}:pii.lihat:hubungi pembeli`);
+    expect(
+      (
+        await l.app.inject({
+          method: "POST",
+          url: `/api/admin/grup/bukan-uuid/peserta/${PESERTA}/kontak`,
+          headers: l.h,
+          payload: { alasan: "uji", kodeTotp: l.totpBerikut() },
+        })
+      ).statusCode,
+    ).toBe(400);
   });
 });
 

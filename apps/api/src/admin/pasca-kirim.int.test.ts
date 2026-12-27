@@ -314,6 +314,107 @@ describe.skipIf(!URL_ADMIN)("panel COD T-063 (PostgreSQL nyata, HTTP)", () => {
     ).toBe(1);
   });
 
+  it("T-072 K-54 batal manual: TOTP + alasan wajib; sukses → DIBATALKAN (ADMIN_COD), tercatat, tidak dihitung KPI; ulang/versi lama → 409; paket DITERIMA → 409 sebelum TOTP", async () => {
+    const s1 = await fx.buatSlot();
+    const { inv } = await pesananCod(s1);
+    const url = `/api/admin/cod/pesanan/${inv}/batalkan`;
+    const d0 = (await minta(adm, "GET", `/api/admin/cod/pesanan/${inv}`)).json<
+      Detail & { bolehBatalkan: boolean }
+    >();
+    expect(d0.bolehBatalkan).toBe(true);
+    expect(
+      (await minta(adm, "POST", url, { versiSebelum: d0.pesanan.versi, kodeTotp: "000000" }))
+        .statusCode,
+    ).toBe(400);
+    const salah = await minta(adm, "POST", url, {
+      versiSebelum: d0.pesanan.versi,
+      alasan: "uji",
+      kodeTotp: "000000",
+    });
+    expect(salah.json<{ kode: string }>().kode).toBe("TOTP_TIDAK_VALID");
+    expect(
+      await fx.angka(
+        `SELECT count(*)::int AS v FROM invoice WHERE id = $1 AND status = 'DITERBITKAN'`,
+        [inv],
+      ),
+    ).toBe(1);
+    const ok = await minta(adm, "POST", url, {
+      versiSebelum: d0.pesanan.versi,
+      alasan: "COD akun dicabut, pembeli setuju dibatalkan",
+      kodeTotp: totp(rahasiaAdmin),
+    });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json()).toMatchObject({ statusInvoice: "DIBATALKAN", saldoBalikRp: 0 });
+    const [p] = await q(
+      `SELECT pi.alasan_batal, pi.dibatalkan_pada IS NOT NULL AS batal, i.status
+         FROM pesanan_individu pi JOIN invoice i ON i.id = pi.invoice_id WHERE i.id = $1`,
+      [inv],
+    );
+    expect(p).toEqual({ alasan_batal: "ADMIN_COD", batal: true, status: "DIBATALKAN" });
+    const [la] = await q(
+      `SELECT izin_kode, alasan, ip_hmac IS NOT NULL AS ip FROM log_admin
+        WHERE entitas_id = $1 AND izin_kode = 'cod.batal_pesanan'`,
+      [inv],
+    );
+    expect(la).toEqual({
+      izin_kode: "cod.batal_pesanan",
+      alasan: "COD akun dicabut, pembeli setuju dibatalkan",
+      ip: true,
+    });
+    expect(
+      await fx.angka(
+        `SELECT count(*)::int AS v FROM log_audit WHERE jenis = 'COD_DIBATALKAN_ADMIN' AND ref_id = $1`,
+        [inv],
+      ),
+    ).toBe(1);
+    // K-52: batal karena NEKAT tidak dihitung KPI (tanpa kejadian antar).
+    expect(
+      await fx.angka(`SELECT count(*)::int AS v FROM kejadian_antar_cod WHERE invoice_id = $1`, [
+        inv,
+      ]),
+    ).toBe(0);
+    // Paket sudah DIKIRIM → masuk daftar retur (barang wajib kembali ke gudang).
+    const daftar = (await minta(adm, "GET", "/api/admin/cod/retur")).json<{
+      pesanan: { invoiceId: string }[];
+    }>();
+    expect(daftar.pesanan.map((x) => x.invoiceId)).toContain(inv);
+    // Ulang → 409 (sudah dibatalkan / versi lama).
+    const ulang = await minta(adm, "POST", url, {
+      versiSebelum: d0.pesanan.versi,
+      alasan: "ulang",
+      kodeTotp: totp(rahasiaAdmin),
+    });
+    expect(ulang.statusCode).toBe(409);
+    // Paket DITERIMA → 409 tanpa memakai TOTP.
+    const { inv: inv2 } = await pesananCod(s1);
+    await q(`UPDATE paket SET status = 'DITERIMA', diterima_pada = now() WHERE invoice_id = $1`, [
+      inv2,
+    ]);
+    const d2 = (await minta(adm, "GET", `/api/admin/cod/pesanan/${inv2}`)).json<
+      Detail & { bolehBatalkan: boolean }
+    >();
+    expect(d2.bolehBatalkan).toBe(false);
+    const kode = totp(rahasiaAdmin);
+    const diterima = await minta(adm, "POST", `/api/admin/cod/pesanan/${inv2}/batalkan`, {
+      versiSebelum: d2.pesanan.versi,
+      alasan: "uji",
+      kodeTotp: kode,
+    });
+    expect(diterima.statusCode).toBe(409);
+    // Kode TOTP itu belum terpakai → masih bisa dipakai untuk tindakan lain yang sah.
+    const { inv: inv3 } = await pesananCod(s1);
+    const d3 = await detail(adm, inv3);
+    expect(
+      (
+        await minta(adm, "POST", `/api/admin/cod/pesanan/${inv3}/batalkan`, {
+          versiSebelum: d3.pesanan.versi,
+          alasan: "uji kode belum terpakai",
+          kodeTotp: kode,
+        })
+      ).statusCode,
+    ).toBe(200);
+  });
+
   it("selisih: admin catat → admin tidak punya izin memutus (403) → owner memutus → LUNAS", async () => {
     const s1 = await fx.buatSlot();
     const { inv } = await pesananCod(s1);

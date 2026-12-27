@@ -129,9 +129,13 @@ describe.skipIf(!URL_ADMIN)("COD T-034 (PostgreSQL nyata)", () => {
           WHERE izin_kode IN ('cod.lihat', 'cod.cabut', 'cod.ambang_ubah') ORDER BY 1, 2`,
       );
       expect(izin.map((r) => `${String(r["peran_kode"])}:${String(r["izin_kode"])}`)).toEqual([
-        // CD-01 (migrasi 0026): nilai KPI COD hanya owner.
+        // CD-01 (migrasi 0026): nilai KPI COD hanya owner. T-072 AG-01: operasional_senior = izin admin,
+        // cs hanya lihat.
         "admin:cod.cabut",
         "admin:cod.lihat",
+        "cs:cod.lihat",
+        "operasional_senior:cod.cabut",
+        "operasional_senior:cod.lihat",
         "owner:cod.ambang_ubah",
         "owner:cod.cabut",
         "owner:cod.lihat",
@@ -608,6 +612,149 @@ describe.skipIf(!URL_ADMIN)("COD T-034 (PostgreSQL nyata)", () => {
           p.berlaku?.id,
         ]),
       ).toEqual([{ p: "90.50" }]);
+    });
+  });
+
+  describe("T-072 K-53 blokir COD (migrasi 0032)", () => {
+    const logB = (alasan: string) => ({ ...log(alasan), izinKode: "cod.blokir" });
+
+    it("blokir akun LAYAK: ikut dicabut (hitungan 0), log CABUT_MANUAL + BLOKIR, log_admin & log_audit; kelayakan ditolak", async () => {
+      const a = await akunLayak();
+      const v = await versi(a);
+      const h = await repo().ubahBlokir({
+        akunId: a,
+        versiSebelum: v,
+        blokir: true,
+        log: logB("penipuan berulang"),
+      });
+      expect(h).toMatchObject({ aktif: false, mingguLolosBerturut: 0, blokirCod: true });
+      const d = await repo().detail(a, { pii: false });
+      expect(d).toMatchObject({
+        kategori: "DIBLOKIR",
+        blokirCod: true,
+        alasanBlokir: "penipuan berulang",
+        blokirOlehNama: "Admin COD",
+        alasanCabut: "penipuan berulang",
+      });
+      expect(d?.log.slice(0, 2).map((l) => l.jenis)).toEqual(["BLOKIR", "CABUT_MANUAL"]);
+      const la = await f.q(
+        `SELECT izin_kode, sebelum, sesudah FROM log_admin WHERE entitas_id = $1 AND izin_kode = 'cod.blokir'`,
+        [a],
+      );
+      expect(la).toEqual([
+        {
+          izin_kode: "cod.blokir",
+          sebelum: { aktif: true, mingguLolosBerturut: 3, blokirCod: false },
+          sesudah: { aktif: false, mingguLolosBerturut: 0, blokirCod: true },
+        },
+      ]);
+      expect(
+        await f.q(`SELECT jenis FROM log_audit WHERE ref_id = $1 AND jenis LIKE 'COD_%BLOKIR%'`, [
+          a,
+        ]),
+      ).toEqual([{ jenis: "COD_DIBLOKIR" }]);
+      const k = await cek({ akunId: a });
+      expect(k.boleh).toBe(false);
+      expect(
+        (await repo().daftar({ kategori: "DIBLOKIR" }, 1, 100, { pii: false })).isi.map(
+          (x) => x.akunId,
+        ),
+      ).toContain(a);
+      // Blokir lagi → DITOLAK; versi lama → KONFLIK.
+      const e1 = await gagal(
+        repo().ubahBlokir({ akunId: a, versiSebelum: h.versi, blokir: true, log: logB("lagi") }),
+      );
+      expect(e1).toMatch(/sudah diblokir/);
+      const e2 = await gagal(
+        repo().ubahBlokir({ akunId: a, versiSebelum: v, blokir: false, log: logB("lepas") }),
+      );
+      expect(e2).toMatch(/sudah berubah/);
+    });
+
+    it("DB: blokir → aktif/hitungan naik ditolak; perubahan blokir tanpa log BLOKIR ditolak; baris baru wajib tanpa blokir", async () => {
+      const a = (await f.akun()).id;
+      await repo().ubahBlokir({
+        akunId: a,
+        versiSebelum: "0",
+        blokir: true,
+        log: logB("uji pagar"),
+      });
+      // Hitungan tidak boleh naik selama diblokir walau ada log evaluasi yang cocok.
+      expect(
+        await gagal(
+          tx(`${logEval(a, false, false, 0, 1, "2026-11-16")}
+              UPDATE status_cod SET minggu_lolos_berturut = 1 WHERE akun_id = '${a}';`),
+        ),
+      ).toMatch(/diblokir COD/);
+      // Lepas blokir langsung tanpa log BUKA_BLOKIR → ditolak trigger.
+      expect(
+        await gagal(
+          tx(`UPDATE status_cod SET blokir_cod = false, blokir_diubah_pada = now() + interval '1 second'
+               WHERE akun_id = '${a}';`),
+        ),
+      ).toMatch(/status_cod_wajib_log/);
+      // Alasan/jejak blokir tidak bisa ditulis ulang tanpa blokir baru.
+      expect(
+        await gagal(tx(`UPDATE status_cod SET alasan_blokir = 'ganti' WHERE akun_id = '${a}';`)),
+      ).toMatch(/jejak blokir/);
+      // CHECK lapis DB: blokir + aktif tidak mungkin.
+      expect(
+        await gagal(
+          tx(`ALTER TABLE status_cod DISABLE TRIGGER status_cod_jaga;
+              UPDATE status_cod SET aktif = true, minggu_lolos_berturut = 3 WHERE akun_id = '${a}';`),
+        ),
+      ).toMatch(/status_cod_blokir_nonaktif/);
+      const b = (await f.akun()).id;
+      expect(
+        await gagal(
+          tx(`INSERT INTO status_cod (akun_id, blokir_cod, blokir_diubah_pada, blokir_oleh, alasan_blokir)
+              VALUES ('${b}', true, now(), '${adminId}', 'x');`),
+        ),
+      ).toMatch(/netral/);
+      // Log BLOKIR wajib admin + alasan, tanpa perubahan aktif/minggu.
+      expect(
+        await gagal(
+          tx(`INSERT INTO log_status_cod (akun_id, jenis, aktif_sebelum, aktif_sesudah, minggu_sebelum, minggu_sesudah)
+              VALUES ('${b}', 'BLOKIR', false, false, 0, 0);`),
+        ),
+      ).toMatch(/log_status_cod_blokir_admin/);
+    });
+
+    it("lepas blokir: status tetap nonaktif/0 (3 minggu baru, admin tidak memberi COD); akun tanpa baris status_cod bisa diblokir", async () => {
+      const a = (await f.akun()).id;
+      const h1 = await repo().ubahBlokir({
+        akunId: a,
+        versiSebelum: "0",
+        blokir: true,
+        log: logB("blokir awal"),
+      });
+      expect(h1).toMatchObject({ aktif: false, mingguLolosBerturut: 0, blokirCod: true });
+      const h2 = await repo().ubahBlokir({
+        akunId: a,
+        versiSebelum: h1.versi,
+        blokir: false,
+        log: { ...logB("sudah klarifikasi"), adminId: admin2 },
+      });
+      expect(h2).toMatchObject({ aktif: false, mingguLolosBerturut: 0, blokirCod: false });
+      const d = await repo().detail(a, { pii: false });
+      expect(d).toMatchObject({
+        blokirCod: false,
+        kategori: "BELUM_LAYAK",
+        alasanBlokir: "sudah klarifikasi",
+        blokirOlehNama: "Admin COD 2",
+      });
+      expect(d?.blokirDiubahPada).toBeInstanceOf(Date);
+      expect(d?.log.map((l) => l.jenis)).toEqual(["BUKA_BLOKIR", "BLOKIR"]);
+      expect(
+        await gagal(
+          repo().ubahBlokir({
+            akunId: a,
+            versiSebelum: h2.versi,
+            blokir: false,
+            log: logB("lagi"),
+          }),
+        ),
+      ).toMatch(/tidak sedang diblokir/);
     });
   });
 });

@@ -172,6 +172,12 @@ describe.skipIf(!URL_ADMIN)("panel picking & antar T-040 (PostgreSQL nyata)", ()
       "admin:pengiriman.retur",
       "admin:pengiriman.serah_kode",
       "admin:pengiriman.ubah_status",
+      // T-072 AG-01: cs hanya lihat; operasional_senior = izin admin.
+      "cs:pengiriman.lihat",
+      "operasional_senior:pengiriman.lihat",
+      "operasional_senior:pengiriman.retur",
+      "operasional_senior:pengiriman.serah_kode",
+      "operasional_senior:pengiriman.ubah_status",
       "owner:pengiriman.lihat",
       "owner:pengiriman.retur",
       "owner:pengiriman.serah_kode",
@@ -250,6 +256,63 @@ describe.skipIf(!URL_ADMIN)("panel picking & antar T-040 (PostgreSQL nyata)", ()
     expect(JSON.stringify(await fx.q(`SELECT sesudah FROM log_admin`))).not.toContain(
       ALAMAT_UJI.alamatTeks,
     );
+  });
+
+  it("T-072 AG-06: kontak penuh 1 paket — pii.lihat + TOTP + alasan; IDOR slot → 404; tercatat tanpa PII", async () => {
+    const semua = await paket(grupA);
+    const rumah = semua.find((x) => x["cara_kirim"] === "ANTAR_RUMAH");
+    const dp = semua.find((x) => x["cara_kirim"] === "DROP_POINT");
+    const url = (slot: string, id: unknown) =>
+      `/api/admin/pengiriman/slot/${slot}/paket/${String(id)}/kontak`;
+    const tanpaIzin = await app.inject({
+      method: "POST",
+      url: url(slotA, rumah?.["id"]),
+      headers: adm,
+      payload: { alasan: "uji", kodeTotp: totp(rahasiaAdmin) },
+    });
+    expect(tanpaIzin.json<{ kode: string }>().kode).toBe("TANPA_IZIN");
+    const tanpaTotp = await app.inject({
+      method: "POST",
+      url: url(slotA, rumah?.["id"]),
+      headers: owner,
+      payload: { alasan: "uji" },
+    });
+    expect(tanpaTotp.statusCode).toBe(400);
+    const idor = await app.inject({
+      method: "POST",
+      url: url(slotB, rumah?.["id"]),
+      headers: owner,
+      payload: { alasan: "uji idor", kodeTotp: totp(rahasiaOwner) },
+    });
+    expect(idor.statusCode).toBe(404);
+    const ok = await app.inject({
+      method: "POST",
+      url: url(slotA, rumah?.["id"]),
+      headers: owner,
+      payload: { alasan: "Kurir tidak menemukan rumah", kodeTotp: totp(rahasiaOwner) },
+    });
+    expect(ok.statusCode).toBe(200);
+    const k = ok.json<{ kontak: { hp: string; alamat: string; caraKirim: string } }>().kontak;
+    expect(k.alamat).toBe(ALAMAT_UJI.alamatTeks);
+    expect(k.hp).toMatch(/^\+62\d+$/);
+    // Drop point: tanpa alamat, nama & HP tetap (CS menghubungi pembeli).
+    const okDp = await app.inject({
+      method: "POST",
+      url: url(slotA, dp?.["id"]),
+      headers: owner,
+      payload: { alasan: "Paket belum diambil", kodeTotp: totp(rahasiaOwner) },
+    });
+    expect(okDp.json<{ kontak: { alamat: string | null } }>().kontak.alamat).toBeNull();
+    const log = await fx.q(
+      `SELECT entitas_id, izin_kode, sesudah FROM log_admin WHERE entitas_jenis = 'paket' ORDER BY id`,
+    );
+    expect(log.map((l) => l["entitas_id"])).toEqual([rumah?.["id"], dp?.["id"]]);
+    expect(log[0]).toMatchObject({
+      izin_kode: "pii.lihat",
+      sesudah: { tindakan: "KONTAK_PENUH_DITAMPILKAN", kolom: ["nama", "hp", "alamat"] },
+    });
+    expect(JSON.stringify(log)).not.toContain(k.hp.slice(3));
+    expect(JSON.stringify(log)).not.toContain(ALAMAT_UJI.alamatTeks);
   });
 
   it("IDOR: paket slot A lewat URL slot B → 404 tanpa efek; slot tak dikenal → 404", async () => {

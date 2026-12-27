@@ -5,6 +5,8 @@
 //   GET  /api/admin/grup/:id                  detail (peserta tersamar; pii.lihat → inisial & HP tersamar)
 //   POST /api/admin/grup/:id/lepas-tahan      G7: minta evaluasi ulang (worker)        grup.lepas_tahan + TOTP
 //   POST /api/admin/grup/:id/batalkan         G8: batal grup DITAHAN + refund          grup.batalkan + TOTP
+//   POST /api/admin/grup/:id/peserta/:pesertaId/kontak  AG-06 (T-072) kontak penuh 1 peserta  pii.lihat + TOTP
+//                                             (alasan wajib; setiap tampilan tercatat log_admin + log_audit)
 //   GET  /api/admin/slot                      daftar slot kirim                         grup.lihat
 //   POST /api/admin/slot/:id/batalkan         F-21: batal slot + pindah grup terkunci   slot.batalkan + TOTP
 //   GET  /api/admin/tinjauan                  antrean tinjauan + tindakan yang diizinkan grup.lihat
@@ -305,6 +307,8 @@ export function daftarRuteGrupAdmin(r: Router, dep: DepRuteGrupAdmin): void {
         // Tindakan yang boleh ditampilkan (server tetap memeriksa izin & status).
         bolehLepasTahan: d.status === "DITAHAN" && punyaIzin(izin, IZIN.GRUP_LEPAS_TAHAN),
         bolehBatalkan: d.status === "DITAHAN" && punyaIzin(izin, IZIN.GRUP_BATALKAN),
+        // AG-06: tombol "Tampilkan kontak penuh" per peserta (bawaan tersamar).
+        bolehKontakPenuh: punyaIzin(izin, IZIN.PII_LIHAT),
       };
     },
   );
@@ -314,6 +318,25 @@ export function daftarRuteGrupAdmin(r: Router, dep: DepRuteGrupAdmin): void {
     alasan: alasanWajib,
     kodeTotp,
   });
+
+  // AG-06 (T-072): kontak penuh satu peserta. POST (CSRF + body tidak masuk log akses); respons no-store (plugin).
+  r.post(
+    "/grup/:id/peserta/:pesertaId/kontak",
+    {
+      config: { izinAdmin: IZIN.PII_LIHAT },
+      schema: {
+        params: z.object({ id: z.uuid(), pesertaId: z.uuid() }),
+        body: z.strictObject({ alasan: alasanWajib, kodeTotp }),
+      },
+    },
+    async (req, reply) => {
+      const o = repo(reply);
+      if (!o) return reply;
+      if (!(await totpLolos(req, reply, req.body.kodeTotp))) return reply;
+      const log = { ...dep.konteks(req, IZIN.PII_LIHAT, req.body.alasan), alasan: req.body.alasan };
+      return { kontak: await o.kontakPeserta(req.params.id, req.params.pesertaId, log) };
+    },
+  );
 
   r.post(
     "/grup/:id/lepas-tahan",

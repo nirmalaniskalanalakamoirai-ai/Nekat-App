@@ -54,6 +54,19 @@ function repoPalsu(
   const panggilan: string[] = [];
   return {
     panggilan,
+    kontakPaket: (slotId, paketId, log) => {
+      panggilan.push(`kontak:${slotId}:${paketId}:${log.izinKode}`);
+      return galat
+        ? Promise.reject(galat)
+        : Promise.resolve({
+            nama: "Budi",
+            hp: "+6281200000001",
+            caraKirim: "ANTAR_RUMAH",
+            alamat: "Jl. Fiktif 1",
+            patokan: null,
+            catatanKurir: null,
+          });
+    },
     daftarSlot: () => Promise.resolve({ isi: [], total: 0 }),
     detailSlot: () => Promise.resolve(null),
     unduhPicking: (_s, log: KonteksLog) => {

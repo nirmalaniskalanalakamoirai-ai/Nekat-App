@@ -16,6 +16,7 @@ import {
   bpDariPersen,
   cabutCodManual,
   cekKelayakanCod,
+  ubahBlokirCod,
   galatAmbangKpiCod,
   GalatCod,
   KUNCI_KONFIG_COD,
@@ -172,15 +173,26 @@ export function buatRepoCodPembeli(db: Db): RepoCodPembeli {
 // Admin
 // ---------------------------------------------------------------------------------------------------
 
-export const KATEGORI_COD = ["LAYAK", "BERJALAN", "DICABUT_MANUAL", "BELUM_LAYAK"] as const;
+export const KATEGORI_COD = [
+  "LAYAK",
+  "BERJALAN",
+  "DIBLOKIR",
+  "DICABUT_MANUAL",
+  "BELUM_LAYAK",
+] as const;
 export type KategoriCod = (typeof KATEGORI_COD)[number];
 
-/** Kategori tampilan: LAYAK (aktif) › BERJALAN (hitungan > 0) › DICABUT_MANUAL (jejak cabut) › BELUM_LAYAK. */
+/**
+ * Kategori tampilan: DIBLOKIR (K-53, T-072) › LAYAK (aktif) › BERJALAN (hitungan > 0) › DICABUT_MANUAL (jejak
+ * cabut) › BELUM_LAYAK. Akun diblokir tidak pernah aktif/berjalan (CHECK + trigger 0032).
+ */
 export function kategoriCod(s: {
   aktif: boolean;
   mingguLolosBerturut: number;
   dicabutManualPada: Date | null;
+  blokirCod?: boolean;
 }): KategoriCod {
+  if (s.blokirCod === true) return "DIBLOKIR";
   if (s.aktif) return "LAYAK";
   if (s.mingguLolosBerturut > 0) return "BERJALAN";
   if (s.dicabutManualPada !== null) return "DICABUT_MANUAL";
@@ -196,6 +208,8 @@ export interface BarisCodAdmin {
   readonly aktif: boolean;
   readonly mingguLolosBerturut: number;
   readonly dicabutManualPada: Date | null;
+  /** K-53 (T-072): akun ditandai "blokir COD" (COD tidak bisa lolos lagi sampai dilepas admin). */
+  readonly blokirCod: boolean;
   /** "0" = akun belum punya baris status_cod. */
   readonly versi: string;
   readonly diubahPada: Date | null;
@@ -217,6 +231,10 @@ export interface LogCodAdmin {
 export interface DetailCodAdmin extends BarisCodAdmin {
   readonly alasanCabut: string | null;
   readonly dicabutOlehNama: string | null;
+  /** Jejak blokir / lepas blokir terakhir (K-53). */
+  readonly blokirDiubahPada: Date | null;
+  readonly blokirOlehNama: string | null;
+  readonly alasanBlokir: string | null;
   readonly log: readonly LogCodAdmin[];
 }
 
@@ -262,6 +280,21 @@ export interface RepoAdminCod {
     readonly mingguLolosBerturut: number;
     readonly versi: string;
   }>;
+  /**
+   * K-53 (T-072): tandai / lepas "blokir COD". Blokir ikut mencabut COD aktif / hitungan berjalan (CABUT_MANUAL,
+   * hitungan 0). Versi beda → KONFLIK; blokir sudah sama → DITOLAK.
+   */
+  ubahBlokir(m: {
+    readonly akunId: string;
+    readonly versiSebelum: string;
+    readonly blokir: boolean;
+    readonly log: KonteksLog & { readonly alasan: string };
+  }): Promise<{
+    readonly aktif: boolean;
+    readonly mingguLolosBerturut: number;
+    readonly blokirCod: boolean;
+    readonly versi: string;
+  }>;
   panelAmbang(): Promise<PanelAmbangCod>;
   /** Versi baru nilai KPI (append-only). `versiSebelumId` = id versi yang dilihat admin (null = belum ada). */
   simpanAmbang(m: {
@@ -297,13 +330,15 @@ function keAmbang(r: Record<string, unknown>): AmbangCodTersimpan {
 const KOLOM_BARIS = sql`
   a.id AS akun_id, a.status AS status_akun, a.nomor_hp_e164,
   COALESCE(s.aktif, false) AS aktif, COALESCE(s.minggu_lolos_berturut, 0) AS minggu,
-  s.dicabut_manual_pada, COALESCE(s.versi, 0)::text AS versi, s.diubah_pada`;
+  s.dicabut_manual_pada, COALESCE(s.blokir_cod, false) AS blokir_cod,
+  COALESCE(s.versi, 0)::text AS versi, s.diubah_pada`;
 
 function keBaris(r: Record<string, unknown>, pii: boolean): BarisCodAdmin {
   const dasar = {
     aktif: r["aktif"] === true,
     mingguLolosBerturut: Number(r["minggu"]),
     dicabutManualPada: tgl(r["dicabut_manual_pada"]),
+    blokirCod: r["blokir_cod"] === true,
   };
   return {
     akunId: String(r["akun_id"]),
@@ -319,13 +354,17 @@ function keBaris(r: Record<string, unknown>, pii: boolean): BarisCodAdmin {
 function filterKategori(k: KategoriCod | undefined): SQL {
   switch (k) {
     case "LAYAK":
-      return sql`s.aktif`;
+      return sql`s.aktif AND NOT s.blokir_cod`;
     case "BERJALAN":
-      return sql`NOT s.aktif AND s.minggu_lolos_berturut > 0`;
+      return sql`NOT s.aktif AND s.minggu_lolos_berturut > 0 AND NOT s.blokir_cod`;
+    case "DIBLOKIR":
+      return sql`s.blokir_cod`;
     case "DICABUT_MANUAL":
-      return sql`NOT s.aktif AND s.minggu_lolos_berturut = 0 AND s.dicabut_manual_pada IS NOT NULL`;
+      return sql`NOT s.aktif AND s.minggu_lolos_berturut = 0 AND s.dicabut_manual_pada IS NOT NULL
+                 AND NOT s.blokir_cod`;
     case "BELUM_LAYAK":
-      return sql`NOT s.aktif AND s.minggu_lolos_berturut = 0 AND s.dicabut_manual_pada IS NULL`;
+      return sql`NOT s.aktif AND s.minggu_lolos_berturut = 0 AND s.dicabut_manual_pada IS NULL
+                 AND NOT s.blokir_cod`;
     default:
       return sql`TRUE`;
   }
@@ -352,9 +391,11 @@ export function buatRepoAdminCod(db: Db): RepoAdminCod {
 
     async detail(akunId, o) {
       const r = await db.execute(sql`
-        SELECT ${KOLOM_BARIS}, s.alasan_cabut, ad.nama AS dicabut_oleh_nama
+        SELECT ${KOLOM_BARIS}, s.alasan_cabut, ad.nama AS dicabut_oleh_nama,
+               s.blokir_diubah_pada, s.alasan_blokir, ab.nama AS blokir_oleh_nama
           FROM akun a LEFT JOIN status_cod s ON s.akun_id = a.id
           LEFT JOIN admin ad ON ad.id = s.dicabut_oleh
+          LEFT JOIN admin ab ON ab.id = s.blokir_oleh
          WHERE a.id = ${akunId}`);
       const b = r.rows[0];
       if (!b) return null;
@@ -368,6 +409,9 @@ export function buatRepoAdminCod(db: Db): RepoAdminCod {
         ...keBaris(b, o.pii),
         alasanCabut: (b["alasan_cabut"] as string | null) ?? null,
         dicabutOlehNama: (b["dicabut_oleh_nama"] as string | null) ?? null,
+        blokirDiubahPada: tgl(b["blokir_diubah_pada"]),
+        blokirOlehNama: (b["blokir_oleh_nama"] as string | null) ?? null,
+        alasanBlokir: (b["alasan_blokir"] as string | null) ?? null,
         log: log.rows.map((l) => ({
           id: Number(l["id"]),
           jenis: String(l["jenis"]),
@@ -455,6 +499,110 @@ export function buatRepoAdminCod(db: Db): RepoAdminCod {
           data: { adminId: m.log.adminId, sebelum: { ...sebelum }, sesudah: { ...sesudah } },
         });
         return { ...sesudah, versi: versiBaru };
+      }),
+
+    ubahBlokir: (m) =>
+      db.transaction(async (tx) => {
+        let alasan: string;
+        try {
+          alasan = validasiAlasanCabut(m.log.alasan);
+        } catch (e) {
+          if (e instanceof GalatCod) throw new GalatRepoAdmin("DITOLAK", e.message);
+          throw e;
+        }
+        // Urutan kunci sama dengan cabut manual & job KPI: akun FOR SHARE → status_cod FOR UPDATE.
+        const a = await tx.execute<{ id: string }>(
+          sql`SELECT id FROM akun WHERE id = ${m.akunId} FOR SHARE`,
+        );
+        if (!a.rows[0]) throw new GalatRepoAdmin("TIDAK_ADA", "Akun tidak ditemukan.");
+        const baca = () =>
+          tx.execute<{ aktif: boolean; minggu: number; versi: string; blokir: boolean }>(sql`
+            SELECT aktif, minggu_lolos_berturut AS minggu, versi::text AS versi, blokir_cod AS blokir
+              FROM status_cod WHERE akun_id = ${m.akunId} FOR UPDATE`);
+        let b = (await baca()).rows[0];
+        const versiKini = b?.versi ?? "0";
+        if (versiKini !== m.versiSebelum) {
+          throw new GalatRepoAdmin(
+            "KONFLIK",
+            "Status COD akun ini sudah berubah. Muat ulang lalu periksa lagi.",
+          );
+        }
+        const sebelum: StatusCodAkun = b
+          ? { aktif: b.aktif, mingguLolosBerturut: b.minggu }
+          : { aktif: false, mingguLolosBerturut: 0 };
+        let hasil: ReturnType<typeof ubahBlokirCod>;
+        try {
+          hasil = ubahBlokirCod(sebelum, b?.blokir === true, m.blokir);
+        } catch (e) {
+          if (e instanceof GalatCod) throw new GalatRepoAdmin("DITOLAK", e.message);
+          throw e;
+        }
+        if (!b) {
+          // Baris baru hanya netral (trigger), lalu dikunci di posisi status_cod.
+          await tx.execute(
+            sql`INSERT INTO status_cod (akun_id) VALUES (${m.akunId}) ON CONFLICT DO NOTHING`,
+          );
+          b = (await baca()).rows[0];
+          if (!b || b.aktif || b.minggu !== 0 || b.blokir) {
+            throw new GalatRepoAdmin("KONFLIK", "Status COD akun ini sudah berubah. Coba lagi.");
+          }
+        }
+        const sesudah = hasil.sesudah;
+        // Log dulu (trigger status_cod_jaga mencocokkan log dari transaksi ini): CABUT_MANUAL bila ada yang
+        // dicabut, lalu BLOKIR / BUKA_BLOKIR (aktif & minggu = nilai sesudah pencabutan).
+        if (hasil.ikutCabut) {
+          await tx.execute(sql`
+            INSERT INTO log_status_cod (akun_id, jenis, aktif_sebelum, aktif_sesudah, minggu_sebelum,
+                                        minggu_sesudah, admin_id, alasan)
+            VALUES (${m.akunId}, 'CABUT_MANUAL', ${sebelum.aktif}, ${sesudah.aktif},
+                    ${sebelum.mingguLolosBerturut}, ${sesudah.mingguLolosBerturut}, ${m.log.adminId},
+                    ${alasan})`);
+        }
+        await tx.execute(sql`
+          INSERT INTO log_status_cod (akun_id, jenis, aktif_sebelum, aktif_sesudah, minggu_sebelum,
+                                      minggu_sesudah, admin_id, alasan)
+          VALUES (${m.akunId}, ${m.blokir ? "BLOKIR" : "BUKA_BLOKIR"}, ${sesudah.aktif}, ${sesudah.aktif},
+                  ${sesudah.mingguLolosBerturut}, ${sesudah.mingguLolosBerturut}, ${m.log.adminId},
+                  ${alasan})`);
+        const cabut = hasil.ikutCabut
+          ? sql`, dicabut_manual_pada = clock_timestamp(), dicabut_oleh = ${m.log.adminId},
+                 alasan_cabut = ${alasan}`
+          : sql``;
+        const u = await tx.execute<{ versi: string }>(sql`
+          UPDATE status_cod
+             SET aktif = ${sesudah.aktif}, minggu_lolos_berturut = ${sesudah.mingguLolosBerturut},
+                 blokir_cod = ${m.blokir}, blokir_diubah_pada = clock_timestamp(),
+                 blokir_oleh = ${m.log.adminId}, alasan_blokir = ${alasan}, diubah_pada = now() ${cabut}
+           WHERE akun_id = ${m.akunId}
+          RETURNING versi::text AS versi`);
+        const versiBaru = u.rows[0]?.versi;
+        if (versiBaru === undefined) {
+          throw new GalatRepoAdmin("KONFLIK", "Status COD akun ini sudah berubah. Coba lagi.");
+        }
+        const ringkas = (x: StatusCodAkun, blokir: boolean) => ({ ...x, blokirCod: blokir });
+        await tx.insert(logAdmin).values({
+          adminId: m.log.adminId,
+          izinKode: m.log.izinKode,
+          entitasJenis: "status_cod",
+          entitasId: m.akunId,
+          sebelum: ringkas(sebelum, !m.blokir),
+          sesudah: ringkas(sesudah, m.blokir),
+          alasan,
+          ipHmac: m.log.ipHmac,
+        });
+        await tx.insert(logAudit).values({
+          jenis: m.blokir ? "COD_DIBLOKIR" : "COD_BLOKIR_DILEPAS",
+          aktor: "ADMIN",
+          refJenis: "akun",
+          refId: m.akunId,
+          data: {
+            adminId: m.log.adminId,
+            ikutCabut: hasil.ikutCabut,
+            sebelum: ringkas(sebelum, !m.blokir),
+            sesudah: ringkas(sesudah, m.blokir),
+          },
+        });
+        return { ...sesudah, blokirCod: m.blokir, versi: versiBaru };
       }),
 
     async panelAmbang() {

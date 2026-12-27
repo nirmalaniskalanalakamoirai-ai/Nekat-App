@@ -134,7 +134,11 @@ export function cekKelayakanCod(m: MasukanKelayakanCod): HasilKelayakanCod {
 // ---- Perubahan status (cabut manual sekarang; evaluasi mingguan untuk T-042) ----
 
 export type KodeGalatCod =
-  "TIDAK_ADA_YANG_DICABUT" | "ALASAN_WAJIB" | "AMBANG_TIDAK_VALID" | "HITUNGAN_TIDAK_VALID";
+  | "TIDAK_ADA_YANG_DICABUT"
+  | "ALASAN_WAJIB"
+  | "AMBANG_TIDAK_VALID"
+  | "HITUNGAN_TIDAK_VALID"
+  | "BLOKIR_SAMA";
 
 /** Galat aturan COD; pesan aman ditampilkan ke admin. */
 export class GalatCod extends Error {
@@ -170,6 +174,60 @@ export function cabutCodManual(s: StatusCodAkun | null): StatusCodAkun {
     );
   }
   return { aktif: false, mingguLolosBerturut: 0 };
+}
+
+// ---- K-53 blokir COD (T-072; DIPUTUSKAN 24 Des 2026 sementara) ----
+
+/** Status blokir COD satu akun (`status_cod.blokir_cod`, `blokir_diubah_pada`). */
+export interface StatusBlokirCod {
+  readonly blokirCod: boolean;
+  /** Waktu blokir / lepas blokir terakhir; null = belum pernah diblokir. */
+  readonly blokirDiubahPada: Date | null;
+}
+
+export interface HasilUbahBlokirCod {
+  readonly sesudah: StatusCodAkun;
+  /** true = COD aktif / hitungan berjalan ikut dicabut (dicatat CABUT_MANUAL, K-53: hitungan direset 0). */
+  readonly ikutCabut: boolean;
+}
+
+/**
+ * Blokir / lepas blokir COD (K-53). Blokir: COD dinonaktifkan dan hitungan direset 0 (bila ada yang berjalan →
+ * `ikutCabut`). Lepas blokir: status tidak berubah (akun mulai lagi dari 0 lewat 3 minggu baru; admin tetap tidak
+ * bisa memberi COD manual). Blokir yang sudah sama → BLOKIR_SAMA.
+ */
+export function ubahBlokirCod(
+  s: StatusCodAkun | null,
+  blokirSekarang: boolean,
+  blokir: boolean,
+): HasilUbahBlokirCod {
+  const awal = s ?? STATUS_COD_AWAL;
+  if (blokirSekarang === blokir) {
+    throw new GalatCod(
+      "BLOKIR_SAMA",
+      blokir ? "Akun ini sudah diblokir COD." : "Akun ini tidak sedang diblokir COD.",
+    );
+  }
+  if (!blokir) return { sesudah: awal, ikutCabut: false };
+  const ikutCabut = awal.aktif || awal.mingguLolosBerturut > 0;
+  return { sesudah: { aktif: false, mingguLolosBerturut: 0 }, ikutCabut };
+}
+
+/**
+ * Evaluasi mingguan (J-11) untuk akun ber-riwayat blokir: true = minggu lolos TIDAK dihitung (status tetap).
+ *   - sedang diblokir → tidak pernah naik / aktif (K-53 "boleh lolos lagi kecuali ditandai blokir COD");
+ *   - blokir sudah dilepas, tetapi minggu berakhir sebelum/tepat saat blokir dilepas → minggu itu masih masa
+ *     blokir (job yang terlambat tidak boleh menghitungnya).
+ * Minggu gagal tetap diproses biasa (hitungan 0 = tidak berubah karena blokir sudah mereset).
+ */
+export function tahanLolosKarenaBlokir(
+  b: StatusBlokirCod,
+  akhirMinggu: Date,
+  lolos: boolean,
+): boolean {
+  if (!lolos) return false;
+  if (b.blokirCod) return true;
+  return b.blokirDiubahPada !== null && akhirMinggu.getTime() <= b.blokirDiubahPada.getTime();
 }
 
 export interface HasilEvaluasiMinggu {

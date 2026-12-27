@@ -92,7 +92,7 @@ export interface PesananIndividu {
   /** T-063 IND-04: berapa kali pengantaran dijadwalkan ulang. */
   readonly jumlahJadwalUlang?: number;
   /** T-063 IND-08: dibatalkan karena jadwal kirim dibatalkan NEKAT (Xendit LUNAS tetap LUNAS, dana ke saldo). */
-  readonly alasanBatal?: "SLOT_BATAL" | null;
+  readonly alasanBatal?: "SLOT_BATAL" | "ADMIN_COD" | null;
 }
 
 export interface PesananIndividuRingkas extends PesananIndividu {

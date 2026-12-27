@@ -147,6 +147,13 @@ export const SEED_IZIN: readonly (readonly [
   ["cod.cabut", "Cabut COD akun secara manual (alasan wajib, TOTP, tercatat)", false],
   // CD-01 (DIPUTUSKAN 24 Des 2026 sementara; migrasi 0026): ubah nilai KPI COD hanya owner.
   ["cod.ambang_ubah", "Ubah nilai KPI COD (versi baru, alasan wajib, TOTP, tercatat)", true],
+  // T-072 (migrasi 0032): K-53 blokir COD & K-54 pembatalan manual pesanan COD.
+  ["cod.blokir", "Blokir / lepas blokir COD akun (K-53: alasan wajib, TOTP, tercatat)", false],
+  [
+    "cod.batal_pesanan",
+    "Batalkan pesanan COD secara manual (K-54: alasan wajib, TOTP, tercatat)",
+    false,
+  ],
   // T-051 (migrasi 0022): penyelesaian pesanan COD (konfirmasi tunai four-eyes K-60, gagal antar/penolakan).
   ["cod.tunai_catat", "Catat tunai COD diterima (nomor bukti, alasan, TOTP, tercatat)", false],
   [
@@ -205,14 +212,50 @@ export const SEED_IZIN: readonly (readonly [
   ["saldo.setujui", "Setujui koreksi saldo (four-eyes)", true],
 ];
 
+/** Peran admin (T-072 AG-01). Nama tampilan; kode = `PERAN_ADMIN` di @nekat/domain. */
+export const SEED_PERAN: readonly (readonly [kode: string, nama: string])[] = [
+  ["owner", "Owner"],
+  ["admin", "Admin"],
+  ["operasional_senior", "Operasional senior"],
+  ["cs", "Customer service"],
+];
+
+/**
+ * T-072 AG-01 (DIPUTUSKAN 24 Des 2026 sementara): izin yang TIDAK mengikuti aturan bawaan (owner + admin +
+ * operasional_senior, atau owner saja bila `hanyaOwner`). `grup.batalkan` & `slot.batalkan` hanya owner +
+ * operasional senior (migrasi 0032 mencabut hak peran admin di DB lama).
+ */
+export const SEED_IZIN_PERAN_KHUSUS: Readonly<Record<string, readonly string[]>> = {
+  "grup.batalkan": ["owner", "operasional_senior"],
+  "slot.batalkan": ["owner", "operasional_senior"],
+};
+
+/** T-072 AG-01: peran `cs` baca saja + `pii.lihat` (kontak penuh lewat tombol tercatat AG-06); tanpa ekspor. */
+export const SEED_IZIN_CS: readonly string[] = [
+  "grup.lihat",
+  "pesanan.lihat",
+  "cod.lihat",
+  "pengiriman.lihat",
+  "pii.lihat",
+];
+
+/** Pasangan peran → izin hasil seed (dipakai seed & tes). */
+export function pasanganPeranIzinSeed(): { peranKode: string; izinKode: string }[] {
+  const hasil = SEED_IZIN.flatMap(([kode, , hanyaOwner]) => {
+    const peranIzin =
+      SEED_IZIN_PERAN_KHUSUS[kode] ??
+      (hanyaOwner ? ["owner"] : ["owner", "admin", "operasional_senior"]);
+    return peranIzin.map((p) => ({ peranKode: p, izinKode: kode }));
+  });
+  for (const kode of SEED_IZIN_CS) hasil.push({ peranKode: "cs", izinKode: kode });
+  return hasil;
+}
+
 export async function jalankanSeed(db: Db): Promise<void> {
   await db.transaction(async (tx) => {
     await tx
       .insert(peran)
-      .values([
-        { kode: "owner", nama: "Owner" },
-        { kode: "admin", nama: "Admin" },
-      ])
+      .values(SEED_PERAN.map(([kode, nama]) => ({ kode, nama })))
       .onConflictDoNothing();
 
     await tx
@@ -220,15 +263,7 @@ export async function jalankanSeed(db: Db): Promise<void> {
       .values(SEED_IZIN.map(([kode, keterangan]) => ({ kode, keterangan })))
       .onConflictDoNothing();
 
-    const pasangan = SEED_IZIN.flatMap(([kode, , hanyaOwner]) =>
-      hanyaOwner
-        ? [{ peranKode: "owner", izinKode: kode }]
-        : [
-            { peranKode: "owner", izinKode: kode },
-            { peranKode: "admin", izinKode: kode },
-          ],
-    );
-    await tx.insert(peranIzin).values(pasangan).onConflictDoNothing();
+    await tx.insert(peranIzin).values(pasanganPeranIzinSeed()).onConflictDoNothing();
 
     await tx
       .insert(armada)

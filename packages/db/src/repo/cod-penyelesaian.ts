@@ -110,6 +110,16 @@ export interface RepoPenyelesaianCod {
     readonly jenis: "GAGAL_ANTAR" | "DITOLAK";
     readonly log: KonteksLog & { readonly alasan: string };
   }): Promise<HasilTindakanCod>;
+  /**
+   * K-54 (T-072): admin membatalkan pesanan COD terbuka secara manual (alasan wajib). Efek sama dengan pembatalan
+   * gagal antar: saldo kembali, reservasi dilepas, tanpa ongkir (K-55). Tidak dihitung KPI COD (batal karena NEKAT,
+   * K-52). Paket sudah DITERIMA / catatan tunai atau selisih hidup → DITOLAK/KONFLIK.
+   */
+  batalkanManual(m: {
+    readonly invoiceId: string;
+    readonly versiSebelum: string;
+    readonly log: KonteksLog & { readonly alasan: string };
+  }): Promise<HasilTindakanCod>;
 }
 
 function galat(e: unknown): never {
@@ -273,6 +283,45 @@ async function selisihHidup(tx: Tx, invoiceId: string): Promise<boolean> {
     SELECT EXISTS (SELECT 1 FROM selisih_tunai_cod WHERE invoice_id = ${invoiceId}
                      AND status IN ('MENUNGGU_PERSETUJUAN', 'DISETUJUI')) AS ada`);
   return r.rows[0]?.ada === true;
+}
+
+/**
+ * Efek pembatalan pesanan COD (dipakai gagal antar/ditolak §10.3 dan pembatalan manual admin K-54). Pemanggil WAJIB
+ * sudah memegang reservasi_stok invoice → invoice → pesanan_individu (urutan kunci header). Invoice DITERBITKAN →
+ * DIBATALKAN; K-55: tanpa tagihan ongkir, hanya saldo yang dipakai kembali (SALDO_BALIK, T-021; akun tidak aktif →
+ * tinjauan DANA_DITAHAN); reservasi stok AKTIF dilepas. Hasil: saldo yang benar-benar dikembalikan transaksi ini.
+ */
+async function batalkanInvoiceCodTx(
+  tx: Tx,
+  invoiceId: string,
+  pembayarAkunId: string,
+  sumber: "COD_BATAL" | "COD_BATAL_ADMIN",
+): Promise<number> {
+  const u = await tx.execute(sql`
+    UPDATE invoice SET status = 'DIBATALKAN'
+     WHERE id = ${invoiceId} AND status = 'DITERBITKAN' AND metode_bayar = 'COD'`);
+  if (u.rowCount !== 1) throw new Error("invoice COD tidak DITERBITKAN di dalam kunci");
+  let saldoBalikRp = 0;
+  await kunciLedgerBatch(tx, { invoiceIds: [invoiceId], akunIds: [pembayarAkunId] });
+  const sb = await kembalikanSaldoInvoice(tx, { invoiceId });
+  if (sb.ok) {
+    if (!sb.duplikat) saldoBalikRp = sb.jumlahRp;
+  } else {
+    await tx
+      .insert(antreanTinjauan)
+      .values({
+        jenis: "DANA_DITAHAN",
+        entitasJenis: "invoice",
+        entitasId: invoiceId,
+        data: { jenis: "SALDO_BALIK", kode: sb.kode, sumber },
+      })
+      .onConflictDoNothing();
+  }
+  await tx.execute(sql`
+    UPDATE reservasi_stok SET status = 'DILEPAS', selesai_pada = clock_timestamp()
+     WHERE status = 'AKTIF'
+       AND baris_invoice_id IN (SELECT id FROM baris_invoice WHERE invoice_id = ${invoiceId})`);
+  return saldoBalikRp;
 }
 
 export function buatRepoPenyelesaianCod(db: Db): RepoPenyelesaianCod {
@@ -482,33 +531,9 @@ export function buatRepoPenyelesaianCod(db: Db): RepoPenyelesaianCod {
           await tx.execute(sql`
             INSERT INTO kejadian_antar_cod (invoice_id, jenis, alasan, admin_id, percobaan_ke, membatalkan)
             VALUES (${m.invoiceId}, ${m.jenis}, ${alasan}, ${m.log.adminId}, ${percobaanKe}, ${batalkan})`);
-          let saldoBalikRp = 0;
-          if (batalkan) {
-            const u = await tx.execute(sql`
-              UPDATE invoice SET status = 'DIBATALKAN'
-               WHERE id = ${m.invoiceId} AND status = 'DITERBITKAN' AND metode_bayar = 'COD'`);
-            if (u.rowCount !== 1) throw new Error("invoice COD tidak DITERBITKAN di dalam kunci");
-            // K-55: tanpa tagihan ongkir; hanya saldo yang dipakai kembali (SALDO_BALIK, T-021).
-            await kunciLedgerBatch(tx, { invoiceIds: [m.invoiceId], akunIds: [t.pembayarAkunId] });
-            const sb = await kembalikanSaldoInvoice(tx, { invoiceId: m.invoiceId });
-            if (sb.ok) {
-              if (!sb.duplikat) saldoBalikRp = sb.jumlahRp;
-            } else {
-              await tx
-                .insert(antreanTinjauan)
-                .values({
-                  jenis: "DANA_DITAHAN",
-                  entitasJenis: "invoice",
-                  entitasId: m.invoiceId,
-                  data: { jenis: "SALDO_BALIK", kode: sb.kode, sumber: "COD_BATAL" },
-                })
-                .onConflictDoNothing();
-            }
-            await tx.execute(sql`
-              UPDATE reservasi_stok SET status = 'DILEPAS', selesai_pada = clock_timestamp()
-               WHERE status = 'AKTIF'
-                 AND baris_invoice_id IN (SELECT id FROM baris_invoice WHERE invoice_id = ${m.invoiceId})`);
-          }
+          const saldoBalikRp = batalkan
+            ? await batalkanInvoiceCodTx(tx, m.invoiceId, t.pembayarAkunId, "COD_BATAL")
+            : 0;
           const versi = await naikVersi(tx, m.invoiceId, m.jenis === "GAGAL_ANTAR");
           const statusInvoice = batalkan ? "DIBATALKAN" : "DITERBITKAN";
           await tx.insert(logAdmin).values({
@@ -534,6 +559,75 @@ export function buatRepoPenyelesaianCod(db: Db): RepoPenyelesaianCod {
             },
           });
           return { statusInvoice, versi, saldoBalikRp };
+        })
+        .catch(galat),
+
+    batalkanManual: (m) =>
+      db
+        .transaction(async (tx): Promise<HasilTindakanCod> => {
+          const alasan = validasiAlasanCod(m.log.alasan);
+          // Urutan kunci sama dengan catatAntar: reservasi_stok → invoice → pesanan_individu → konfirmasi.
+          await tx.execute(sql`
+            SELECT r.id FROM reservasi_stok r JOIN baris_invoice b ON b.id = r.baris_invoice_id
+             WHERE b.invoice_id = ${m.invoiceId} ORDER BY r.id FOR UPDATE OF r`);
+          const t = await kunciPesananCod(tx, m.invoiceId, m.versiSebelum);
+          if (await konfirmasiMenunggu(tx, m.invoiceId, true)) {
+            throw new GalatPenyelesaianCod(
+              "SUDAH_ADA_KONFIRMASI",
+              "Tunai pesanan ini sudah dicatat dan menunggu persetujuan. Putuskan konfirmasi itu dulu.",
+            );
+          }
+          if (await selisihHidup(tx, m.invoiceId)) {
+            throw new GalatPenyelesaianCod(
+              "SUDAH_ADA_KONFIRMASI",
+              "Selisih tunai pesanan ini sudah dicatat dan menunggu persetujuan owner. Putuskan dulu.",
+            );
+          }
+          // Barang sudah diterima pembeli → tidak bisa dibatalkan (selesaikan lewat catat tunai / selisih).
+          const pk = await tx.execute<{ status: string }>(sql`
+            SELECT status FROM paket WHERE invoice_id = ${m.invoiceId} FOR UPDATE`);
+          const statusPaket = pk.rows[0]?.status ?? null;
+          if (statusPaket === "DITERIMA") {
+            throw new GalatPenyelesaianCod(
+              "TIDAK_TERBUKA",
+              "Barang pesanan ini sudah diterima pembeli. Catat tunai atau selisih tunai, bukan pembatalan.",
+            );
+          }
+          const saldoBalikRp = await batalkanInvoiceCodTx(
+            tx,
+            m.invoiceId,
+            t.pembayarAkunId,
+            "COD_BATAL_ADMIN",
+          );
+          // Penanda batal (pembeli melihat "dibatalkan NEKAT"); trigger pesanan_individu mewajibkan versi + 1.
+          const u = await tx.execute<{ versi: string }>(sql`
+            UPDATE pesanan_individu
+               SET dibatalkan_pada = clock_timestamp(), alasan_batal = 'ADMIN_COD', versi = versi + 1,
+                   diubah_pada = now()
+             WHERE invoice_id = ${m.invoiceId} AND dibatalkan_pada IS NULL
+            RETURNING versi::text AS versi`);
+          const versi = u.rows[0]?.versi;
+          if (versi === undefined)
+            throw new Error("pesanan_individu sudah ditandai batal di dalam kunci");
+          await tx.insert(logAdmin).values({
+            adminId: m.log.adminId,
+            izinKode: m.log.izinKode,
+            entitasJenis: "invoice",
+            entitasId: m.invoiceId,
+            sebelum: { statusInvoice: "DITERBITKAN", versi: t.versi, statusPaket },
+            sesudah: { statusInvoice: "DIBATALKAN", alasanBatal: "ADMIN_COD", saldoBalikRp },
+            alasan,
+            ipHmac: m.log.ipHmac,
+          });
+          await tx.insert(logAudit).values({
+            jenis: "COD_DIBATALKAN_ADMIN",
+            aktor: "ADMIN",
+            refJenis: "invoice",
+            refId: m.invoiceId,
+            data: { adminId: m.log.adminId, saldoBalikRp, statusPaket },
+          });
+          // WA ke pembeli: belum ada template "pesanan dibatalkan NEKAT" yang disetujui Meta (N-01) → tanpa WA.
+          return { statusInvoice: "DIBATALKAN", versi, saldoBalikRp };
         })
         .catch(galat),
   };

@@ -9,6 +9,8 @@
 //                                                                ke=TIDAK_DIAMBIL (F-28) → + TOTP ulang
 //                                                                SIAP_DIAMBIL→DITERIMA tanpa kode → + TOTP
 //   POST /api/admin/pengiriman/slot/:slotId/paket/:paketId/serah-kode  serah drop point     pengiriman.serah_kode
+//   POST /api/admin/pengiriman/slot/:slotId/paket/:paketId/kontak  AG-06 (T-072) kontak penuh   pii.lihat + TOTP
+//                                                                penerima 1 paket (alasan wajib, tercatat)
 //                                                                dengan kode ambil pembeli (T-062, PK-11)
 //
 // TOTP ulang (pola T-039: `kodeTotp`, satu langkah sekali pakai, jatah percobaan sama dengan login) untuk
@@ -403,6 +405,25 @@ export function daftarRutePengirimanAdmin(r: Router, dep: DepRutePengirimanAdmin
           .send({ ...GALAT.KODE_AMBIL_TERKUNCI, terkunciSampai: h.terkunciSampai.toISOString() });
       }
       return { status: h.status, grupSelesai: h.grupSelesai };
+    },
+  );
+
+  // AG-06 / O-12 (T-072): kontak penuh penerima satu paket (tanpa mengunduh seluruh daftar antar).
+  r.post(
+    "/pengiriman/slot/:slotId/paket/:paketId/kontak",
+    {
+      config: { izinAdmin: IZIN.PII_LIHAT },
+      schema: {
+        params: z.object({ slotId: z.uuid(), paketId: z.uuid() }),
+        body: z.strictObject({ alasan: alasanWajib, kodeTotp }),
+      },
+    },
+    async (req, reply) => {
+      const o = repo(reply);
+      if (!o) return reply;
+      if (!(await totpLolos(req, reply, req.body.kodeTotp))) return reply;
+      const log = { ...dep.konteks(req, IZIN.PII_LIHAT, req.body.alasan), alasan: req.body.alasan };
+      return { kontak: await o.kontakPaket(req.params.slotId, req.params.paketId, log) };
     },
   );
 }

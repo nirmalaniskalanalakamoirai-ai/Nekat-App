@@ -287,6 +287,11 @@ describe("T-063 status pesanan individu: jadwal ulang, slot batal, barang kembal
       }),
     ).toMatch(/memesan lagi/);
   });
+  it("T-072 K-54: dibatalkan NEKAT (ADMIN_COD) → status Dibatalkan + catatan tanpa alasan internal", () => {
+    const p = { status: "DIBATALKAN", metodeBayar: "COD", alasanBatal: "ADMIN_COD" } as const;
+    expect(teksStatusIndividu(p)).toBe("Dibatalkan");
+    expect(catatanStatusIndividu(p)).toMatch(/dibatalkan oleh NEKAT/);
+  });
   it("jadwal ulang: catatan hanya saat masih menunggu", () => {
     expect(
       catatanStatusIndividu({ status: "DITERBITKAN", metodeBayar: "COD", jumlahJadwalUlang: 1 }),

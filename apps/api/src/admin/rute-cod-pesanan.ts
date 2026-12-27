@@ -6,6 +6,7 @@
 //   POST /api/admin/cod/pesanan/:id/tunai             "Tunai diterima" (nomor bukti)           cod.tunai_catat + TOTP
 //   POST /api/admin/cod/pesanan/:id/tunai/putuskan    setujui/tolak konfirmasi admin LAIN      cod.tunai_setujui + TOTP
 //   POST /api/admin/cod/pesanan/:id/antar             gagal antar / ditolak saat diantar       cod.antar_catat + TOTP
+//   POST /api/admin/cod/pesanan/:id/batalkan          K-54 (T-072) batal manual + alasan       cod.batal_pesanan + TOTP
 //   T-063 (keputusan.md §17 sementara; repo pasca-kirim):
 //   GET  /api/admin/cod/retur                         IND-05 pesanan batal yang barangnya belum kembali  cod.lihat
 //   POST /api/admin/cod/pesanan/:id/jadwal-ulang      IND-04 jadwal ulang ke slot lain         cod.jadwal_ulang + TOTP
@@ -73,6 +74,11 @@ const GALAT = {
   ADA_KONFIRMASI: {
     kode: "KONFLIK",
     pesan: "Tunai pesanan ini sudah dicatat dan menunggu persetujuan admin lain.",
+  },
+  SUDAH_DITERIMA: {
+    kode: "KONFLIK",
+    pesan:
+      "Barang pesanan ini sudah diterima pembeli. Catat tunai atau selisih tunai, bukan pembatalan.",
   },
   TANPA_KONFIRMASI: {
     kode: "DITOLAK",
@@ -315,6 +321,12 @@ export function daftarRuteCodPesananAdmin(r: Router, dep: DepRuteCodPesanan): vo
           d.konfirmasiMenunggu.dicatatOlehId !== saya &&
           punyaIzin(izin, IZIN.COD_TUNAI_SETUJUI),
         bolehCatatAntar: terbuka && tanpaTunaiMenunggu && punyaIzin(izin, IZIN.COD_ANTAR_CATAT),
+        // K-54 (T-072): batal manual; paket DITERIMA → tidak bisa (repo mengulang di kunci).
+        bolehBatalkan:
+          terbuka &&
+          tanpaTunaiMenunggu &&
+          pk?.paket?.status !== "DITERIMA" &&
+          punyaIzin(izin, IZIN.COD_BATAL_PESANAN),
       };
     },
   );
@@ -422,6 +434,32 @@ export function daftarRuteCodPesananAdmin(r: Router, dep: DepRuteCodPesanan): vo
         jenis: b.jenis,
         log,
       });
+    },
+  );
+
+  // K-54 (T-072): pesanan COD yang sudah dibuat tetap COD; admin boleh membatalkan manual dengan alasan.
+  r.post(
+    "/cod/pesanan/:id/batalkan",
+    {
+      config: { izinAdmin: IZIN.COD_BATAL_PESANAN },
+      schema: {
+        params: paramId,
+        body: z.strictObject({ versiSebelum: versi, alasan: alasanWajib, kodeTotp }),
+      },
+    },
+    async (req, reply) => {
+      const o = repo(reply);
+      if (!o) return reply;
+      const b = req.body;
+      const d = await prasyarat(o, reply, req.params.id, b.versiSebelum);
+      if (!d) return reply;
+      if (d.konfirmasiMenunggu !== null) return reply.code(409).send(GALAT.ADA_KONFIRMASI);
+      const pk = dep.pascaKirim ? await dep.pascaKirim.detail(req.params.id) : null;
+      if (pk?.paket?.status === "DITERIMA") return reply.code(409).send(GALAT.SUDAH_DITERIMA);
+      if (pk?.selisihMenunggu) return reply.code(409).send(GALAT.ADA_KONFIRMASI);
+      if (!(await totpLolos(req, reply, b.kodeTotp))) return reply;
+      const log = { ...dep.konteks(req, IZIN.COD_BATAL_PESANAN, b.alasan), alasan: b.alasan };
+      return o.batalkanManual({ invoiceId: req.params.id, versiSebelum: b.versiSebelum, log });
     },
   );
 

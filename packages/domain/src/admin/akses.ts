@@ -1,5 +1,21 @@
 // T-036: aturan akses admin (fungsi murni): RBAC per izin, penguncian akun, redaksi isi log.
-// ADR-0001 §7 & T-004 §3.3: dua peran (`owner`, `admin`), izin per aksi `<domain>.<aksi>`.
+// ADR-0001 §7 & T-004 §3.3: peran (`owner`, `admin`; T-072 AG-01: + `operasional_senior`, `cs`), izin per aksi
+// `<domain>.<aksi>`. Pemetaan peran → izin ada di seed DB (`packages/db/src/seed.ts`) + migrasi.
+
+/**
+ * Peran admin (T-072, AG-01 DIPUTUSKAN 24 Des 2026 sementara):
+ *   owner               semua izin.
+ *   admin               izin operasional harian; TANPA `grup.batalkan` & `slot.batalkan`.
+ *   operasional_senior  izin admin + `grup.batalkan` & `slot.batalkan`.
+ *   cs                  baca saja (grup, pesanan, COD, pengiriman) + `pii.lihat` (kontak penuh lewat tombol
+ *                       tercatat, AG-06); tanpa `pesanan.ekspor`.
+ */
+export const PERAN_ADMIN = ["owner", "admin", "operasional_senior", "cs"] as const;
+export type PeranAdmin = (typeof PERAN_ADMIN)[number];
+
+export function peranAdminSah(v: string): v is PeranAdmin {
+  return (PERAN_ADMIN as readonly string[]).includes(v);
+}
 
 /** Izin yang dipakai panel admin T-036. Daftar lengkap & pemetaan peran ada di seed DB (T-004 §3.3). */
 export const IZIN = {
@@ -64,6 +80,11 @@ export const IZIN = {
   COD_CABUT: "cod.cabut",
   /** Simpan versi baru nilai KPI COD (keputusan §2: bisa diubah admin): alasan wajib, TOTP ulang. */
   COD_AMBANG_UBAH: "cod.ambang_ubah",
+  // T-072 (migrasi 0032): K-53 blokir COD & K-54 pembatalan manual pesanan COD (TOTP ulang + alasan).
+  /** K-53: tandai / lepas "blokir COD" akun (blokir → COD tidak pernah aktif lagi lewat KPI sampai dilepas). */
+  COD_BLOKIR: "cod.blokir",
+  /** K-54: batalkan pesanan COD terbuka secara manual (saldo kembali, reservasi dilepas, tanpa ongkir K-55). */
+  COD_BATAL_PESANAN: "cod.batal_pesanan",
   // T-051 (migrasi 0022): penyelesaian pesanan COD, izin terpisah per tindakan (TOTP ulang + alasan).
   /** Catat tunai COD diterima (nomor bukti; four-eyes K-60 → menunggu persetujuan admin lain). */
   COD_TUNAI_CATAT: "cod.tunai_catat",

@@ -10,8 +10,18 @@ export interface KebijakanOtp {
   readonly jedaKirimUlangDetik: number;
   /** Kirim per nomor per hari WIB (`otp_gagal_harian.kirim`). */
   readonly maksKirimPerHari: number;
-  /** Percobaan salah per nomor per hari WIB, TIDAK di-reset oleh kirim ulang (`otp_gagal_harian.gagal`). */
+  /**
+   * Percobaan salah per (nomor, IP) per hari WIB, TIDAK di-reset oleh kirim ulang (`otp_gagal_ip_harian`, T-072
+   * W-06). Sebelumnya per nomor saja: penyerang yang tahu nomor korban bisa mengunci korban sampai 00.00 WIB.
+   */
   readonly maksGagalPerHari: number;
+  /**
+   * W-06 jeda bertahap per (nomor, IP): setelah `jedaGagalMulai` gagal, percobaan berikutnya baru boleh setelah
+   * `jedaGagalDasarDetik` × 2^(gagal − mulai), maks `jedaGagalMaksDetik`. Nilai teknis keamanan (env), bukan bisnis.
+   */
+  readonly jedaGagalMulai: number;
+  readonly jedaGagalDasarDetik: number;
+  readonly jedaGagalMaksDetik: number;
   /** Permintaan kirim per IP (atau /64 IPv6) per jam. */
   readonly maksKirimPerIpPerJam: number;
   /** Percobaan verifikasi per IP per menit. */
@@ -27,6 +37,9 @@ export const KEBIJAKAN_OTP_BAWAAN: KebijakanOtp = {
   jedaKirimUlangDetik: 60,
   maksKirimPerHari: 8,
   maksGagalPerHari: 15,
+  jedaGagalMulai: 3,
+  jedaGagalDasarDetik: 30,
+  jedaGagalMaksDetik: 900,
   maksKirimPerIpPerJam: 30,
   maksVerifikasiPerIpPerMenit: 30,
   anggaranPerJam: 600,
@@ -47,4 +60,45 @@ export function tanggalWib(waktu: Date): string {
 /** Awal hari WIB (00.00 WIB) sebagai instan UTC. */
 export function awalHariWib(waktu: Date): Date {
   return new Date(Date.parse(`${tanggalWib(waktu)}T00:00:00.000Z`) - WIB_MS);
+}
+
+/**
+ * W-06 (T-072): jeda (detik) yang wajib ditunggu sebelum percobaan verifikasi berikutnya dari (nomor, IP) yang sudah
+ * gagal `gagal` kali hari ini. 0 = boleh langsung. Bertahap: dasar × 2^(gagal − mulai), dibatasi maks.
+ */
+export function jedaGagalOtpDetik(
+  gagal: number,
+  k: Pick<KebijakanOtp, "jedaGagalMulai" | "jedaGagalDasarDetik" | "jedaGagalMaksDetik">,
+): number {
+  if (!Number.isSafeInteger(gagal) || gagal < k.jedaGagalMulai) return 0;
+  const pangkat = Math.min(gagal - k.jedaGagalMulai, 30);
+  return Math.min(k.jedaGagalDasarDetik * 2 ** pangkat, k.jedaGagalMaksDetik);
+}
+
+/**
+ * Sisa detik jeda W-06 pada `sekarang` (0 = boleh). `terakhir` = waktu gagal terakhir (null = belum pernah).
+ */
+export function sisaJedaGagalOtpDetik(
+  gagal: number,
+  terakhir: Date | null,
+  sekarang: Date,
+  k: Pick<KebijakanOtp, "jedaGagalMulai" | "jedaGagalDasarDetik" | "jedaGagalMaksDetik">,
+): number {
+  const jeda = jedaGagalOtpDetik(gagal, k);
+  if (jeda === 0 || terakhir === null) return 0;
+  const sisaMs = terakhir.getTime() + jeda * 1000 - sekarang.getTime();
+  return sisaMs > 0 ? Math.ceil(sisaMs / 1000) : 0;
+}
+
+/**
+ * W-06 (T-072): captcha diminta bila pemakaian anggaran OTP global (jam ATAU hari) ≥ ambang persen. Anggaran 0
+ * (tanpa batas) tidak dihitung. Ambang teknis (env `OTP_CAPTCHA_AMBANG_PERSEN`, usulan 70).
+ */
+export function perluCaptchaOtp(
+  pakai: { readonly jam: number; readonly hari: number },
+  k: Pick<KebijakanOtp, "anggaranPerJam" | "anggaranPerHari">,
+  ambangPersen: number,
+): boolean {
+  const lewat = (n: number, maks: number) => maks > 0 && n * 100 >= maks * ambangPersen;
+  return lewat(pakai.jam, k.anggaranPerJam) || lewat(pakai.hari, k.anggaranPerHari);
 }

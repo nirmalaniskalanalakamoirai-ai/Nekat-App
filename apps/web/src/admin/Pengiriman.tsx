@@ -16,6 +16,7 @@ import {
   type PaketWeb,
 } from "./api";
 import { jadwalSlot, pesanGalat, waktu } from "./GrupUmum";
+import { KontakPenuh } from "./KontakPenuh";
 import { Paginasi } from "./Paginasi";
 import {
   bisaSerahKode,
@@ -495,6 +496,12 @@ function BagianPaket({ d }: { d: DetailPengirimanWeb }) {
                 <td data-label="Paket">
                   <span className="adm-kode">{p.kode}</span>
                   {p.jenis === "INDIVIDU" ? " · Pesanan individu" : ""}
+                  {d.bolehKontak && (
+                    <KontakPenuh
+                      id={`kontak-paket-${p.id}`}
+                      muat={(x) => apiPengiriman.kontakPaket(d.slot.id, p.id, x)}
+                    />
+                  )}
                 </td>
                 <td data-label="Cara kirim">
                   {LABEL_CARA_KIRIM[p.caraKirim] ?? p.caraKirim}

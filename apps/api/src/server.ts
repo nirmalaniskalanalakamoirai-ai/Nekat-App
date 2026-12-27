@@ -393,8 +393,9 @@ if (db && konfigMasuk) {
           },
           "otp: status kirim tidak diketahui berulang",
         );
-    } else if (p.kritis)
-      app.log.error({ otp: p, alert: "WA_GATEWAY" }, "otp: gagal kirim (kritis)");
+    } else if (p.jenis === "OTP_CAPTCHA_DIMINTA")
+      app.log.warn({ otp: p }, "otp: captcha diminta (anggaran OTP di atas ambang, W-06)");
+    else if (p.kritis) app.log.error({ otp: p, alert: "WA_GATEWAY" }, "otp: gagal kirim (kritis)");
     else app.log.warn({ otp: p }, "otp: gagal kirim");
   };
   const layanan = new LayananMasukPembeli({
@@ -403,6 +404,8 @@ if (db && konfigMasuk) {
     konfig: konfigMasuk,
     lapor,
     timeoutKirimMs: konfigWa.meta?.timeoutMs ?? 5_000,
+    // W-06: belum ada penyedia captcha → null (gagal terbuka ke jeda bertahap per (nomor, IP) + batas laju).
+    captcha: null,
   });
   masuk = {
     layanan,

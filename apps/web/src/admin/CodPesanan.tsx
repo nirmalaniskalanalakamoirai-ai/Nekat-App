@@ -263,6 +263,9 @@ export function DetailCodPesanan({ izin }: { izin: IzinCod }) {
       {r.bolehCatatAntar && (
         <FormAntar key={`antar:${p.versi}`} p={p} onSelesai={selesai} onGagal={gagal} />
       )}
+      {r.bolehBatalkan === true && (
+        <FormBatalManual key={`batal:${p.versi}`} p={p} onSelesai={selesai} onGagal={gagal} />
+      )}
       {r.bolehJadwalUlang === true && (
         <FormJadwalUlang
           key={`jadwal:${p.versi}`}
@@ -587,6 +590,32 @@ function FormAntar({ p, onSelesai, onGagal }: PropsTindakan & { p: DetailPesanan
         ))}
       </fieldset>
     </FormTindakanUang>
+  );
+}
+
+// T-072 K-54: pesanan COD yang sudah dibuat tetap COD; admin boleh membatalkan manual dengan alasan.
+function FormBatalManual({ p, onSelesai, onGagal }: PropsTindakan & { p: DetailPesananCodWeb }) {
+  const m = useMutation({
+    mutationFn: (d: { alasan: string; kodeTotp: string }) =>
+      apiCodPesanan.batalkan(p.invoiceId, { ...d, versiSebelum: p.versi }),
+    onSuccess: onSelesai,
+    onError: onGagal,
+  });
+  const saldo =
+    p.saldoDipakaiRp > 0 ? ` Saldo ${rupiah(p.saldoDipakaiRp)} yang dipakai dikembalikan.` : "";
+  return (
+    <FormTindakanUang
+      id="cod-batal-manual"
+      judul="Batalkan pesanan COD"
+      bahaya
+      penjelasan={`Pesanan DIBATALKAN oleh NEKAT, stok dilepas.${saldo} Ongkir tidak ditagih dan tidak dihitung ke KPI COD pembeli. Bila barang sudah dikirim, catat barang kembali lewat daftar retur. Alasan tercatat di log.`}
+      labelTombol="Batalkan pesanan"
+      sibuk={m.isPending}
+      galat={m.error ? pesanGalat(m.error, "Gagal membatalkan pesanan.") : null}
+      onKirim={(d) => {
+        m.mutate(d);
+      }}
+    />
   );
 }
 
