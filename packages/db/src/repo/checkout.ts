@@ -1256,7 +1256,7 @@ export async function bacaBeratSatuan(
   const ids = [...new Set(satuanJualIds)];
   const berat = new Map<string, number>();
   if (ids.length === 0) return berat;
-  const r = await tx.execute<{ id: string; berat_gram: number }>(sql`
+  const r = await tx.execute<{ id: string; berat_gram: number | string }>(sql`
     SELECT id, berat_gram FROM satuan_jual
      WHERE id IN (${sql.join(
        ids.map((x) => sql`${x}::uuid`),

@@ -446,6 +446,15 @@ export {
   type HasilTambahAlamat,
   type RepoAlamat,
 } from "./repo/alamat.js";
+// T-071 pengaturan akun H-13 (W-05 cabut opt-in WA, N-10 pengingat ajak) + ringkasan aturan H-08 (SK-08 d).
+export {
+  angkaKonfigPositif,
+  buatRepoPengaturanAkun,
+  type PengaturanAkun,
+  type RepoPengaturanAkun,
+  type RingkasanAturanGrup,
+  type UbahPengaturanAkun,
+} from "./repo/pengaturan-akun.js";
 // T-056: role database terpisah (opsional; migrator DDL vs aplikasi DML).
 export {
   appMasihBisaTulisJurnal,

@@ -7,6 +7,8 @@ import { slugDariJenisLegal, TEKS_PERSETUJUAN_WAJIB, type SlugLegal } from "@nek
 import { useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState, type SyntheticEvent } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
+import { apiAkun } from "../akun/api";
+import { butirRingkasanH08, JUDUL_H08 } from "../akun/teks";
 import { GalatMasuk, PESAN_JARINGAN } from "../masuk/api";
 import { linkMasuk } from "../masuk/tujuan";
 import {
@@ -98,6 +100,13 @@ export function HalamanPersetujuan() {
     queryFn: ambilStatusPersetujuan,
     retry: 1,
     staleTime: 0,
+  });
+  // SK-08 (d): angka ringkasan dari konfigurasi; galat → teks netral (tidak menghalangi persetujuan).
+  const qAturan = useQuery({
+    queryKey: ["akun", "ringkasan-aturan"],
+    queryFn: apiAkun.ringkasanAturan,
+    retry: false,
+    staleTime: 5 * 60_000,
   });
 
   const data = status.data;
@@ -225,19 +234,18 @@ export function HalamanPersetujuan() {
 
   return (
     <section className="legal persetujuan l-stack" aria-labelledby="judul-persetujuan">
-      <h1 id="judul-persetujuan">
-        {pembaruan ? "Ada pembaruan Syarat & Ketentuan" : "Sebelum ikut grup"}
-      </h1>
+      <h1 id="judul-persetujuan">{pembaruan ? "Ada pembaruan Syarat & Ketentuan" : JUDUL_H08}</h1>
       {pembaruan ? (
         <p className="legal-meta">
           Kami memperbarui dokumen. Baca dan setujui versi terbaru untuk ikut grup berikutnya.
         </p>
       ) : null}
 
+      {/* SK-08 (d): angka dari konfigurasi server; kosong / belum termuat → kalimat tanpa angka. */}
       <ul className="persetujuan__ringkas">
-        <li>Grup jalan bila minimal 3 orang ikut.</li>
-        <li>Tagihan harus dibayar dalam 60 menit sejak terbit.</li>
-        <li>Selisih harga dan pengembalian dana masuk ke Saldo NEKAT.</li>
+        {butirRingkasanH08(qAturan.data ?? null).map((t) => (
+          <li key={t}>{t}</li>
+        ))}
       </ul>
 
       <div className="l-stack l-stack--sm">

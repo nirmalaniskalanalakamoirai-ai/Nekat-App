@@ -182,7 +182,7 @@ function IsiCheckout({ kode }: { kode: string | null }) {
   const qAlamat = useQuery({
     queryKey: KUNCI_QUERY_ALAMAT,
     queryFn: apiAlamat.daftar,
-    enabled: pengumpulan && antarTerpilih && (p?.grup.zonaKode ?? null) !== null,
+    enabled: pengumpulan && antarTerpilih && p.grup.zonaKode !== null,
     retry: false,
     refetchOnWindowFocus: false,
   });

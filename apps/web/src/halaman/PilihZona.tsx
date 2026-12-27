@@ -223,7 +223,7 @@ export function PilihZona() {
 
       <p className="zona__privasi">
         Lokasi hanya dipakai untuk mencari drop point terdekat dan tidak disimpan.{" "}
-        <Link to="/akun">Kebijakan Privasi</Link>
+        <Link to="/legal/privasi">Kebijakan Privasi</Link>
       </p>
     </section>
   );

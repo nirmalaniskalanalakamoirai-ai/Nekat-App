@@ -18,6 +18,7 @@ import {
   buatPembacaSnapshotInventori,
   buatRepoAdminHarga,
   buatRepoAlamat,
+  buatRepoPengaturanAkun,
   buatRepoImporProduk,
   buatRepoAdminKatalog,
   buatRepoAdminOngkir,
@@ -628,6 +629,8 @@ const app = buatApp({
   pesananIndividu,
   // T-052a alamat pembeli: zona alamat dari config lokasi (tanpa config → tambah alamat 503).
   alamat: { repo: db ? buatRepoAlamat(db) : null, ...autentikasiPembeli },
+  // T-071 pengaturan akun H-13 + ringkasan aturan H-08.
+  akun: { repo: db ? buatRepoPengaturanAkun(db) : null, ...autentikasiPembeli },
 });
 app.log.info({ waMode: konfigWa.mode, nodeEnv: konfigWa.nodeEnv }, "gateway WhatsApp");
 if (!masuk) {

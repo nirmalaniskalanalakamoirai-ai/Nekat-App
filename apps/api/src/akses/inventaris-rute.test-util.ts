@@ -74,6 +74,10 @@ export const INVENTARIS_RUTE: Readonly<Record<string, KelasRute>> = {
   // T-052a alamat pembeli: daftar & tambah selalu milik akun sesi.
   "GET /api/alamat": { jenis: "PEMBELI" },
   "POST /api/alamat": { jenis: "PEMBELI" },
+  // T-071 pengaturan akun H-13 (W-05, N-10) & ringkasan aturan H-08: selalu milik akun sesi, tanpa id.
+  "GET /api/akun/pengaturan": { jenis: "PEMBELI" },
+  "PUT /api/akun/pengaturan": { jenis: "PEMBELI" },
+  "GET /api/akun/ringkasan-aturan": { jenis: "PEMBELI" },
 
   // ---- Pembeli ber-id (anti-IDOR) ----
   "POST /api/tagihan/:id/bayar": { jenis: "PEMBELI_ID", sumber: "TAGIHAN" },
