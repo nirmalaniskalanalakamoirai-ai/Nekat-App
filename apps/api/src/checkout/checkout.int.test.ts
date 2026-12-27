@@ -1628,11 +1628,25 @@ describe.skipIf(!URL_ADMIN)("checkout T-033b (PostgreSQL nyata)", () => {
     await expect(
       q(`UPDATE baris_invoice SET berat_gram_snapshot = NULL WHERE id = $1`, [barang[0]?.["id"]]),
     ).rejects.toThrow(/baris_berat_snapshot/);
-    // Non-BARANG tidak boleh ber-snapshot (CHECK).
-    const lain = baris.find((b) => b["jenis"] !== "BARANG");
-    if (lain) {
+    // CHECK: non-BARANG tidak ber-snapshot; snapshot BARANG wajib > 0 (0 = belum diisi → NULL).
+    for (const [jenis, berat] of [
+      ["ONGKIR", 5],
+      ["BARANG", 0],
+    ] as const) {
       await expect(
-        q(`UPDATE baris_invoice SET berat_gram_snapshot = 1 WHERE id = $1`, [lain["id"]]),
+        q(
+          `INSERT INTO baris_invoice (invoice_id, peserta_id, jenis, satuan_jual_id, nama_snapshot, qty, level_harga,
+             harga_dibayar_rp, modal_snapshot_rp, versi_harga, bebas_ppn, nilai_rp, berat_gram_snapshot,
+             ppn_faktor_pembilang, ppn_faktor_penyebut)
+           SELECT invoice_id, peserta_id, $2, CASE WHEN $2 = 'BARANG' THEN satuan_jual_id END, 'uji', 1,
+                  CASE WHEN $2 = 'BARANG' THEN level_harga END, CASE WHEN $2 = 'BARANG' THEN harga_dibayar_rp END,
+                  CASE WHEN $2 = 'BARANG' THEN modal_snapshot_rp END, CASE WHEN $2 = 'BARANG' THEN versi_harga END,
+                  CASE WHEN $2 = 'BARANG' THEN bebas_ppn END, 0, $3,
+                  CASE WHEN $2 = 'BARANG' THEN ppn_faktor_pembilang END,
+                  CASE WHEN $2 = 'BARANG' THEN ppn_faktor_penyebut END
+             FROM baris_invoice WHERE id = $1`,
+          [barang[0]?.["id"], jenis, berat],
+        ),
       ).rejects.toThrow(/baris_berat_snapshot_valid/);
     }
     // Berat satuan turun menjadi 1 g SETELAH terbit: muatan slot tetap 3.000 g (snapshot), jadi grup kedua
@@ -1658,6 +1672,18 @@ describe.skipIf(!URL_ADMIN)("checkout T-033b (PostgreSQL nyata)", () => {
     const tanpaBatas = await grupSiap({ sj: "sj2", qty: 1 });
     await q(`UPDATE satuan_jual SET berat_gram = 0 WHERE id = $1`, [v("sj2")]);
     try {
+      // Pratinjau memperingatkan lebih awal (tidak menghalangi Siap); grup tanpa batas kapasitas tidak.
+      const pr = await minta(berkapasitas.host, "GET", `/api/grup/${berkapasitas.kode}/checkout`);
+      expect(pr.json["peringatan"]).toMatchObject({
+        kode: "BERAT_BELUM_DIISI",
+        rincian: { satuanJualIds: [v("sj2")] },
+      });
+      expect(pr.json["tagihanSaya"]).not.toBeNull();
+      expect(
+        (await minta(tanpaBatas.host, "GET", `/api/grup/${tanpaBatas.kode}/checkout`)).json[
+          "peringatan"
+        ],
+      ).toBeNull();
       const r = await terbit(berkapasitas.host, berkapasitas.kode);
       expect(r.status).toBe(422);
       expect(r.json).toMatchObject({
@@ -1670,15 +1696,19 @@ describe.skipIf(!URL_ADMIN)("checkout T-033b (PostgreSQL nyata)", () => {
           berkapasitas.grupId,
         ]),
       ).toBe(0);
-      // Slot tanpa kapasitas: tidak dibatasi (snapshot 0 tercatat apa adanya).
+      // Slot tanpa kapasitas: tidak dibatasi; berat 0 = belum diisi → snapshot NULL (pembaca memakai berat
+      // yang diisi belakangan).
       expect((await terbit(tanpaBatas.host, tanpaBatas.kode)).status).toBe(201);
-      expect(
-        await angka(
-          `SELECT count(*)::int AS v FROM baris_invoice b JOIN invoice i ON i.id = b.invoice_id
-            WHERE i.grup_id = $1 AND b.jenis = 'BARANG' AND b.berat_gram_snapshot = 0`,
-          [tanpaBatas.grupId],
-        ),
-      ).toBe(3);
+      const kosong = await q(
+        `SELECT b.id FROM baris_invoice b JOIN invoice i ON i.id = b.invoice_id
+          WHERE i.grup_id = $1 AND b.jenis = 'BARANG' AND b.berat_gram_snapshot IS NULL`,
+        [tanpaBatas.grupId],
+      );
+      expect(kosong).toHaveLength(3);
+      // Hanya INSERT yang mengisi snapshot: NULL → nilai lewat UPDATE ditolak trigger 0032; nilai 0 ditolak CHECK.
+      await expect(
+        q(`UPDATE baris_invoice SET berat_gram_snapshot = 500 WHERE id = $1`, [kosong[0]?.["id"]]),
+      ).rejects.toThrow(/baris_berat_snapshot/);
     } finally {
       await q(`UPDATE satuan_jual SET berat_gram = 500 WHERE id = $1`, [v("sj2")]);
     }
@@ -1739,8 +1769,10 @@ describe.skipIf(!URL_ADMIN)("checkout T-033b (PostgreSQL nyata)", () => {
       expect(Number(o?.tambahanMinimumRp)).toBeGreaterThan(0);
       await periksaInvarian(grupId);
 
-      await q(`UPDATE zona SET ongkir_minimum_rp = NULL WHERE id = $1`, [v("zona1")]);
+      // Tujuan antar dipilih saat minimum masih terisi, lalu pemilik mengosongkan minimum.
+      await q(`UPDATE zona SET ongkir_minimum_rp = 0 WHERE id = $1`, [v("zona1")]);
       const kosong = await grupSiap({ antar: [1], siap: false });
+      await q(`UPDATE zona SET ongkir_minimum_rp = NULL WHERE id = $1`, [v("zona1")]);
       const pk = await minta(kosong.akun[1] ?? "", "GET", `/api/grup/${kosong.kode}/checkout`);
       expect(pk.json["masalah"]).toMatchObject({
         kode: "ONGKIR_TIDAK_TERSEDIA",
@@ -1750,8 +1782,30 @@ describe.skipIf(!URL_ADMIN)("checkout T-033b (PostgreSQL nyata)", () => {
       expect(r.status).toBe(503);
       expect(r.json).toMatchObject({ rincian: { kodeOngkir: "ONGKIR_MINIMUM_KOSONG" } });
       expect(String(r.json["pesan"])).toMatch(/belum tersedia di zona ini/);
-      // Tanpa anggota antar rumah: minimum tidak dibaca, tetap terbit.
+      expect(pk.json["grup"]).toMatchObject({ antarRumahTersedia: false });
+      // Tanpa anggota antar rumah: minimum tidak dibaca, tetap terbit. Memilih ALAMAT ditolak 422 TANPA mencabut
+      // Siap anggota lain (tujuan tidak ditulis).
       const dp = await grupSiap({});
+      const a1 = dp.akun[1] ?? "";
+      const siapSebelum = await q(
+        `SELECT k.id, k.siap_pada FROM keranjang k JOIN peserta_grup p ON p.keranjang_id = k.id
+          WHERE p.grup_id = $1 ORDER BY k.id`,
+        [dp.grupId],
+      );
+      const tolak = await minta(a1, "PUT", `/api/grup/${dp.kode}/tujuan`, {
+        tujuan: { jenis: "ALAMAT", alamatId: await alamatUntuk(a1) },
+      });
+      expect(tolak.status).toBe(422);
+      expect(tolak.json).toMatchObject({ kode: "ANTAR_RUMAH_TIDAK_TERSEDIA" });
+      expect(String(tolak.json["pesan"])).toMatch(/belum tersedia di zona ini/);
+      expect(
+        await q(
+          `SELECT k.id, k.siap_pada FROM keranjang k JOIN peserta_grup p ON p.keranjang_id = k.id
+            WHERE p.grup_id = $1 ORDER BY k.id`,
+          [dp.grupId],
+        ),
+      ).toEqual(siapSebelum);
+      expect(siapSebelum.filter((x) => x["siap_pada"] !== null).length).toBeGreaterThan(0);
       expect((await terbit(dp.host, dp.kode)).status).toBe(201);
     } finally {
       await q(`UPDATE zona SET ongkir_minimum_rp = 0 WHERE id = $1`, [v("zona1")]);

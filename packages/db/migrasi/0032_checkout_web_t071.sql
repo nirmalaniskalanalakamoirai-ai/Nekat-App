@@ -4,8 +4,11 @@
 -- tetap NULL = muatan slot memakai berat satuan saat ini, perilaku sebelum migrasi ini).
 --   1. `baris_invoice.berat_gram_snapshot`: berat satuan jual (gram) saat tagihan TERBIT, ditulis di transaksi
 --      penerbitan grup & pesanan individu dari `satuan_jual.berat_gram` yang sedang dikunci FOR SHARE. Hanya baris
---      BARANG. Kapasitas slot (CD-06) & berat paket membaca COALESCE(snapshot, berat satuan saat ini).
---   2. Sekali tulis: setelah terisi tidak bisa diubah atau dikosongkan (trigger `baris_invoice_berat_tetap`).
+--      BARANG dan hanya bila berat > 0: berat 0 = "belum diisi" (T-038) → snapshot NULL, sehingga kapasitas slot
+--      (CD-06), berat paket, dan jadwal ulang membaca COALESCE(snapshot, berat satuan saat ini) = berat yang
+--      diisi belakangan.
+--   2. Hanya INSERT yang boleh mengisi snapshot: UPDATE apa pun yang mengubahnya (termasuk NULL → nilai, nilai →
+--      NULL) ditolak trigger `baris_invoice_berat_tetap`.
 --   3. AL-02: `paket.titik_diverifikasi_pada/_oleh` (verifikasi titik antar oleh kurir, lihat bagian 3 di bawah).
 --   4. AL-02: `zona.ongkir_minimum_rp` (angka pemilik; NULL = antar rumah zona itu tidak tersedia, bagian 4).
 -- Semua fungsi baru: `SET search_path = pg_catalog, public, pg_temp` (CWE-426).
@@ -15,7 +18,7 @@
 ALTER TABLE "baris_invoice" ADD COLUMN "berat_gram_snapshot" integer;
 --> statement-breakpoint
 ALTER TABLE "baris_invoice" ADD CONSTRAINT "baris_berat_snapshot_valid" CHECK (
-  berat_gram_snapshot IS NULL OR (jenis = 'BARANG' AND berat_gram_snapshot >= 0)
+  berat_gram_snapshot IS NULL OR (jenis = 'BARANG' AND berat_gram_snapshot > 0)
 ) NOT VALID;
 --> statement-breakpoint
 ALTER TABLE "baris_invoice" VALIDATE CONSTRAINT "baris_berat_snapshot_valid";
@@ -25,9 +28,8 @@ LANGUAGE plpgsql
 SET search_path = pg_catalog, public, pg_temp
 AS $$
 BEGIN
-  IF OLD.berat_gram_snapshot IS NOT NULL
-     AND NEW.berat_gram_snapshot IS DISTINCT FROM OLD.berat_gram_snapshot THEN
-    RAISE EXCEPTION 'baris_berat_snapshot: berat snapshot baris % sekali tulis', OLD.id
+  IF NEW.berat_gram_snapshot IS DISTINCT FROM OLD.berat_gram_snapshot THEN
+    RAISE EXCEPTION 'baris_berat_snapshot: berat snapshot baris % hanya diisi saat INSERT', OLD.id
       USING ERRCODE = 'check_violation';
   END IF;
   RETURN NEW;

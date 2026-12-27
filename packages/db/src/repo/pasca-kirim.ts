@@ -499,7 +499,7 @@ export function buatRepoPascaKirim(db: Db, o: OpsiRepoPascaKirim): RepoPascaKiri
             berat: number | null;
           }>(sql`
             SELECT b.satuan_jual_id, COALESCE(b.qty_teralokasi, b.qty)::int AS qty,
-                   b.berat_gram_snapshot AS berat
+                   NULLIF(b.berat_gram_snapshot, 0) AS berat
               FROM baris_invoice b
              WHERE b.invoice_id = ${m.invoiceId} AND b.jenis = 'BARANG' AND NOT b.dibatalkan
                AND b.satuan_jual_id IS NOT NULL`);
@@ -589,7 +589,9 @@ export function buatRepoPascaKirim(db: Db, o: OpsiRepoPascaKirim): RepoPascaKiri
           if (versi === undefined) throw new Error("pesanan_individu hilang di dalam kunci");
           const u = await tx.execute(sql`
             UPDATE paket SET slot_kirim_id = ${tujuan.id}, status = 'DIKEMAS', dikirim_pada = NULL,
-                             jadwal_ulang_ke = jadwal_ulang_ke + 1
+                             jadwal_ulang_ke = jadwal_ulang_ke + 1,
+                             -- AL-02: kunjungan baru → titik diverifikasi ulang oleh kurir.
+                             titik_diverifikasi_pada = NULL, titik_diverifikasi_oleh = NULL
              WHERE id = ${pk.id} AND status = ${pk.status}`);
           if (u.rowCount !== 1) throw new Error("paket berubah di dalam kunci");
           // 5. WA ke pembeli (jadwal baru dibaca pengirim dari slot pesanan saat kirim). Basi = awal slot baru.

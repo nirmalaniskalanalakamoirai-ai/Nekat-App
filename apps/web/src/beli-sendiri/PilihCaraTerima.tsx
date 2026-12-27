@@ -19,6 +19,11 @@ export interface PropsPilihCaraTerima {
   /** Alamat terpilih yang SAH (sudah disaring zona + titik). */
   readonly alamatId: string | null;
   readonly onAlamat: (id: string) => void;
+  /**
+   * AL-02: false = ongkir minimum zona belum diisi → antar rumah nonaktif + pesan jelas; null = belum diketahui
+   * (server tetap menolak bila tidak tersedia).
+   */
+  readonly antarTersedia?: boolean | null;
 }
 
 export function PilihCaraTerima(p: PropsPilihCaraTerima) {
@@ -44,17 +49,18 @@ export function PilihCaraTerima(p: PropsPilihCaraTerima) {
             type="radio"
             name="cara-terima"
             checked={p.cara === "ANTAR_RUMAH"}
+            disabled={p.antarTersedia === false && p.cara !== "ANTAR_RUMAH"}
             onChange={() => {
               p.onCara("ANTAR_RUMAH");
             }}
           />{" "}
           <strong>{T.antar}</strong>
           <br />
-          <span>{T.antarKet}</span>
+          <span>{p.antarTersedia === false ? T.antarTidakTersedia : T.antarKet}</span>
         </label>
       </fieldset>
 
-      {p.cara === "ANTAR_RUMAH" && (
+      {p.cara === "ANTAR_RUMAH" && p.antarTersedia !== false && (
         <PilihAlamat
           zona={p.zona}
           daftar={p.daftar}

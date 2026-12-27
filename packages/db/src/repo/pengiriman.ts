@@ -1615,10 +1615,12 @@ export function buatRepoAdminPengiriman(
         const a = await tx.execute<{
           slot_kirim_id: string;
           cara_kirim: string;
+          status: string;
           titik_diverifikasi_pada: Date | string | null;
           versi: string;
         }>(sql`
-          SELECT p.slot_kirim_id, p.cara_kirim, p.titik_diverifikasi_pada, ${VERSI(sql`p.diubah_pada`)} AS versi
+          SELECT p.slot_kirim_id, p.cara_kirim, p.status, p.titik_diverifikasi_pada,
+                 ${VERSI(sql`p.diubah_pada`)} AS versi
             FROM paket p WHERE p.id = ${m.paketId} FOR UPDATE OF p`);
         const pk = a.rows[0];
         // IDOR: paket wajib milik slot di URL (sama dengan ubahStatusPaket).
@@ -1626,6 +1628,13 @@ export function buatRepoAdminPengiriman(
           throw new GalatRepoAdmin("TIDAK_ADA", "Paket tidak ditemukan.");
         if (pk.cara_kirim !== "ANTAR_RUMAH") {
           throw new GalatRepoAdmin("DITOLAK", "Verifikasi titik hanya untuk paket antar ke rumah.");
+        }
+        // Hanya selama paket belum sampai (dikemas / sedang diantar); sesudahnya tanda dibekukan.
+        if (pk.status !== "DIKEMAS" && pk.status !== "DIKIRIM") {
+          throw new GalatRepoAdmin(
+            "DITOLAK",
+            "Verifikasi titik hanya untuk paket yang masih dikemas atau sedang diantar.",
+          );
         }
         const lama = tgl(pk.titik_diverifikasi_pada);
         if ((lama !== null) === m.terverifikasi) {

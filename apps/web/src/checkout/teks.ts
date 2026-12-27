@@ -16,6 +16,8 @@ export const T = {
   // CU-03 (keputusan.md §17): antar ke rumah di checkout grup memakai alamat tersimpan (API alamat T-052a).
   antarRumahKet:
     "Ongkir dihitung dari jarak gudang ke titik rumahmu, dibagi rata dengan anggota yang diantar.",
+  antarRumahTidakTersedia:
+    "Antar ke rumah belum tersedia di zona ini. Pilih ambil sendiri di drop point.",
   pilihAlamatDulu: "Pilih atau tambah alamat antar dulu, lalu simpan.",
   zonaGrup: "zona grup ini",
   alamatGagalDimuat: "Alamat belum bisa dimuat. Coba lagi sebentar lagi.",

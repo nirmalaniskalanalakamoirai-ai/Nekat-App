@@ -100,6 +100,23 @@ describe.skipIf(!URL_ADMIN)("pengaturan akun T-071 (PostgreSQL nyata)", () => {
     ).toBe(0);
   });
 
+  it("cabut opt-in selalu SESUDAH opt-in terakhir walau jam opt-in lebih maju (status jadi tidak opt-in)", async () => {
+    const repo = buatRepoPengaturanAkun(db);
+    const a = await akunBaru();
+    await q(
+      `INSERT INTO akun_notifikasi (akun_id, wa_optin_pada, wa_optin_sumber)
+       VALUES ($1, now() + interval '1 hour', 'LOGIN_OTP')`,
+      [a],
+    );
+    expect(await repo.baca(a)).toMatchObject({ waOptin: true });
+    expect(await repo.ubah(a, { waOptin: false })).toMatchObject({ waOptin: false });
+    const [r] = await q(
+      `SELECT wa_optin_dicabut_pada > wa_optin_pada AS sesudah FROM akun_notifikasi WHERE akun_id = $1`,
+      [a],
+    );
+    expect(r).toEqual({ sesudah: true });
+  });
+
   it("ringkasan aturan H-08: kosong / rusak → null; terisi → angka", async () => {
     const repo = buatRepoPengaturanAkun(db);
     await q(`DELETE FROM konfigurasi WHERE kunci IN ('grup.min_akun', 'invoice.ttl_menit')`);

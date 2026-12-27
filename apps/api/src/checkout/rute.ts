@@ -185,6 +185,8 @@ const skemaPratinjau = z.object({
     cutOffPada: z.string(),
     /** CU-03: kode zona grup (publik, sama dengan GET /api/zona) — alamat antar wajib di zona ini. */
     zonaKode: z.string(),
+    /** AL-02: false = ongkir minimum zona belum diisi → antar rumah tidak bisa dipilih (PUT tujuan 422). */
+    antarRumahTersedia: z.boolean(),
   }),
   tujuanSaya: z.object({
     caraKirim: z.enum(["ANTAR_RUMAH", "DROP_POINT"]).nullable(),
@@ -246,6 +248,13 @@ const skemaPratinjau = z.object({
   /** Tagihan yang sudah terbit untuk akun sesi (setelah K-22). */
   tagihan: z.array(skemaTagihanRingkas),
   masalah: z.object({ kode: z.string(), pesan: z.string(), rincian: skemaRincianGalat }).nullable(),
+  /**
+   * T-071: perkiraan kapasitas slot (SLOT_PENUH / BERAT_BELUM_DIISI) — informasi dini, tidak menghalangi Siap;
+   * penerbitan tetap memeriksa ulang.
+   */
+  peringatan: z
+    .object({ kode: z.string(), pesan: z.string(), rincian: skemaRincianGalat })
+    .nullable(),
 });
 
 const skemaHasilTerbit = z.object({
@@ -451,6 +460,7 @@ export const ruteCheckout: FastifyPluginCallbackZod<OpsiRuteCheckout> = (r, opsi
       const h = await s.layanan.pratinjau(sesi.akunId, s.kode);
       if (h?.data.tujuanSaya == null) return reply.code(404).send(GALAT.TIDAK_DITEMUKAN);
       const { data, susun, saldoRp } = h;
+      const peringatan = h.peringatan ?? null;
       const saya = data.peserta.find((p) => p.akunId === sesi.akunId);
       const host = data.grup.hostAkunId === sesi.akunId;
       const rincianSaya = susun.ok
@@ -465,6 +475,7 @@ export const ruteCheckout: FastifyPluginCallbackZod<OpsiRuteCheckout> = (r, opsi
           peranSaya: host ? ("HOST" as const) : ("ANGGOTA" as const),
           cutOffPada: data.grup.slot.cutOffPada.toISOString(),
           zonaKode: data.grup.zonaKode,
+          antarRumahTersedia: data.grup.antarRumahTersedia,
         },
         tujuanSaya: data.tujuanSaya,
         siap: {
@@ -514,6 +525,14 @@ export const ruteCheckout: FastifyPluginCallbackZod<OpsiRuteCheckout> = (r, opsi
                 kode: susun.galat.kode,
                 pesan: pesanGalatCheckout(susun.galat),
                 rincian: rincianAman(susun.galat.rincian, host, saya?.baris ?? []),
+              }
+            : null,
+        peringatan:
+          peringatan && !terbit
+            ? {
+                kode: peringatan.kode,
+                pesan: pesanGalatCheckout(peringatan),
+                rincian: rincianAman(peringatan.rincian, host, saya?.baris ?? []),
               }
             : null,
       };

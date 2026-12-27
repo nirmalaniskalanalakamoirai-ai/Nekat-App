@@ -458,6 +458,11 @@ function IsiCheckout({ kode }: { kode: string | null }) {
           onBatal={tutupBerubah}
         />
       )}
+      {!d.masalah && d.peringatan && (
+        <p className="checkout__masalah" role="status">
+          {d.peringatan.pesan}
+        </p>
+      )}
       {d.masalah && (
         <div className="checkout__masalah l-stack l-stack--sm" role="status">
           <p>{d.masalah.pesan}</p>
@@ -473,8 +478,9 @@ function IsiCheckout({ kode }: { kode: string | null }) {
           m={mTujuan}
           sibuk={sibuk}
           menyimpan={tujuanM.isPending}
+          antarTidakTersedia={d.grup.zonaKode !== null && !d.grup.antarRumahTersedia}
           alamat={
-            d.grup.zonaKode === null
+            d.grup.zonaKode === null || !d.grup.antarRumahTersedia
               ? null
               : {
                   zona: {
@@ -652,6 +658,7 @@ function BagianTujuan({
   sibuk,
   menyimpan,
   alamat,
+  antarTidakTersedia,
   onPilih,
   onAlamat,
   onSimpan,
@@ -666,6 +673,8 @@ function BagianTujuan({
   menyimpan: boolean;
   /** CU-03: null = zona grup tidak diketahui → antar ke rumah tidak bisa dipilih. */
   alamat: Omit<PropsPilihAlamat, "alamatId" | "onAlamat"> | null;
+  /** AL-02: ongkir minimum zona grup belum diisi → opsi antar nonaktif dengan pesan jelas. */
+  antarTidakTersedia: boolean;
   onPilih: (nilai: string) => void;
   onAlamat: (id: string) => void;
   onSimpan: () => void;
@@ -720,6 +729,7 @@ function BagianTujuan({
         sibuk={sibuk}
         denganAntarRumah
         antarRumahAktif={alamat !== null}
+        {...(antarTidakTersedia ? { antarRumahKet: T.antarRumahTidakTersedia } : {})}
         legend={T.caraKirim}
         catatan={T.gantiTujuanCatatan}
       />

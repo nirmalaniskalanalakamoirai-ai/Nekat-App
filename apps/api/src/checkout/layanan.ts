@@ -75,6 +75,8 @@ export type HasilPratinjau = {
   readonly susun: HasilSusunTagihan;
   readonly saldoRp: number;
   readonly akunId: string;
+  /** T-071: perkiraan kapasitas slot gagal (SLOT_PENUH / BERAT_BELUM_DIISI); tidak menghalangi Siap. */
+  readonly peringatan?: GalatCheckout | null;
 } | null;
 
 /** Batas percobaan ulang satu permintaan terbit (teknis). */
@@ -269,7 +271,26 @@ export class LayananCheckout {
       if (!(e instanceof GalatCheckout)) throw e;
       susun = { ok: false, galat: e };
     }
-    return { data, susun, saldoRp: await this.#o.repo.saldo(akunId), akunId };
+    // T-071: kapasitas slot (CD-06/BS-04) diperkirakan di pratinjau agar host tahu lebih awal; TIDAK
+    // menghalangi Siap (terbit tetap memeriksa ulang di dalam kunci).
+    let peringatan: GalatCheckout | null = null;
+    if (susun.ok && data.grup.tagihanDiterbitkanPada === null) {
+      try {
+        await this.#o.repo.perkiraanKapasitas(
+          data.grup.slot.id,
+          susun.rencana.peserta.flatMap((p) => p.baris),
+        );
+      } catch (e) {
+        if (
+          !(e instanceof GalatCheckout) ||
+          (e.kode !== "SLOT_PENUH" && e.kode !== "BERAT_BELUM_DIISI")
+        ) {
+          throw e;
+        }
+        peringatan = e;
+      }
+    }
+    return { data, susun, saldoRp: await this.#o.repo.saldo(akunId), akunId, peringatan };
   }
 
   tagihanSaya(grupId: string, akunId: string) {

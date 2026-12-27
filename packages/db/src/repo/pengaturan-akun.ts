@@ -89,7 +89,12 @@ export function buatRepoPengaturanAkun(db: Db): RepoPengaturanAkun {
         };
         if (u.waOptin === false && lama.waOptin) {
           await tx.execute(sql`
-            UPDATE akun_notifikasi SET wa_optin_dicabut_pada = ${sekarang}, diubah_pada = ${sekarang}
+            UPDATE akun_notifikasi
+               -- Pencabutan selalu SESUDAH opt-in terakhir (rumus status: dicabut < optin = masih opt-in),
+               -- walau jam opt-in (login lain / HP) lebih maju dari jam server ini.
+               SET wa_optin_dicabut_pada = GREATEST(${sekarang}::timestamptz,
+                                                    wa_optin_pada + interval '1 microsecond'),
+                   diubah_pada = ${sekarang}
              WHERE akun_id = ${akunId}`);
           await log("WA_OPTIN_DICABUT", { sumber: "PENGATURAN", waktu: sekarang.toISOString() });
         } else if (u.waOptin === true && !lama.waOptin) {

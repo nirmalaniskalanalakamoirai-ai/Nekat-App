@@ -104,6 +104,7 @@ export const STATUS_GALAT_GRUP: Record<KodeGalatGrup, 403 | 404 | 409 | 422 | 50
   KERANJANG_PENUH: 422,
   KONFIGURASI_TIDAK_VALID: 503,
   KODE_GAGAL_DIBUAT: 503,
+  ANTAR_RUMAH_TIDAK_TERSEDIA: 422,
 };
 
 // ---- Skema masukan (ketat: field tak dikenal → 400) ----

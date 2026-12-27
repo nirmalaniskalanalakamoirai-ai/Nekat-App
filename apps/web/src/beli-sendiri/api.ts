@@ -44,6 +44,8 @@ export interface PratinjauIndividu {
   readonly tujuan: {
     readonly caraKirim: "ANTAR_RUMAH" | "DROP_POINT";
     readonly label: string | null;
+    /** AL-02: false = ongkir minimum zona belum diisi → antar rumah tidak tersedia di zona ini. */
+    readonly antarRumahTersedia?: boolean;
   };
   readonly rincian: {
     readonly baris: readonly {

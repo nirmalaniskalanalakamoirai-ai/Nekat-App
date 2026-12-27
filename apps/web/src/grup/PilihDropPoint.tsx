@@ -15,6 +15,7 @@ export function PilihDropPoint({
   sibuk = false,
   denganAntarRumah = false,
   antarRumahAktif = false,
+  antarRumahKet,
   catatan,
   legend = T.ambilDi,
 }: {
@@ -26,6 +27,8 @@ export function PilihDropPoint({
   denganAntarRumah?: boolean;
   /** CU-03: opsi antar ke rumah bisa dipilih (`onPilih(NILAI_ANTAR_RUMAH)`). */
   antarRumahAktif?: boolean;
+  /** Keterangan pengganti opsi antar rumah (mis. AL-02 "belum tersedia di zona ini"). */
+  antarRumahKet?: string;
   catatan?: string;
   legend?: string;
 }) {
@@ -45,7 +48,7 @@ export function PilihDropPoint({
     opsi.push({
       nilai: NILAI_ANTAR_RUMAH,
       judul: T.antarRumah,
-      keterangan: antarRumahAktif ? T.antarRumahKet : T.antarRumahSegera,
+      keterangan: antarRumahKet ?? (antarRumahAktif ? T.antarRumahKet : T.antarRumahSegera),
       nonaktif: !antarRumahAktif,
     });
   }

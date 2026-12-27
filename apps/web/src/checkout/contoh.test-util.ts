@@ -50,6 +50,7 @@ export const pratinjauContoh = (o: Partial<Pratinjau> = {}): Pratinjau => ({
     peranSaya: "ANGGOTA",
     cutOffPada: "2030-01-09T13:00:00Z",
     zonaKode: "zona-a",
+    antarRumahTersedia: true,
   },
   tujuanSaya: {
     caraKirim: "DROP_POINT",
@@ -63,5 +64,6 @@ export const pratinjauContoh = (o: Partial<Pratinjau> = {}): Pratinjau => ({
   bayarSemua: null,
   tagihan: [],
   masalah: null,
+  peringatan: null,
   ...o,
 });

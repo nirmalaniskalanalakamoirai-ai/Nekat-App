@@ -137,6 +137,8 @@ const skemaPratinjau = z.object({
   tujuan: z.object({
     caraKirim: z.enum(["ANTAR_RUMAH", "DROP_POINT"]),
     label: z.string().nullable(),
+    /** AL-02: zona tujuan punya ongkir minimum → antar rumah boleh dipilih (false = hanya drop point). */
+    antarRumahTersedia: z.boolean(),
   }),
   rincian: z
     .object({

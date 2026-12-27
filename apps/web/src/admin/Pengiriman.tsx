@@ -504,7 +504,9 @@ function BagianPaket({ d }: { d: DetailPengirimanWeb }) {
                     <CentangVerifikasiTitik
                       slotId={d.slot.id}
                       paket={p}
-                      boleh={d.bolehUbahStatus}
+                      boleh={
+                        d.bolehUbahStatus && (p.status === "DIKEMAS" || p.status === "DIKIRIM")
+                      }
                     />
                   )}
                 </td>

@@ -58,7 +58,7 @@ import {
   reservasiStok,
   STATUS_PESERTA_NONAKTIF,
 } from "../skema/index.js";
-import { cabutSiapSemua, KUNCI_KONFIG_GRUP, selesaikanTujuan } from "./grup.js";
+import { cabutSiapSemua, cekAntarTersedia, KUNCI_KONFIG_GRUP, selesaikanTujuan } from "./grup.js";
 import { debitCheckout, kunciLedgerBatch, type Tx } from "./ledger-saldo.js";
 import { bacaModalEfektifTerkunci } from "./modal-efektif.js";
 import { angkaMinimum, bacaKonfigArmada } from "./ongkir.js";
@@ -121,6 +121,8 @@ export interface GrupCheckout {
   readonly zonaId: string;
   /** `zona.kode_konfig` zona grup (CU-03: web memuat alamat & drop point zona grup). */
   readonly zonaKode: string;
+  /** AL-02: `zona.ongkir_minimum_rp` zona grup sudah diisi → antar rumah bisa dipilih. */
+  readonly antarRumahTersedia: boolean;
   readonly gudangId: string;
   readonly hostAkunId: string;
   readonly slot: { readonly id: string; readonly status: string; readonly cutOffPada: Date };
@@ -240,6 +242,14 @@ export interface RepoCheckout {
   dataOngkir(grupId: string): Promise<DataOngkirGrup>;
   promo(akunIds: readonly string[]): Promise<DataPromoCheckout>;
   saldo(akunId: string): Promise<number>;
+  /**
+   * T-071: perkiraan kapasitas slot untuk PRATINJAU (tanpa kunci advisory, tanpa efek). `SLOT_PENUH` /
+   * `BERAT_BELUM_DIISI` dilempar seperti saat terbit; terbit tetap memeriksa ulang di dalam kunci.
+   */
+  perkiraanKapasitas(
+    slotId: string,
+    baris: readonly { readonly satuanJualId: string; readonly qty: number }[],
+  ): Promise<void>;
   ubahTujuan(m: {
     readonly akunId: string;
     readonly kode: string;
@@ -312,6 +322,7 @@ interface BarisGrupMentah extends Record<string, unknown> {
   min_akun: number;
   zona_id: string;
   zona_kode: string;
+  antar_tersedia: boolean;
   gudang_id: string;
   host_akun_id: string;
   slot_id: string;
@@ -322,7 +333,9 @@ async function bacaGrup(tx: Pembaca, kode: string, kunci: boolean): Promise<Grup
   const r = await tx.execute<BarisGrupMentah>(sql`
     SELECT g.id, g.kode_link, g.status, g.tagihan_diterbitkan_pada, g.cara_bayar, g.min_akun, g.zona_id,
            g.gudang_id, g.host_akun_id, g.slot_kirim_id AS slot_id,
-           (SELECT z.kode_konfig FROM zona z WHERE z.id = g.zona_id) AS zona_kode
+           (SELECT z.kode_konfig FROM zona z WHERE z.id = g.zona_id) AS zona_kode,
+           COALESCE((SELECT z.ongkir_minimum_rp IS NOT NULL FROM zona z WHERE z.id = g.zona_id), false)
+             AS antar_tersedia
       FROM grup g WHERE g.kode_link = ${kode} ${kunci ? sql`FOR UPDATE OF g` : sql``}`);
   const g = r.rows[0];
   if (!g) return null;
@@ -340,6 +353,7 @@ async function bacaGrup(tx: Pembaca, kode: string, kunci: boolean): Promise<Grup
     minAkun: g.min_akun,
     zonaId: g.zona_id,
     zonaKode: g.zona_kode,
+    antarRumahTersedia: g.antar_tersedia,
     gudangId: g.gudang_id,
     hostAkunId: g.host_akun_id,
     slot: { id: g.slot_id, status: slot.status, cutOffPada: waktu(slot.cut_off_pada) },
@@ -582,7 +596,7 @@ async function tulisBarisPeserta(
         ppnFaktorPembilang: b.phi.pembilang,
         ppnFaktorPenyebut: b.phi.penyebut,
         promoBatasBawahBp: pakaiPromo ? m.batasBawahBp : null,
-        beratGramSnapshot: m.berat.get(b.satuanJualId) ?? null,
+        beratGramSnapshot: snapshotBerat(m.berat.get(b.satuanJualId)),
       })
       .returning({ id: barisInvoice.id });
     if (!baris) throw new Error("insert baris tanpa id");
@@ -1190,6 +1204,8 @@ export async function kunciDanCekKapasitasSlot(
      */
     readonly beratSnapshotGram?: number | null;
   }[],
+  /** `kunci: false` = perkiraan pratinjau (tanpa advisory lock). Bawaan true (penerbitan). */
+  opsi: { readonly kunci?: boolean } = {},
 ): Promise<ReadonlyMap<string, number>> {
   // BS-04: berat satuan dibaca DI DALAM transaksi (pemanggil memegang `satuan_jual` FOR SHARE) — nilai yang
   // sama dipakai untuk cek kapasitas dan snapshot baris tagihan.
@@ -1219,7 +1235,9 @@ export async function kunciDanCekKapasitasSlot(
     }
     throw e;
   }
-  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`slot-kapasitas:${slotId}`}))`);
+  if (opsi.kunci !== false) {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`slot-kapasitas:${slotId}`}))`);
+  }
   // Muatan hidup slot: baris BARANG aktif dari tagihan DITERBITKAN/LUNAS — grup di slot (kecuali BATAL/GAGAL)
   // dan pesanan individu di slot. qty teralokasi (setelah cut-off) bila sudah ada. Berat = snapshot baris
   // (BS-04); baris lama tanpa snapshot memakai berat satuan saat ini.
@@ -1249,6 +1267,10 @@ export async function kunciDanCekKapasitasSlot(
   });
   return berat;
 }
+
+/** BS-04: berat ≤ 0 / tidak diketahui = "belum diisi" → snapshot NULL (pembaca memakai berat terkini). */
+export const snapshotBerat = (g: number | undefined): number | null =>
+  g !== undefined && Number.isSafeInteger(g) && g > 0 ? g : null;
 
 /** Berat satuan jual saat ini (gram) — dibaca di transaksi pemanggil (BS-04 snapshot). */
 export async function bacaBeratSatuan(
@@ -1408,6 +1430,11 @@ export function buatRepoCheckout(db: Db, o: OpsiRepoCheckout): RepoCheckout {
       };
     },
 
+    perkiraanKapasitas: (slotId, baris) =>
+      db.transaction(async (tx) => {
+        await kunciDanCekKapasitasSlot(tx, slotId, baris, { kunci: false });
+      }),
+
     async saldo(akunId) {
       const r = await db.execute<{ saldo: string }>(
         sql`SELECT saldo_rp::text AS saldo FROM akun_saldo WHERE akun_id = ${akunId}`,
@@ -1422,6 +1449,8 @@ export function buatRepoCheckout(db: Db, o: OpsiRepoCheckout): RepoCheckout {
         // §6a T-031 / §8.1: tujuan milik akun sesi dan zona == zona grup (cek ulang di server).
         const t = await selesaikanTujuan(tx, m.akunId, m.tujuan);
         cekZona(t.zonaId, g.zonaId);
+        // AL-02: zona tanpa ongkir minimum → antar rumah ditolak (422) tanpa mencabut Siap.
+        cekAntarTersedia(t);
         // Nilai sama → tanpa efek (tidak mencabut Siap siapa pun; idempoten).
         if (
           p.caraKirim === t.kolom.caraKirim &&

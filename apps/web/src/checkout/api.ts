@@ -83,6 +83,8 @@ export interface Pratinjau {
     readonly cutOffPada: string;
     /** CU-03: kode zona grup; null = server lama tanpa field (antar rumah tidak ditawarkan). */
     readonly zonaKode: string | null;
+    /** AL-02: false = ongkir minimum zona belum diisi (antar rumah nonaktif). Tidak ada → false (gagal tertutup). */
+    readonly antarRumahTersedia: boolean;
   };
   readonly tujuanSaya: {
     readonly caraKirim: CaraKirim | null;
@@ -111,6 +113,8 @@ export interface Pratinjau {
   readonly bayarSemua: BayarSemua | null;
   readonly tagihan: readonly TagihanRingkas[];
   readonly masalah: MasalahCheckout | null;
+  /** T-071: perkiraan kapasitas slot (SLOT_PENUH / BERAT_BELUM_DIISI); informasi, tidak menghalangi Siap. */
+  readonly peringatan: MasalahCheckout | null;
 }
 
 export interface HasilTerbit {
@@ -236,13 +240,22 @@ export function kePratinjau(x: unknown): Pratinjau {
     throw rusak();
   }
   const m = x["masalah"];
+  const w = x["peringatan"];
   const dasar = x as unknown as Pratinjau;
   return {
     ...dasar,
-    grup: { ...dasar.grup, zonaKode: isStr(g["zonaKode"]) ? g["zonaKode"] : null },
+    grup: {
+      ...dasar.grup,
+      zonaKode: isStr(g["zonaKode"]) ? g["zonaKode"] : null,
+      antarRumahTersedia: g["antarRumahTersedia"] === true,
+    },
     masalah:
       isObj(m) && isStr(m["kode"]) && isStr(m["pesan"])
         ? { kode: m["kode"], pesan: m["pesan"] }
+        : null,
+    peringatan:
+      isObj(w) && isStr(w["kode"]) && isStr(w["pesan"])
+        ? { kode: w["kode"], pesan: w["pesan"] }
         : null,
   };
 }

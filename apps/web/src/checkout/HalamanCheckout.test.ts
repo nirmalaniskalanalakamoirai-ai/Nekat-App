@@ -196,6 +196,25 @@ describe("HalamanCheckout (render statis)", () => {
     expect(lama).toContain("Segera hadir");
   });
 
+  it("T-071: peringatan kapasitas slot dari server tampil tanpa menghalangi Siap", () => {
+    const html = render(
+      pratinjauContoh({
+        peringatan: { kode: "SLOT_PENUH", pesan: "Jadwal kirim grup ini sudah penuh." },
+      }),
+    );
+    expect(html).toContain("Jadwal kirim grup ini sudah penuh.");
+    expect(html).toContain("Siap · Rp21.111");
+  });
+
+  it("AL-02: ongkir minimum zona belum diisi → opsi antar nonaktif + pesan jelas, tanpa daftar alamat", () => {
+    const html = render(
+      pratinjauContoh({ grup: { ...pratinjauContoh().grup, antarRumahTersedia: false } }),
+    );
+    expect(html).toMatch(/disabled=""[^>]*value="__antar_rumah__"/);
+    expect(html).toContain("Antar ke rumah belum tersedia di zona ini");
+    expect(html).not.toContain("Alamat antar");
+  });
+
   it("saldo tersedia: toggle Pakai Saldo NEKAT tanpa angka hitungan klien", () => {
     const html = render(
       pratinjauContoh({

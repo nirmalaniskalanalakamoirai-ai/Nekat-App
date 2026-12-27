@@ -98,7 +98,9 @@ export type KodeGalatGrup =
   | "QTY_TIDAK_VALID"
   | "KERANJANG_PENUH"
   | "KONFIGURASI_TIDAK_VALID"
-  | "KODE_GAGAL_DIBUAT";
+  | "KODE_GAGAL_DIBUAT"
+  // T-071 AL-02: ongkir minimum zona belum diisi → antar rumah zona itu tidak tersedia.
+  | "ANTAR_RUMAH_TIDAK_TERSEDIA";
 
 /** Galat use case grup. Pesan aman ditampilkan (Bahasa Indonesia, tanpa data internal). */
 export class GalatGrup extends Error {
@@ -130,6 +132,8 @@ export const PESAN_GALAT_GRUP: Readonly<Record<KodeGalatGrup, string>> = {
   KERANJANG_PENUH: "Keranjang grup sudah penuh. Hapus barang lain dulu.",
   KONFIGURASI_TIDAK_VALID: "Grup sedang tidak bisa dipakai. Coba lagi nanti.",
   KODE_GAGAL_DIBUAT: "Grup gagal dibuat. Coba lagi.",
+  ANTAR_RUMAH_TIDAK_TERSEDIA:
+    "Antar ke rumah belum tersedia di zona ini. Pilih ambil sendiri di drop point.",
 };
 
 export function galatGrup(kode: KodeGalatGrup): GalatGrup {

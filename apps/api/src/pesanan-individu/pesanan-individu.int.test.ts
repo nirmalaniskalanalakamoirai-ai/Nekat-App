@@ -1626,18 +1626,38 @@ describe.skipIf(!URL_ADMIN)("pesanan individu T-051 (PostgreSQL nyata)", () => {
         rincian: { satuanJualIds: [v("sj1")] },
       });
       expect(String(tolak.json["pesan"])).toMatch(/Berat beberapa barang/);
-      // Slot tanpa kapasitas tetap boleh; snapshot 0 tercatat apa adanya.
-      const bebas = await terbit(b, { baris: [{ satuanJualId: v("sj1"), qty: 1 }] });
+      // Slot tanpa kapasitas (dibuat baru, kapasitas diisi nanti) tetap boleh; berat 0 = belum diisi →
+      // snapshot NULL.
+      const slotNanti = await satu(
+        `INSERT INTO slot_kirim (zona_id, tanggal, mulai, selesai, cut_off_pada)
+         VALUES ($1, '2099-01-06', '09:00', '23:00', '2099-01-05T00:00:00Z') RETURNING id`,
+        [v("zona1")],
+      );
+      id["slotNanti"] = slotNanti;
+      const bebas = await terbit(b, {
+        slot: "slotNanti",
+        baris: [{ satuanJualId: v("sj1"), qty: 1 }],
+      });
       expect(bebas.status).toBe(201);
       expect(
-        await angka(
-          `SELECT berat_gram_snapshot AS v FROM baris_invoice WHERE invoice_id = $1 AND jenis = 'BARANG'`,
-          [pesanan(bebas).invoiceId],
-        ),
-      ).toBe(0);
+        (
+          await q(
+            `SELECT berat_gram_snapshot AS v FROM baris_invoice WHERE invoice_id = $1 AND jenis = 'BARANG'`,
+            [pesanan(bebas).invoiceId],
+          )
+        )[0]?.["v"],
+      ).toBeNull();
     } finally {
       await q(`UPDATE satuan_jual SET berat_gram = 500 WHERE id = $1`, [v("sj1")]);
     }
+    // Berat diisi belakangan (500 g): baris tanpa snapshot memakai berat baru. Kapasitas 600 g: 500 (baris lama,
+    // berat baru) + 500 = 1.000 > 600 → SLOT_PENUH (bila baris lama dihitung 0, pesanan ini akan lolos).
+    await q(`UPDATE slot_kirim SET kapasitas_gram = 600 WHERE id = $1`, [id["slotNanti"]]);
+    expect(
+      (await terbit(b, { slot: "slotNanti", baris: [{ satuanJualId: v("sj1"), qty: 1 }] })).json[
+        "kode"
+      ],
+    ).toBe("SLOT_PENUH");
     // Snapshot lama 500 g tetap dihitung: slot sudah penuh.
     const penuh = await terbit(b, { slot: "slotBs", baris: [{ satuanJualId: v("sj1"), qty: 1 }] });
     expect(penuh.json["kode"]).toBe("SLOT_PENUH");
@@ -1651,6 +1671,8 @@ describe.skipIf(!URL_ADMIN)("pesanan individu T-051 (PostgreSQL nyata)", () => {
       await q(`UPDATE zona SET ongkir_minimum_rp = $1 WHERE id = $2`, [MIN, v("zona1")]);
       const p = await pratinjau(a, tujuan);
       expect(p.status).toBe(200);
+      expect(p.json["tujuan"]).toMatchObject({ antarRumahTersedia: true });
+      expect((await pratinjau(a, dp())).json["tujuan"]).toMatchObject({ antarRumahTersedia: true });
       expect((p.json["rincian"] as { ongkirRp: number }).ongkirRp).toBe(MIN);
       const r = await terbit(a, { tujuan });
       expect(r.status).toBe(201);
@@ -1671,7 +1693,10 @@ describe.skipIf(!URL_ADMIN)("pesanan individu T-051 (PostgreSQL nyata)", () => {
       expect(tolak.status).toBe(503);
       expect(tolak.json).toMatchObject({ rincian: { kodeOngkir: "ONGKIR_MINIMUM_KOSONG" } });
       expect(String(tolak.json["pesan"])).toMatch(/belum tersedia di zona ini/);
-      expect((await pratinjau(a, dp())).status).toBe(200);
+      const dpKosong = await pratinjau(a, dp());
+      expect(dpKosong.status).toBe(200);
+      // AL-02: web menonaktifkan opsi antar rumah dari flag ini (pratinjau drop point zona yang sama).
+      expect(dpKosong.json["tujuan"]).toMatchObject({ antarRumahTersedia: false });
     } finally {
       await q(`UPDATE zona SET ongkir_minimum_rp = 0 WHERE id = $1`, [v("zona1")]);
     }
