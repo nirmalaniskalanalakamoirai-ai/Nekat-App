@@ -145,10 +145,15 @@ export interface RencanaPeringatan {
  * agar yang diperingatkan = yang akan dikeluarkan bila tidak ada yang berubah.
  */
 export function rencanaPeringatan(m: MasukanPeringatan): RencanaPeringatan {
-  const peringatkan = m.anggota
-    .filter((a) => !a.diperingatkan && akanDikeluarkan(a, m.batas, m.menitPerlindungan))
-    .map((a) => a.pesertaId);
   const kurang = m.minAkun - jumlahAkun(siapBayar(m.anggota, m.batas, m.menitPerlindungan));
+  // Syarat diperkirakan gagal: anggota grup < minimum tidak bisa menekan Siap (tagihan tidak terhitung, KURANG_AKUN),
+  // jadi yang relevan adalah pilihan K-11 (WA-08c), bukan "tekan Siap" (WA-06c).
+  const peringatkan =
+    kurang > 0
+      ? []
+      : m.anggota
+          .filter((a) => !a.diperingatkan && akanDikeluarkan(a, m.batas, m.menitPerlindungan))
+          .map((a) => a.pesertaId);
   const buka = !m.pilihanGagalSudahDibuka && kurang > 0;
   return {
     peringatkan,
@@ -204,12 +209,26 @@ export function rencanaPersiapan(m: MasukanPersiapan): RencanaPersiapan {
   let hasil: HasilPersiapan = { jenis: "TERBIT" };
   const batalK11 = new Set<string>();
   if (akunSiapBayar < m.minAkun) {
-    const lanjut = siap.filter((a) => a.pilihanSaatGagal === "LANJUT_SATUAN");
+    // K-11: memilih "lanjut harga satuan" = persetujuan ditagih dengan harga satuan (grup < minimum tidak bisa
+    // menekan Siap karena tagihannya tidak terhitung). Anggota LANJUT tidak dikeluarkan walau belum Siap.
+    const lanjut = m.anggota.filter(
+      (a) => a.akunAktif && a.berbarang && a.pilihanSaatGagal === "LANJUT_SATUAN",
+    );
     if (!m.pilihanGagalDibuka || lanjut.length === 0) {
       hasil = { jenis: "BATAL", alasan: "SYARAT_GRUP_TIDAK_TERPENUHI" };
     } else {
       hasil = { jenis: "TERBIT_SATUAN" };
-      for (const a of siap) if (a.pilihanSaatGagal !== "LANJUT_SATUAN") batalK11.add(a.pesertaId);
+      for (const a of lanjut) keluar.delete(a.pesertaId);
+      for (const a of m.anggota) {
+        if (
+          a.akunAktif &&
+          a.berbarang &&
+          a.pilihanSaatGagal !== "LANJUT_SATUAN" &&
+          !keluar.has(a.pesertaId)
+        ) {
+          batalK11.add(a.pesertaId);
+        }
+      }
     }
   }
   let hostBaru: RencanaPersiapan["hostBaru"] = null;

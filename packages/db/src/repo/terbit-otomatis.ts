@@ -91,7 +91,8 @@ export type HasilLease =
 export interface RepoTerbitOtomatis {
   konfig(): Promise<KonfigTerbitOtomatis>;
   /**
-   * Grup DIBUKA/AKTIF tanpa tagihan, slot DIBUKA, `batas − 5 mnt ≤ sekarang < cut_off`, urut batas lalu id.
+   * Grup DIBUKA/AKTIF tanpa tagihan, slot DIBUKA, `batas − 5 mnt ≤ sekarang < cut_off`, belum punya `job_run`
+   * final, urut batas lalu id.
    * Hanya baca (tanpa kunci); setiap langkah memeriksa ulang di dalam kunci.
    */
   kandidat(
@@ -354,6 +355,9 @@ export function buatRepoTerbitOtomatis(db: Db): RepoTerbitOtomatis {
         SELECT g.id, s.cut_off_pada FROM grup g JOIN slot_kirim s ON s.id = g.slot_kirim_id
          WHERE g.status IN ('DIBUKA', 'AKTIF') AND g.tagihan_diterbitkan_pada IS NULL
            AND s.status = 'DIBUKA' AND s.cut_off_pada > ${sekarang} AND s.cut_off_pada <= ${cutOffMaks}
+           -- N-07: grup yang run J-04-nya sudah final (SELESAI/GAGAL) tidak diproses lagi.
+           AND NOT EXISTS (SELECT 1 FROM job_run j WHERE j.kunci = 'terbit-otomatis:' || g.id::text
+                                                     AND j.status IN ('SELESAI', 'GAGAL'))
          ORDER BY s.cut_off_pada, g.id
          LIMIT ${batasJumlah}`);
       return r.rows.map((x) => {

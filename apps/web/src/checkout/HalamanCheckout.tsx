@@ -1032,6 +1032,9 @@ function BagianPilihanGagal({
     <section className="card l-stack l-stack--sm" aria-labelledby={judulId}>
       <h2 id={judulId}>{T.pilihanGagalJudul}</h2>
       <p>{T.pilihanGagalIsi(jamWibDariIso(p.batasPada))}</p>
+      {p.perkiraanSatuanRp !== null && (
+        <p className="num">{T.pilihanPerkiraan(rupiah(p.perkiraanSatuanRp))}</p>
+      )}
       <button
         type="button"
         className={`btn btn--block ${p.pilihanSaya === "LANJUT_SATUAN" ? "btn--primary" : "btn--secondary"}`}
@@ -1059,9 +1062,7 @@ function BagianPilihanGagal({
           {p.pilihanSaya === "LANJUT_SATUAN" ? T.pilihanLanjutTersimpan : T.pilihanBatalTersimpan}
         </p>
       )}
-      {p.pilihanSaya === "LANJUT_SATUAN" && (
-        <p className="checkout__catatan">{T.pilihanTetapSiap}</p>
-      )}
+      <p className="checkout__catatan">{T.pilihanCatatan}</p>
     </section>
   );
 }

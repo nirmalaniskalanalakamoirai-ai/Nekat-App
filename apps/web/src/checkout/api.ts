@@ -127,6 +127,8 @@ export type NilaiPilihanGagal = "LANJUT_SATUAN" | "BATAL_KE_SALDO";
 export interface PilihanGagal {
   readonly batasPada: string;
   readonly pilihanSaya: "BELUM_MEMILIH" | NilaiPilihanGagal;
+  /** Perkiraan total tagihanmu dengan harga satuan (server); null = tidak terhitung. */
+  readonly perkiraanSatuanRp: number | null;
 }
 
 export interface HasilTerbit {
@@ -277,7 +279,11 @@ export function kePratinjau(x: unknown): Pratinjau {
       (pg["pilihanSaya"] === "BELUM_MEMILIH" ||
         pg["pilihanSaya"] === "LANJUT_SATUAN" ||
         pg["pilihanSaya"] === "BATAL_KE_SALDO")
-        ? { batasPada: pg["batasPada"], pilihanSaya: pg["pilihanSaya"] }
+        ? {
+            batasPada: pg["batasPada"],
+            pilihanSaya: pg["pilihanSaya"],
+            perkiraanSatuanRp: isRp(pg["perkiraanSatuanRp"]) ? pg["perkiraanSatuanRp"] : null,
+          }
         : null,
   };
 }

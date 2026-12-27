@@ -268,6 +268,8 @@ const skemaPratinjau = z.object({
     .object({
       batasPada: z.string(),
       pilihanSaya: z.enum(["BELUM_MEMILIH", ...PILIHAN_GAGAL]),
+      /** Perkiraan total tagihan akun sesi bila lanjut dengan harga satuan (null = tidak terhitung). */
+      perkiraanSatuanRp: rp.nullable(),
     })
     .nullable(),
 });
@@ -564,6 +566,7 @@ export const ruteCheckout: FastifyPluginCallbackZod<OpsiRuteCheckout> = (r, opsi
                   data.konfig.ttlMenit,
                 ).toISOString(),
                 pilihanSaya: keyPilihan(data.tujuanSaya?.pilihanSaatGagal ?? ""),
+                perkiraanSatuanRp: h.perkiraanSatuanRp ?? null,
               }
             : null,
       };

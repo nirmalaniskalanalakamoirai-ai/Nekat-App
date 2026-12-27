@@ -142,11 +142,17 @@ describe("apiCheckout", () => {
     });
     const ok = kePratinjau({
       ...pratinjauContoh(),
-      pilihanGagal: { batasPada: "2030-01-09T12:00:00Z", pilihanSaya: "BELUM_MEMILIH" },
+      pilihanGagal: {
+        batasPada: "2030-01-09T12:00:00Z",
+        pilihanSaya: "BELUM_MEMILIH",
+        perkiraanSatuanRp: -5,
+      },
     });
+    // Nominal rusak → tidak ditampilkan (null), pilihan tetap ada.
     expect(ok.pilihanGagal).toEqual({
       batasPada: "2030-01-09T12:00:00Z",
       pilihanSaya: "BELUM_MEMILIH",
+      perkiraanSatuanRp: null,
     });
     expect(
       kePratinjau({ ...pratinjauContoh(), pilihanGagal: { batasPada: 1, pilihanSaya: "X" } })

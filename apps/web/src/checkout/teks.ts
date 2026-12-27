@@ -156,5 +156,7 @@ export const T = {
   pilihanBatal: "Batalkan pesananku",
   pilihanLanjutTersimpan: "Pilihanmu: lanjut dengan harga satuan bila grup tidak memenuhi syarat.",
   pilihanBatalTersimpan: "Pilihanmu: batalkan pesanan bila grup tidak memenuhi syarat.",
-  pilihanTetapSiap: "Tetap tekan Siap agar pesananmu ikut ditagih.",
+  pilihanPerkiraan: (rp: string) => `Perkiraan tagihanmu dengan harga satuan: ${rp}.`,
+  pilihanCatatan:
+    "Pilihan ini hanya dipakai bila grup tidak memenuhi syarat. Bila syarat terpenuhi, pesananmu ikut harga Belanja Bareng setelah kamu menekan Siap.",
 } as const;

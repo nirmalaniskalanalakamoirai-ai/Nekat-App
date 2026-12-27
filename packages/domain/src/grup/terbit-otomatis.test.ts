@@ -112,6 +112,35 @@ describe("CK-12 perlindungan Siap", () => {
 });
 
 describe("rencanaPeringatan (batas − 5 mnt)", () => {
+  it("syarat diperkirakan gagal → tanpa WA-06c (anggota diberi pilihan K-11, bukan disuruh Siap)", () => {
+    const r = rencanaPeringatan({
+      anggota: [a(), a({ siap: false })],
+      batas: BATAS,
+      minAkun: 3,
+      menitPerlindungan: null,
+      pilihanGagalSudahDibuka: true,
+    });
+    expect(r.peringatkan).toEqual([]);
+  });
+
+  it("K-11: anggota belum Siap & tidak memilih lanjut tetap dikeluarkan (K-39); yang Siap → BATAL K-11", () => {
+    const host = a({ peran: "HOST", pilihanSaatGagal: "LANJUT_SATUAN", siap: false });
+    const belum = a({ siap: false });
+    const siapTapiBatal = a();
+    const r = rencanaPersiapan({
+      minAkun: 3,
+      batas: BATAS,
+      menitPerlindungan: null,
+      pilihanGagalDibuka: true,
+      anggota: [host, belum, siapTapiBatal],
+      hostAkunId: host.akunId,
+    });
+    expect(r.hasil.jenis).toBe("TERBIT_SATUAN");
+    expect(r.dikeluarkan).toEqual([belum.pesertaId]);
+    expect(r.batalK11).toEqual([siapTapiBatal.pesertaId]);
+    expect(r.hostBaru).toBeNull();
+  });
+
   it("WA-06c hanya untuk yang akan dikeluarkan dan belum diperingatkan", () => {
     const x = a({ siap: false });
     const sudah = a({ siap: false, diperingatkan: true });
@@ -239,10 +268,11 @@ describe("rencanaPersiapan (di batas)", () => {
       hostAkunId: host.akunId,
     });
     expect(r.hasil).toEqual({ jenis: "TERBIT_SATUAN" });
-    // Anggota belum Siap tetap dikeluarkan walau memilih lanjut (K-39).
-    expect(r.dikeluarkan).toEqual([belum.pesertaId]);
+    // Memilih lanjut = persetujuan harga satuan: anggota LANJUT yang belum Siap tidak dikeluarkan.
+    expect(r.dikeluarkan).toEqual([]);
     expect(r.batalK11).toEqual([host.pesertaId, batal.pesertaId].sort());
     expect(r.hostBaru).toEqual({ pesertaId: lanjut.pesertaId, akunId: lanjut.akunId });
+    void belum;
   });
 
   it("host anggota LANJUT tetap host pada grup lanjut harga satuan", () => {

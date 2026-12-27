@@ -446,8 +446,9 @@ describe.skipIf(!URL_ADMIN)("T-069 J-04 terbit otomatis (PostgreSQL nyata)", () 
     }
   });
 
-  it("CO-01/K-11: pilihan dibuka sebelum batas (WA-08c); lanjut harga satuan → yang tidak memilih BATAL, tagihan harga satuan, grup lanjut_satuan", async () => {
-    const g = await grupUji([{ host: true }, {}]);
+  it("CO-01/K-11: pilihan dibuka sebelum batas (WA-08c, tanpa WA-06c); lanjut harga satuan (walau belum Siap) → yang tidak memilih BATAL, tagihan harga satuan, grup lanjut_satuan", async () => {
+    // Grup < minimum: anggota tidak bisa menekan Siap (tagihan tidak terhitung); memilih lanjut = persetujuan.
+    const g = await grupUji([{ host: true }, { siap: false }]);
     jam = new Date(g.batas.getTime() - 4 * MENIT);
     await jalankan();
     const gr = await grupRow(g.grupId);
@@ -455,6 +456,7 @@ describe.skipIf(!URL_ADMIN)("T-069 J-04 terbit otomatis (PostgreSQL nyata)", () 
     const wa = await outboxWa(g.grupId, "grup_gagal_pilih");
     expect(wa.map((x) => x.akun).sort()).toEqual([...g.akun].sort());
     expect(wa[0]?.parameter["batasPada"]).toBe(g.batas.toISOString());
+    expect(await outboxWa(g.grupId, "grup_peringatan_keluar")).toHaveLength(0);
 
     // Anggota memilih lewat use case API (repo checkout, di dalam kunci).
     const layanan = layananDengan(sekarang);
@@ -462,6 +464,8 @@ describe.skipIf(!URL_ADMIN)("T-069 J-04 terbit otomatis (PostgreSQL nyata)", () 
     await layanan.ubahPilihanGagal(g.akun[0] ?? "", g.kode, "BATAL_KE_SALDO");
     const pr = await layanan.pratinjau(g.akun[1] ?? "", g.kode);
     expect(pr?.data.tujuanSaya?.pilihanSaatGagal).toBe("LANJUT_SATUAN");
+    // Perkiraan harga satuan untuk pilihan yang diambil dengan tahu nominal (2 × 1.200, FIKTIF).
+    expect(pr?.perkiraanSatuanRp).toBe(2_400);
 
     jam = new Date(g.batas.getTime() + 1_000);
     const r = await jalankan();
@@ -610,9 +614,10 @@ describe.skipIf(!URL_ADMIN)("T-069 J-04 terbit otomatis (PostgreSQL nyata)", () 
         )[0]?.["status"],
       ),
     ).toBe("GAGAL");
-    // Lease GAGAL tidak diambil lagi (tanpa retry lintas run).
+    // Lease GAGAL tidak diambil lagi (tanpa retry lintas run) dan grup final tidak lagi kandidat.
     const l = await repo.ambilLease(g.grupId, "lain", jam, 120_000);
     expect(l).toEqual({ boleh: false, status: "GAGAL" });
+    expect((await repo.kandidat(jam, 60, 500)).map((x) => x.grupId)).not.toContain(g.grupId);
   });
 
   it("lease habis (worker mati di tengah) → diambil alih dengan mulai yang sama; lease aktif → dilewati", async () => {
@@ -626,6 +631,10 @@ describe.skipIf(!URL_ADMIN)("T-069 J-04 terbit otomatis (PostgreSQL nyata)", () 
     const c = await repo.ambilLease(g.grupId, "w2", new Date(t0.getTime() + 121_000), 120_000);
     expect(c).toMatchObject({ boleh: true, ambilAlih: true });
     if (c.boleh) expect(c.mulai.toISOString()).toBe(t0.toISOString());
+    // Run final (SELESAI) walau grup masih terbuka → bukan kandidat lagi (tanpa retry lintas run).
+    expect((await repo.kandidat(t0, 60, 500)).map((x) => x.grupId)).toContain(g.grupId);
+    await repo.selesaiLease(g.grupId, "w2", "SELESAI", t0, "TUTUP:SLOT_DITUTUP");
+    expect((await repo.kandidat(t0, 60, 500)).map((x) => x.grupId)).not.toContain(g.grupId);
   });
 
   it("TC-NJ-20: dua run J-04 bersamaan → satu set tagihan, WA tidak ganda", async () => {

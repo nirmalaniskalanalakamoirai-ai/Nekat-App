@@ -81,6 +81,11 @@ export type HasilPratinjau = {
   readonly akunId: string;
   /** T-071: perkiraan kapasitas slot gagal (SLOT_PENUH / BERAT_BELUM_DIISI); tidak menghalangi Siap. */
   readonly peringatan?: GalatCheckout | null;
+  /**
+   * T-069 (K-11): pilihan "lanjut harga satuan" dibuka & grup kurang akun → perkiraan total tagihan akun sesi
+   * dengan harga satuan (agar pilihan diambil dengan tahu nominalnya). null = tidak berlaku / tidak terhitung.
+   */
+  readonly perkiraanSatuanRp?: number | null;
 } | null;
 
 /** Batas percobaan ulang satu permintaan terbit (teknis). */
@@ -270,9 +275,21 @@ export class LayananCheckout {
     if (data?.tujuanSaya == null) return null;
     const satuan = await this.#satuan(data.grup.gudangId);
     let susun: HasilSusunTagihan;
+    let perkiraanSatuanRp: number | null = null;
     try {
       const ongkir = await this.ongkirGrup(data);
       susun = (await this.#susun(data, satuan, ongkir.ongkirRp, new Set())).susun;
+      if (
+        !susun.ok &&
+        susun.galat.kode === "KURANG_AKUN" &&
+        data.grup.pilihanGagalDibukaPada !== null &&
+        data.grup.tagihanDiterbitkanPada === null
+      ) {
+        const s = (await this.#susun(data, satuan, ongkir.ongkirRp, new Set(), true)).susun;
+        perkiraanSatuanRp = s.ok
+          ? (s.rencana.peserta.find((x) => x.akunId === akunId)?.totalRp ?? null)
+          : null;
+      }
     } catch (e) {
       if (!(e instanceof GalatCheckout)) throw e;
       susun = { ok: false, galat: e };
@@ -296,7 +313,14 @@ export class LayananCheckout {
         peringatan = e;
       }
     }
-    return { data, susun, saldoRp: await this.#o.repo.saldo(akunId), akunId, peringatan };
+    return {
+      data,
+      susun,
+      saldoRp: await this.#o.repo.saldo(akunId),
+      akunId,
+      peringatan,
+      perkiraanSatuanRp,
+    };
   }
 
   tagihanSaya(grupId: string, akunId: string) {

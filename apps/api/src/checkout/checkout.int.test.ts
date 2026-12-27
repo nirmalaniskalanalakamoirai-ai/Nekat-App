@@ -1825,9 +1825,11 @@ describe.skipIf(!URL_ADMIN)("checkout T-033b (PostgreSQL nyata)", () => {
     expect(tolak.json).toMatchObject({ kode: "PILIHAN_GAGAL_TIDAK_TERSEDIA" });
     await q(`UPDATE grup SET pilihan_gagal_dibuka_pada = now() WHERE id = $1`, [g.grupId]);
     const buka = await minta(a1, "GET", `/api/grup/${g.kode}/checkout`);
+    // Perkiraan harga satuan akun sesi: 2 × 1.200 (FIKTIF), drop point tanpa ongkir.
     expect(buka.json["pilihanGagal"]).toEqual({
       batasPada: "2098-12-31T23:00:00.000Z",
       pilihanSaya: "BELUM_MEMILIH",
+      perkiraanSatuanRp: 2_400,
     });
     // Body ketat: field lain → 400.
     expect(

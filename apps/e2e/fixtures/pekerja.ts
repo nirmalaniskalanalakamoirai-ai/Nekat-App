@@ -7,6 +7,8 @@ import { urlDbUji } from "./db.js";
 /** Nama antrean (sama dengan ANTREAN_CUTOFF di apps/worker/src/worker.ts). */
 export const ANTREAN = {
   cutoff: "slot-cutoff",
+  /** J-04 batas terbit / terbit otomatis (T-069, ANTREAN_TERBIT_OTOMATIS). */
+  terbitOtomatis: "grup-batas-terbit",
   /** J-01 sapu: tagihan DITERBITKAN lewat kedaluwarsa → antrean proses TTL (apps/worker/src/ttl/jobs.ts). */
   ttlSapu: "tagihan-ttl-sapu",
   /** J-19 pengirim outbox WA (apps/worker/src/wa/jobs.ts, policy `stately`). WA_MODE=log → pesan_wa LOG. */

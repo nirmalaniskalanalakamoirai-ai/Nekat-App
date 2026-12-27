@@ -209,14 +209,19 @@ describe("HalamanCheckout (render statis)", () => {
   it("T-069 K-11: kartu pilihan lanjut harga satuan / batal; pilihan tersimpan ditandai", () => {
     const html = render(
       pratinjauContoh({
-        pilihanGagal: { batasPada: "2030-01-09T12:00:00Z", pilihanSaya: "LANJUT_SATUAN" },
+        pilihanGagal: {
+          batasPada: "2030-01-09T12:00:00Z",
+          pilihanSaya: "LANJUT_SATUAN",
+          perkiraanSatuanRp: 3_600,
+        },
       }),
     );
     expect(html).toContain("Grup belum memenuhi syarat");
     expect(html).toContain("19.00 WIB");
     expect(html).toMatch(/aria-pressed="true"[^>]*>Lanjut dengan harga satuan/);
     expect(html).toMatch(/aria-pressed="false"[^>]*>Batalkan pesananku/);
-    expect(html).toContain("Tetap tekan Siap");
+    expect(html).toContain("Perkiraan tagihanmu dengan harga satuan: Rp3.600.");
+    expect(html).toContain("Pilihan ini hanya dipakai bila grup tidak memenuhi syarat.");
     expect(render(pratinjauContoh())).not.toContain("Grup belum memenuhi syarat");
   });
 
