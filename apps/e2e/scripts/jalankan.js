@@ -251,6 +251,8 @@ async function nyalakanTumpukan() {
     LOG_LEVEL: "info",
     DATABASE_URL: databaseUrl,
     LOKASI_CONFIG: join(DIR_E2E, "fixtures/lokasi.e2e.json"),
+    // T-078a (K7): fixture E2E memuat banyak gudang CABANG → pagar multi-gudang dinyalakan.
+    MULTI_GUDANG_AKTIF: "true",
     LEGAL_DIR: "docs/legal",
     INVENTORY_SOURCE: "local",
     WA_MODE: "log",

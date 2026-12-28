@@ -11,6 +11,9 @@ Revisi **v0.2** (putaran perbaikan 1, Reality Checker "PERLU PERBAIKAN"):
 - TOCTOU `gudang.aktif` (O1), stempel versi sinkron lintas proses (O2), short-circuit galat tingkat sumber (O3),
   dan perbaikan kecil O4–O11.
 
+Revisi **v0.3** (T-078a, catatan opsional reviewer): §5 butir 2 — pembaca tidak mengunci drop point dan tidak membaca
+ulang `zona.gudang_id` (sudah di bawah kunci zona); §6 — level kunci `DISABLE/ENABLE TRIGGER` = SHARE ROW EXCLUSIVE.
+
 Menunggu review Code Reviewer dan persetujuan pemilik squad Build & QA (Joseph). Butir yang butuh keputusan manusia
 ada di `docs/spec/T-077-multi-gudang.md` §11 (MG-01–MG-13). ADR ini tidak memutuskan hal bisnis.
 
@@ -207,9 +210,12 @@ developer T-078a dalam PR yang sama):
    **`gudang` FOR SHARE** → `selesaikanTujuan` (alamat/drop point) → advisory `(akun, slot)` → stok → …
    - FOR SHARE bentrok dengan NO KEY UPDATE sinkron: pemindahan zona dan penonaktifan gudang menunggu pembaca, dan
      sebaliknya. Ini menutup TOCTOU S-06 dan O1.
-   - Urutan zona → gudang sama dengan sinkron (zona → drop point → gudang). Pembaca hanya mengunci drop point zonanya
-     sendiri, yang zonanya sudah ia pegang, sehingga sinkron berhenti di langkah zona.
-   - Gudang dibaca dari zona tanpa kunci, lalu dikunci, lalu `zona.gudang_id` dibaca ulang. Bila berbeda → ulang
+   - Urutan zona → gudang sama dengan sinkron (zona → drop point → gudang). Pembaca **tidak** mengunci drop point
+     (lihat aturan tetap di bawah); ia memegang zona FOR SHARE lebih dulu, sehingga sinkron yang memegang zona lain
+     tetap berhenti di langkah zona milik pembaca dan tidak pernah memegang `gudang` yang ditunggu pembaca.
+   - `zona.gudang_id` dibaca **di bawah** kunci zona FOR SHARE, lalu gudang itu dikunci FOR SHARE. Tidak perlu baca
+     ulang: selama zona FOR SHARE dipegang, sinkron tidak bisa mengubah `zona.gudang_id`. Pesanan individu yang
+     rencananya disusun sebelum transaksi tetap membandingkan gudang terkunci dengan gudang rencana; berbeda → ulang
      (`RencanaBasi`).
    - **Aturan tetap:** transaksi grup/pesanan tidak pernah mengambil FOR SHARE/UPDATE pada `drop_point`. Drop point
      dibaca tanpa kunci (seperti `selesaikanTujuan` sekarang), dan hanya terkena KEY SHARE lewat FK.
@@ -257,8 +263,9 @@ Pra-cek melaporkan:
 - `daftar_antar` dan `daftar_antar_stop` dilindungi `tolak_ubah_append_only` (0017). Migrasi T-080a menjalankannya
   dalam **satu transaksi migrasi**: `ALTER TABLE daftar_antar DISABLE TRIGGER daftar_antar_append_only` → `UPDATE … SET
   gudang_id` → `ENABLE TRIGGER`.
-- Hanya pemilik tabel (`nekat_migrator`) yang bisa melakukannya. Kunci ACCESS EXCLUSIVE tabel dipegang selama
-  transaksi, dan tabelnya kecil.
+- Hanya pemilik tabel (`nekat_migrator`) yang bisa melakukannya. `ALTER TABLE … DISABLE/ENABLE TRIGGER` mengambil
+  kunci **SHARE ROW EXCLUSIVE** pada tabel (memblokir penulis lain, pembaca tetap jalan) selama transaksi migrasi, dan
+  tabelnya kecil.
 - Tes migrasi memastikan trigger aktif kembali (UPDATE sesudah migrasi tetap ditolak).
 - `paket` tidak perlu bypass: `cek_paket_status_maju` (versi terakhir) tidak memeriksa kolom baru dan status tidak
   berubah. Fungsi itu diperluas untuk mengunci `gudang_id` **sesudah** isi ulang, dengan `CREATE OR REPLACE` dari versi

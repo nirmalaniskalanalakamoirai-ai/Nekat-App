@@ -172,21 +172,41 @@ const BOLEH_RETRY: Readonly<Record<KodeInventoryError, boolean>> = {
   KONFLIK_IDEMPOTENSI: false,
 };
 
+/**
+ * T-078a (S-01/O3, tambahan aditif kontrak T-009 §4): cakupan galat.
+ * - `SUMBER`: host/kredensial Gudang yang sama untuk semua lokasi (tak terjangkau, dibatasi, kredensial ditolak,
+ *   konfigurasi adapter tidak sah) → panggilan lokasi lain kemungkinan sama → sinkron fase stok berhenti.
+ * - `PERMINTAAN`: hanya permintaan/lokasi ini (ditolak per lokasi, data tidak valid, konflik idempotensi) →
+ *   lokasi berikutnya tetap dicoba.
+ */
+export type LingkupInventoryError = "SUMBER" | "PERMINTAAN";
+
+const LINGKUP_BAWAAN: Readonly<Record<KodeInventoryError, LingkupInventoryError>> = {
+  SUMBER_TIDAK_TERJANGKAU: "SUMBER",
+  DIBATASI: "SUMBER",
+  DITOLAK: "PERMINTAAN",
+  DATA_TIDAK_VALID: "PERMINTAAN",
+  KONFLIK_IDEMPOTENSI: "PERMINTAAN",
+};
+
 export class InventoryError extends Error {
   readonly kode: KodeInventoryError;
   readonly bolehRetry: boolean;
   /** Hanya untuk `DIBATASI` (Retry-After, maks. 60 dtk). */
   readonly retrySetelahDetik: number | null;
+  /** T-078a: bawaan diturunkan dari `kode`; adapter boleh menyatakan eksplisit (mis. HTTP 401/403 → SUMBER). */
+  readonly lingkup: LingkupInventoryError;
 
   /** `pesan` tidak boleh memuat token, URL berkredensial, atau data pribadi. */
   constructor(
     kode: KodeInventoryError,
     pesan: string,
-    opsi: { retrySetelahDetik?: number; cause?: unknown } = {},
+    opsi: { retrySetelahDetik?: number; cause?: unknown; lingkup?: LingkupInventoryError } = {},
   ) {
     super(pesan, opsi.cause === undefined ? undefined : { cause: opsi.cause });
     this.name = "InventoryError";
     this.kode = kode;
+    this.lingkup = opsi.lingkup ?? LINGKUP_BAWAAN[kode];
     this.bolehRetry = BOLEH_RETRY[kode];
     const r = opsi.retrySetelahDetik;
     this.retrySetelahDetik =

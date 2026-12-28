@@ -504,9 +504,12 @@ describe("GudangApiInventory — kontrak T-009 §10", () => {
       const e = await galat(buat({ token: "token-salah" }).listSku());
       expect(e.kode).toBe("DITOLAK");
       expect(e.bolehRetry).toBe(false);
+      // T-078a (O3): kredensial berlaku untuk semua lokasi (satu host) → lingkup SUMBER.
+      expect(e.lingkup).toBe("SUMBER");
       expect(mock.permintaan).toHaveLength(1);
       mock.gangguan.set("/v1/sku", { status: 403 });
-      expect((await galat(buat().listSku())).kode).toBe("DITOLAK");
+      const e403 = await galat(buat().listSku());
+      expect([e403.kode, e403.lingkup]).toEqual(["DITOLAK", "SUMBER"]);
     });
 
     it("5xx diulang 3× dengan backoff 2–8 dtk + jitter (profil sinkron)", async () => {

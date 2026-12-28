@@ -3,6 +3,9 @@
 // Urutan kunci (pembayaran.md §3.5 butir 5) di SEMUA mutasi:
 //   grup FOR UPDATE → slot_kirim FOR SHARE → [stok SKU: tidak dipakai T-022a] → advisory xact lock
 //   (akun × slot, U-03) → peserta_grup (FOR UPDATE / insert) → akun FOR SHARE.
+// T-078a (ADR-0002 §5): transaksi yang menerima pesanan baru mengunci `gudang` FOR SHARE sesudah slot (grup:
+// `grup.gudang_id`; buat grup: `zona` FOR SHARE → `gudang` FOR SHARE) dan menolak GUDANG_NONAKTIF. Tidak pernah
+// FOR SHARE/UPDATE pada `drop_point` (lihat repo/kunci-gudang.ts).
 // Buat grup belum punya baris grup: mulai dari slot_kirim. Transaksi yang MENGUBAH slot wajib mengunci
 // grup-grup di slot itu lebih dulu (urut id), atau tidak memegang kunci slot saat mengunci grup.
 // Tidak ada stok yang dikunci/dipotong: barang di keranjang tidak memotong stok (P-08); stok hanya dibaca
@@ -55,6 +58,7 @@ import { sudahSetujuSk } from "./persetujuan-legal.js";
 // (Siklus impor checkout.ts ↔ grup.ts aman: hanya fungsi yang dipakai saat dipanggil, bukan saat modul dimuat.)
 import { kunciDanCekKapasitasSlot } from "./checkout.js";
 import { cekBelumPersiapanJ04 } from "./terbit-otomatis.js";
+import { kunciGudangAktif, kunciZonaPenerima } from "./kunci-gudang.js";
 import {
   akun,
   alamat,
@@ -491,9 +495,13 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
 
     buatGrup: (m) =>
       db.transaction(async (tx) => {
-        // Belum ada baris grup: kunci pertama = slot_kirim (FOR SHARE), lalu akun × slot.
+        // Belum ada baris grup: kunci pertama = slot_kirim (FOR SHARE) → zona FOR SHARE → gudang FOR SHARE (T-078a)
+        // → tujuan → akun × slot. Gudang penerima dibaca di bawah kunci zona (tanpa baca ulang).
         const s = await bacaSlot(tx, m.slotKirimId, "share");
         if (!s) throw galatGrup("SLOT_TIDAK_DITEMUKAN");
+        const z = await kunciZonaPenerima(tx, s.zonaId);
+        if (!z) throw galatGrup("SLOT_TIDAK_DITEMUKAN");
+        if (!(await kunciGudangAktif(tx, z.gudangId))) throw galatGrup("GUDANG_NONAKTIF");
         const tujuan = await selesaikanTujuan(tx, m.akunId, m.tujuan);
         cekZona(tujuan.zonaId, s.zonaId);
         cekAntarTersedia(tujuan);
@@ -501,12 +509,6 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
         await kunciAkunSlot(tx, m.akunId, s.id);
         if (await punyaGrupDiSlot(tx, m.akunId, s.id)) throw galatGrup("SUDAH_PUNYA_GRUP_DI_SLOT");
         await wajibAkunBolehIkut(tx, m.akunId, m.sekarang);
-
-        const [z] = await tx
-          .select({ gudangId: zona.gudangId })
-          .from(zona)
-          .where(eq(zona.id, s.zonaId));
-        if (!z) throw galatGrup("SLOT_TIDAK_DITEMUKAN");
 
         let baris: BarisGrup | undefined;
         for (let i = 0; i < PERCOBAAN_KODE && !baris; i++) {
@@ -541,6 +543,8 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
         cekGrupMasihMengumpulkan(g);
         const s = await bacaSlot(tx, g.slotKirimId, "share");
         if (!s) throw galatGrup("SLOT_TIDAK_DITEMUKAN");
+        // T-078a: gudang pemenuhan grup FOR SHARE (gabung = pesanan baru di gudang itu).
+        if (!(await kunciGudangAktif(tx, g.gudangId))) throw galatGrup("GUDANG_NONAKTIF");
         // (T-069: gabung setelah batas terbit sudah ditolak `batasGabung` ≥ TTL → SLOT_TERLALU_DEKAT_CUTOFF.)
         cekSlotBolehGabung(s, m.sekarang, m.konfig);
         // CWE-367: gabung yang menunggu kunci sampai sesudah persiapan J-04 tidak boleh mencabut Siap semua.
@@ -570,6 +574,8 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
         const g = await kunciGrup(tx, m.kode);
         const s = await bacaSlot(tx, g.slotKirimId, "share");
         if (!s) throw galatGrup("SLOT_TIDAK_DITEMUKAN");
+        // T-078a: gudang FOR SHARE di posisinya; nonaktif hanya menolak PENAMBAHAN (mengurangi tetap boleh).
+        const gudangAktif = await kunciGudangAktif(tx, g.gudangId);
         const p = await kunciPesertaSaya(tx, g.id, m.akunId);
         // Bukan anggota → 404 (tidak membedakan grup ada/tidak, CWE-639).
         if (!p) throw galatGrup("GRUP_TIDAK_DITEMUKAN");
@@ -600,6 +606,7 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
           qtyBaru: m.qty,
           jumlahBaris: jml?.n ?? 0,
         });
+        if (m.qty > qtyLama && !gudangAktif) throw galatGrup("GUDANG_NONAKTIF");
         if (m.qty > qtyLama) {
           // Akun dibekukan tidak bisa menambah barang (B-13); mengurangi tetap boleh.
           const st = await statusAkun(tx, m.akunId);
@@ -797,6 +804,8 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
         const tujuan = slotR.find((x) => x.id === m.slotTujuanId);
         if (!asal) throw galatGrup("SLOT_TIDAK_DITEMUKAN");
         if (!tujuan) throw galatGrup("SLOT_TUJUAN_TIDAK_VALID");
+        // T-078a: gudang pemenuhan FOR SHARE sesudah kedua slot.
+        if (!(await kunciGudangAktif(tx, g.gudangId))) throw galatGrup("GUDANG_NONAKTIF");
         cekPindahSlotHost({ grup: g, asal, tujuan, sekarang: m.sekarang, konfig: m.konfig });
         cekBelumLewatBatasTerbit(asal.cutOffPada, m.konfig.ttlMenit, m.sekarang);
         await cekBelumPersiapanJ04(tx, g.id);

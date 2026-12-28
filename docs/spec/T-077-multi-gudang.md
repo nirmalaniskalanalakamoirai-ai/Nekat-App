@@ -140,7 +140,7 @@ setiap rute terdaftar. Selisih → tes gagal. Rute yang dipindah ke GUDANG tanpa
 | Transaksi | Urutan |
 |---|---|
 | Sinkron lokasi (CLI) | advisory `7015002` → semua `zona` **FOR NO KEY UPDATE** (urut id) → `drop_point` FOR NO KEY UPDATE (urut id) → `gudang` FOR NO KEY UPDATE (urut id) → baca ulang pemakaian → UPDATE/INSERT → DELETE di savepoint dengan `lock_timeout` (gagal → nonaktifkan) → naikkan `lokasi.versi_sinkron` |
-| `buatGrup` | `slot_kirim` FOR SHARE → `zona` FOR SHARE → `gudang` FOR SHARE (cek `aktif`, baca ulang `zona.gudang_id`) → `selesaikanTujuan` (alamat FOR SHARE; drop point **tanpa kunci**) → advisory `(akun, slot)` → insert grup/peserta → `akun` FOR SHARE |
+| `buatGrup` | `slot_kirim` FOR SHARE → `zona` FOR SHARE → `gudang` FOR SHARE (cek `aktif`; `zona.gudang_id` dibaca di bawah kunci zona, tanpa baca ulang) → `selesaikanTujuan` (alamat FOR SHARE; drop point **tanpa kunci**) → advisory `(akun, slot)` → insert grup/peserta → `akun` FOR SHARE |
 | Pesanan individu | advisory `(akun, kunci)` → `slot_kirim` FOR SHARE → `zona` FOR SHARE → `gudang` FOR SHARE → stok → modal → [kapasitas] → invoice → … |
 | Gabung / ubah keranjang / terbit (K-22, K-39) / pindah slot host | `grup` FOR UPDATE → `slot_kirim` FOR SHARE (kedua slot urut id untuk pindah) → `gudang` FOR SHARE (`grup.gudang_id`) → stok / advisory → … |
 | Cut-off, picking diterima (INSERT paket), status paket, COD, daftar antar | **tanpa** kunci gudang/zona; FK INSERT = KEY SHARE (cocok dengan NO KEY UPDATE) |
@@ -186,8 +186,9 @@ Branch `task/T-078a-config-sinkron-multi-gudang`.
      FK 23503, baris dinonaktifkan dan dicatat.
    - Sinkron tidak pernah mengunci slot, grup, reservasi, peserta, invoice, atau saldo.
 6. **Kunci pembaca (S-06, S-07, O1).**
-   - `buatGrup` dan pesanan individu mengunci `zona` FOR SHARE, lalu `gudang` FOR SHARE, seperti di §4. Bila
-     `zona.gudang_id` berubah di antara baca dan kunci → ulangi.
+   - `buatGrup` dan pesanan individu mengunci `zona` FOR SHARE, lalu `gudang` FOR SHARE, seperti di §4.
+     `zona.gudang_id` dibaca di bawah kunci zona (tidak bisa berubah sampai commit). Pesanan individu yang gudang
+     rencananya berbeda dari gudang terkunci → ulangi (`RencanaBasi`).
    - Gabung, ubah keranjang, terbit tagihan (manual K-22 dan otomatis K-39), dan pindah slot host mengunci `gudang`
      FOR SHARE dari `grup.gudang_id` sesudah slot.
    - Transaksi grup tidak mengambil FOR SHARE/UPDATE pada `drop_point`.

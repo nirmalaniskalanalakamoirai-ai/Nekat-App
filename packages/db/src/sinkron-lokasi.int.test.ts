@@ -64,7 +64,13 @@ describe.skipIf(!URL_ADMIN)("sinkron lokasi T-015b (PostgreSQL nyata)", () => {
       )
     )[0]?.n ?? -1;
   const sinkron = (k: KonfigLokasi, kering = false, paksa = false) =>
-    sinkronLokasi(db, k, { izinkanUji: true, kering, paksa, sidikKonfig: "abc123" });
+    sinkronLokasi(db, k, {
+      izinkanUji: true,
+      kering,
+      paksa,
+      sidikKonfig: "abc123",
+      multiGudangAktif: true,
+    });
 
   beforeAll(async () => {
     const admin = new pg.Client({ connectionString: URL_ADMIN });

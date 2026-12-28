@@ -1,0 +1,171 @@
+// T-078a (O6, spec §5.1 butir 12 & §10): pra-cek baca-saja sebelum deploy T-078a, T-079, T-080a, T-080b.
+// Melaporkan hitungan + id (tanpa PII: hanya UUID / kode_konfig). Transaksi read-only: tidak menulis apa pun.
+// Data yang melanggar diperbaiki MANUSIA (tercatat), bukan oleh migrasi. Aturan yang tabel/kolomnya belum ada
+// dilewati dengan catatan.
+import { sql, type SQL } from "drizzle-orm";
+import type { Db } from "./koneksi.js";
+
+type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
+
+/** Id yang dicantumkan per aturan (sisanya cukup jumlahnya). Nilai teknis. */
+export const MAKS_ID_TEMUAN = 50;
+
+export type AturanMultiGudang =
+  | "Z02_DROP_POINT_GUDANG_ZONA"
+  | "MGI2_RESERVASI_GUDANG_PEMENUHAN"
+  | "GRUP_PESANAN_GUDANG_RESERVASI"
+  | "DAFTAR_ANTAR_CAMPUR_GUDANG"
+  | "SLOT_PAKET_CAMPUR_GUDANG"
+  | "PAKET_DAFTAR_ANTAR_GUDANG_NULL"
+  | "ADMIN_OPERASIONAL_GUDANG_TANPA_CAKUPAN";
+
+export interface TemuanMultiGudang {
+  readonly aturan: AturanMultiGudang;
+  readonly jumlah: number;
+  /** Maks. `MAKS_ID_TEMUAN` id (UUID atau kode_konfig), urut. */
+  readonly ids: readonly string[];
+  /** Diisi bila aturan dilewati (tabel/kolom belum ada); jumlah = 0. */
+  readonly dilewati?: string;
+}
+
+export interface HasilPeriksaMultiGudang {
+  readonly temuan: readonly TemuanMultiGudang[];
+}
+
+async function ada(tx: Tx, tabel: string, kolom?: string): Promise<boolean> {
+  const r = await tx.execute(
+    kolom === undefined
+      ? sql`SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = ${tabel}`
+      : sql`SELECT 1 FROM information_schema.columns
+             WHERE table_schema = 'public' AND table_name = ${tabel} AND column_name = ${kolom}`,
+  );
+  return r.rows.length > 0;
+}
+
+async function hitung(tx: Tx, aturan: AturanMultiGudang, idSql: SQL): Promise<TemuanMultiGudang> {
+  const r = await tx.execute<{ id: string }>(
+    sql`SELECT x.id::text AS id FROM (${idSql}) x ORDER BY 1`,
+  );
+  const ids = r.rows.map((b) => b.id);
+  return { aturan, jumlah: ids.length, ids: ids.slice(0, MAKS_ID_TEMUAN) };
+}
+
+const lewati = (aturan: AturanMultiGudang, alasan: string): TemuanMultiGudang => ({
+  aturan,
+  jumlah: 0,
+  ids: [],
+  dilewati: alasan,
+});
+
+/** Gudang pemenuhan paket (grup / pesanan individu). */
+const gudangPaket = sql`COALESCE(
+  (SELECT g.gudang_id FROM grup g WHERE g.id = pk.grup_id),
+  (SELECT pi.gudang_id FROM pesanan_individu pi WHERE pi.invoice_id = pk.invoice_id))`;
+
+export async function periksaMultiGudang(db: Db): Promise<HasilPeriksaMultiGudang> {
+  return db.transaction(
+    async (tx) => {
+      const temuan: TemuanMultiGudang[] = [];
+      // Z-02 (MG-I4): drop point yang gudangnya ≠ gudang zonanya.
+      temuan.push(
+        await hitung(
+          tx,
+          "Z02_DROP_POINT_GUDANG_ZONA",
+          sql`SELECT d.kode_konfig AS id FROM drop_point d JOIN zona z ON z.id = d.zona_id
+               WHERE d.gudang_id <> z.gudang_id`,
+        ),
+      );
+      // MG-I2: reservasi yang gudangnya ≠ gudang pemenuhan pemilik baris invoice.
+      const reservasiSalah = sql`
+        FROM reservasi_stok r
+        JOIN baris_invoice b ON b.id = r.baris_invoice_id
+        JOIN invoice i ON i.id = b.invoice_id
+        LEFT JOIN grup g ON g.id = i.grup_id
+        LEFT JOIN pesanan_individu pi ON pi.invoice_id = i.id
+       WHERE r.gudang_id IS DISTINCT FROM COALESCE(g.gudang_id, pi.gudang_id)`;
+      temuan.push(
+        await hitung(tx, "MGI2_RESERVASI_GUDANG_PEMENUHAN", sql`SELECT r.id ${reservasiSalah}`),
+      );
+      // Sisi pemilik: grup / pesanan individu yang punya reservasi di gudang lain.
+      temuan.push(
+        await hitung(
+          tx,
+          "GRUP_PESANAN_GUDANG_RESERVASI",
+          sql`SELECT DISTINCT COALESCE(g.id, pi.invoice_id) AS id ${reservasiSalah}`,
+        ),
+      );
+      // Daftar antar yang stopnya memuat paket dari > 1 gudang pemenuhan (wajib bersih sebelum T-080a).
+      temuan.push(
+        await hitung(
+          tx,
+          "DAFTAR_ANTAR_CAMPUR_GUDANG",
+          sql`SELECT s.daftar_antar_id AS id FROM daftar_antar_stop s JOIN paket pk ON pk.id = s.paket_id
+               GROUP BY s.daftar_antar_id HAVING count(DISTINCT ${gudangPaket}) > 1`,
+        ),
+      );
+      // Slot yang paketnya berasal dari > 1 gudang pemenuhan (sebelum T-080a, daftar antar & panel per slot akan
+      // mencampur muatan; ADR-0002 §4.2).
+      temuan.push(
+        await hitung(
+          tx,
+          "SLOT_PAKET_CAMPUR_GUDANG",
+          sql`SELECT pk.slot_kirim_id AS id FROM paket pk
+               GROUP BY pk.slot_kirim_id HAVING count(DISTINCT ${gudangPaket}) > 1`,
+        ),
+      );
+      // T-080a: kolom gudang_id paket/daftar antar belum ada sebelum T-080a.
+      if ((await ada(tx, "paket", "gudang_id")) && (await ada(tx, "daftar_antar", "gudang_id"))) {
+        temuan.push(
+          await hitung(
+            tx,
+            "PAKET_DAFTAR_ANTAR_GUDANG_NULL",
+            sql`SELECT id FROM paket WHERE gudang_id IS NULL
+                UNION ALL SELECT id FROM daftar_antar WHERE gudang_id IS NULL`,
+          ),
+        );
+      } else {
+        temuan.push(
+          lewati(
+            "PAKET_DAFTAR_ANTAR_GUDANG_NULL",
+            "kolom gudang_id paket/daftar_antar belum ada (T-080a)",
+          ),
+        );
+      }
+      // T-078b: admin operasional_gudang tanpa cakupan.
+      if (await ada(tx, "admin_gudang")) {
+        temuan.push(
+          await hitung(
+            tx,
+            "ADMIN_OPERASIONAL_GUDANG_TANPA_CAKUPAN",
+            sql`SELECT ap.admin_id AS id FROM admin_peran ap
+                 WHERE ap.peran_kode = 'operasional_gudang'
+                   AND NOT EXISTS (SELECT 1 FROM admin_gudang ag WHERE ag.admin_id = ap.admin_id)`,
+          ),
+        );
+      } else {
+        temuan.push(
+          lewati("ADMIN_OPERASIONAL_GUDANG_TANPA_CAKUPAN", "tabel admin_gudang belum ada (T-078b)"),
+        );
+      }
+      return { temuan };
+    },
+    { accessMode: "read only" },
+  );
+}
+
+/** Keluaran CLI: satu baris per aturan (tanpa PII). */
+export function teksTemuanMultiGudang(h: HasilPeriksaMultiGudang): string[] {
+  const baris = h.temuan.map((t) => {
+    if (t.dilewati !== undefined) return `DILEWATI ${t.aturan}: ${t.dilewati}`;
+    if (t.jumlah === 0) return `OK ${t.aturan}: 0`;
+    const sisa = t.jumlah > t.ids.length ? ` (+${String(t.jumlah - t.ids.length)} lainnya)` : "";
+    return `TEMUAN ${t.aturan}: ${String(t.jumlah)} — ${t.ids.join(", ")}${sisa}`;
+  });
+  const total = h.temuan.reduce((n, t) => n + t.jumlah, 0);
+  baris.push(
+    total === 0
+      ? "Pra-cek multi-gudang: bersih."
+      : `Pra-cek multi-gudang: ${String(total)} temuan. Perbaiki data (tercatat) sebelum migrasi.`,
+  );
+  return baris;
+}

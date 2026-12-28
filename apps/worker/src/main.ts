@@ -37,6 +37,10 @@ import {
   buatRepoTerbitOtomatis,
   LayananCheckout,
   LayananKatalog,
+  bacaMultiGudangAktif,
+  bacaStatusLokasiDb,
+  ENV_MULTI_GUDANG,
+  rencanakanSinkronLokasi,
 } from "@nekat/db";
 import {
   alertCutoffTertahan,
@@ -70,6 +74,7 @@ import { daftarkanJobAlertTertahan, daftarkanJobTtl, pengirimTtl } from "./ttl/j
 import { daftarkanJobWa } from "./wa/jobs.js";
 import { jalankanTerbitOtomatis } from "./terbit-otomatis/job.js";
 import { muatKonfigLokasiWorker } from "./terbit-otomatis/lokasi.js";
+import { daftarkanJobDriftLokasi, jalankanCekDriftLokasi } from "./lokasi/drift.js";
 import { catatPengirimWa } from "./wa/log.js";
 import { jalankanPengingatBayar, jalankanPengingatGrup } from "./wa/pengingat.js";
 import {
@@ -376,6 +381,26 @@ await daftarkanJobCekTimpaan(boss, async () => {
     },
   });
   if (h.jumlah > 0) console.info(JSON.stringify({ job: "cek-timpaan", ...h }));
+});
+
+// T-078a (CB-7): drift harian config/lokasi.json ↔ DB → satu alert LOKASI_BELUM_DISINKRON per hari WIB (hitungan
+// langkah saja, tanpa koordinat/PII). Tidak menyinkron sendiri. Config tidak ada → tidak ada yang dibandingkan.
+await daftarkanJobDriftLokasi(boss, async () => {
+  const h = await jalankanCekDriftLokasi({
+    rencana: async () => {
+      const k = await muatKonfigLokasiWorker(konfigurasi.terbitOtomatis.lokasiConfig);
+      if (k === null) return null;
+      return rencanakanSinkronLokasi(k, await bacaStatusLokasiDb(db), {
+        multiGudangAktif: bacaMultiGudangAktif(process.env[ENV_MULTI_GUDANG]),
+      });
+    },
+    alert: async (a) => {
+      const baru = await pencatatAlert(a);
+      if (baru) alertOperasional(a.kode, a.ref, "lokasi");
+      return baru;
+    },
+  });
+  if (h.langkah + h.konflik > 0) console.info(JSON.stringify({ job: "drift-lokasi", ...h }));
 });
 
 // T-041: J-16 laporan harian owner 06.07 WIB (N-09) → laporan_harian + outbox WA-30 (hitungan saja, N-11).

@@ -25,6 +25,7 @@ import {
   sku,
   stokLokasi,
 } from "../skema/index.js";
+import { gudangPunyaPekerjaan } from "./pekerjaan-lokasi.js";
 
 /** ID NEKAT = UUID kanonik huruf kecil; lainnya dianggap tidak dikenal (tanpa normalisasi). */
 const POLA_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -73,10 +74,13 @@ export function buatPemetaanSumberPg(db: Db): PemetaanSumberInventori {
     async lokasiKeSumber(lokasiId) {
       if (!POLA_UUID.test(lokasiId)) return null;
       // DEFAULT SEMENTARA (IG-03): kode lokasi Gudang = gudang.kode_konfig.
+      // T-078a (K2, S-02): SETIAP gudang yang ada dipetakan, aktif atau tidak — `aktif` hanya menutup pesanan
+      // baru. Gudang dinonaktifkan paksa yang masih punya grup/pesanan tetap memakai stok nyata saat cut-off &
+      // picking (bukan stok 0 → alokasi 0 → refund massal). null hanya bila id tidak ada.
       const [b] = await db
         .select({ kode: gudang.kodeKonfig })
         .from(gudang)
-        .where(and(eq(gudang.id, lokasiId), eq(gudang.aktif, true)))
+        .where(eq(gudang.id, lokasiId))
         .limit(1);
       return b?.kode ?? null;
     },
@@ -168,10 +172,11 @@ export function buatRepoSinkronInventori(db: Db): RepoSinkronInventori {
     },
 
     async lokasiAktif() {
+      // T-078a (K2, S-02): gudang aktif + gudang nonaktif yang masih punya pekerjaan berjalan, urut id.
       const baris = await db
         .select({ id: gudang.id })
         .from(gudang)
-        .where(eq(gudang.aktif, true))
+        .where(sql`${gudang.aktif} OR ${gudangPunyaPekerjaan("gudang")}`)
         .orderBy(asc(gudang.id));
       return baris.map((b) => b.id);
     },

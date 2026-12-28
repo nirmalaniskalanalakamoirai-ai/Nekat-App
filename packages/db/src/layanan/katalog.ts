@@ -12,6 +12,7 @@ import {
   type KonfigurasiHarga,
   type ModalKatalog,
   type PembacaSnapshotInventori,
+  type PetaZonaGudang,
   type RepoKatalog,
   type SatuanDitahan,
   type SnapshotKatalog,
@@ -30,6 +31,11 @@ export interface OpsiLayananKatalog {
   readonly maksUmurDataMenit: number;
   /** Umur cache snapshot (ms). 0 = tanpa cache. */
   readonly cacheMs?: number;
+  /**
+   * T-078a (O2): jeda maksimum antar-pembacaan stempel `lokasi.versi_sinkron` (ms; nilai teknis, bawaan 5.000).
+   * Pemetaan zona → gudang dimuat ulang bila stempel berubah (sinkron berjalan di proses CLI terpisah).
+   */
+  readonly cekVersiLokasiMs?: number;
   readonly sekarang?: () => Date;
   /**
    * K-42: laporan satuan jual yang ditahan (tidak tayang). Dipanggil hanya bila daftarnya berubah
@@ -50,6 +56,8 @@ export class LayananKatalog {
   readonly #cache = new Map<string, EntriCache<SnapshotKatalog>>();
   readonly #cacheGudang = new Map<string, EntriCache<string | null>>();
   #tandaDitahanTerakhir = "";
+  #peta: { readonly data: PetaZonaGudang; dicekPada: number } | null = null;
+  #muatPeta: Promise<PetaZonaGudang> | null = null;
 
   constructor(opsi: OpsiLayananKatalog) {
     this.#o = opsi;
@@ -71,6 +79,48 @@ export class LayananKatalog {
       });
     }
     return janji;
+  }
+
+  /**
+   * T-078a (K3, S-03): `gudang.id` penerima zona dari DB (`zona.gudang_id`, sinkron terakhir yang diterima), BUKAN
+   * dari berkas config. null = zona belum ada/aktif di DB (config ≠ DB → pemanggil 503). Repo tanpa
+   * `petaZonaGudang` (palsu tes lama) → gudang zona di config (`kodeGudangKonfig`), perilaku Fase 1.
+   */
+  async idGudangZona(zonaKode: string, kodeGudangKonfig: string): Promise<string | null> {
+    if (!this.#o.repo.petaZonaGudang) return this.idGudang(kodeGudangKonfig);
+    return (await this.#petaTerkini()).peta.get(zonaKode) ?? null;
+  }
+
+  /**
+   * Cache pemetaan yang divalidasi stempel versi (O2): stempel dibaca paling lama tiap `cekVersiLokasiMs`; berubah
+   * → muat ulang. Satu pemuatan untuk permintaan serentak; gagal → tidak disimpan (permintaan berikut mencoba lagi).
+   */
+  async #petaTerkini(): Promise<PetaZonaGudang> {
+    const kini = this.#sekarang().getTime();
+    const jeda = this.#o.cekVersiLokasiMs ?? 5_000;
+    const ada = this.#peta;
+    if (ada && kini - ada.dicekPada < jeda) return ada.data;
+    if (this.#muatPeta) return this.#muatPeta;
+    const repo = this.#o.repo;
+    const janji = (async () => {
+      if (ada && repo.versiLokasi) {
+        const versi = await repo.versiLokasi();
+        if (versi === ada.data.versi) {
+          ada.dicekPada = kini;
+          return ada.data;
+        }
+      }
+      if (!repo.petaZonaGudang) throw new Error("repo katalog tanpa petaZonaGudang");
+      const data = await repo.petaZonaGudang();
+      this.#peta = { data, dicekPada: kini };
+      return data;
+    })();
+    this.#muatPeta = janji;
+    try {
+      return await janji;
+    } finally {
+      this.#muatPeta = null;
+    }
   }
 
   /** Snapshot untuk gudang/cabang penerima pesanan (F-20: stok dicek di cabang itu). */

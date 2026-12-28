@@ -9,7 +9,7 @@
 import type { FastifyRequest } from "fastify";
 import type { AutentikasiPembeli } from "../pembeli/autentikasi.js";
 import type { KonteksGrup } from "../grup/layanan.js";
-import type { KonteksHargaKatalog, PenentuKonteksHarga } from "./rute.js";
+import type { KonteksHargaKatalog, LokasiKatalog, PenentuKonteksHarga } from "./rute.js";
 
 export interface OpsiKonteksSesi {
   readonly autentikasi: AutentikasiPembeli;
@@ -22,21 +22,30 @@ export interface OpsiKonteksSesi {
 
 const POLA_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-/** Keputusan murni dari daftar grup berjalan (diuji terpisah). */
+/**
+ * Keputusan murni dari daftar grup berjalan (diuji terpisah).
+ * T-078a (S-04): grup tunggal yang berjalan DI ZONA YANG DIMINTA → gudang snapshot = gudang pemenuhan grup
+ * (`grup.gudang_id`), walau zona sudah dipindah ke gudang lain; perbandingan gudang memakai gudang itu.
+ */
 export function konteksDariGrup(
   grup: readonly Pick<KonteksGrup, "keadaan" | "syarat">[],
-  gudangId: string,
+  lokasi: LokasiKatalog,
 ): KonteksHargaKatalog {
   const satu = grup.length === 1 ? grup[0] : undefined;
   if (!satu) return { grupBerlaku: false };
   const g = satu.keadaan.grup;
   const berjalan =
     (g.status === "DIBUKA" || g.status === "AKTIF") && g.tagihanDiterbitkanPada === null;
-  return { grupBerlaku: berjalan && g.gudangId === gudangId && satu.syarat.terpenuhi };
+  const diZona = berjalan && lokasi.zonaKode !== null && g.zonaKode === lokasi.zonaKode;
+  const gudangId = diZona ? g.gudangId : lokasi.gudangId;
+  return {
+    grupBerlaku: berjalan && g.gudangId === gudangId && satu.syarat.terpenuhi,
+    ...(gudangId !== lokasi.gudangId ? { gudangId } : {}),
+  };
 }
 
 export function buatKonteksHargaSesi(o: OpsiKonteksSesi): PenentuKonteksHarga {
-  return async (req: FastifyRequest, gudangId: string) => {
+  return async (req: FastifyRequest, lokasi: LokasiKatalog) => {
     // Tanpa cookie sama sekali → tamu tanpa menyentuh DB sesi.
     if (!req.headers.cookie) return null;
     const sesi = await o.autentikasi(req);
@@ -44,6 +53,6 @@ export function buatKonteksHargaSesi(o: OpsiKonteksSesi): PenentuKonteksHarga {
     const akunId = typeof sesi.akunId === "string" ? sesi.akunId.toLowerCase() : "";
     if (!POLA_UUID.test(akunId)) return null;
     const satu = await o.grupTunggal(akunId);
-    return konteksDariGrup(satu ? [satu] : [], gudangId);
+    return konteksDariGrup(satu ? [satu] : [], lokasi);
   };
 }

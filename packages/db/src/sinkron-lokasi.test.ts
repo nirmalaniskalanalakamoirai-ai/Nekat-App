@@ -1,8 +1,11 @@
 // Unit: rencana sinkron config → DB (fungsi murni, tanpa database).
 import { bacaKonfigLokasi, type KonfigLokasi } from "@nekat/shared";
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
+  bacaMultiGudangAktif,
   rencanakanSinkronLokasi,
+  ringkasPerGudang,
   teksPerubahanLokasi,
   type PemakaianAktifLokasi,
   type StatusLokasiDb,
@@ -99,6 +102,7 @@ describe("rencanakanSinkronLokasi", () => {
       langkah: [],
       konflik: [],
       konflikPemakaian: [],
+      peringatan: [],
     });
   });
 
@@ -296,7 +300,7 @@ describe("rencanakanSinkronLokasi", () => {
           gudangGrupBelumFinal: ["g-uji"],
         },
       });
-      expect(r).toEqual({ langkah: [], konflik: [], konflikPemakaian: [] });
+      expect(r).toEqual({ langkah: [], konflik: [], konflikPemakaian: [], peringatan: [] });
     });
 
     it("zona pindah gudang saat slot DIBUKA → konflik; tanpa pemakaian → boleh", () => {
@@ -334,5 +338,163 @@ describe("rencanakanSinkronLokasi", () => {
     expect(
       teksPerubahanLokasi({ aksi: "LEPAS", jenis: "zona", kode: "z", hasil: "DINONAKTIFKAN" }),
     ).toBe("- zona z → DINONAKTIFKAN");
+  });
+
+  describe("T-078a", () => {
+    const duaGudang = () =>
+      konfig((x) => {
+        x.gudang.push({ kode: "g-dua", nama: "Cabang", jenis: "CABANG", lat: -6.3, lng: 106.7 });
+      });
+
+    it("TC-MG-003: pagar K7 — MULTI_GUDANG_AKTIF bukan true + 2 gudang → konflik keras yang menyebut env; true → lolos", () => {
+      const mati = rencanakanSinkronLokasi(duaGudang(), sesuai());
+      expect(mati.konflik).toHaveLength(1);
+      expect(mati.konflik[0]).toMatch(
+        /2 gudang aktif.*MULTI_GUDANG_AKTIF bukan true.*tidak bisa --paksa/,
+      );
+      expect(
+        rencanakanSinkronLokasi(duaGudang(), sesuai(), { multiGudangAktif: false }).konflik,
+      ).toEqual(mati.konflik);
+      expect(
+        rencanakanSinkronLokasi(duaGudang(), sesuai(), { multiGudangAktif: true }).konflik,
+      ).toEqual([]);
+      // Satu gudang: tidak terpengaruh pagar (perilaku Fase 1).
+      expect(rencanakanSinkronLokasi(konfig(), sesuai()).konflik).toEqual([]);
+      expect(bacaMultiGudangAktif("true")).toBe(true);
+      for (const v of [undefined, "", "false", "TRUE", "1", " true"]) {
+        expect(bacaMultiGudangAktif(v)).toBe(false);
+      }
+    });
+
+    it("TC-MG-004: pemakaian Z-03 menghitung pesanan individu berjalan & paket belum akhir", () => {
+      const s = sesuai();
+      const status: StatusLokasiDb = {
+        ...s,
+        gudang: [
+          ...s.gudang,
+          { id: "9", kode: "g-dua", nama: "Cabang", jenis: "CABANG", aktif: true },
+        ],
+        pemakaian: {
+          zonaSlotDibuka: [],
+          zonaGrupBelumFinal: [],
+          dropPointPesertaHidup: [],
+          gudangGrupBelumFinal: [],
+          zonaPesananIndividu: ["z-uji"],
+          dropPointPesananIndividu: ["dp-b"],
+          gudangPesananIndividu: [],
+          zonaPaketBerjalan: ["z-uji"],
+          dropPointPaketBerjalan: [],
+          gudangPaketBerjalan: ["g-dua"],
+        },
+      };
+      // Zona pindah ke g-dua (masih ada pesanan individu & paket) dan dp-b dilepas; g-uji tetap.
+      const k = konfig((x) => {
+        x.gudang.push({ kode: "g-dua", nama: "Cabang", jenis: "CABANG", lat: -6.3, lng: 106.7 });
+        const z = x.zona[0];
+        if (z) {
+          z.gudang = "g-dua";
+          z.dropPoint = z.dropPoint.filter((d) => d.kode === "dp-a");
+        }
+      });
+      expect(
+        rencanakanSinkronLokasi(k, status, { multiGudangAktif: true }).konflikPemakaian,
+      ).toEqual([
+        "zona z-uji pindah gudang g-uji → g-dua saat masih ada pesanan individu berjalan & paket belum selesai",
+        "drop point dp-b dilepas saat masih dipilih pesanan individu berjalan",
+      ]);
+      // Gudang dengan paket belum selesai dilepas → konflik pemakaian.
+      const tanpaDua = rencanakanSinkronLokasi(konfig(), status);
+      expect(tanpaDua.konflikPemakaian).toEqual([
+        "gudang g-dua dilepas saat masih memenuhi paket belum selesai",
+      ]);
+    });
+
+    it("Z-02: drop point NONAKTIF di zona yang pindah gudang ikut dipindah (tetap nonaktif); idempoten", () => {
+      const s = sesuai();
+      const status: StatusLokasiDb = {
+        ...s,
+        gudang: [
+          ...s.gudang,
+          { id: "9", kode: "g-dua", nama: "Cabang", jenis: "CABANG", aktif: true },
+        ],
+        dropPoint: [
+          ...s.dropPoint,
+          {
+            id: "7",
+            kode: "dp-mati",
+            zona: "z-uji",
+            gudang: "g-uji",
+            nama: "Mati",
+            alamatPublik: null,
+            jamAmbil: null,
+            aktif: false,
+          },
+        ],
+      };
+      const k = konfig((x) => {
+        x.gudang.push({ kode: "g-dua", nama: "Cabang", jenis: "CABANG", lat: -6.3, lng: 106.7 });
+        const z = x.zona[0];
+        if (z) z.gudang = "g-dua";
+      });
+      const r = rencanakanSinkronLokasi(k, status, { multiGudangAktif: true });
+      expect(r.langkah.find((l) => l.kode === "dp-mati")).toEqual({
+        aksi: "UBAH",
+        jenis: "drop_point",
+        kode: "dp-mati",
+        sebelum: { gudang: "g-uji" },
+        sesudah: { gudang: "g-dua" },
+      });
+      // Sudah ikut → tidak ada langkah untuknya.
+      const sesudah: StatusLokasiDb = {
+        ...status,
+        dropPoint: status.dropPoint.map((d) =>
+          d.kode === "dp-mati" ? { ...d, gudang: "g-dua" } : d,
+        ),
+      };
+      expect(
+        rencanakanSinkronLokasi(k, sesudah, { multiGudangAktif: true }).langkah.some(
+          (l) => l.kode === "dp-mati",
+        ),
+      ).toBe(false);
+    });
+
+    it("TC-MG-002 (rencana): peringatan tumpang tindih ada di rencana; ringkas per gudang", () => {
+      const k = konfig((x) => {
+        x.gudang.push({ kode: "g-dua", nama: "Cabang", jenis: "CABANG", lat: -6.3, lng: 106.7 });
+        x.zona.push({
+          kode: "z-dua",
+          namaKelurahan: "Kelurahan Dua",
+          gudang: "g-dua",
+          dropPoint: [{ kode: "dp-c", nama: "DP C", lat: -6.2, lng: 106.62, radiusMeter: 2000 }],
+        });
+      });
+      const r = rencanakanSinkronLokasi(k, sesuai(), { multiGudangAktif: true });
+      expect(r.peringatan).toEqual([
+        "drop point dp-a (zona z-uji, gudang g-uji) tumpang tindih dengan dp-c (zona z-dua, gudang g-dua)",
+        "drop point dp-b (zona z-uji, gudang g-uji) tumpang tindih dengan dp-c (zona z-dua, gudang g-dua)",
+      ]);
+      expect(ringkasPerGudang(k, r)).toEqual([
+        { kode: "g-uji", zona: ["z-uji"], langkah: 0 },
+        { kode: "g-dua", zona: ["z-dua"], langkah: 3 },
+      ]);
+    });
+
+    it("config contoh multi-gudang sah (2 gudang, zona masing-masing, tanpa tumpang tindih)", () => {
+      const k = bacaKonfigLokasi(
+        JSON.parse(
+          readFileSync(
+            new URL("../../../config/lokasi.multi-gudang.example.json", import.meta.url),
+            "utf8",
+          ),
+        ) as unknown,
+      );
+      expect(k.uji).toBe(true);
+      expect(k.gudang.map((g) => g.jenis).sort()).toEqual(["CABANG", "PUSAT"]);
+      for (const g of k.gudang) expect(k.zona.some((z) => z.gudang === g.kode)).toBe(true);
+      const r = rencanakanSinkronLokasi(k, KOSONG, { multiGudangAktif: true });
+      expect(r.konflik).toEqual([]);
+      expect(r.peringatan).toEqual([]);
+      expect(rencanakanSinkronLokasi(k, KOSONG).konflik).toHaveLength(1);
+    });
   });
 });
