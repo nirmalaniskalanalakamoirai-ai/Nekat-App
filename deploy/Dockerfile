@@ -16,7 +16,7 @@
 
 # ---------------------------------------------------------------------------------------------------
 # Tahap 1: dependensi (lockfile beku). Hanya berkas lockfile → cache layer bertahan selama lockfile sama.
-FROM node:22.23.4-bookworm-slim AS dasar
+FROM node:26.15.1-bookworm-slim AS dasar
 ENV PNPM_HOME=/pnpm \
     PATH=/pnpm:$PATH \
     TZ=UTC \
@@ -61,7 +61,7 @@ RUN pnpm --filter @nekat/web run build \
 
 # ---------------------------------------------------------------------------------------------------
 # Target api. Kode milik root & hanya-baca untuk user `node` (uid 1000) yang menjalankan proses.
-FROM node:22.23.4-bookworm-slim AS api
+FROM node:26.15.1-bookworm-slim AS api
 ENV TZ=UTC \
     HOST=0.0.0.0 \
     PORT=3000 \
@@ -81,7 +81,7 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 CMD ["nod
 CMD ["node", "dist/server.js"]
 
 # ---------------------------------------------------------------------------------------------------
-FROM node:22.23.4-bookworm-slim AS worker
+FROM node:26.15.1-bookworm-slim AS worker
 # T-069: J-04 terbit otomatis membaca config zona yang SAMA dengan API (di-mount ke /app/konfig).
 ENV TZ=UTC \
     LOKASI_CONFIG=konfig/lokasi.json
