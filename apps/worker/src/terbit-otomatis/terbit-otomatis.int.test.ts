@@ -448,7 +448,7 @@ describe.skipIf(!URL_ADMIN)("T-069 J-04 terbit otomatis (PostgreSQL nyata)", () 
 
   it("CO-01/K-11: pilihan dibuka sebelum batas (WA-08c, tanpa WA-06c); lanjut harga satuan (walau belum Siap) → yang tidak memilih BATAL, tagihan harga satuan, grup lanjut_satuan", async () => {
     // Grup < minimum: anggota tidak bisa menekan Siap (tagihan tidak terhitung); memilih lanjut = persetujuan.
-    const g = await grupUji([{ host: true }, { siap: false }]);
+    const g = await grupUji([{ host: true, siap: false }, { siap: false }]);
     jam = new Date(g.batas.getTime() - 4 * MENIT);
     await jalankan();
     const gr = await grupRow(g.grupId);
@@ -477,6 +477,8 @@ describe.skipIf(!URL_ADMIN)("T-069 J-04 terbit otomatis (PostgreSQL nyata)", () 
       ],
     ).toBe("K11_TIDAK_LANJUT");
     expect((await outboxWa(g.grupId, "grup_batal")).map((x) => x.akun)).toEqual([g.akun[0]]);
+    // Grup < minimum: tidak ada yang dikeluarkan BELUM_SIAP (Siap mustahil, tanpa WA-06c).
+    expect(await outboxWa(g.grupId, "grup_dikeluarkan_belum_siap")).toHaveLength(0);
     const akhir = await grupRow(g.grupId);
     expect(akhir["status"]).toBe("TAGIHAN_TERBIT");
     expect(akhir["lanjut_satuan"]).toBe(true);
@@ -503,7 +505,12 @@ describe.skipIf(!URL_ADMIN)("T-069 J-04 terbit otomatis (PostgreSQL nyata)", () 
   });
 
   it("K-11 default: pilihan dibuka tanpa pilihan lanjut → grup BATAL SYARAT_GRUP_TIDAK_TERPENUHI + WA-08b", async () => {
-    const g = await grupUji([{ host: true }, {}, { berbarang: false }]);
+    // Grup < minimum tidak bisa menekan Siap: fixture tanpa Siap.
+    const g = await grupUji([
+      { host: true, siap: false },
+      { siap: false },
+      { berbarang: false, siap: false },
+    ]);
     jam = new Date(g.batas.getTime() - 2 * MENIT);
     await jalankan();
     jam = new Date(g.batas.getTime() + 1_000);
@@ -517,18 +524,74 @@ describe.skipIf(!URL_ADMIN)("T-069 J-04 terbit otomatis (PostgreSQL nyata)", () 
     );
     expect(await tagihan(g.grupId)).toHaveLength(0);
     for (const p of g.peserta) expect(await statusPeserta(p)).toBe("BATAL");
+    expect(await outboxWa(g.grupId, "grup_dikeluarkan_belum_siap")).toHaveLength(0);
+  });
+
+  it("K-11 tanpa seorang pun Siap (grup < minimum): tidak ada DIKELUARKAN BELUM_SIAP; LANJUT ditagih harga satuan, sisanya BATAL K-11 + WA-08b", async () => {
+    const g = await grupUji([
+      { host: true, siap: false },
+      { siap: false },
+      { siap: false },
+      { siap: false, berbarang: false },
+    ]);
+    jam = new Date(g.batas.getTime() - 3 * MENIT);
+    await jalankan();
+    expect(await outboxWa(g.grupId, "grup_peringatan_keluar")).toHaveLength(0);
+    expect((await grupRow(g.grupId))["pilihan_gagal_dibuka_pada"]).not.toBeNull();
+    const layanan = layananDengan(sekarang);
+    await layanan.ubahPilihanGagal(g.akun[1] ?? "", g.kode, "LANJUT_SATUAN");
+    await layanan.ubahPilihanGagal(g.akun[2] ?? "", g.kode, "LANJUT_SATUAN");
+
+    jam = new Date(g.batas.getTime() + 1_000);
+    const r = await jalankan();
+    expect(r.terbit).toBe(1);
+    expect(await outboxWa(g.grupId, "grup_dikeluarkan_belum_siap")).toHaveLength(0);
+    expect(
+      await angka(
+        `SELECT count(*)::int AS v FROM peserta_grup WHERE grup_id = $1 AND status = 'DIKELUARKAN'`,
+        [g.grupId],
+      ),
+    ).toBe(0);
+    expect(await statusPeserta(g.peserta[0] ?? "")).toBe("BATAL");
+    expect(
+      (await q(`SELECT alasan_keluar FROM peserta_grup WHERE id = $1`, [g.peserta[0]]))[0]?.[
+        "alasan_keluar"
+      ],
+    ).toBe("K11_TIDAK_LANJUT");
+    expect((await outboxWa(g.grupId, "grup_batal")).map((x) => x.akun)).toEqual([g.akun[0]]);
+    expect((await outboxWa(g.grupId, "grup_batal"))[0]?.parameter["alasan"]).toBe(
+      "SYARAT_GRUP_TIDAK_TERPENUHI",
+    );
+    // Peserta tanpa barang tidak dibatalkan dan tidak ditagih.
+    expect(await statusPeserta(g.peserta[3] ?? "")).toBe("AKTIF");
+    const akhir = await grupRow(g.grupId);
+    expect(akhir["lanjut_satuan"]).toBe(true);
+    expect(akhir["host_akun_id"]).toBe(g.akun[1]);
+    const tg = await tagihan(g.grupId);
+    expect(tg.map((t) => t["pembayar"]).sort()).toEqual([g.akun[1], g.akun[2]].sort());
+    for (const t of tg) expect(Number(t["total_rp"])).toBe(2 * 1_200);
   });
 
   it("K-11: pilihan belum pernah ditawarkan (worker mati di jendela) → BATAL walau ada LANJUT_SATUAN", async () => {
-    const g = await grupUji([{ host: true, pilihan: "LANJUT_SATUAN" }, {}]);
+    const g = await grupUji([
+      { host: true, pilihan: "LANJUT_SATUAN", siap: false },
+      { siap: false },
+    ]);
     jam = new Date(g.batas.getTime() + 1_000);
     const r = await jalankan();
     expect(r.batal).toBe(1);
     expect((await grupRow(g.grupId))["status"]).toBe("BATAL");
+    expect((await outboxWa(g.grupId, "grup_batal")).map((x) => x.akun).sort()).toEqual(
+      [...g.akun].sort(),
+    );
   });
 
   it("pilihan K-11: belum dibuka / tanpa barang → PILIHAN_GAGAL_TIDAK_TERSEDIA; setelah batas → MELEWATI_BATAS_CHECKOUT", async () => {
-    const g = await grupUji([{ host: true }, {}, { berbarang: false }]);
+    const g = await grupUji([
+      { host: true, siap: false },
+      { siap: false },
+      { berbarang: false, siap: false },
+    ]);
     const layanan = layananDengan(() => new Date(g.batas.getTime() - 10 * MENIT));
     const kode = async (p: Promise<unknown>) => {
       try {
@@ -811,10 +874,120 @@ describe.skipIf(!URL_ADMIN)("T-069 J-04 terbit otomatis (PostgreSQL nyata)", () 
       expect(await statusPeserta(g.peserta[3] ?? "")).toBe("DIKELUARKAN");
       expect(await tagihan(g.grupId)).toHaveLength(3);
     } else {
-      // J-04 lebih dulu: grup sudah bertagihan → edit ditolak.
+      // J-04 lebih dulu (persiapan menulis penanda di bawah kunci grup): edit yang `sekarang`-nya sebelum batas tetap
+      // ditolak — MELEWATI_BATAS_CHECKOUT (penanda) atau grup sudah bertagihan — dan keranjang TIDAK berubah.
       expect(edit.reason).toBeInstanceOf(GalatGrup);
+      expect(["MELEWATI_BATAS_CHECKOUT", "GRUP_TUTUP", "TAGIHAN_SUDAH_TERBIT"]).toContain(
+        (edit.reason as GalatGrup).kode,
+      );
       expect(await tagihan(g.grupId)).toHaveLength(4);
+      expect(
+        await angka(`SELECT qty AS v FROM item_keranjang WHERE keranjang_id = $1`, [
+          g.keranjang[3],
+        ]),
+      ).toBe(2);
+      expect(gr["status"]).toBe("TAGIHAN_TERBIT");
     }
+  });
+
+  it("CWE-367: perubahan dengan `sekarang` = batas − 1 ms yang mendapat kunci SESUDAH persiapan J-04 → ditolak; tagihan memakai isi persiapan", async () => {
+    const g = await grupUji([{ host: true }, {}, {}, {}]);
+    const repo = buatRepoTerbitOtomatis(db);
+    const p = await repo.persiapan(g.grupId, new Date(g.batas.getTime() + 1_000), null);
+    expect(p).toMatchObject({ jenis: "SIAP", dikeluarkan: 0 });
+    expect(
+      (await q(`SELECT persiapan_j04_pada FROM grup WHERE id = $1`, [g.grupId]))[0]?.[
+        "persiapan_j04_pada"
+      ],
+    ).not.toBeNull();
+
+    // Permintaan yang dimulai sebelum batas (jam diambil sebelum kunci) tetapi dieksekusi sesudah persiapan.
+    const telat = new Date(g.batas.getTime() - 1);
+    const galat = async (pr: Promise<unknown>) => {
+      try {
+        await pr;
+        return "OK";
+      } catch (e) {
+        if (e instanceof GalatGrup || e instanceof GalatCheckout) return e.kode;
+        throw e;
+      }
+    };
+    const layanan = layananDengan(() => telat);
+    expect(await galat(layanan.ubahSiap(g.akun[3] ?? "", g.kode, false, false))).toBe(
+      "MELEWATI_BATAS_CHECKOUT",
+    );
+    expect(
+      await galat(
+        layanan.ubahTujuan(g.akun[2] ?? "", g.kode, { jenis: "DROP_POINT", dropPointId: v("dpA") }),
+      ),
+    ).toBe("MELEWATI_BATAS_CHECKOUT");
+    const repoGrup = buatRepoGrup(db);
+    const konfig = bacaKonfigurasiGrup({
+      minAkun: 3,
+      minTotalRp: 5000,
+      ttlMenit: 60,
+      minMenitGrupBaru: null,
+    });
+    const satuan = (await katalog.snapshotSegar(v("g"))).satuanPerId;
+    expect(
+      await galat(
+        repoGrup.ubahItem({
+          akunId: g.akun[1] ?? "",
+          kode: g.kode,
+          satuanJualId: v("sj"),
+          qty: 9,
+          sekarang: telat,
+          konfig,
+          satuan,
+        }),
+      ),
+    ).toBe("MELEWATI_BATAS_CHECKOUT");
+    expect(
+      await galat(
+        repoGrup.keluar({ akunId: g.akun[1] ?? "", kode: g.kode, sekarang: telat, konfig, satuan }),
+      ),
+    ).toBe("MELEWATI_BATAS_CHECKOUT");
+    expect(
+      await galat(
+        layanan.terbitkan(g.akun[0] ?? "", g.kode, {
+          caraBayar: "SENDIRI",
+          pakaiSaldo: false,
+          kunci: null,
+          totalDisetujuiRp: null,
+        }),
+      ),
+    ).toBe("MELEWATI_BATAS_TERBIT");
+    const k = await q(
+      `SELECT siap_pada FROM keranjang WHERE grup_id = $1 AND status = 'DIPAKAI_GRUP'`,
+      [g.grupId],
+    );
+    expect(k).toHaveLength(4);
+    for (const x of k) expect(x["siap_pada"]).not.toBeNull();
+
+    // J-04 melanjutkan: semua 4 ditagih dengan isi saat persiapan.
+    jam = new Date(g.batas.getTime() + 2_000);
+    const r = await jalankan();
+    expect(r.terbit).toBe(1);
+    const tg = await tagihan(g.grupId);
+    expect(tg).toHaveLength(4);
+    for (const t of tg) expect(Number(t["total_rp"])).toBe(2 * 1_100);
+  });
+
+  it("CWE-367: akun beku diaktifkan lagi sesudah persiapan (belum Siap, tidak dilindungi) → penerbitan sistem RencanaBasi (CHECKOUT_BERUBAH)", async () => {
+    const g = await grupUji([{ host: true }, {}, {}, { siap: false }]);
+    await q(`UPDATE akun SET status = 'DIBEKUKAN', dibekukan_alasan = 'uji' WHERE id = $1`, [
+      g.akun[3],
+    ]);
+    const repo = buatRepoTerbitOtomatis(db);
+    jam = new Date(g.batas.getTime() + 1_000);
+    const p = await repo.persiapan(g.grupId, jam, null);
+    expect(p).toMatchObject({ jenis: "SIAP", dikeluarkan: 0, hasil: { jenis: "TERBIT" } });
+    expect(await statusPeserta(g.peserta[3] ?? "")).toBe("AKTIF");
+    await q(`UPDATE akun SET status = 'AKTIF', dibekukan_alasan = NULL WHERE id = $1`, [g.akun[3]]);
+    await expect(
+      layananDengan(sekarang).terbitkanOtomatis(g.grupId, { hargaSatuanPaksa: false }),
+    ).rejects.toMatchObject({ kode: "CHECKOUT_BERUBAH" });
+    expect(await tagihan(g.grupId)).toHaveLength(0);
   });
 
   it("F-21: slot grup dipindah admin ke slot lebih akhir sebelum batas → batas dihitung dari slot baru; slot DITUTUP → tanpa efek", async () => {

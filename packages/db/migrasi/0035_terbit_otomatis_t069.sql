@@ -11,6 +11,10 @@
 --   3. `peserta_grup.alasan_keluar`: alasan pengeluaran oleh J-04 (BELUM_SIAP, K11_TIDAK_LANJUT). Baris lama NULL.
 --   4. N-07: `invoice.terbit_otomatis`; tagihan terbit otomatis kedaluwarsa TEPAT di cut-off (A-04 tidak pernah
 --      dilonggarkan), jadi `kedaluwarsa_pada` boleh KURANG dari terbit + TTL hanya untuk tagihan itu.
+--   5. CWE-367: `grup.persiapan_j04_pada` — penanda tahan lama bahwa persiapan J-04 (pengeluaran/K-11) sudah ditulis
+--      di bawah kunci grup. Semua jalur perubahan isi grup memeriksanya di bawah kunci grup yang sama (409
+--      MELEWATI_BATAS_CHECKOUT), sehingga permintaan yang `sekarang`-nya diambil sebelum batas lalu menunggu kunci
+--      tidak bisa mengubah grup sesudah persiapan.
 -- NOMOR: 0035 (setelah 0034 T-071). `when` 1798800000000 > 0034 (1798700000000).
 
 ALTER TABLE "keranjang" ADD COLUMN "siap_dicabut_pada" timestamp with time zone;
@@ -38,6 +42,8 @@ ALTER TABLE "grup" ADD CONSTRAINT "grup_lanjut_satuan_butuh_pilihan" CHECK (
 ) NOT VALID;
 --> statement-breakpoint
 ALTER TABLE "grup" VALIDATE CONSTRAINT "grup_lanjut_satuan_butuh_pilihan";
+--> statement-breakpoint
+ALTER TABLE "grup" ADD COLUMN "persiapan_j04_pada" timestamp with time zone;
 --> statement-breakpoint
 ALTER TABLE "peserta_grup" ADD COLUMN "alasan_keluar" text;
 --> statement-breakpoint

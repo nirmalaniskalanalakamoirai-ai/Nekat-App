@@ -67,6 +67,7 @@ describe("T-069 J-04 terbit otomatis: konfigurasi & antrean", () => {
       maksDetik: 60,
       lokasiConfig: "config/lokasi.json",
       versiHargaKunci: null,
+      versiHargaKunciTidakSah: false,
     });
   });
 
@@ -75,10 +76,26 @@ describe("T-069 J-04 terbit otomatis: konfigurasi & antrean", () => {
       bacaKonfigurasi({
         NODE_ENV: "test",
         DATABASE_URL: URL_UJI,
-        VERSI_HARGA_KUNCI: "pendek-rahasia",
         TERBIT_OTOMATIS_MAKS_DETIK: "5",
       }),
-    ).toThrow(/^Konfigurasi worker tidak valid: TERBIT_OTOMATIS_MAKS_DETIK, VERSI_HARGA_KUNCI$/);
+    ).toThrow(/^Konfigurasi worker tidak valid: TERBIT_OTOMATIS_MAKS_DETIK$/);
+    // VERSI_HARGA_KUNCI tidak sah (validasi sama dengan API: 32–512) → hanya J-04 nonaktif, worker tetap jalan.
+    for (const rusak of ["pendek-rahasia", "k".repeat(31), "k".repeat(513), " ".repeat(10)]) {
+      const r = bacaKonfigurasi({
+        NODE_ENV: "test",
+        DATABASE_URL: URL_UJI,
+        VERSI_HARGA_KUNCI: rusak,
+      });
+      expect(r.terbitOtomatis.versiHargaKunci).toBeNull();
+      expect(r.terbitOtomatis.versiHargaKunciTidakSah).toBe(true);
+    }
+    expect(
+      bacaKonfigurasi({
+        NODE_ENV: "test",
+        DATABASE_URL: URL_UJI,
+        VERSI_HARGA_KUNCI: "k".repeat(512),
+      }).terbitOtomatis.versiHargaKunci,
+    ).toBe("k".repeat(512));
     const k = bacaKonfigurasi({
       NODE_ENV: "test",
       DATABASE_URL: URL_UJI,

@@ -237,6 +237,7 @@ describe("HalamanCheckout (render statis)", () => {
     expect(html).toMatch(/aria-pressed="true"[^>]*>Lanjut dengan harga satuan/);
     expect(html).toMatch(/aria-pressed="false"[^>]*>Batalkan pesananku/);
     expect(html).toContain("Perkiraan tagihanmu dengan harga satuan: Rp3.600.");
+    expect(html).toContain("nominal akhir bisa berubah");
     expect(html).toContain("Pilihan ini hanya dipakai bila grup tidak memenuhi syarat.");
     expect(render(pratinjauContoh())).not.toContain("Grup belum memenuhi syarat");
   });

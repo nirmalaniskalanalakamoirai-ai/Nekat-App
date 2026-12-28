@@ -288,6 +288,9 @@ await daftarkanJobCutoff(boss, async () => {
     });
     console.info("[worker] J-04 terbit otomatis aktif");
   } else {
+    if (kt.versiHargaKunciTidakSah) {
+      console.warn("[worker] VERSI_HARGA_KUNCI tidak sah (wajib 32–512 karakter, sama dengan API)");
+    }
     console.warn(
       "[worker] J-04 terbit otomatis TIDAK aktif (VERSI_HARGA_KUNCI / config lokasi / batas P-10 kosong): " +
         "grup tanpa tagihan dibatalkan saat cut-off",

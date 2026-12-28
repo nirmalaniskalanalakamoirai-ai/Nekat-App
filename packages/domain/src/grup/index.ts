@@ -126,6 +126,7 @@ export type {
 export {
   akanDikeluarkan,
   batasTerbit,
+  bolehAlihkanKeDropPoint,
   bolehUlangTerbitOtomatis,
   cekBelumLewatBatasTerbit,
   kelasGalatTerbitOtomatis,

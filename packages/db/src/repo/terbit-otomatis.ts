@@ -14,6 +14,7 @@
 import {
   bacaKonfigurasiGrup,
   batasTerbit,
+  galatGrup,
   kunciWaCutoff,
   mulaiPeringatan,
   rencanaPeringatan,
@@ -184,12 +185,24 @@ async function kunciGrup(tx: Tx, grupId: string): Promise<GrupTerkunci | null> {
 const mengumpulkan = (g: GrupTerkunci) =>
   (g.status === "DIBUKA" || g.status === "AKTIF") && !g.terbit;
 
-interface AnggotaDb extends AnggotaTerbitOtomatis {
+export interface AnggotaDb extends AnggotaTerbitOtomatis {
   readonly keranjangId: string;
 }
 
+/**
+ * CWE-367: tolak perubahan isi grup bila persiapan J-04 sudah ditulis (`grup.persiapan_j04_pada`). WAJIB dipanggil
+ * pemanggil yang sudah memegang `grup FOR UPDATE` (penanda ditulis di bawah kunci yang sama), sehingga permintaan
+ * yang `sekarang`-nya diambil sebelum batas lalu menunggu kunci tetap ditolak.
+ */
+export async function cekBelumPersiapanJ04(tx: Tx, grupId: string): Promise<void> {
+  const r = await tx.execute<{ beku: boolean }>(
+    sql`SELECT persiapan_j04_pada IS NOT NULL AS beku FROM grup WHERE id = ${grupId}`,
+  );
+  if (r.rows[0]?.beku === true) throw galatGrup("MELEWATI_BATAS_CHECKOUT");
+}
+
 /** Peserta hidup FOR UPDATE (urut id) + keranjang & akun (tanpa kunci tambahan). */
-async function kunciAnggota(tx: Tx, grupId: string): Promise<AnggotaDb[]> {
+export async function kunciAnggota(tx: Tx, grupId: string): Promise<AnggotaDb[]> {
   const r = await tx.execute<{
     id: string;
     akun_id: string;
@@ -483,6 +496,11 @@ export function buatRepoTerbitOtomatis(db: Db): RepoTerbitOtomatis {
         if (ttl === null) return { jenis: "TUTUP", alasan: "TTL_KOSONG" };
         const batas = batasTerbit(g.cutOffPada, ttl);
         if (sekarang < batas) return { jenis: "BELUM_BATAS" };
+        // CWE-367: penanda tahan lama di bawah kunci grup SEBELUM membaca anggota. Semua jalur perubahan isi grup
+        // memeriksanya di bawah kunci yang sama → tidak ada perubahan sesudah titik ini (penerbitan memakai isi ini).
+        await tx.execute(sql`
+          UPDATE grup SET persiapan_j04_pada = ${sekarang}, diubah_pada = ${sekarang}
+           WHERE id = ${g.id} AND persiapan_j04_pada IS NULL`);
         const anggota = await kunciAnggota(tx, g.id);
         const r = rencanaPersiapan({
           anggota,
@@ -603,7 +621,7 @@ export function buatRepoTerbitOtomatis(db: Db): RepoTerbitOtomatis {
 }
 
 /** Konfigurasi J-04 (pembaca DB atau transaksi pemanggil). Lihat `KonfigTerbitOtomatis`. */
-async function bacaKonfigTerbit(p: Db | Tx): Promise<KonfigTerbitOtomatis> {
+export async function bacaKonfigTerbit(p: Db | Tx): Promise<KonfigTerbitOtomatis> {
   const kunci = [
     ...Object.values(KUNCI_KONFIG_GRUP),
     KUNCI_KONFIG_TERBIT_OTOMATIS.menitPerlindunganSiap,

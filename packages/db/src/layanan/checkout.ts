@@ -11,6 +11,7 @@
 // aturan itu), atau deadlock (40P01/40001). Klien tidak pernah mengirim harga, berat, ongkir, atau nominal.
 import { createHmac } from "node:crypto";
 import {
+  bolehAlihkanKeDropPoint,
   GalatCheckout,
   galatGrup,
   hitungOngkir,
@@ -482,7 +483,7 @@ export class LayananCheckout {
    * T-069 J-04 (K-39): terbitkan tagihan grup oleh SISTEM dengan use case yang SAMA dengan tombol host (snapshot
    * katalog segar, ongkir O-03, promo, `susunTagihanGrup`, `repo.terbitkan` berkunci). Cara bayar `SENDIRI` (pilihan
    * host tidak tersimpan sebelum terbit; bayar semua butuh persetujuan total gabungan oleh host, probe R4).
-   * O-08: ongkir antar tidak bisa dihitung (tarif mati / ongkir minimum zona kosong AL-02 / alamat tanpa titik) →
+   * O-08: ongkir antar tidak bisa dihitung karena tarif mati / ongkir minimum zona kosong (AL-02) →
    * peserta antar rumah dialihkan ke drop point (ongkir 0) di transaksi penerbitan + WA-04c.
    * Galat dilempar apa adanya (GalatCheckout / GalatKatalogCheckout / galat DB); J-04 yang menggolongkan & mengulang.
    */
@@ -510,7 +511,15 @@ export class LayananCheckout {
       try {
         ongkir = await this.ongkirGrup(asli);
       } catch (e) {
-        if (!(e instanceof GalatCheckout) || e.kode !== "ONGKIR_TIDAK_TERSEDIA") throw e;
+        // O-08 hanya untuk tarif / ongkir minimum yang tidak tersedia; masalah data per peserta (alamat tanpa titik,
+        // zona berbeda, berat kosong, …) tidak dialihkan diam-diam.
+        if (
+          !(e instanceof GalatCheckout) ||
+          e.kode !== "ONGKIR_TIDAK_TERSEDIA" ||
+          !bolehAlihkanKeDropPoint(e.rincian.kodeOngkir)
+        ) {
+          throw e;
+        }
         const dp = await this.#o.repo.dropPointPengalihan(grupId);
         if (dp === null) throw e;
         pengalihan = {

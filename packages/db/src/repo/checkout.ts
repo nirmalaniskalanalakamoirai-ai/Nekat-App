@@ -16,6 +16,7 @@
 import { randomBytes } from "node:crypto";
 import {
   bacaKonfigurasiGrup,
+  batasTerbit,
   cekBelumLewatBatasTerbit,
   cekBolehTerbit,
   cekBolehTerbitOtomatis,
@@ -28,6 +29,7 @@ import {
   levelDariJenisPelanggan,
   namaSamaran,
   pilihDropPointPengalihan,
+  rencanaPersiapan,
   sidikCheckout,
   sidikIsiCheckout,
   bolehDebitSaldoAnggota,
@@ -62,6 +64,7 @@ import {
   STATUS_PESERTA_NONAKTIF,
 } from "../skema/index.js";
 import { cabutSiapSemua, cekAntarTersedia, KUNCI_KONFIG_GRUP, selesaikanTujuan } from "./grup.js";
+import { bacaKonfigTerbit, kunciAnggota } from "./terbit-otomatis.js";
 import { debitCheckout, kunciLedgerBatch, type Tx } from "./ledger-saldo.js";
 import { bacaModalEfektifTerkunci } from "./modal-efektif.js";
 import { angkaMinimum, bacaKonfigArmada } from "./ongkir.js";
@@ -131,6 +134,8 @@ export interface GrupCheckout {
   readonly slot: { readonly id: string; readonly status: string; readonly cutOffPada: Date };
   /** T-069 (CO-01/K-11): pilihan "lanjut harga satuan / batal" sudah ditawarkan J-04. */
   readonly pilihanGagalDibukaPada: Date | null;
+  /** T-069 (CWE-367): persiapan J-04 sudah ditulis → isi grup beku (dibaca di bawah kunci grup). */
+  readonly persiapanJ04Pada: Date | null;
 }
 
 export interface DataCheckout {
@@ -387,6 +392,7 @@ interface BarisGrupMentah extends Record<string, unknown> {
   host_akun_id: string;
   slot_id: string;
   pilihan_gagal_dibuka_pada: Date | string | null;
+  persiapan_j04_pada: Date | string | null;
 }
 
 async function bacaGrup(tx: Pembaca, kode: string, kunci: boolean): Promise<GrupCheckout | null> {
@@ -394,6 +400,7 @@ async function bacaGrup(tx: Pembaca, kode: string, kunci: boolean): Promise<Grup
   const r = await tx.execute<BarisGrupMentah>(sql`
     SELECT g.id, g.kode_link, g.status, g.tagihan_diterbitkan_pada, g.cara_bayar, g.min_akun, g.zona_id,
            g.gudang_id, g.host_akun_id, g.slot_kirim_id AS slot_id, g.pilihan_gagal_dibuka_pada,
+           g.persiapan_j04_pada,
            (SELECT z.kode_konfig FROM zona z WHERE z.id = g.zona_id) AS zona_kode,
            COALESCE((SELECT z.ongkir_minimum_rp IS NOT NULL FROM zona z WHERE z.id = g.zona_id), false)
              AS antar_tersedia
@@ -420,6 +427,7 @@ async function bacaGrup(tx: Pembaca, kode: string, kunci: boolean): Promise<Grup
     slot: { id: g.slot_id, status: slot.status, cutOffPada: waktu(slot.cut_off_pada) },
     pilihanGagalDibukaPada:
       g.pilihan_gagal_dibuka_pada === null ? null : waktu(g.pilihan_gagal_dibuka_pada),
+    persiapanJ04Pada: g.persiapan_j04_pada === null ? null : waktu(g.persiapan_j04_pada),
   };
 }
 
@@ -942,6 +950,8 @@ async function terbitkanDalam(tx: Tx, m: PerintahTerbit, o: OpsiRepoCheckout) {
       throw new RencanaBasi();
     }
   } else {
+    // CWE-367: terbit manual yang menunggu kunci sampai sesudah persiapan J-04 → sama dengan lewat batas (A-04).
+    if (g.persiapanJ04Pada !== null) throw new GalatCheckout("MELEWATI_BATAS_TERBIT");
     cekBolehTerbit({
       akunSesiId: m.akunId,
       hostAkunId: g.hostAkunId,
@@ -1002,6 +1012,32 @@ async function terbitkanDalam(tx: Tx, m: PerintahTerbit, o: OpsiRepoCheckout) {
     .where(and(eq(pesertaGrup.grupId, g.id), notInArray(pesertaGrup.status, daftarNonaktif)))
     .orderBy(pesertaGrup.id)
     .for("update");
+  // 4a. T-069 (CWE-367): penerbitan SISTEM hanya sesudah persiapan J-04, dan isi grup di bawah kunci wajib masih
+  // sesuai rencana persiapan: tidak ada anggota AKTIF berbarang yang kini akan dikeluarkan / BATAL K-11 (mis. akun
+  // beku diaktifkan lagi sesudah persiapan) dan hasil sama → selain itu RencanaBasi (ulang / N-07).
+  if (sistem) {
+    if (g.persiapanJ04Pada === null) throw new RencanaBasi();
+    const kt = await bacaKonfigTerbit(tx);
+    if (kt.ttlMenit === null) throw new GalatCheckout("KONFIGURASI_BELUM_SIAP");
+    const ulang = rencanaPersiapan({
+      anggota: await kunciAnggota(tx, g.id),
+      hostAkunId: g.hostAkunId,
+      minAkun: g.minAkun,
+      batas: batasTerbit(g.slot.cutOffPada, kt.ttlMenit),
+      menitPerlindungan: kt.menitPerlindungan,
+      pilihanGagalDibuka: g.pilihanGagalDibukaPada !== null,
+    });
+    const harap = sistem.hargaSatuanPaksa ? "TERBIT_SATUAN" : "TERBIT";
+    if (
+      ulang.dikeluarkan.length > 0 ||
+      ulang.batalK11.length > 0 ||
+      ulang.hostBaru !== null ||
+      ulang.hasil.jenis !== harap
+    ) {
+      throw new RencanaBasi();
+    }
+  }
+
   // 4b. T-069 O-08: peserta antar rumah → drop point (ongkir 0), di bawah kunci peserta, sebelum tagihan.
   const pengalihan = sistem?.pengalihan ?? null;
   if (pengalihan !== null && pengalihan.pesertaIds.length > 0) {
@@ -1486,6 +1522,8 @@ async function kunciPesertaSaya(tx: Tx, kode: string, akunId: string, sekarang: 
   );
   // T-069 (K-39/A-04): setelah batas terbit, Siap & tujuan dibekukan (J-04 memproses).
   cekBelumLewatBatasTerbit(g.slot.cutOffPada, (await bacaKonfig(tx)).ttlMenit, sekarang);
+  // CWE-367: `sekarang` diambil sebelum kunci → penanda persiapan J-04 (ditulis di bawah kunci grup yang sama).
+  if (g.persiapanJ04Pada !== null) throw galatGrup("MELEWATI_BATAS_CHECKOUT");
   return { g, p };
 }
 

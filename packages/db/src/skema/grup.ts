@@ -159,6 +159,10 @@ export const grup = pgTable(
     pilihanGagalDibukaPada: ts("pilihan_gagal_dibuka_pada"),
     // T-069: grup gagal (< minAkun) yang dilanjutkan dengan harga satuan untuk anggota LANJUT_SATUAN (K-11).
     lanjutSatuan: boolean("lanjut_satuan").notNull().default(false),
+    // T-069 (CWE-367): persiapan J-04 sudah berjalan di bawah kunci grup. Penanda tahan lama: setiap perubahan isi
+    // grup (keranjang, keluar, Siap, tujuan, pindah slot, pilihan K-11) memeriksanya di bawah kunci yang sama →
+    // MELEWATI_BATAS_CHECKOUT, walau `sekarang` permintaan diambil sebelum batas.
+    persiapanJ04Pada: ts("persiapan_j04_pada"),
     ...kolomAudit,
   },
   (t) => [

@@ -129,7 +129,8 @@ test("E2E-J04b: grup < 3 akun → pilihan K-11 di checkout; lanjut harga satuan 
     "true",
   );
 
-  // Batas lewat → host (tidak memilih lanjut, belum Siap) dikeluarkan, Sari ditagih harga satuan.
+  // Batas lewat → grup < minimum: tidak ada yang dikeluarkan BELUM_SIAP; host (tidak memilih lanjut) BATAL K-11 +
+  // WA-08b, Sari ditagih harga satuan.
   await cutOffDalam(slot, 59);
   await picuJob(ANTREAN.terbitOtomatis);
   await expect.poll(() => statusGrup(kode), { timeout: 30_000 }).toBe("TAGIHAN_TERBIT");
@@ -146,7 +147,9 @@ test("E2E-J04b: grup < 3 akun → pilihan K-11 di checkout; lanjut harga satuan 
       [kode, ani.id],
     ),
   ).toBe(2_400);
-  expect(await templateWa(host.id)).toContain("grup_dikeluarkan_belum_siap");
+  const wa = await templateWa(host.id);
+  expect(wa).toContain("grup_batal");
+  expect(wa).not.toContain("grup_dikeluarkan_belum_siap");
   await page.reload();
   await expect(page.getByRole("heading", { name: "Tagihan sudah terbit", level: 1 })).toBeVisible();
 });

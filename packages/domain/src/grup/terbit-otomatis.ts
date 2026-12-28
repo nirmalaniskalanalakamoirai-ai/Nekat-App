@@ -199,18 +199,20 @@ export interface RencanaPersiapan {
  * (GR-02), lalu K-11 bila tidak terpenuhi. Peserta tanpa barang tidak dikeluarkan dan tidak ditagih.
  */
 export function rencanaPersiapan(m: MasukanPersiapan): RencanaPersiapan {
-  const keluar = new Set(
-    m.anggota
-      .filter((a) => akanDikeluarkan(a, m.batas, m.menitPerlindungan))
-      .map((a) => a.pesertaId),
-  );
   const siap = siapBayar(m.anggota, m.batas, m.menitPerlindungan);
   const akunSiapBayar = jumlahAkun(siap);
   let hasil: HasilPersiapan = { jenis: "TERBIT" };
+  const keluar = new Set<string>();
   const batalK11 = new Set<string>();
-  if (akunSiapBayar < m.minAkun) {
-    // K-11: memilih "lanjut harga satuan" = persetujuan ditagih dengan harga satuan (grup < minimum tidak bisa
-    // menekan Siap karena tagihannya tidak terhitung). Anggota LANJUT tidak dikeluarkan walau belum Siap.
+  if (akunSiapBayar >= m.minAkun) {
+    // K-39 / N-06: syarat terpenuhi → anggota berbarang yang belum Siap (tidak dilindungi) dikeluarkan.
+    for (const a of m.anggota) {
+      if (akanDikeluarkan(a, m.batas, m.menitPerlindungan)) keluar.add(a.pesertaId);
+    }
+  } else {
+    // K-11 (grup < minimum, KURANG_AKUN): Siap tidak mungkin ditekan (tagihan tidak terhitung) dan WA-06c tidak
+    // dikirim (lihat `rencanaPeringatan`), jadi TIDAK ADA yang dikeluarkan BELUM_SIAP. Memilih "lanjut harga satuan"
+    // = persetujuan ditagih dengan harga satuan; selain itu pesanan dibatalkan (WA-08b).
     const lanjut = m.anggota.filter(
       (a) => a.akunAktif && a.berbarang && a.pilihanSaatGagal === "LANJUT_SATUAN",
     );
@@ -218,14 +220,8 @@ export function rencanaPersiapan(m: MasukanPersiapan): RencanaPersiapan {
       hasil = { jenis: "BATAL", alasan: "SYARAT_GRUP_TIDAK_TERPENUHI" };
     } else {
       hasil = { jenis: "TERBIT_SATUAN" };
-      for (const a of lanjut) keluar.delete(a.pesertaId);
       for (const a of m.anggota) {
-        if (
-          a.akunAktif &&
-          a.berbarang &&
-          a.pilihanSaatGagal !== "LANJUT_SATUAN" &&
-          !keluar.has(a.pesertaId)
-        ) {
+        if (a.akunAktif && a.berbarang && a.pilihanSaatGagal !== "LANJUT_SATUAN") {
           batalK11.add(a.pesertaId);
         }
       }
@@ -263,6 +259,23 @@ export function rencanaPersiapan(m: MasukanPersiapan): RencanaPersiapan {
     hasil,
     akunSiapBayar,
   };
+}
+
+/**
+ * O-08 / AL-02: kode `ONGKIR_TIDAK_TERSEDIA.kodeOngkir` yang boleh dialihkan ke drop point saat terbit otomatis —
+ * HANYA tarif/ongkir minimum yang tidak tersedia (masalah konfigurasi, berlaku untuk semua peserta antar). Masalah
+ * data per peserta/barang (ALAMAT_BUTUH_TITIK, ZONA_BERBEDA, BERAT_BELUM_DIISI, jarak, armada tidak cukup, dst.)
+ * tidak dialihkan diam-diam: penerbitan gagal → N-07.
+ */
+const KODE_ONGKIR_BOLEH_DIALIHKAN: ReadonlySet<string> = new Set([
+  "ONGKIR_TIDAK_TERSEDIA",
+  "ONGKIR_MINIMUM_KOSONG",
+  "ARMADA_KOSONG",
+  "TARIF_TIDAK_VALID",
+]);
+
+export function bolehAlihkanKeDropPoint(kodeOngkir: string | undefined): boolean {
+  return kodeOngkir !== undefined && KODE_ONGKIR_BOLEH_DIALIHKAN.has(kodeOngkir);
 }
 
 /** Kelas galat penerbitan otomatis (N-07). */

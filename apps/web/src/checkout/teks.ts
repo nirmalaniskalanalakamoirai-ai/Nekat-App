@@ -161,7 +161,8 @@ export const T = {
   hostSiapIsi:
     "Tagihan terbit otomatis saat batas waktu. Tekan Siap agar pesananmu ikut; host yang punya barang tetapi belum Siap dikeluarkan dan peran host pindah.",
   hostSiapTombol: (rp: number) => `Saya Siap · ${rupiah(rp)}`,
-  pilihanPerkiraan: (rp: string) => `Perkiraan tagihanmu dengan harga satuan: ${rp}.`,
+  pilihanPerkiraan: (rp: string) =>
+    `Perkiraan tagihanmu dengan harga satuan: ${rp}. Ini perkiraan; nominal akhir bisa berubah karena harga, ongkir, dan isi keranjang dihitung ulang saat tagihan terbit.`,
   pilihanCatatan:
     "Pilihan ini hanya dipakai bila grup tidak memenuhi syarat. Bila syarat terpenuhi, pesananmu ikut harga Belanja Bareng setelah kamu menekan Siap.",
 } as const;

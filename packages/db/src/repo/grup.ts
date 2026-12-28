@@ -54,6 +54,7 @@ import { sudahSetujuSk } from "./persetujuan-legal.js";
 // O-09 (T-068): kapasitas slot tujuan memakai pemeriksaan CD-06 yang SAMA dengan penerbitan tagihan.
 // (Siklus impor checkout.ts ↔ grup.ts aman: hanya fungsi yang dipakai saat dipanggil, bukan saat modul dimuat.)
 import { kunciDanCekKapasitasSlot } from "./checkout.js";
+import { cekBelumPersiapanJ04 } from "./terbit-otomatis.js";
 import {
   akun,
   alamat,
@@ -542,6 +543,8 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
         if (!s) throw galatGrup("SLOT_TIDAK_DITEMUKAN");
         // (T-069: gabung setelah batas terbit sudah ditolak `batasGabung` ≥ TTL → SLOT_TERLALU_DEKAT_CUTOFF.)
         cekSlotBolehGabung(s, m.sekarang, m.konfig);
+        // CWE-367: gabung yang menunggu kunci sampai sesudah persiapan J-04 tidak boleh mencabut Siap semua.
+        await cekBelumPersiapanJ04(tx, g.id);
         const tujuan = await selesaikanTujuan(tx, m.akunId, m.tujuan);
         cekZona(tujuan.zonaId, g.zonaId);
         cekAntarTersedia(tujuan);
@@ -572,6 +575,8 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
         if (!p) throw galatGrup("GRUP_TIDAK_DITEMUKAN");
         cekBolehUbahKeranjang(g, s, m.sekarang);
         cekBelumLewatBatasTerbit(s.cutOffPada, m.konfig.ttlMenit, m.sekarang);
+        // CWE-367: `m.sekarang` diambil sebelum kunci; penanda persiapan J-04 dibaca di bawah kunci grup.
+        await cekBelumPersiapanJ04(tx, g.id);
 
         const [lama] = await tx
           .select({ id: itemKeranjang.id, qty: itemKeranjang.qty })
@@ -646,6 +651,8 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
         // ditutup / lewat cut-off → keluar ditolak (status grup diurus job cut-off T-023).
         cekBolehUbahKeranjang(g, s, m.sekarang);
         cekBelumLewatBatasTerbit(s.cutOffPada, m.konfig.ttlMenit, m.sekarang);
+        // CWE-367: `m.sekarang` diambil sebelum kunci; penanda persiapan J-04 dibaca di bawah kunci grup.
+        await cekBelumPersiapanJ04(tx, g.id);
 
         // Status akhir peserta keluar sukarela = BATAL (skema belum punya KELUAR; lihat GR-03).
         await tx
@@ -792,6 +799,7 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
         if (!tujuan) throw galatGrup("SLOT_TUJUAN_TIDAK_VALID");
         cekPindahSlotHost({ grup: g, asal, tujuan, sekarang: m.sekarang, konfig: m.konfig });
         cekBelumLewatBatasTerbit(asal.cutOffPada, m.konfig.ttlMenit, m.sekarang);
+        await cekBelumPersiapanJ04(tx, g.id);
         // 3. U-03: maks 1 grup per akun per slot — SEMUA anggota hidup (advisory akun × slot tujuan, urut akun).
         for (const x of hidup) {
           await kunciAkunSlot(tx, x.akunId, tujuan.id);

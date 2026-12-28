@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   akanDikeluarkan,
   batasTerbit,
+  bolehAlihkanKeDropPoint,
   bolehUlangTerbitOtomatis,
   cekBelumLewatBatasTerbit,
   kelasGalatTerbitOtomatis,
@@ -123,22 +124,38 @@ describe("rencanaPeringatan (batas − 5 mnt)", () => {
     expect(r.peringatkan).toEqual([]);
   });
 
-  it("K-11: anggota belum Siap & tidak memilih lanjut tetap dikeluarkan (K-39); yang Siap → BATAL K-11", () => {
+  it("K-11 (grup < minimum, Siap mustahil): tidak ada yang dikeluarkan BELUM_SIAP; semua non-LANJUT berbarang → BATAL K-11", () => {
     const host = a({ peran: "HOST", pilihanSaatGagal: "LANJUT_SATUAN", siap: false });
     const belum = a({ siap: false });
     const siapTapiBatal = a();
+    const tanpaBarang = a({ siap: false, berbarang: false });
     const r = rencanaPersiapan({
       minAkun: 3,
       batas: BATAS,
       menitPerlindungan: null,
       pilihanGagalDibuka: true,
-      anggota: [host, belum, siapTapiBatal],
+      anggota: [host, belum, siapTapiBatal, tanpaBarang],
       hostAkunId: host.akunId,
     });
     expect(r.hasil.jenis).toBe("TERBIT_SATUAN");
-    expect(r.dikeluarkan).toEqual([belum.pesertaId]);
-    expect(r.batalK11).toEqual([siapTapiBatal.pesertaId]);
+    expect(r.dikeluarkan).toEqual([]);
+    expect(r.batalK11).toEqual([belum.pesertaId, siapTapiBatal.pesertaId].sort());
     expect(r.hostBaru).toBeNull();
+  });
+
+  it("K-11 default (grup < minimum): tidak ada yang dikeluarkan BELUM_SIAP walau tak seorang pun Siap → BATAL", () => {
+    const host = a({ peran: "HOST", siap: false });
+    const r = rencanaPersiapan({
+      minAkun: 3,
+      batas: BATAS,
+      menitPerlindungan: null,
+      pilihanGagalDibuka: true,
+      anggota: [host, a({ siap: false }), a({ siap: false })],
+      hostAkunId: host.akunId,
+    });
+    expect(r.hasil).toEqual({ jenis: "BATAL", alasan: "SYARAT_GRUP_TIDAK_TERPENUHI" });
+    expect(r.dikeluarkan).toEqual([]);
+    expect(r.batalK11).toEqual([]);
   });
 
   it("WA-06c hanya untuk yang akan dikeluarkan dan belum diperingatkan", () => {
@@ -242,6 +259,7 @@ describe("rencanaPersiapan (di batas)", () => {
     });
     expect(r.hasil).toEqual({ jenis: "BATAL", alasan: "SYARAT_GRUP_TIDAK_TERPENUHI" });
     expect(r.batalK11).toEqual([]);
+    expect(r.dikeluarkan).toEqual([]);
   });
 
   it("K-11: pilihan dibuka tanpa yang memilih lanjut → BATAL", () => {
@@ -301,6 +319,29 @@ describe("N-07 retry & galat", () => {
     expect(kelasGalatTerbitOtomatis("SLOT_PENUH")).toBe("FINAL");
     expect(kelasGalatTerbitOtomatis("STOK_KURANG")).toBe("FINAL");
     expect(kelasGalatTerbitOtomatis("GALAT_LAIN")).toBe("FINAL");
+  });
+
+  it("O-08: hanya tarif / ongkir minimum tidak tersedia yang dialihkan ke drop point", () => {
+    for (const k of [
+      "ONGKIR_TIDAK_TERSEDIA",
+      "ONGKIR_MINIMUM_KOSONG",
+      "ARMADA_KOSONG",
+      "TARIF_TIDAK_VALID",
+    ]) {
+      expect(bolehAlihkanKeDropPoint(k)).toBe(true);
+    }
+    for (const k of [
+      "ALAMAT_BUTUH_TITIK",
+      "ZONA_BERBEDA",
+      "BERAT_BELUM_DIISI",
+      "ZONA_BELUM_DIATUR",
+      "TUJUAN_TIDAK_VALID",
+      "JARAK_TIDAK_TERSEDIA",
+      "ARMADA_TIDAK_CUKUP",
+      undefined,
+    ]) {
+      expect(bolehAlihkanKeDropPoint(k)).toBe(false);
+    }
   });
 
   it("maks 3 percobaan, dalam jendela detik, sebelum cut-off", () => {
