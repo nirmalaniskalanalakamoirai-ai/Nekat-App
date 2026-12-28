@@ -23,6 +23,8 @@ export interface BarisPesananMentah {
   readonly slotMulai: string;
   readonly slotSelesai: string;
   readonly cutOffPada: Date;
+  /** BS-02: semua baris BARANG tagihan aktif dikunci cut-off dengan 0 unit teralokasi (A8). */
+  readonly tidakKebagianStok: boolean;
   readonly invoice: {
     readonly id: string;
     readonly status: string;
@@ -79,6 +81,7 @@ function keBaris(r: Mentah, akunId: string): BarisPesananMentah {
     slotMulai: String(r["slot_mulai"]).slice(0, 5),
     slotSelesai: String(r["slot_selesai"]).slice(0, 5),
     cutOffPada: tgl(r["cut_off_pada"]),
+    tidakKebagianStok: r["tidak_kebagian_stok"] === true,
     invoice: adaInvoice
       ? {
           id: String(r["inv_id"]),
@@ -104,7 +107,14 @@ const KOLOM = sql`
   s.selesai::text AS slot_selesai, s.cut_off_pada,
   i.id AS inv_id, i.status AS inv_status, i.pembayar_akun_id::text AS inv_pembayar, i.total_rp AS inv_total,
   i.saldo_dipakai_rp AS inv_saldo, i.sisa_bayar_rp AS inv_sisa, i.kedaluwarsa_pada AS inv_kedaluwarsa,
-  i.lunas_pada AS inv_lunas`;
+  i.lunas_pada AS inv_lunas,
+  (p.status IN ('DIREFUND', 'DANA_DITAHAN') AND i.id IS NOT NULL
+   AND EXISTS (SELECT 1 FROM baris_invoice bx
+                WHERE bx.invoice_id = i.id AND bx.peserta_id = p.id AND bx.jenis = 'BARANG' AND NOT bx.dibatalkan)
+   AND NOT EXISTS (SELECT 1 FROM baris_invoice bx
+                    WHERE bx.invoice_id = i.id AND bx.peserta_id = p.id AND bx.jenis = 'BARANG'
+                      AND NOT bx.dibatalkan AND (bx.qty_teralokasi IS NULL OR bx.qty_teralokasi > 0)))
+    AS tidak_kebagian_stok`;
 
 const DARI = sql`
   FROM peserta_grup p

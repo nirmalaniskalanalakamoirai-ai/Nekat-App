@@ -31,7 +31,15 @@ export interface HitunganLaporanWeb {
     repeatRateBp: number | null;
   };
   kreditSaldo: Record<string, number>;
-  biayaKirimPerOrder: { status: string; alasan: string };
+  /** v1 selalu BELUM_TERSEDIA; v2 (T-070, LH-03) TERSEDIA dengan hitungan tanpa Rupiah. */
+  biayaKirimPerOrder: {
+    status: string;
+    alasan?: string;
+    pesananLunas?: number;
+    grupTercapai?: number;
+    grupTanpaKuotasi?: number;
+    penanggungan?: Record<string, number>;
+  };
   operasional: {
     tinjauanTerbuka: Record<string, number>;
     tinjauanTerbukaTotal: number;
@@ -54,7 +62,14 @@ export interface NominalLaporanWeb {
     biayaAdminRp: string;
   };
   kreditSaldoRp: Record<string, string>;
-  biayaKirimPerOrder: { status: string; alasan: string };
+  biayaKirimPerOrder: {
+    status: string;
+    alasan?: string;
+    biayaKirimRp?: string;
+    perOrderRp?: string | null;
+    penanggunganOngkirRp?: Record<string, string>;
+    penanggunganTotalRp?: string;
+  };
 }
 
 export interface RingkasLaporanWeb {
@@ -151,6 +166,29 @@ export const LABEL_KREDIT: Record<string, string> = {
   SELISIH_HARGA: "Selisih harga",
   SALDO_BALIK: "Saldo kembali (tagihan kedaluwarsa)",
   BAYAR_TERLAMBAT: "Bayar terlambat",
+};
+
+/**
+ * Biaya kirim v2 berasal dari kuotasi tarif armada saat tagihan terbit (PK-14), BUKAN biaya armada aktual (belum
+ * dicatat) → selalu dilabeli estimasi.
+ */
+export const LABEL_BIAYA_KIRIM_ESTIMASI = "Estimasi biaya kirim per order";
+
+/** Snapshot v1 (dan v2 tanpa sumber) → BELUM_TERSEDIA; hanya status TERSEDIA yang menampilkan angka. */
+export function biayaKirimTersedia(h: {
+  biayaKirimPerOrder?: { status?: unknown } | null;
+}): boolean {
+  return h.biayaKirimPerOrder?.status === "TERSEDIA";
+}
+
+/** Alasan penanggungan ongkir oleh NEKAT (O-13, ongkir-slot §2.1). */
+export const LABEL_PENANGGUNGAN: Record<string, string> = {
+  PESERTA_DIKELUARKAN: "Bagian ongkir anggota yang dikeluarkan",
+  ALOKASI_PARSIAL: "Ongkir anggota yang tidak kebagian stok",
+  GRATIS_ONGKIR: "Subsidi gratis ongkir",
+  PECAHAN_DIBUANG: "Pecahan rupiah dibuang",
+  ARMADA_AKTUAL_LEBIH_MAHAL: "Armada aktual lebih mahal",
+  ANTAR_GAGAL: "Antar gagal",
 };
 
 export const LABEL_ALASAN_BATAL: Record<string, string> = {

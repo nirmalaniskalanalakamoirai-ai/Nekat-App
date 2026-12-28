@@ -57,6 +57,7 @@ import {
   invoicePeserta,
   keranjang,
   konfigurasi,
+  kuotasiOngkir,
   logAudit,
   outbox,
   pesertaGrup,
@@ -201,6 +202,18 @@ export interface TagihanRingkas {
   readonly kedaluwarsaPada: Date;
 }
 
+/** Satu unit armada kuotasi ongkir grup (PK-14, T-070): biaya armada hasil tarif, tanpa PII/koordinat. */
+export interface UnitKuotasiOngkir {
+  readonly armadaKode: string;
+  readonly beratGram: number;
+  readonly jarakMeter: number;
+  readonly ongkirRp: number;
+  readonly rincian: Record<string, unknown>;
+}
+
+/** `kuotasi_ongkir.sumber_adapter` untuk kuotasi yang dihitung dari `tarif_armada` (panel/adapter tarif). */
+export const SUMBER_KUOTASI_TARIF = "TARIF_ARMADA";
+
 export interface PerintahTerbit {
   readonly akunId: string;
   readonly kode: string;
@@ -221,6 +234,11 @@ export interface PerintahTerbit {
   readonly versiHarga: (kanonik: string) => string;
   /** Rincian ongkir untuk audit (armada, unit, sisa pecahan O-01). Tanpa koordinat. */
   readonly auditOngkir: Record<string, unknown>;
+  /**
+   * PK-14 (T-070): unit armada kuotasi grup → `kuotasi_ongkir` (satu baris per unit, `dipakai_pada` = terbit).
+   * Σ ongkir unit ≤ ongkir grup ditagih (selisih = ongkir minimum zona AL-02). Kosong/absen = tanpa kuotasi.
+   */
+  readonly kuotasiOngkir?: readonly UnitKuotasiOngkir[];
   /**
    * Probe R4: total tagihan yang dibayar host (SENDIRI: tagihannya sendiri; HOST: tagihan gabungan) yang ia
    * lihat & setujui. Wajib bila host memakai saldo atau bayar semua. Hanya BATAS persetujuan: tidak pernah
@@ -1212,6 +1230,41 @@ async function terbitkanDalam(tx: Tx, m: PerintahTerbit, o: OpsiRepoCheckout) {
     .where(and(eq(grup.id, g.id), inArray(grup.status, ["DIBUKA", "AKTIF"])))
     .returning({ id: grup.id });
   if (!gu) throw new GalatCheckout("GRUP_TUTUP");
+
+  // 8b. PK-14 (T-070): kuotasi ongkir grup yang dipakai tagihan ini — satu baris per unit armada (biaya armada,
+  //     dasar "biaya kirim per order" LH-03). Sekali per grup (UK grup + urutan; transisi grup di atas sekali).
+  const unitKuotasi = m.kuotasiOngkir ?? [];
+  if (unitKuotasi.length > 0) {
+    let biaya = 0n;
+    for (const u of unitKuotasi) biaya += BigInt(u.ongkirRp);
+    if (rencana.ongkir.grupRp === 0 || biaya > BigInt(rencana.ongkir.grupRp)) {
+      // Galat bisnis (bukan 500): kuotasi tidak cocok dengan ongkir yang ditagih → host diminta muat ulang.
+      throw new GalatCheckout("ONGKIR_TIDAK_TERSEDIA", { kodeOngkir: "KUOTASI_TIDAK_COCOK" });
+    }
+    await tx
+      .insert(kuotasiOngkir)
+      .values(
+        unitKuotasi.map((u, i) => ({
+          grupId: g.id,
+          pesertaId: null,
+          armadaKode: u.armadaKode,
+          beratGram: u.beratGram,
+          jarakMeter: u.jarakMeter,
+          ongkirRp: u.ongkirRp,
+          sumberAdapter: SUMBER_KUOTASI_TARIF,
+          berlakuSampai: m.sekarang,
+          urutanArmada: i + 1,
+          rincian: {
+            ...u.rincian,
+            ...(i === 0
+              ? { ongkirDitagihGrupRp: rencana.ongkir.grupRp, unit: unitKuotasi.length }
+              : {}),
+          },
+          dipakaiPada: m.sekarang,
+        })),
+      )
+      .onConflictDoNothing();
+  }
 
   // 9. Saldo (SETELAH promo): kunciLedgerBatch lalu debitCheckout per tagihan yang memilih pakai saldo.
   const pakai = tagihanBaru.filter((t) => t.pakaiSaldo);

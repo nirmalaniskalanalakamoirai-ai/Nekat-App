@@ -51,7 +51,7 @@ export const keranjang = pgTable(
     pakaiSaldo: boolean("pakai_saldo").notNull().default(false),
     // T-033b putaran 1 (0014, CK-11): total perkiraan yang disetujui saat menekan Siap.
     siapTotalRp: rupiah("siap_total_rp"),
-    // T-069 (0035, CK-12): kapan & karena apa "Siap" dicabut. `siapDicabutOlehAkunId` ≠ pemilik (atau penyebab
+    // T-069 (0036, CK-12): kapan & karena apa "Siap" dicabut. `siapDicabutOlehAkunId` ≠ pemilik (atau penyebab
     // ADMIN) = dicabut orang lain → dilindungi dari pengeluaran otomatis J-04. Dikosongkan saat Siap lagi.
     siapDicabutPada: ts("siap_dicabut_pada"),
     siapDicabutPenyebab: text("siap_dicabut_penyebab"),
@@ -155,7 +155,7 @@ export const grup = pgTable(
     evaluasiDimulaiPada: ts("evaluasi_dimulai_pada"),
     ditahanPada: ts("ditahan_pada"),
     dibatalkanPada: ts("dibatalkan_pada"),
-    // T-069 (0035, CO-01/K-11): pilihan "lanjut harga satuan / batal" ditawarkan J-04 sebelum batas terbit.
+    // T-069 (0036, CO-01/K-11): pilihan "lanjut harga satuan / batal" ditawarkan J-04 sebelum batas terbit.
     pilihanGagalDibukaPada: ts("pilihan_gagal_dibuka_pada"),
     // T-069: grup gagal (< minAkun) yang dilanjutkan dengan harga satuan untuk anggota LANJUT_SATUAN (K-11).
     lanjutSatuan: boolean("lanjut_satuan").notNull().default(false),
@@ -250,7 +250,7 @@ export const pesertaGrup = pgTable(
     bergabungPada: ts("bergabung_pada").notNull().defaultNow(),
     diperingatkanPada: ts("diperingatkan_pada"), // K-39: peringatan 5 menit sebelum dikeluarkan
     dikeluarkanPada: ts("dikeluarkan_pada"),
-    // T-069 (0035): alasan pengeluaran oleh J-04 (K-39 BELUM_SIAP / K-11 K11_TIDAK_LANJUT); NULL = lainnya.
+    // T-069 (0036): alasan pengeluaran oleh J-04 (K-39 BELUM_SIAP / K-11 K11_TIDAK_LANJUT); NULL = lainnya.
     alasanKeluar: text("alasan_keluar"),
     refPengundangAkunId: uuid("ref_pengundang_akun_id").references(() => akun.id, {
       onDelete: "restrict",

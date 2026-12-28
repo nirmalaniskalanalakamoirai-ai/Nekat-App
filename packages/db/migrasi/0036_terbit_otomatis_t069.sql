@@ -15,7 +15,8 @@
 --      di bawah kunci grup. Semua jalur perubahan isi grup memeriksanya di bawah kunci grup yang sama (409
 --      MELEWATI_BATAS_CHECKOUT), sehingga permintaan yang `sekarang`-nya diambil sebelum batas lalu menunggu kunci
 --      tidak bisa mengubah grup sesudah persiapan.
--- NOMOR: 0035 (setelah 0034 T-071). `when` 1798800000000 > 0034 (1798700000000).
+-- NOMOR: 0036 (dinomori ulang dari 0035 saat ditumpuk di atas T-070 0035_cutoff_per_peserta_t070).
+--   `when` 1798900000000 > 0035 T-070 (1798800000000).
 
 ALTER TABLE "keranjang" ADD COLUMN "siap_dicabut_pada" timestamp with time zone;
 --> statement-breakpoint

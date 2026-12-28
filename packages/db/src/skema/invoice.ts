@@ -105,7 +105,7 @@ export const invoice = pgTable(
     saldoDipakaiRp: rupiah("saldo_dipakai_rp").notNull().default(0), // G-03
     sisaBayarRp: rupiah("sisa_bayar_rp").notNull(),
     lunasPada: ts("lunas_pada"), // paid_at Xendit atau waktu debit saldo (F-11)
-    // T-069 (0035, N-07): terbit otomatis J-04 — kedaluwarsa tepat di cut-off (≤ terbit + TTL).
+    // T-069 (0036, N-07): terbit otomatis J-04 — kedaluwarsa tepat di cut-off (≤ terbit + TTL).
     terbitOtomatis: boolean("terbit_otomatis").notNull().default(false),
     ...kolomAudit,
   },

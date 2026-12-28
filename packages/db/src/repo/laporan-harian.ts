@@ -94,6 +94,11 @@ interface BarisAgregat {
     individuCodTerbit: number;
     individuSelesai: number;
     codLewatSlot: number;
+    biayaKirimRp: string;
+    biayaKirimPesananLunas: number;
+    biayaKirimGrupTercapai: number;
+    grupTanpaKuotasi: number;
+    penanggungan: { jenis: string; jumlah: number; totalRp: string }[] | null;
   };
 }
 
@@ -135,6 +140,16 @@ export async function kumpulkanAgregatLaporan(
          AND COALESCE(pk.diterima_pada, pk.tidak_diambil_pada) < ${akhir}
     ), repeat_akun AS (
       SELECT akun_id, count(*) AS n FROM selesai GROUP BY akun_id
+    ), tercapai AS (
+      -- T-070 LH-03: kohort grup tutup D yang tercapai (dasar biaya kirim per order).
+      SELECT id FROM kohort WHERE status IN (${daftar(STATUS_GRUP_TERCAPAI)})
+    ), kuotasi_dipakai AS (
+      SELECT ko.grup_id, ko.ongkir_rp FROM kuotasi_ongkir ko JOIN tercapai t ON t.id = ko.grup_id
+       WHERE ko.peserta_id IS NULL AND ko.dipakai_pada IS NOT NULL
+    ), lunas_tercapai AS (
+      SELECT DISTINCT ip.peserta_id, i.grup_id
+        FROM invoice_peserta ip JOIN invoice i ON i.id = ip.invoice_id JOIN tercapai t ON t.id = i.grup_id
+       WHERE ip.aktif AND i.status = 'LUNAS'
     )
     SELECT json_build_object(
       'grupDibuka', (SELECT count(*)::int FROM grup WHERE dibuat_pada >= ${mulai} AND dibuat_pada < ${akhir}),
@@ -179,6 +194,17 @@ export async function kumpulkanAgregatLaporan(
                          JOIN slot_kirim s ON s.id = pi.slot_kirim_id
                         WHERE i.metode_bayar = 'COD' AND i.status = 'DITERBITKAN'
                           AND ((s.tanggal + s.selesai) AT TIME ZONE 'Asia/Jakarta') < ${akhir}),
+      'biayaKirimRp', (SELECT COALESCE(sum(ongkir_rp), 0)::text FROM kuotasi_dipakai),
+      'biayaKirimPesananLunas', (SELECT count(DISTINCT peserta_id)::int FROM lunas_tercapai),
+      'biayaKirimGrupTercapai', (SELECT count(*)::int FROM tercapai),
+      'grupTanpaKuotasi', (SELECT count(*)::int FROM tercapai t
+                            WHERE EXISTS (SELECT 1 FROM lunas_tercapai l JOIN peserta_grup p ON p.id = l.peserta_id
+                                           WHERE l.grup_id = t.id AND p.cara_kirim = 'ANTAR_RUMAH')
+                              AND NOT EXISTS (SELECT 1 FROM kuotasi_dipakai k WHERE k.grup_id = t.id)),
+      'penanggungan', (SELECT json_agg(json_build_object('jenis', alasan, 'jumlah', n, 'totalRp', t))
+                         FROM (SELECT po.alasan, count(*)::int AS n, sum(po.nilai_rp)::text AS t
+                                 FROM penanggungan_ongkir po JOIN kohort k ON k.id = po.grup_id
+                                GROUP BY po.alasan) x),
       'rekonsiliasi', (SELECT json_build_object('selesai', selesai_pada IS NOT NULL, 'dicek', jumlah_dicek,
                                                 'beda', jumlah_beda, 'galat', jumlah_galat)
                          FROM rekonsiliasi_harian WHERE tanggal = ${tanggal}::date)
@@ -215,6 +241,17 @@ export async function kumpulkanAgregatLaporan(
       codTerbit: a.individuCodTerbit,
       selesai: a.individuSelesai,
       codLewatSlot: a.codLewatSlot,
+    },
+    biayaKirim: {
+      biayaKirimRp: BigInt(a.biayaKirimRp),
+      pesananLunas: a.biayaKirimPesananLunas,
+      grupTercapai: a.biayaKirimGrupTercapai,
+      grupTanpaKuotasi: a.grupTanpaKuotasi,
+      penanggungan: (a.penanggungan ?? []).map((k) => ({
+        jenis: k.jenis,
+        jumlah: k.jumlah,
+        totalRp: BigInt(k.totalRp),
+      })),
     },
     penerimaWa,
   };

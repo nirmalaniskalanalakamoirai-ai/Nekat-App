@@ -69,7 +69,7 @@ Semua hitungan bilangan bulat ≥ 0. Rasio = basis poin (1 bp = 0,01%), BigInt, 
 |---|---|
 | `tagihanLunas.totalRp`, `saldoDipakaiRp`, `ongkirDitagihRp`, `subsidiOngkirRp`, `biayaAdminRp` | Σ kolom invoice untuk tagihan lunas D |
 | `kreditSaldoRp[jenis]` | Σ `ledger_saldo.jumlah_rp` jenis REFUND, REFUND_ONGKIR, SELISIH_HARGA, SALDO_BALIK, BAYAR_TERLAMBAT dengan `dibuat_pada` ∈ D. Jumlah entrinya (tanpa Rupiah) ada di `hitungan.kreditSaldo` |
-| `biayaKirimPerOrder` | **BELUM_TERSEDIA** (`PENANGGUNGAN_ONGKIR_BELUM_DICATAT`): biaya armada aktual dan tabel `penanggungan_ongkir` (ongkir-slot §2.1, O-13) belum ada — PK-14 menunggu K-44. Agen tidak menebak dari ongkir ditagih (itu pendapatan, bukan biaya) — LH-03 |
+| `biayaKirimPerOrder` | **T-070 (LH-03, PK-14, O-13; versi snapshot 2)**: kohort grup tutup D yang tercapai. Biaya kirim = Σ `kuotasi_ongkir.ongkir_rp` yang dipakai tagihan (biaya armada hasil tarif per unit, **tanpa** tambahan ongkir minimum zona AL-02; ongkir ditagih tetap pendapatan, bukan biaya). Per order = ⌊biaya ÷ pesanan lunas⌋ (pembagi LH-03 = peserta berbeda dengan tagihan aktif LUNAS di kohort itu), null bila pembagi 0. Ditambah Σ `penanggungan_ongkir` kohort per alasan. Hitungan (tanpa Rupiah): `pesananLunas`, `grupTercapai`, `grupTanpaKuotasi` (grup tercapai dengan peserta antar rumah lunas tetapi tanpa kuotasi — tagihan terbit sebelum migrasi 0035 → biaya kurang tercatat), jumlah baris penanggungan. Rupiah hanya di `nominal`. Laporan versi 1 tetap `BELUM_TERSEDIA` (snapshot tidak diubah). Biaya armada **aktual** (bukan kuotasi) belum dicatat |
 
 ### 3.4 Operasional
 
@@ -108,7 +108,7 @@ Katalog T-035 hanya untuk akun pembeli. Ditambah `KATALOG_TEMPLATE_WA_ADMIN` (pe
 |---|---|
 | `POST /internal/laporan/{tanggal}/kirim-ulang` (T-010 §4.3, TC-NJ-48) | kolom `kirim_ulang_ke` sudah ada; endpoint + Idempotency-Key + log_audit → task lanjutan (LH-07) |
 | `GET /internal/ringkasan-harian/{tanggal}` untuk n8n | n8n opsional (T-010 §5), butuh `N8N_TOKEN_INTERNAL` + allowlist IP (LH-08) |
-| Biaya kirim per order, Σ penanggungan ongkir per alasan | menunggu K-44 → PK-14 (`penanggungan_ongkir`) |
+| ~~Biaya kirim per order, Σ penanggungan ongkir per alasan~~ | dibangun T-070 (§3.3, versi 2). Sisa: biaya armada aktual, `ARMADA_AKTUAL_LEBIH_MAHAL`, `ANTAR_GAGAL`, alert Σ penanggungan per slot > ambang (ambang kosong = tanpa alert, O-13) |
 | Hasil J-14 cek saldo | J-14/`saldo_cek_harian` belum dibangun |
 | Invoice COD lewat slot (pembayaran.md §10.3) | COD individu belum dibangun (K-31) |
 | UI ubah penerima laporan | belum ada panel konfigurasi; isi lewat `konfigurasi` (LH-06) |

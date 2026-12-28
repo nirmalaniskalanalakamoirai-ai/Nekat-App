@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | dibangun (27–28 Des 2026), fix putaran 1 (28 Des 2026), branch `task/T-069-terbit-otomatis-v2`, migrasi `0035_terbit_otomatis_t069.sql` |
+| Status | dibangun (27–28 Des 2026), fix putaran 1 (28 Des 2026), branch `task/T-069-terbit-otomatis-v2`, migrasi `0036_terbit_otomatis_t069.sql` (dinomori ulang dari 0035 saat ditumpuk di atas T-070) |
 | Squad | Build & QA (Joseph) |
 | Sumber wajib | `keputusan.md` §17 (SEMENTARA 24 Des 2026): CO-01, GR-02, N-06, N-07, O-08, CK-12, AL-02; K-11, K-33, K-39; T-010 §4.3 J-04; `pembayaran.md` §3.5 (urutan kunci) |
 | Angka bisnis | Tidak ada yang diisi agen. N menit perlindungan Siap (`grup.menit_perlindungan_siap`) **kosong → perlindungan penuh**. 5 menit peringatan = K-39 (diputuskan). 60 dtk retry = DEFAULT teknis N-07 (`TERBIT_OTOMATIS_MAKS_DETIK`). |

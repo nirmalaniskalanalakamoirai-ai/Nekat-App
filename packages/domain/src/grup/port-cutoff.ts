@@ -41,6 +41,8 @@ export type HasilTerapkanCutoff =
       readonly selisihRp: number;
       readonly refundRp: number;
       readonly picking: boolean;
+      /** CO-05/L-02: jumlah peserta yang kredit cut-off-nya ditahan (akun tidak AKTIF). */
+      readonly danaDitahan: number;
     };
 
 export interface MasukanTerapkanCutoff {

@@ -15,6 +15,7 @@ function data(o: Partial<DataMintaBatal> = {}): DataMintaBatal {
   return {
     pesertaId: "p1",
     statusPeserta: "TERKUNCI",
+    danaDitahan: false,
     statusGrup: "HARGA_TERKUNCI",
     slot: { id: "s2", status: "DIBUKA", cutOffPada: CUTOFF },
     pindah: { slotAsalId: "s1", slotTujuanId: "s2" },
@@ -51,6 +52,12 @@ describe("halanganMintaBatal", () => {
     expect(halanganMintaBatal(data({ statusPeserta: "DANA_DITAHAN" }), SEKARANG)).toBe(
       "PESERTA_TIDAK_TERKUNCI",
     );
+    // T-070: peserta TERKUNCI yang kredit cut-off-nya ditahan tidak boleh minta batal (cegah bayar ganda).
+    expect(halanganMintaBatal(data({ danaDitahan: true }), SEKARANG)).toBe("DANA_DITAHAN");
+    expect(evaluasiMintaBatal(data({ danaDitahan: true }), SEKARANG)).toEqual({
+      ok: false,
+      halangan: "DANA_DITAHAN",
+    });
   });
 
   it("setiap halangan punya teks Indonesia tanpa angka", () => {

@@ -20,6 +20,7 @@ import {
   evaluasiCutoff,
   GalatSaldo,
   kunciJobCutoff,
+  kunciPenanggunganOngkir,
   kunciPickingCutoff,
   kunciWaCutoff,
   STATUS_GRUP_BELUM_SELESAI_CUTOFF,
@@ -41,8 +42,17 @@ import {
 import { permintaanPickingSchema, RupiahTidakValidError } from "@nekat/shared";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import type { Db } from "../koneksi.js";
-import { antreanTinjauan, grup, logAudit, outbox, pesertaGrup } from "../skema/index.js";
-import { kredit, kunciLedgerBatch, type Tx } from "./ledger-saldo.js";
+import {
+  antreanTinjauan,
+  grup,
+  kreditTertahan,
+  logAudit,
+  outbox,
+  penanggunganOngkir,
+  pesertaGrup,
+  type JenisKreditTertahan,
+} from "../skema/index.js";
+import { kredit, kunciLedgerBatch, type KodeTolakAkun, type Tx } from "./ledger-saldo.js";
 import { bacaModalEfektifTerkunci } from "./modal-efektif.js";
 
 type Pembaca = Db | Tx;
@@ -511,6 +521,149 @@ async function terapkanDitahan(
   return { jenis: "DITAHAN", alasan: k.alasan };
 }
 
+/** Satu kredit cut-off peserta: sumber ledger asli + jenis rincian `kredit_tertahan`. */
+interface KreditCutoff {
+  readonly jenis: JenisKreditTertahan;
+  readonly jumlahRp: number;
+  readonly sumber: Parameters<typeof kredit>[1]["sumber"];
+  readonly barisInvoiceId: string | null;
+  readonly jobCutoffId: string | null;
+}
+
+/**
+ * Rencana kredit cut-off satu peserta (urutan tetap: selisih, refund ongkir A8, biaya admin A8, refund alokasi per
+ * baris urut id). Sumber = identitas ledger asli (pembayaran.md §8.2) sehingga pelepasan DANA_DITAHAN menulis kunci
+ * yang sama.
+ */
+export function rencanaKreditPeserta(
+  grupId: string,
+  jobCutoffId: string,
+  p: HasilKunciHarga["peserta"][number],
+  baris: HasilKunciHarga["baris"],
+): KreditCutoff[] {
+  const r: KreditCutoff[] = [];
+  if (p.selisihRp > 0) {
+    r.push({
+      jenis: "SELISIH_HARGA",
+      jumlahRp: p.selisihRp,
+      sumber: { jenis: "SELISIH_HARGA", invoiceId: p.invoiceId, grupId, pesertaId: p.id },
+      barisInvoiceId: null,
+      jobCutoffId: null,
+    });
+  }
+  if (p.refundOngkirRp > 0) {
+    r.push({
+      jenis: "REFUND_ONGKIR",
+      jumlahRp: p.refundOngkirRp,
+      sumber: { jenis: "REFUND_ONGKIR", invoiceId: p.invoiceId, pesertaId: p.id },
+      barisInvoiceId: null,
+      jobCutoffId: null,
+    });
+  }
+  // CO-04 (DIPUTUSKAN 2026-12-24 sementara): A8 → biaya admin peserta ikut kembali.
+  if (p.refundBiayaAdminRp > 0) {
+    r.push({
+      jenis: "REFUND_BIAYA_ADMIN_A8",
+      jumlahRp: p.refundBiayaAdminRp,
+      sumber: {
+        jenis: "REFUND",
+        alasan: "BIAYA_ADMIN_A8",
+        invoiceId: p.invoiceId,
+        pesertaId: p.id,
+        grupId,
+      },
+      barisInvoiceId: null,
+      jobCutoffId: null,
+    });
+  }
+  const milik = baris
+    .filter((b) => b.pesertaId === p.id && b.refundAlokasiRp > 0)
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  for (const b of milik) {
+    r.push({
+      jenis: "REFUND_ALOKASI",
+      jumlahRp: b.refundAlokasiRp,
+      sumber: { jenis: "REFUND", alasan: "ALOKASI", barisInvoiceId: b.id, jobCutoffId },
+      barisInvoiceId: b.id,
+      jobCutoffId,
+    });
+  }
+  return r;
+}
+
+/** Kode tolak akun (sama dengan ledger T-021) untuk peserta yang akun peserta/pembayarnya tidak AKTIF. */
+async function kodeTolakAkun(
+  tx: Tx,
+  pembayarAkunId: string,
+  akunPesertaId: string,
+): Promise<KodeTolakAkun> {
+  // Akun sudah dikunci FOR SHARE oleh kunciLedgerBatch (urutan §3.5); ini hanya membaca statusnya.
+  const r = await tx.execute<{ id: string; status: string }>(sql`
+    SELECT id, status FROM akun WHERE id IN (${pembayarAkunId}, ${akunPesertaId})`);
+  const st = (id: string) => r.rows.find((x) => x.id === id)?.status ?? "DIHAPUS";
+  for (const s of [st(pembayarAkunId), st(akunPesertaId)]) {
+    if (s === "DIBEKUKAN") return "AKUN_DIBEKUKAN";
+    if (s !== "AKTIF") return "AKUN_TIDAK_AKTIF";
+  }
+  // Domain membaca akun tidak AKTIF, tetapi di bawah kunci keduanya AKTIF: data berubah di luar urutan kunci →
+  // galat (transaksi diulang / tinjauan), bukan menahan dana dengan kode tebakan.
+  throw new Error("status akun peserta berubah: domain menahan dana tetapi kedua akun AKTIF");
+}
+
+/**
+ * CO-05 / L-02 / F-10: tanpa entri ledger. Rincian per sumber → `kredit_tertahan` (sekali; kunci unik per sumber),
+ * peserta `dana_ditahan` + `kredit_tertahan_rp` (A8 → status DANA_DITAHAN; lainnya TERKUNCI, barang tetap dikirim),
+ * tinjauan DANA_DITAHAN (unik terbuka). Pelepasan: T-065 four-eyes setelah akun AKTIF, dengan kunci ledger ASLI.
+ */
+async function tahanKreditPeserta(
+  tx: Tx,
+  grupId: string,
+  p: HasilKunciHarga["peserta"][number],
+  rencana: readonly KreditCutoff[],
+  kode: KodeTolakAkun,
+  sekarang: Date,
+): Promise<void> {
+  let total = 0;
+  for (const r of rencana) {
+    total += r.jumlahRp;
+    // Satu baris per sumber (UK peserta+jenis+baris). Cut-off peserta hanya sekali, jadi baris yang sudah ada =
+    // data tidak konsisten (bukan duplikat aman): galat, agar `kredit_tertahan_rp` tidak pernah ≠ Σ rincian.
+    const ins = await tx
+      .insert(kreditTertahan)
+      .values({
+        pesertaId: p.id,
+        grupId,
+        invoiceId: p.invoiceId,
+        jenis: r.jenis,
+        barisInvoiceId: r.barisInvoiceId,
+        jobCutoffId: r.jobCutoffId,
+        jumlahRp: r.jumlahRp,
+        kodeTolak: kode,
+      })
+      .onConflictDoNothing()
+      .returning({ id: kreditTertahan.id });
+    if (ins.length !== 1) {
+      throw new Error(`kredit_tertahan sudah ada untuk peserta ${p.id} (${r.jenis})`);
+    }
+  }
+  if (!Number.isSafeInteger(total)) throw new Error("kredit tertahan di luar batas aman");
+  await ubahStatusPeserta(tx, [p.id], "LUNAS", {
+    status: p.statusBaru === "TERKUNCI" ? "TERKUNCI" : "DANA_DITAHAN",
+    danaDitahan: true,
+    kreditTertahanRp: total,
+    diubahPada: sekarang,
+  });
+  await tx
+    .insert(antreanTinjauan)
+    .values({
+      jenis: "DANA_DITAHAN",
+      entitasJenis: "peserta_grup",
+      entitasId: p.id,
+      data: { grupId, invoiceId: p.invoiceId, alasan: "CUTOFF", kode, jumlahRp: total },
+    })
+    .onConflictDoNothing();
+}
+
 /**
  * G5/G7: kunci harga final. `dari` = status asal grup (TAGIHAN_TERBIT untuk cut-off, DITAHAN untuk lepas
  * tahanan admin T-039). Pemanggil SUDAH memegang kunci urutan §3.5.
@@ -537,70 +690,51 @@ export async function terapkanKunciHarga(
     if (r.rowCount !== 1) throw new Error("baris invoice sudah dikunci / berubah");
   }
 
-  // 2. Ledger (langsung di transaksi ini, pembayaran.md §3.3). Kunci diturunkan dari sumber (T-021).
+  // 2. Ledger (langsung di transaksi ini, pembayaran.md §3.3). Kunci diturunkan dari sumber (T-021). Per peserta,
+  //    urut id: semua kredit peserta ke SATU pembayar. CO-05/L-02: akun peserta/pembayar tidak AKTIF (domain, dibaca
+  //    di bawah `akun` FOR SHARE) ATAU ledger menolak akun pembayar (DIBEKUKAN/DIHAPUS) → SEMUA kredit peserta itu
+  //    ditahan (`kredit_tertahan` + tinjauan DANA_DITAHAN), grup tetap HARGA_TERKUNCI.
   let selisihRp = 0;
   let refundRp = 0;
-  const wajibOk = async (p: Promise<Awaited<ReturnType<typeof kredit>>>) => {
-    const r = await p;
-    // Akun sudah diperiksa AKTIF di bawah `akun` FOR SHARE; penolakan di sini = invarian rusak.
-    if (!r.ok) throw new Error(`kredit cut-off ditolak: ${r.kode}`);
-    return r;
-  };
-  for (const p of h.peserta) {
-    if (p.selisihRp > 0) {
-      const r = await wajibOk(
-        kredit(tx, {
+  const ditahanIds = new Set<string>();
+  const pesertaUrut = [...h.peserta].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  for (const p of pesertaUrut) {
+    const rencana = rencanaKreditPeserta(g.id, jobCutoffId, p, h.baris);
+    let tolak: KodeTolakAkun | null = null;
+    if (p.danaDitahan) {
+      tolak = await kodeTolakAkun(tx, p.pembayarAkunId, p.akunId);
+    } else {
+      for (const [i, r] of rencana.entries()) {
+        const k = await kredit(tx, {
           akunId: p.pembayarAkunId,
-          jumlahRp: p.selisihRp,
-          sumber: { jenis: "SELISIH_HARGA", invoiceId: p.invoiceId, grupId: g.id, pesertaId: p.id },
-        }),
-      );
-      if (!r.duplikat) selisihRp += r.jumlahRp;
+          jumlahRp: r.jumlahRp,
+          sumber: r.sumber,
+        });
+        if (!k.ok) {
+          // Semua kredit peserta ke akun yang sama (terkunci FOR SHARE): hanya kredit pertama yang bisa ditolak.
+          if (i !== 0) throw new Error(`kredit cut-off ditolak di tengah peserta: ${k.kode}`);
+          tolak = k.kode;
+          break;
+        }
+        if (k.duplikat) continue;
+        if (r.sumber.jenis === "SELISIH_HARGA") selisihRp += k.jumlahRp;
+        else refundRp += k.jumlahRp;
+      }
     }
-    if (p.refundOngkirRp > 0) {
-      const r = await wajibOk(
-        kredit(tx, {
-          akunId: p.pembayarAkunId,
-          jumlahRp: p.refundOngkirRp,
-          sumber: { jenis: "REFUND_ONGKIR", invoiceId: p.invoiceId, pesertaId: p.id },
-        }),
-      );
-      if (!r.duplikat) refundRp += r.jumlahRp;
+    if (tolak !== null && rencana.length > 0) {
+      ditahanIds.add(p.id);
+      await tahanKreditPeserta(tx, g.id, p, rencana, tolak, sekarang);
     }
-    // CO-04 (DIPUTUSKAN 2026-12-24 sementara): A8 → biaya admin peserta ikut kembali.
-    if (p.refundBiayaAdminRp > 0) {
-      const r = await wajibOk(
-        kredit(tx, {
-          akunId: p.pembayarAkunId,
-          jumlahRp: p.refundBiayaAdminRp,
-          sumber: {
-            jenis: "REFUND",
-            alasan: "BIAYA_ADMIN_A8",
-            invoiceId: p.invoiceId,
-            pesertaId: p.id,
-            grupId: g.id,
-          },
-        }),
-      );
-      if (!r.duplikat) refundRp += r.jumlahRp;
-    }
-  }
-  const pembayarPeserta = new Map(h.peserta.map((p) => [p.id, p.pembayarAkunId]));
-  for (const b of h.baris) {
-    if (b.refundAlokasiRp === 0) continue;
-    const r = await wajibOk(
-      kredit(tx, {
-        akunId: pembayarPeserta.get(b.pesertaId) ?? "",
-        jumlahRp: b.refundAlokasiRp,
-        sumber: { jenis: "REFUND", alasan: "ALOKASI", barisInvoiceId: b.id, jobCutoffId },
-      }),
-    );
-    if (!r.duplikat) refundRp += r.jumlahRp;
   }
 
-  // 3. Status peserta (A7 / A8) dan reservasi stok.
-  const terkunci = h.peserta.filter((p) => p.statusBaru === "TERKUNCI").map((p) => p.id);
-  const direfund = h.peserta.filter((p) => p.statusBaru === "DIREFUND").map((p) => p.id);
+  // 3. Status peserta (A7 / A8; peserta yang kreditnya ditahan sudah diubah `tahanKreditPeserta`) dan reservasi.
+  const terkunci = h.peserta
+    .filter((p) => p.statusBaru === "TERKUNCI" && !ditahanIds.has(p.id))
+    .map((p) => p.id);
+  // A8 tanpa kredit sama sekali tetap DIREFUND (tidak ada dana yang perlu ditahan).
+  const direfund = h.peserta
+    .filter((p) => p.statusBaru !== "TERKUNCI" && !ditahanIds.has(p.id))
+    .map((p) => p.id);
   await ubahStatusPeserta(tx, terkunci, "LUNAS", { status: "TERKUNCI", diubahPada: sekarang });
   await ubahStatusPeserta(tx, direfund, "LUNAS", { status: "DIREFUND", diubahPada: sekarang });
   const teralokasi = new Set(h.baris.filter((b) => b.qtyTeralokasi > 0).map((b) => b.id));
@@ -620,6 +754,20 @@ export async function terapkanKunciHarga(
     totalBelanjaRp: jenuh(h.totalLunasRp),
     diubahPada: sekarang,
   });
+
+  // 4b. O-13/PK-14: penanggungan ongkir dicatat (tidak menahan grup); kunci idempoten per (grup, alasan, peserta).
+  for (const t of h.penanggunganOngkir) {
+    await tx
+      .insert(penanggunganOngkir)
+      .values({
+        grupId: g.id,
+        pesertaId: t.pesertaId,
+        alasan: t.alasan,
+        nilaiRp: t.nilaiRp,
+        kunciIdempotensi: kunciPenanggunganOngkir(g.id, t.alasan, t.pesertaId),
+      })
+      .onConflictDoNothing({ target: penanggunganOngkir.kunciIdempotensi });
+  }
 
   // 5. Outbox picking (bila ada unit teralokasi, G12) + WA tepat satu per akun.
   const picking = h.totalTeralokasi > 0;
@@ -663,8 +811,12 @@ export async function terapkanKunciHarga(
       peserta: adminA8.length,
       totalRp: adminA8.reduce((s, p) => s + p.refundBiayaAdminRp, 0),
     },
+    // CO-05/L-02: peserta berakun tidak aktif (barang tetap dikirim) & yang kreditnya ditahan.
+    akunTidakAktif: h.peserta.filter((p) => p.akunTidakAktif).length,
+    danaDitahan: ditahanIds.size,
+    penanggunganOngkirRp: h.penanggunganOngkir.reduce((s, t) => s + t.nilaiRp, 0),
   });
-  return { jenis: "HARGA_TERKUNCI", selisihRp, refundRp, picking };
+  return { jenis: "HARGA_TERKUNCI", selisihRp, refundRp, picking, danaDitahan: ditahanIds.size };
 }
 
 // ---- Galat permanen & percobaan gagal (audit T-023 butir 2, 6, 7) ----

@@ -1742,6 +1742,25 @@ describe.skipIf(!URL_ADMIN)("checkout T-033b (PostgreSQL nyata)", () => {
       (audit?.["data"] as { ongkir?: { grupRp?: number } } | undefined)?.ongkir?.grupRp,
     );
     expect(a1 + a2).toBe(total);
+    // PK-14 (T-070): kuotasi ongkir grup dipakai tagihan ini tercatat per unit armada (biaya armada = ongkir
+    // hitung tanpa minimum zona); sekali per grup — terbit ulang tidak menambah baris.
+    const kuotasi = await q(
+      `SELECT peserta_id, urutan_armada AS u, ongkir_rp::int AS rp, dipakai_pada, sumber_adapter AS s, rincian
+         FROM kuotasi_ongkir WHERE grup_id = $1 ORDER BY urutan_armada`,
+      [grupId],
+    );
+    expect(kuotasi.length).toBeGreaterThan(0);
+    expect(kuotasi.every((k) => k["peserta_id"] === null && k["dipakai_pada"] !== null)).toBe(true);
+    expect(kuotasi.map((k) => k["u"])).toEqual(kuotasi.map((_, i) => i + 1));
+    expect(kuotasi.every((k) => k["s"] === "TARIF_ARMADA")).toBe(true);
+    expect(kuotasi.reduce((x, k) => x + Number(k["rp"]), 0)).toBe(total);
+    expect(JSON.stringify(kuotasi.map((k) => k["rincian"]))).not.toMatch(/lat|lng|alamat/i);
+    expect((await terbit(host, kode)).status).toBe(200);
+    expect(
+      (await q(`SELECT count(*)::int AS n FROM kuotasi_ongkir WHERE grup_id = $1`, [grupId]))[0]?.[
+        "n"
+      ],
+    ).toBe(kuotasi.length);
     await periksaInvarian(grupId);
   });
 
@@ -1767,6 +1786,12 @@ describe.skipIf(!URL_ADMIN)("checkout T-033b (PostgreSQL nyata)", () => {
       expect(o?.grupRp).toBe(MIN);
       expect(o?.ongkirMinimumRp).toBe(MIN);
       expect(Number(o?.tambahanMinimumRp)).toBeGreaterThan(0);
+      // PK-14: biaya armada (kuotasi) = ongkir hitung; tambahan minimum zona BUKAN biaya armada.
+      const biaya = await q(
+        `SELECT COALESCE(sum(ongkir_rp), 0)::int AS rp FROM kuotasi_ongkir WHERE grup_id = $1`,
+        [grupId],
+      );
+      expect(Number(biaya[0]?.["rp"])).toBe(MIN - Number(o?.tambahanMinimumRp));
       await periksaInvarian(grupId);
 
       // Tujuan antar dipilih saat minimum masih terisi, lalu pemilik mengosongkan minimum.

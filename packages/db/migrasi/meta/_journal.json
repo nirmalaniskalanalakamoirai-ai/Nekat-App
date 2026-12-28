@@ -251,7 +251,14 @@
       "idx": 35,
       "version": "7",
       "when": 1798800000000,
-      "tag": "0035_terbit_otomatis_t069",
+      "tag": "0035_cutoff_per_peserta_t070",
+      "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1798900000000,
+      "tag": "0036_terbit_otomatis_t069",
       "breakpoints": true
     }
   ]

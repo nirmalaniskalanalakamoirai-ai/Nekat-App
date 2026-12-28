@@ -14,6 +14,7 @@ import {
   jalankanSeed,
   LayananCheckout,
   LayananKatalog,
+  SUMBER_KUOTASI_TARIF,
   tutupDb,
   type Db,
 } from "@nekat/db";
@@ -619,6 +620,30 @@ describe.skipIf(!URL_ADMIN)("T-069 J-04 terbit otomatis (PostgreSQL nyata)", () 
     );
   });
 
+  it("PK-14 (T-070): terbit otomatis dengan peserta antar rumah → baris kuotasi_ongkir sama seperti terbit manual", async () => {
+    await q(`UPDATE zona SET ongkir_minimum_rp = 0 WHERE id = $1`, [v("zona")]);
+    const g = await grupUji([{ host: true }, { antar: true }, {}]);
+    jam = new Date(g.batas.getTime() + 1_000);
+    const r = await jalankan();
+    expect(r.terbit).toBe(1);
+    const ongkirDitagih = (await tagihan(g.grupId)).reduce((s, t) => s + Number(t["ongkir_rp"]), 0);
+    expect(ongkirDitagih).toBeGreaterThan(0);
+    const ku = await q(
+      `SELECT armada_kode, ongkir_rp, sumber_adapter, urutan_armada, dipakai_pada, peserta_id
+         FROM kuotasi_ongkir WHERE grup_id = $1 ORDER BY urutan_armada`,
+      [g.grupId],
+    );
+    expect(ku.length).toBeGreaterThan(0);
+    expect(ku.map((x) => Number(x["urutan_armada"]))).toEqual(ku.map((_, i) => i + 1));
+    for (const x of ku) {
+      expect(x["armada_kode"]).toBe("MOTOR");
+      expect(x["sumber_adapter"]).toBe(SUMBER_KUOTASI_TARIF);
+      expect(x["peserta_id"]).toBeNull();
+      expect(x["dipakai_pada"]).not.toBeNull();
+    }
+    expect(ku.reduce((s, x) => s + Number(x["ongkir_rp"]), 0)).toBeLessThanOrEqual(ongkirDitagih);
+  });
+
   it("O-08: ongkir minimum zona kosong (AL-02) → peserta antar rumah dialihkan ke drop point (ongkir 0) + WA-04c", async () => {
     await q(`UPDATE zona SET ongkir_minimum_rp = NULL WHERE id = $1`, [v("zona")]);
     const g = await grupUji([{ host: true }, { antar: true }, {}]);
@@ -636,6 +661,8 @@ describe.skipIf(!URL_ADMIN)("T-069 J-04 terbit otomatis (PostgreSQL nyata)", () 
     expect(p1?.["drop_point_id"]).toBe(v("dp"));
     expect(p1?.["alamat_id"]).toBeNull();
     for (const t of await tagihan(g.grupId)) expect(Number(t["ongkir_rp"])).toBe(0);
+    // PK-14: semua antar dialihkan → tanpa kiriman armada → tanpa baris kuotasi.
+    expect(await q(`SELECT 1 FROM kuotasi_ongkir WHERE grup_id = $1`, [g.grupId])).toHaveLength(0);
     const wa = await outboxWa(g.grupId, "tagihan_kirim_dialihkan");
     expect(wa.map((x) => x.akun)).toEqual([g.akun[1]]);
     expect(wa[0]?.parameter["dropPointId"]).toBe(v("dp"));

@@ -8,6 +8,7 @@ import {
   evaluasiLepasTahan,
   kunciJobCutoff,
   kunciKonfirmasiStokCutoff,
+  kunciPenanggunganOngkir,
   kunciPickingCutoff,
   kunciWaCutoff,
   putaranKonfirmasi,
@@ -297,17 +298,135 @@ describe("evaluasiCutoff — grup gagal (akun lunas < minAkun)", () => {
     if (k.jenis === "BATAL_KURANG_AKUN_LUNAS") expect(k.refund).toHaveLength(3);
   });
 
-  it("≥ minAkun aktif tetapi pembayar lain dibekukan → DITAHAN AKUN_TIDAK_AKTIF + WA-09", () => {
-    const xs = [...tiga(), anggota({})];
+  it("CO-05: ≥ minAkun aktif, satu peserta beku → grup TETAP dikunci; kredit peserta beku ditahan, tanpa WA", () => {
+    const xs = [...tiga({ harga: 1_000 }), anggota({ harga: 1_000 })];
     const beku = xs[3]?.peserta.akunId ?? "";
     const k = evaluasiCutoff(
       grup(xs, { akunAktif: new Set(xs.map((x) => x.peserta.akunId).filter((a) => a !== beku)) }),
+      eks({ harga: hargaCutoff(500, 900) }),
     );
-    expect(k).toMatchObject({ jenis: "DITAHAN", alasan: "AKUN_TIDAK_AKTIF" });
-    if (k.jenis === "DITAHAN") {
-      expect(k.pesan).toHaveLength(4);
-      expect(k.pesan.every((p) => p.template === "grup_ditahan")).toBe(true);
+    const h = kunci(k);
+    expect(h.akunLunas).toBe(3);
+    const pb = h.peserta.find((p) => p.akunId === beku);
+    expect(pb).toMatchObject({
+      akunTidakAktif: true,
+      danaDitahan: true,
+      kreditTertahanRp: 100,
+      selisihRp: 100,
+      statusBaru: "TERKUNCI",
+    });
+    for (const p of h.peserta.filter((x) => x.akunId !== beku)) {
+      expect(p).toMatchObject({ akunTidakAktif: false, danaDitahan: false, kreditTertahanRp: 0 });
     }
+    // F-10: barang peserta beku tetap dipicking.
+    expect(h.picking.some((x) => x.pesertaId === pb?.id)).toBe(true);
+    // Akun beku tidak menerima WA; yang lain WA-07b dengan kreditnya sendiri.
+    expect(h.pesan.map((x) => x.akunId)).not.toContain(beku);
+    expect(h.pesan).toHaveLength(3);
+    expect(h.pesan.every((x) => x.template === "grup_dikunci_poin" && x.nominalRp === 100)).toBe(
+      true,
+    );
+  });
+
+  it("CO-05: peserta aktif tetapi PEMBAYAR (host) beku → kredit ditahan; anggota tetap WA-07", () => {
+    const xs = tiga({ qty: 1 });
+    const host = xs[0];
+    if (!host) throw new Error("uji");
+    const gabungan: InvoiceCutoff = {
+      ...host.invoice,
+      totalRp: 3_000,
+      pembayarAkunId: host.peserta.akunId,
+    };
+    const d = grup(xs, {
+      invoice: [gabungan],
+      peserta: xs.map((x) => ({ ...x.peserta, invoiceId: gabungan.id })),
+      baris: xs.flatMap((x) => x.baris.map((b) => ({ ...b, invoiceId: gabungan.id }))),
+    });
+    const anggotaAkun = [xs[1]?.peserta.akunId ?? "", xs[2]?.peserta.akunId ?? ""];
+    const lain = anggota({});
+    const k = evaluasiCutoff(
+      {
+        ...d,
+        invoice: [...d.invoice, lain.invoice],
+        peserta: [...d.peserta, lain.peserta],
+        baris: [...d.baris, ...lain.baris],
+        akunAktif: new Set([...anggotaAkun, lain.peserta.akunId]),
+      },
+      eks({ harga: hargaCutoff(500, 900) }),
+    );
+    const h = kunci(k);
+    const milikHost = h.peserta.filter((p) => p.invoiceId === gabungan.id);
+    expect(milikHost).toHaveLength(3);
+    for (const p of milikHost)
+      expect(p).toMatchObject({ danaDitahan: true, kreditTertahanRp: 100 });
+    expect(h.pesan.map((x) => x.akunId)).not.toContain(host.peserta.akunId);
+    for (const a of anggotaAkun) {
+      expect(h.pesan.find((x) => x.akunId === a)).toMatchObject({ template: "grup_dikunci" });
+    }
+  });
+
+  it("CO-05: peserta beku tanpa kredit (harga tidak turun) → tidak ditahan, status TERKUNCI", () => {
+    const xs = [...tiga(), anggota({})];
+    const beku = xs[3]?.peserta.akunId ?? "";
+    const h = kunci(
+      evaluasiCutoff(
+        grup(xs, { akunAktif: new Set(xs.map((x) => x.peserta.akunId).filter((a) => a !== beku)) }),
+        eks({}),
+      ),
+    );
+    expect(h.peserta.find((p) => p.akunId === beku)).toMatchObject({
+      akunTidakAktif: true,
+      danaDitahan: false,
+      kreditTertahanRp: 0,
+      statusBaru: "TERKUNCI",
+    });
+  });
+
+  it("CO-05: A8 + akun beku → statusBaru DANA_DITAHAN dengan seluruh kredit (barang+ongkir+admin)", () => {
+    const a8 = anggota({ qty: 2, admin: 300, ongkir: 500, subsidi: 100, lunasMenit: 10 });
+    const xs = [...tiga({ qty: 1, lunasMenit: 0 }), a8];
+    const h = kunci(
+      evaluasiCutoff(
+        grup(xs, {
+          akunAktif: new Set(
+            xs.map((x) => x.peserta.akunId).filter((a) => a !== a8.peserta.akunId),
+          ),
+        }),
+        eks({ stok: 3 }),
+      ),
+    );
+    expect(h.peserta.find((p) => p.id === a8.peserta.id)).toMatchObject({
+      statusBaru: "DANA_DITAHAN",
+      danaDitahan: true,
+      kreditTertahanRp: 2_000 + 400 + 300,
+    });
+    // O-13: ongkir bruto A8 dicatat sebagai penanggungan ALOKASI_PARSIAL.
+    expect(h.penanggunganOngkir).toEqual([
+      { alasan: "ALOKASI_PARSIAL", pesertaId: a8.peserta.id, nilaiRp: 500 },
+    ]);
+  });
+
+  it("review T-070: A8 ditahan (akun peserta beku) di tagihan pembayar AKTIF → pembayar WA-11, bukan WA-07", () => {
+    const a8 = anggota({ qty: 2, lunasMenit: 10 });
+    const xs = [...tiga({ qty: 1, lunasMenit: 0 }), a8];
+    const host = xs[0];
+    if (!host) throw new Error("uji");
+    const inv: InvoiceCutoff = { ...a8.invoice, pembayarAkunId: host.peserta.akunId };
+    const d = grup(xs, {
+      invoice: xs.map((x) => (x === a8 ? inv : x.invoice)),
+      akunAktif: new Set(xs.map((x) => x.peserta.akunId).filter((a) => a !== a8.peserta.akunId)),
+    });
+    const h = kunci(evaluasiCutoff(d, eks({ stok: 3 })));
+    expect(h.peserta.find((p) => p.id === a8.peserta.id)).toMatchObject({
+      statusBaru: "DANA_DITAHAN",
+      danaDitahan: true,
+    });
+    // Kredit ditahan tidak disebut sebagai poin masuk, tetapi template mengikuti alokasi (sebagian tidak tersedia).
+    expect(h.pesan.find((x) => x.akunId === host.peserta.akunId)).toMatchObject({
+      template: "alokasi_parsial",
+      nominalRp: 0,
+    });
+    expect(h.pesan.map((x) => x.akunId)).not.toContain(a8.peserta.akunId);
   });
 });
 
@@ -507,6 +626,37 @@ describe("evaluasiCutoff — kunci harga", () => {
     for (const p of h.pesan) expect(p).toMatchObject({ nominalRp: 2_700 });
     expect(h.totalTeralokasi).toBe(0);
     expect(h.picking).toHaveLength(0);
+  });
+
+  it("O-13/PK-14: penanggungan ongkir — subsidi peserta dikirim, peserta dikeluarkan; tidak menahan grup", () => {
+    const xs = tiga({ qty: 1, ongkir: 600, subsidi: 200 });
+    const keluar = anggota({ ongkir: 600, status: "DIKELUARKAN" });
+    const h = kunci(
+      evaluasiCutoff(
+        grup([...xs, keluar], { akunAktif: new Set(xs.map((x) => x.peserta.akunId)) }),
+        eks({}),
+      ),
+    );
+    const per = (alasan: string) => h.penanggunganOngkir.filter((t) => t.alasan === alasan);
+    expect(per("GRATIS_ONGKIR").map((t) => t.nilaiRp)).toEqual([200, 200, 200]);
+    expect(per("PESERTA_DIKELUARKAN")).toEqual([
+      { alasan: "PESERTA_DIKELUARKAN", pesertaId: keluar.peserta.id, nilaiRp: 600 },
+    ]);
+    expect(per("ALOKASI_PARSIAL")).toHaveLength(0);
+    // Urutan deterministik (alasan, peserta).
+    const kunciUrut = h.penanggunganOngkir.map((t) => `${t.alasan}:${t.pesertaId}`);
+    expect(kunciUrut).toEqual([...kunciUrut].sort());
+  });
+
+  it("kunciPenanggunganOngkir: tanggung:{grup}:{alasan}:{peserta atau -}", () => {
+    const p = id();
+    expect(kunciPenanggunganOngkir(GRUP, "GRATIS_ONGKIR", p)).toBe(
+      `tanggung:${GRUP}:GRATIS_ONGKIR:${p}`,
+    );
+    expect(kunciPenanggunganOngkir(GRUP.toUpperCase(), "PECAHAN_DIBUANG", null)).toBe(
+      `tanggung:${GRUP}:PECAHAN_DIBUANG:-`,
+    );
+    expect(() => kunciPenanggunganOngkir("bukan-uuid", "GRATIS_ONGKIR", null)).toThrow();
   });
 
   it("CO-04: bukan A8 (sebagian teralokasi) → biaya admin tidak dikembalikan", () => {

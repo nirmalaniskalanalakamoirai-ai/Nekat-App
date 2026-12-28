@@ -7,9 +7,12 @@ import { apiLaporan, LABEL_JENIS_TINJAUAN } from "./api";
 import { pesanGalat, waktu } from "./GrupUmum";
 import {
   angka,
+  biayaKirimTersedia,
   jumlahRupiah,
   label,
+  LABEL_BIAYA_KIRIM_ESTIMASI,
   LABEL_ALASAN_BATAL,
+  LABEL_PENANGGUNGAN,
   LABEL_KREDIT,
   LABEL_REKON,
   persenBp,
@@ -188,7 +191,11 @@ function Detail({ l, bolehNominal }: { l: RingkasLaporanWeb; bolehNominal: boole
         <KartuOperasional h={h} />
         <KartuWa h={h} />
       </div>
-      <KartuNominal tanggal={l.tanggal} boleh={bolehNominal} />
+      <KartuNominal
+        tanggal={l.tanggal}
+        boleh={bolehNominal}
+        biayaTersedia={biayaKirimTersedia(l.hitungan)}
+      />
     </section>
   );
 }
@@ -334,7 +341,15 @@ function KartuWa({ h }: { h: HitunganLaporanWeb }) {
   );
 }
 
-function KartuNominal({ tanggal, boleh }: { tanggal: string; boleh: boolean }) {
+function KartuNominal({
+  tanggal,
+  boleh,
+  biayaTersedia,
+}: {
+  tanggal: string;
+  boleh: boolean;
+  biayaTersedia: boolean;
+}) {
   const [kode, setKode] = useState("");
   const [data, setData] = useState<NominalLaporanWeb | null>(null);
   const m = useMutation({
@@ -425,13 +440,41 @@ function KartuNominal({ tanggal, boleh }: { tanggal: string; boleh: boolean }) {
             label="Refund & selisih ke saldo"
             nilai={rupiahTeks(jumlahRupiah(Object.values(data.kreditSaldoRp)))}
           />
+          {data.biayaKirimPerOrder.status === "TERSEDIA" && (
+            <>
+              <Angka
+                label={LABEL_BIAYA_KIRIM_ESTIMASI}
+                nilai={
+                  data.biayaKirimPerOrder.perOrderRp
+                    ? rupiahTeks(data.biayaKirimPerOrder.perOrderRp)
+                    : "—"
+                }
+                catatan={`estimasi biaya armada (kuotasi tarif, bukan biaya aktual) ${rupiahTeks(data.biayaKirimPerOrder.biayaKirimRp ?? "")} ÷ pesanan lunas grup tercapai`}
+              />
+              <Angka
+                label="Ongkir ditanggung NEKAT"
+                nilai={rupiahTeks(data.biayaKirimPerOrder.penanggunganTotalRp ?? "")}
+              />
+            </>
+          )}
         </dl>
       )}
-      <p className="adm-catatan lap-belum">
-        <strong>Biaya kirim per order: belum tersedia.</strong> Biaya armada aktual dan ongkir yang
-        ditanggung NEKAT belum dicatat sistem; angka ini muncul setelah pencatatan penanggungan
-        ongkir dibangun.
-      </p>
+      {data?.biayaKirimPerOrder.status === "TERSEDIA" &&
+        Object.keys(data.biayaKirimPerOrder.penanggunganOngkirRp ?? {}).length > 0 && (
+          <ul className="adm-daftar lap-alasan" aria-label="Ongkir ditanggung NEKAT per alasan">
+            {Object.entries(data.biayaKirimPerOrder.penanggunganOngkirRp ?? {}).map(([k, n]) => (
+              <li key={k}>
+                {label(LABEL_PENANGGUNGAN, k)}: <strong>{rupiahTeks(n)}</strong>
+              </li>
+            ))}
+          </ul>
+        )}
+      {!biayaTersedia && (
+        <p className="adm-catatan lap-belum">
+          <strong>Biaya kirim per order: belum tersedia untuk tanggal ini.</strong> Laporan disusun
+          sebelum biaya armada dan ongkir yang ditanggung NEKAT dicatat sistem.
+        </p>
+      )}
     </section>
   );
 }

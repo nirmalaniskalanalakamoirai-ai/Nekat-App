@@ -38,6 +38,7 @@ import {
   type HasilTerbit,
   type PengalihanDropPoint,
   type RepoCheckout,
+  type UnitKuotasiOngkir,
 } from "../repo/checkout.js";
 import { keRupiah, type KonfigLokasi } from "@nekat/shared";
 import type { LayananKatalog } from "./katalog.js";
@@ -73,6 +74,11 @@ export interface OpsiLayananCheckout {
 export interface OngkirGrup {
   readonly ongkirRp: number;
   readonly audit: Record<string, unknown>;
+  /**
+   * PK-14 (T-070): satu unit armada per baris `kuotasi_ongkir` (biaya armada hasil tarif, SEBELUM ongkir minimum
+   * zona AL-02). Kosong = tanpa antar rumah. Tanpa koordinat/PII.
+   */
+  readonly kuotasi: readonly UnitKuotasiOngkir[];
 }
 
 export type HasilPratinjau = {
@@ -165,7 +171,24 @@ export function ongkirDariMuatan(
   if (h.caraKirim !== "ANTAR_RUMAH") return tolakOngkir("INPUT_TIDAK_VALID");
   const m = terapkanOngkirMinimum(h.ongkirRp, ongkirMinimumRp);
   if (!m.ok) return tolakOngkir(m.kode);
+  const kuotasi: UnitKuotasiOngkir[] = [];
+  for (const x of h.muatan) {
+    for (let i = 0; i < x.jumlahUnit; i++) {
+      kuotasi.push({
+        armadaKode: x.armadaKode,
+        beratGram: x.beratGramPerUnit,
+        jarakMeter: h.jarakMeter,
+        ongkirRp: x.ongkirRpPerUnit,
+        rincian: {
+          sumberJarak: namaSumberJarak,
+          // O-01: pecahan < Rp1 dibuang per unit (per-seribu rupiah).
+          sisaPecahanPer1000: x.sisaPecahanPer1000PerUnit,
+        },
+      });
+    }
+  }
   return {
+    kuotasi,
     ongkirRp: m.ongkirRp,
     audit: {
       ongkirHitungRp: h.ongkirRp,
@@ -214,7 +237,7 @@ export class LayananCheckout {
         .filter((p) => p.caraKirim === "ANTAR_RUMAH" && p.baris.some((b) => b.qty > 0))
         .map((p) => p.pesertaId),
     );
-    if (antar.size === 0) return { ongkirRp: 0, audit: { pesertaAntar: 0 } };
+    if (antar.size === 0) return { ongkirRp: 0, audit: { pesertaAntar: 0 }, kuotasi: [] };
     const tolak = (kodeOngkir: string): never => {
       throw new GalatCheckout("ONGKIR_TIDAK_TERSEDIA", { kodeOngkir });
     };
@@ -431,6 +454,7 @@ export class LayananCheckout {
       let rencana = null;
       let batasBawahBp: number | null = null;
       let auditOngkir: Record<string, unknown> = {};
+      let kuotasiOngkir: readonly UnitKuotasiOngkir[] = [];
       if (!sudah) {
         // Galat bisnis yang pasti (bukan host, belum siap, …) diperiksa ulang di dalam kunci; di sini
         // hanya pemeriksaan murah agar ongkir/katalog tidak dihitung untuk permintaan bukan host.
@@ -439,6 +463,7 @@ export class LayananCheckout {
         const satuan = await this.#satuan(data.grup.gudangId, true);
         const ongkir = await this.ongkirGrup(data);
         auditOngkir = ongkir.audit;
+        kuotasiOngkir = ongkir.kuotasi;
         const h = await this.#susun(data, satuan, ongkir.ongkirRp, dikecualikan);
         if (!h.susun.ok) throw h.susun.galat;
         rencana = h.susun.rencana;
@@ -458,6 +483,7 @@ export class LayananCheckout {
           batasBawahBp,
           versiHarga: this.#versi,
           auditOngkir,
+          kuotasiOngkir,
           totalDisetujuiHostRp: p.totalDisetujuiRp,
           sekarang: this.#sekarang(),
         });
@@ -531,7 +557,8 @@ export class LayananCheckout {
           kodeOngkir: e.rincian.kodeOngkir ?? "TIDAK_DIKETAHUI",
         };
         data = { ...asli, peserta: terapkanPengalihan(asli.peserta, pengalihan) };
-        ongkir = { ongkirRp: 0, audit: { pesertaAntar: 0 } };
+        // O-08: semua peserta antar dialihkan ke drop point → tanpa kiriman armada → tanpa baris kuotasi PK-14.
+        ongkir = { ongkirRp: 0, audit: { pesertaAntar: 0 }, kuotasi: [] };
       }
       const h = await this.#susun(data, satuan, ongkir.ongkirRp, dikecualikan, p.hargaSatuanPaksa);
       if (!h.susun.ok) throw h.susun.galat;
@@ -549,6 +576,8 @@ export class LayananCheckout {
           batasBawahBp: h.batasBawahBp,
           versiHarga: this.#versi,
           auditOngkir: ongkir.audit,
+          // PK-14 (T-070): penerbitan sistem J-04 mencatat kuotasi armada yang sama dengan tombol host.
+          kuotasiOngkir: ongkir.kuotasi,
           totalDisetujuiHostRp: null,
           sekarang: this.#sekarang(),
           sistem: { hargaSatuanPaksa: p.hargaSatuanPaksa, pengalihan },

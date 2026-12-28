@@ -13,6 +13,11 @@
 //   bisa diatribusikan ke peserta itu (REFUND/REFUND_ONGKIR/SELISIH_HARGA ber-referensi baris miliknya atau
 //   peserta_grup = dia). Data yang tidak bisa diatribusikan (kredit tanpa pemilik, Σ baris ≠ total tagihan, dana
 //   negatif) = DATA_TIDAK_KONSISTEN: tidak ada uang yang bergerak, admin memeriksa (tidak menebak pembagian).
+// - T-070 (review 1): peserta yang kredit cut-off-nya DITAHAN (`dana_ditahan`, CO-05/L-02) TIDAK boleh minta batal
+//   sampai admin melepas dana itu (halangan DANA_DITAHAN): pelepasan menulis kredit dengan kunci asli cut-off, jadi
+//   refund SLOT_BATAL lebih dulu akan membayar bagian yang sama dua kali. Lapis kedua: rincian `kredit_tertahan`
+//   yang belum dilepas ikut dihitung sebagai kredit (pemanggil memasukkannya ke `kredit`), dan pagar ledger
+//   per peserta di `kredit()` menolak kelebihan apa pun urutannya.
 // - Kelangsungan grup: ongkir-slot §5.4 langkah 4 "Sisa grup tetap jalan walau < 3 (harga sudah
 //   terkunci/terbayar)". Bila TIDAK ada peserta TERKUNCI tersisa, grup BATAL (tidak ada yang dikirim).
 
@@ -23,6 +28,7 @@ export type HalanganMintaBatal =
   | "SUDAH_DIPROSES"
   | "LEWAT_BATAS"
   | "PESERTA_TIDAK_TERKUNCI"
+  | "DANA_DITAHAN"
   | "TAGIHAN_TIDAK_LUNAS"
   | "DATA_TIDAK_KONSISTEN";
 
@@ -34,6 +40,8 @@ export const TEKS_HALANGAN_MINTA_BATAL: Readonly<Record<HalanganMintaBatal, stri
   SUDAH_DIPROSES: "Pesanan sudah disiapkan gudang, jadi tidak bisa dibatalkan lagi.",
   LEWAT_BATAS: "Batas waktu membatalkan sudah lewat. Pesanan tetap dikirim di jadwal baru.",
   PESERTA_TIDAK_TERKUNCI: "Pesanan ini tidak dalam status yang bisa dibatalkan.",
+  DANA_DITAHAN:
+    "Dana pesanan ini sedang ditahan untuk pemeriksaan akun. Hubungi CS NEKAT untuk pembatalan.",
   TAGIHAN_TIDAK_LUNAS:
     "Tagihan pesanan ini belum lunas, jadi tidak ada dana yang bisa dikembalikan.",
   DATA_TIDAK_KONSISTEN:
@@ -57,6 +65,8 @@ export interface KreditDanaPeserta {
 export interface DataMintaBatal {
   readonly pesertaId: string;
   readonly statusPeserta: string;
+  /** `peserta_grup.dana_ditahan` (kredit cut-off ditahan, CO-05/L-02). */
+  readonly danaDitahan: boolean;
   readonly statusGrup: string;
   /** Slot grup sekarang. */
   readonly slot: { readonly id: string; readonly status: string; readonly cutOffPada: Date };
@@ -71,7 +81,10 @@ export interface DataMintaBatal {
   } | null;
   /** SEMUA baris tagihan aktif (semua peserta di tagihan itu, termasuk yang dibatalkan). */
   readonly baris: readonly BarisDanaPeserta[];
-  /** Kredit REFUND / REFUND_ONGKIR / SELISIH_HARGA yang sudah tercatat untuk tagihan itu. */
+  /**
+   * Kredit REFUND / REFUND_ONGKIR / SELISIH_HARGA yang sudah tercatat untuk tagihan itu, DITAMBAH rincian
+   * `kredit_tertahan` yang belum dilepas (dipetakan ke jenis & referensi ledger aslinya; T-070).
+   */
   readonly kredit: readonly KreditDanaPeserta[];
   /** Peserta yang tautan tagihannya aktif ke tagihan itu. */
   readonly pesertaTagihan: readonly string[];
@@ -153,7 +166,7 @@ export function danaPesertaTagihan(
 
 /** Halangan non-uang (dipakai juga untuk tampilan halaman pesanan, di luar kunci). */
 export function halanganMintaBatal(
-  d: Pick<DataMintaBatal, "statusPeserta" | "statusGrup" | "slot" | "pindah">,
+  d: Pick<DataMintaBatal, "statusPeserta" | "danaDitahan" | "statusGrup" | "slot" | "pindah">,
   sekarang: Date,
 ): HalanganMintaBatal | null {
   if (d.pindah?.slotTujuanId !== d.slot.id) return "TIDAK_DIPINDAH_SLOT";
@@ -163,6 +176,7 @@ export function halanganMintaBatal(
     return "LEWAT_BATAS";
   }
   if (d.statusPeserta !== "TERKUNCI") return "PESERTA_TIDAK_TERKUNCI";
+  if (d.danaDitahan) return "DANA_DITAHAN";
   return null;
 }
 
