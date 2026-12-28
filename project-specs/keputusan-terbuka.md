@@ -685,3 +685,16 @@ Catatan 24 Des 2026 (instruksi pemilik proyek di chat: "jika bisa dilakukan tanp
 | BT-02 | F-21 menolak slot tujuan yang cut-off-nya sudah lewat (agar anggota tetap punya jendela batal) | Randy | **DIPUTUSKAN 2026-12-26 (sementara): ya — dibangun di task lanjutan** |
 | BT-03 | F-21 menerbitkan permintaan picking baru untuk slot baru (AG-05/PK-12) | Joseph | **DIPUTUSKAN 2026-12-26 (sementara): ditunda ke picking v2** |
 | ST-01 | Mode inventori lokal: stok dikurangi saat picking diterima; barang kembali tidak menambah stok otomatis (admin hitung ulang lewat panel, entri tinjauan RETUR_STOK) | Joseph | **DIPUTUSKAN 2026-12-26 (sementara): sesuai rekomendasi (T-063/T-066)** |
+
+## Dari T-069/T-070 — 28 Des (butuh angka/keputusan pemilik; kode gagal tertutup sampai diisi)
+
+| # | Keputusan | Pemilik | Status |
+|---|---|---|---|
+| KT-01 | Kredit cut-off yang ditahan untuk akun yang kemudian DIHAPUS tidak bisa dilepas (pelepasan & koreksi menolak kredit). Usulan: proses admin empat mata untuk mengalihkan ke pembayar aktif atau mencatat sebagai dana tak diklaim | Joseph | TERBUKA |
+| KT-02 | Teks WA-11 saat kredit peserta ditahan menyebut "Senilai 0 poin". Usulan: varian teks "dana ditahan sampai akun aktif" | Randy | TERBUKA |
+| KT-03 | Laporan biaya kirim per order: pembagi kini semua peserta LUNAS grup sukses (termasuk A8 & ambil sendiri) dan biaya = tarif kuotasi (estimasi), bukan biaya armada aktual. Usulan: pembagi = peserta antar rumah yang menerima barang; biaya aktual saat data armada tersedia | Joseph | TERBUKA |
+| KT-04 | `grup.menit_perlindungan_siap` (CK-12) kosong = anggota yang Siap-nya dicabut orang lain tetap dilindungi tanpa batas waktu. Usulan: 30 menit | Randy | TERBUKA |
+| KT-05 | Teks alasan WA-08b `SYARAT_GRUP_TIDAK_TERPENUHI` (grup batal di batas checkout) | Randy | TERBUKA |
+| KT-06 | Satu masalah per peserta di J-04 (stok habis, di bawah modal, slot penuh) membatalkan seluruh grup (`TERBIT_OTOMATIS_GAGAL`). Usulan: keluarkan peserta bermasalah saja lalu hitung ulang | Randy | TERBUKA |
+| KT-07 | Grup campuran (mis. 2 Siap + 2 belum Siap, minimum 3) langsung ke K-11 tanpa peringatan "tekan Siap". Usulan: kirim WA-06c juga bila jumlah akun berbarang ≥ minimum | Randy | TERBUKA |
+

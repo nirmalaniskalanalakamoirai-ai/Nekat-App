@@ -92,9 +92,14 @@ Disusun oleh Project Manager Senior, 10 Nov 2026. Satu task = satu branch = satu
 | T-062 | Kode ambil drop point (PK-11), AES-GCM + HMAC, serah dengan kode | Build & QA | Backend Architect | kode | §17 | done (PR #89 merged 26 Des) |
 | T-064 | UX katalog & grup §17 (tujuan tambah, harga grup per sesi, slug, stok) | Build & QA | Frontend Developer + Backend Architect | kode | §17 | done (PR #90 merged 26 Des) |
 | T-065 | Operasi pembayaran admin (tutup tagihan & lepas dana empat mata, bayar pakai saldo) | Build & QA | Payments & Billing Engineer | kode | T-061 | done (PR #91 merged 26 Des) |
-| T-063 | Jadwal ulang COD (IND-04), barang kembali (IND-05/PK-04), slot batal individu (IND-08), selisih tunai (AC-02) | Build & QA | Backend Architect | kode | §17 | review (PR #92; migrasi 0030) |
-| T-066 | Stok lokal dikurangi saat picking + cut-off satu snapshot (tutup celah oversell) | Build & QA | Backend Architect | kode | T-063 | review (PR #93, ditumpuk di atas #92) |
-| T-067 | AG-09: anggota grup minta batal setelah slot dipindah (F-21), refund per anggota, keluarkan dari picking | Build & QA | Payments & Billing Engineer | kode | T-063 | review (PR #94; migrasi 0031; ditumpuk di atas #93) |
+| T-063 | Jadwal ulang COD (IND-04), barang kembali (IND-05/PK-04), slot batal individu (IND-08), selisih tunai (AC-02) | Build & QA | Backend Architect | kode | §17 | done (PR #92 merged 27 Des) |
+| T-066 | Stok lokal dikurangi saat picking + cut-off satu snapshot (tutup celah oversell) | Build & QA | Backend Architect | kode | T-063 | done (PR #93 merged 27 Des) |
+| T-067 | AG-09: anggota grup minta batal setelah slot dipindah (F-21), refund per anggota, keluarkan dari picking | Build & QA | Payments & Billing Engineer | kode | T-063 | done (PR #94 merged 27 Des) |
+| T-068 | Siklus grup §17 (perpanjangan, keluar, host, pindah slot sebelum terbit) | Build & QA | Backend Architect | kode | §17 | done (PR #95 merged 27 Des) |
+| T-072 | Admin, COD & pengerasan login (AG-06, AG-01, K-53, K-54, W-06, AL-04) | Build & QA | Backend Architect + Frontend Developer | kode | §17 | done (PR #96 merged 27 Des) |
+| T-071 | Checkout & web pembeli (BS-04, AL-02, CU-03, CU-05, K-49, W-05/N-10/SK-08) | Build & QA | Frontend Developer + Backend Architect | kode | T-072 | done (PR #97 merged 27 Des) |
+| T-070 | Cut-off per peserta: kredit ditahan (CO-05/L-02), refund ongkir, kuotasi/penanggungan ongkir (PK-14/O-13), laporan v2 (LH-03) | Build & QA | Payments & Billing Engineer | kode | T-071 | review (PR #98; migrasi 0035) |
+| T-069 | Terbit otomatis di batas checkout J-04 (CO-01, GR-02, N-06, N-07, O-08, CK-12, K-11) | Build & QA | Backend Architect | kode | T-070 | review (PR #99; migrasi 0036; ditumpuk di atas #98) |
 | T-045b | Paket deploy tanpa server: Dockerfile, docker-compose, Caddy (HTTPS, CSP, HSTS), backup harian + uji pulih, `deploy/nekat.sh`, panduan server, CI image-deploy | Build & QA | DevOps Automator | kode | T-045 | done (PR #79 merged 24 Des; image-deploy CI lulus dengan image asli) |
 Jumlah: 49 task (14 non-kode, 35 kode).
 

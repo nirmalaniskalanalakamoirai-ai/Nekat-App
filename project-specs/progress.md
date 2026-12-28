@@ -1,5 +1,14 @@
 # Progress
 
+**Update 28 Des WIB (sesi interaktif):**
+- Selesai: #96 T-072 dan #97 T-071 di-merge manusia.
+- PR baru: **#98 T-070** cut-off per peserta (migrasi 0035) dan **#99 T-069** terbit otomatis J-04 (migrasi 0036, ditumpuk di atas #98). Reviewer + Auditor LULUS setelah 1 putaran perbaikan (bayar ganda kredit ditahan + AG-09; race pembekuan batas CWE-367; K-11 grup di bawah minimum).
+- Urutan merge: #98 → #99.
+- ⚠️ Branch lama `task/T-069-terbit-otomatis` (2d4227e, tanpa PR) duplikat dan basi — digantikan #99; boleh dihapus manusia.
+- ⚠️ Deploy #99: worker butuh `VERSI_HARGA_KUNCI` + `./konfig`; tanpa itu J-04 mati dan grup lewat batas batal di cut-off.
+- Blocked tetap: T-045 staging (K-19), T-046 gerbang rilis, teks legal, persetujuan template WA Meta.
+- Butuh keputusan baru: KT-01..KT-07 di keputusan-terbuka.
+
 **Update 27 Des WIB (malam, sesi interaktif):**
 - #95 T-068 di-merge (migrasi 0032).
 - PR baru: **#96 T-072** admin/COD/login (migrasi 0033; CS tidak bisa unduh kontak massal) dan **#97 T-071** checkout & web pembeli (migrasi 0034, ditumpuk di atas #96). Reviewer + Auditor LULUS setelah perbaikan.
