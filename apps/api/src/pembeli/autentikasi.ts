@@ -71,6 +71,11 @@ export interface OpsiHookAutentikasi {
    * Mutasi tetap 403 AKUN_DIBEKUKAN. Akun DIHAPUS & CSRF tidak terpengaruh.
    */
   readonly bekuBolehBaca?: boolean;
+  /**
+   * T-075a (H-B03): mutasi tertentu yang tetap boleh untuk akun DIBEKUKAN (keluar lingkaran = hak penarikan
+   * persetujuan, UU PDP). CSRF tetap diperiksa lebih dulu oleh autentikasi; akun DIHAPUS tidak terpengaruh.
+   */
+  readonly bekuBolehMutasi?: (req: FastifyRequest) => boolean;
 }
 
 export function hookAutentikasi(
@@ -81,13 +86,13 @@ export function hookAutentikasi(
   return async (req: FastifyRequest, reply: FastifyReply): Promise<void> => {
     let sesi = await autentikasi(req);
     let hanyaBaca = false;
+    const baca = req.method === "GET" || req.method === "HEAD";
     if (
-      opsi.bekuBolehBaca === true &&
       sesi !== null &&
       "tolak" in sesi &&
       sesi.tolak === "AKUN_DIBEKUKAN" &&
       typeof sesi.akunId === "string" &&
-      (req.method === "GET" || req.method === "HEAD")
+      (baca ? opsi.bekuBolehBaca === true : opsi.bekuBolehMutasi?.(req) === true)
     ) {
       sesi = { akunId: sesi.akunId };
       hanyaBaca = true;

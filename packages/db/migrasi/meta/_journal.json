@@ -260,6 +260,13 @@
       "when": 1798900000000,
       "tag": "0036_terbit_otomatis_t069",
       "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1799100000000,
+      "tag": "0037_lingkaran_t075a",
+      "breakpoints": true
     }
   ]
 }

@@ -30,6 +30,12 @@ atau pemilik database). Tidak ada yang wajib diubah di sana.
   payload webhook punya lantai tetap 90 hari. `konfigurasi.retensi.webhook_payload_hari` hanya bisa
   memperpanjangnya, karena tabel itu bisa ditulis aplikasi. Pada setup satu role (dev), pemilik = role aplikasi, jadi perilakunya sama seperti
   sebelumnya.
+- **Lingkaran Belanja (T-075a):** `nekat_app` punya DML biasa pada `lingkaran`, `anggota_lingkaran`,
+  `grup_lingkaran`, `undangan_grup` (hak bawaan migrator). Hapus akun tetap hanya lewat `anonimkan_akun`
+  (operator sebagai migrator); trigger `lingkaran_akun_dihapus` ikut berjalan di transaksi itu. Role laporan
+  (bila dibuat, mis. `laporan_ro`) **hanya** diberi `SELECT` pada view agregat `v_lingkaran_ringkas` (tanpa id
+  akun), tidak pada tabel dasar:
+  `GRANT USAGE ON SCHEMA public TO laporan_ro; GRANT SELECT ON v_lingkaran_ringkas TO laporan_ro;`.
 - **Trigger append-only (UPDATE/DELETE) dan `BEFORE TRUNCATE`** (migrasi 0025) berlaku untuk `nekat_app`
   dan `nekat_migrator`. Trigger ini **bukan** batas terhadap superuser (bisa
   `session_replication_role = replica`) atau terhadap pemilik tabel (bisa `ALTER TABLE … DISABLE
