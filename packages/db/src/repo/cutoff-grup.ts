@@ -593,7 +593,7 @@ async function kodeTolakAkun(
   tx: Tx,
   pembayarAkunId: string,
   akunPesertaId: string,
-): Promise<KodeTolakAkun | null> {
+): Promise<KodeTolakAkun> {
   // Akun sudah dikunci FOR SHARE oleh kunciLedgerBatch (urutan §3.5); ini hanya membaca statusnya.
   const r = await tx.execute<{ id: string; status: string }>(sql`
     SELECT id, status FROM akun WHERE id IN (${pembayarAkunId}, ${akunPesertaId})`);
@@ -602,7 +602,9 @@ async function kodeTolakAkun(
     if (s === "DIBEKUKAN") return "AKUN_DIBEKUKAN";
     if (s !== "AKTIF") return "AKUN_TIDAK_AKTIF";
   }
-  return null;
+  // Domain membaca akun tidak AKTIF, tetapi di bawah kunci keduanya AKTIF: data berubah di luar urutan kunci →
+  // galat (transaksi diulang / tinjauan), bukan menahan dana dengan kode tebakan.
+  throw new Error("status akun peserta berubah: domain menahan dana tetapi kedua akun AKTIF");
 }
 
 /**
@@ -621,7 +623,9 @@ async function tahanKreditPeserta(
   let total = 0;
   for (const r of rencana) {
     total += r.jumlahRp;
-    await tx
+    // Satu baris per sumber (UK peserta+jenis+baris). Cut-off peserta hanya sekali, jadi baris yang sudah ada =
+    // data tidak konsisten (bukan duplikat aman): galat, agar `kredit_tertahan_rp` tidak pernah ≠ Σ rincian.
+    const ins = await tx
       .insert(kreditTertahan)
       .values({
         pesertaId: p.id,
@@ -633,7 +637,11 @@ async function tahanKreditPeserta(
         jumlahRp: r.jumlahRp,
         kodeTolak: kode,
       })
-      .onConflictDoNothing();
+      .onConflictDoNothing()
+      .returning({ id: kreditTertahan.id });
+    if (ins.length !== 1) {
+      throw new Error(`kredit_tertahan sudah ada untuk peserta ${p.id} (${r.jenis})`);
+    }
   }
   if (!Number.isSafeInteger(total)) throw new Error("kredit tertahan di luar batas aman");
   await ubahStatusPeserta(tx, [p.id], "LUNAS", {
@@ -691,7 +699,7 @@ export async function terapkanKunciHarga(
     const rencana = rencanaKreditPeserta(g.id, jobCutoffId, p, h.baris);
     let tolak: KodeTolakAkun | null = null;
     if (p.danaDitahan) {
-      tolak = (await kodeTolakAkun(tx, p.pembayarAkunId, p.akunId)) ?? "AKUN_TIDAK_AKTIF";
+      tolak = await kodeTolakAkun(tx, p.pembayarAkunId, p.akunId);
     } else {
       for (const [i, r] of rencana.entries()) {
         const k = await kredit(tx, {

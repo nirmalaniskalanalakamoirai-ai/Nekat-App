@@ -25,8 +25,9 @@ import {
 } from "./repo/fixture-grup-admin.test-util.js";
 import { grupTerkunciUji, terimaSemuaPicking } from "./repo/fixture-pengiriman.test-util.js";
 import { buatFixturPesanan, type FixturPesanan } from "./repo/fixture-pesanan.test-util.js";
-import { kredit } from "./repo/ledger-saldo.js";
+import { cariSelisihSaldo, kredit } from "./repo/ledger-saldo.js";
 import { bacaInfoSlotDipindah, mintaBatalAnggota } from "./repo/minta-batal-anggota.js";
+import { buatRepoOperasiPembayaran } from "./repo/operasi-pembayaran.js";
 import { buatRepoAdminPengiriman } from "./repo/pengiriman.js";
 import { jalankanSeed } from "./seed.js";
 
@@ -399,6 +400,166 @@ describe.skipIf(!URL_ADMIN)(
       ).toMatch(/append/i);
     });
 
+    /** Seperti `tahanKreditPeserta` cut-off (T-070 CO-05): rincian kredit_tertahan + flag peserta + tinjauan. */
+    async function tahanSelisih(
+      grupId: string,
+      a: { akunId: string; pesertaId: string; invoiceId: string | null },
+      jumlahRp: number,
+      ditahan = true,
+    ): Promise<string> {
+      await q(
+        `INSERT INTO kredit_tertahan (peserta_id, grup_id, invoice_id, jenis, jumlah_rp, kode_tolak)
+         VALUES ($1, $2, $3, 'SELISIH_HARGA', $4, 'AKUN_DIBEKUKAN')`,
+        [a.pesertaId, grupId, a.invoiceId, jumlahRp],
+      );
+      if (!ditahan) return "";
+      await q(
+        `UPDATE peserta_grup SET dana_ditahan = true, kredit_tertahan_rp = $2 WHERE id = $1`,
+        [a.pesertaId, jumlahRp],
+      );
+      const [t] = await q(
+        `INSERT INTO antrean_tinjauan (jenis, entitas_jenis, entitas_id, data)
+         VALUES ('DANA_DITAHAN', 'peserta_grup', $1, $2) RETURNING id`,
+        [
+          a.pesertaId,
+          JSON.stringify({
+            grupId,
+            invoiceId: a.invoiceId,
+            alasan: "CUTOFF",
+            kode: "AKUN_DIBEKUKAN",
+            jumlahRp,
+          }),
+        ],
+      );
+      return String(t?.["id"]);
+    }
+
+    it("T-070 review: kredit cut-off DITAHAN → aktif lagi → minta batal ditolak → lepas → minta batal sisa (tanpa bayar ganda)", async () => {
+      const g = await grupDipindah();
+      const b = g.anggota[0];
+      if (!b?.invoiceId) throw new Error("fixture");
+      const DITAHAN = 250;
+      // 1. Cut-off menahan selisih (akun beku), lalu akun AKTIF kembali (admin belum melepas dana).
+      await q(`UPDATE akun SET status = 'DIBEKUKAN', dibekukan_alasan = 'uji' WHERE id = $1`, [
+        b.akunId,
+      ]);
+      const tid = await tahanSelisih(g.grupId, b, DITAHAN);
+      await q(`UPDATE akun SET status = 'AKTIF', dibekukan_alasan = NULL WHERE id = $1`, [
+        b.akunId,
+      ]);
+      const saldoAwal = await fx.saldo(b.akunId);
+
+      // 2. Minta batal selama dana ditahan → ditolak (halaman pesanan & di dalam kunci), tanpa uang bergerak.
+      expect(
+        await bacaInfoSlotDipindah(db, {
+          akunId: b.akunId,
+          pesertaId: b.pesertaId,
+          statusPeserta: "TERKUNCI",
+          grupId: g.grupId,
+          sekarang: T_MINTA,
+        }),
+      ).toMatchObject({ halangan: "DANA_DITAHAN", danaRp: null });
+      expect(await minta(b.akunId, b.pesertaId)).toEqual({ ok: false, kode: "DANA_DITAHAN" });
+      expect(await ledgerPeserta(b.pesertaId)).toHaveLength(0);
+      // Guard DB 0035: catatan batal langsung (nominal = sisa) juga ditolak selama dana ditahan.
+      expect(
+        await pesanGalat(
+          q(
+            `INSERT INTO batal_peserta_slot (peserta_id, grup_id, akun_id, slot_batal_id, slot_tujuan_id, invoice_id,
+                                           pembayar_akun_id, jumlah_rp, ledger_id)
+             VALUES ($1, $2, $3, $4, $5, $6, $3, $7, NULL)`,
+            [b.pesertaId, g.grupId, b.akunId, g.asal, g.tujuan, b.invoiceId, b.totalRp - DITAHAN],
+          ),
+        ),
+      ).toMatch(/dana peserta masih ditahan/);
+
+      // 3. Admin melepas (four-eyes) → selisih dikredit dengan kunci asli.
+      const ops = buatRepoOperasiPembayaran(db);
+      const adm2 = String(
+        (
+          await q(
+            `INSERT INTO admin (nama, nomor_hp_e164) VALUES ('Admin Uji 2', $1) RETURNING id`,
+            [`+62812999${hex(2).replace(/[a-f]/g, "1").slice(0, 4)}`],
+          )
+        )[0]?.["id"],
+      );
+      const versi = async () =>
+        String(
+          (await q(`SELECT versi::text AS v FROM antrean_tinjauan WHERE id = $1`, [tid]))[0]?.["v"],
+        );
+      const log = (a: string, izinKode: string) => ({
+        adminId: a,
+        izinKode,
+        ipHmac: null,
+        alasan: "akun aktif kembali",
+      });
+      const aju = await ops.ajukan({
+        tinjauanId: tid,
+        versiSebelum: await versi(),
+        tindakan: "LEPAS_DANA",
+        log: log(adminId, "dana.lepas_ajukan"),
+      });
+      expect(aju.jumlahSaldoRp).toBe(DITAHAN);
+      await ops.putuskan({
+        tinjauanId: tid,
+        kelompok: "LEPAS_DANA",
+        pengajuanId: aju.pengajuanId,
+        versiSebelum: aju.versi,
+        setuju: true,
+        log: log(adm2, "dana.lepas_setujui"),
+      });
+      expect(await fx.saldo(b.akunId)).toBe(saldoAwal + DITAHAN);
+
+      // 4. Minta batal sekarang → hanya sisa dana; Σ kredit peserta = total tagihannya, tidak lebih.
+      const h = await minta(b.akunId, b.pesertaId);
+      expect(h).toMatchObject({ ok: true, duplikat: false, jumlahRp: b.totalRp - DITAHAN });
+      expect(await fx.saldo(b.akunId)).toBe(saldoAwal + b.totalRp);
+      const total = await angka(
+        `SELECT COALESCE(SUM(jumlah_rp), 0)::bigint AS v FROM ledger_saldo
+          WHERE invoice_id = $1 AND jenis IN ('REFUND', 'REFUND_ONGKIR', 'SELISIH_HARGA')`,
+        [b.invoiceId],
+      );
+      expect(total).toBe(b.totalRp);
+      // Pelepasan ulang tidak mungkin (sudah dilepas; pagar ledger per peserta menolak kredit tambahan).
+      expect(
+        await pesanGalat(
+          db.transaction((tx) =>
+            kredit(tx, {
+              akunId: b.akunId,
+              jumlahRp: 1,
+              sumber: {
+                jenis: "REFUND_ONGKIR",
+                invoiceId: b.invoiceId ?? "",
+                pesertaId: b.pesertaId,
+              },
+            }),
+          ),
+        ),
+      ).toMatch(/MELEBIHI_DIBAYAR/);
+      expect(await cariSelisihSaldo(db)).toEqual([]);
+    });
+
+    it("T-070 review: rincian kredit_tertahan belum dilepas dihitung sebagai kredit (repo & guard DB sepakat)", async () => {
+      const g = await grupDipindah();
+      const c = g.anggota[1];
+      if (!c?.invoiceId) throw new Error("fixture");
+      // Lapis kedua: rincian tertahan tanpa flag (data tidak lazim) → dana tersisa tetap dikurangi rincian itu.
+      await tahanSelisih(g.grupId, c, 300, false);
+      const info = await bacaInfoSlotDipindah(db, {
+        akunId: c.akunId,
+        pesertaId: c.pesertaId,
+        statusPeserta: "TERKUNCI",
+        grupId: g.grupId,
+        sekarang: T_MINTA,
+      });
+      expect(info).toMatchObject({ halangan: null, danaRp: c.totalRp - 300 });
+      expect(await minta(c.akunId, c.pesertaId)).toMatchObject({
+        ok: true,
+        jumlahRp: c.totalRp - 300,
+      });
+      expect(await cariSelisihSaldo(db)).toEqual([]);
+    });
+
     it("N1: picking sudah pernah dicoba kirim → payload tidak diubah, log pickingPerluPeriksa", async () => {
       const g = await grupDipindah();
       const b = g.anggota[0];
@@ -702,6 +863,17 @@ describe.skipIf(!URL_ADMIN)(
           },
         }),
       );
+      // T-070 review (b): pagar dana per peserta juga untuk REFUND_ONGKIR di tagihan gabungan — pagar tingkat
+      // invoice (80.000) saja akan meloloskan kredit yang melebihi dana p1 (20.000 − 1.500).
+      await expect(
+        f.db.transaction((tx) =>
+          kredit(tx, {
+            akunId: host.id,
+            jumlahRp: 18_501,
+            sumber: { jenis: "REFUND_ONGKIR", invoiceId: inv, pesertaId: p1.pesertaId },
+          }),
+        ),
+      ).rejects.toThrow(/melebihi dana peserta/i);
       const saldoHost = async () =>
         Number(
           (

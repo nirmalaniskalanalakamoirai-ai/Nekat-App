@@ -114,3 +114,91 @@ ALTER TABLE "kuotasi_ongkir" ADD CONSTRAINT "kuotasi_urutan_positif" CHECK (
 --> statement-breakpoint
 CREATE UNIQUE INDEX "kuotasi_grup_urutan_uk" ON "kuotasi_ongkir" USING btree ("grup_id", "urutan_armada")
   WHERE peserta_id IS NULL AND urutan_armada IS NOT NULL;
+
+--> statement-breakpoint
+-- T-070 (review 1): guard minta batal AG-09 (0031) diselaraskan dengan pagar ledger per peserta: peserta yang dananya
+-- ditahan ditolak; REFUND_ONGKIR (referensi INVOICE, peserta di kunci) & `kredit_tertahan` yang belum dilepas ikut
+-- mengurangi dana peserta tersisa. Hanya badan fungsi yang diganti (trigger tetap).
+CREATE OR REPLACE FUNCTION cek_batal_peserta_slot() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+  p record;
+  pd record;
+  l record;
+  dana numeric;
+  kunci text := 'refund:' || NEW.peserta_id::text || ':SLOT_BATAL:' || NEW.slot_batal_id::text;
+BEGIN
+  SELECT ps.status, ps.akun_id, ps.grup_id, ps.dana_ditahan, g.status AS grup_status, g.slot_kirim_id
+    INTO p
+    FROM public.peserta_grup ps JOIN public.grup g ON g.id = ps.grup_id
+   WHERE ps.id = NEW.peserta_id;
+  IF NOT FOUND OR p.status IS DISTINCT FROM 'TERKUNCI' OR p.akun_id IS DISTINCT FROM NEW.akun_id
+     OR p.grup_id IS DISTINCT FROM NEW.grup_id OR p.grup_status IS DISTINCT FROM 'HARGA_TERKUNCI'
+     OR p.slot_kirim_id IS DISTINCT FROM NEW.slot_tujuan_id THEN
+    RAISE EXCEPTION 'batal_peserta_slot: peserta wajib TERKUNCI milik akun, grup HARGA_TERKUNCI di slot tujuan'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- T-070: kredit cut-off peserta masih DITAHAN (CO-05/L-02) → minta batal ditolak sampai admin melepasnya.
+  IF p.dana_ditahan THEN
+    RAISE EXCEPTION 'batal_peserta_slot: dana peserta masih ditahan (lepas dana dulu)'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  SELECT x.slot_asal_id, x.slot_tujuan_id INTO pd
+    FROM public.pindah_slot_grup x WHERE x.grup_id = NEW.grup_id
+   ORDER BY x.dipindah_pada DESC, x.id DESC LIMIT 1;
+  IF NOT FOUND OR pd.slot_asal_id IS DISTINCT FROM NEW.slot_batal_id
+     OR pd.slot_tujuan_id IS DISTINCT FROM NEW.slot_tujuan_id THEN
+    RAISE EXCEPTION 'batal_peserta_slot: grup tidak dipindah dari slot itu (pindah slot terakhir)'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.invoice_peserta ip JOIN public.invoice i ON i.id = ip.invoice_id
+                  WHERE ip.invoice_id = NEW.invoice_id AND ip.peserta_id = NEW.peserta_id AND ip.aktif
+                    AND i.status = 'LUNAS' AND i.pembayar_akun_id = NEW.pembayar_akun_id) THEN
+    RAISE EXCEPTION 'batal_peserta_slot: tagihan aktif peserta wajib LUNAS milik pembayar'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- Nominal WAJIB = dana peserta tersisa: Σ nilai SEMUA baris peserta di tagihan itu − Σ kredit REFUND /
+  -- REFUND_ONGKIR / SELISIH_HARGA yang beratribusi ke peserta (referensi barisnya atau peserta_grup = dia), tidak
+  -- termasuk entri SLOT_BATAL milik baris ini sendiri.
+  SELECT COALESCE((SELECT SUM(b.nilai_rp) FROM public.baris_invoice b
+                    WHERE b.invoice_id = NEW.invoice_id AND b.peserta_id = NEW.peserta_id), 0)::numeric
+         - COALESCE((SELECT SUM(x.jumlah_rp) FROM public.ledger_saldo x
+                      WHERE x.invoice_id = NEW.invoice_id
+                        AND x.jenis IN ('REFUND', 'REFUND_ONGKIR', 'SELISIH_HARGA')
+                        AND x.id IS DISTINCT FROM NEW.ledger_id
+                        AND ((x.referensi_jenis = 'BARIS_INVOICE' AND x.referensi_id IN (
+                               SELECT b.id FROM public.baris_invoice b
+                                WHERE b.invoice_id = NEW.invoice_id AND b.peserta_id = NEW.peserta_id))
+                             OR (x.referensi_jenis = 'PESERTA_GRUP' AND x.referensi_id = NEW.peserta_id)
+                             -- T-070: REFUND_ONGKIR ber-referensi INVOICE; pesertanya ada di kunci (§8.2).
+                             OR (x.jenis = 'REFUND_ONGKIR' AND x.kunci_idempotensi
+                                   = 'refund_ongkir:' || NEW.invoice_id::text || ':' || NEW.peserta_id::text))),
+                   0)::numeric
+         -- T-070: kredit cut-off yang ditahan & belum dilepas sudah menjadi hak peserta (dilepas dengan kunci asli).
+         - COALESCE((SELECT SUM(k.jumlah_rp) FROM public.kredit_tertahan k
+                      WHERE k.invoice_id = NEW.invoice_id AND k.peserta_id = NEW.peserta_id
+                        AND k.dilepas_pada IS NULL), 0)::numeric
+    INTO dana;
+  IF dana IS DISTINCT FROM NEW.jumlah_rp::numeric THEN
+    RAISE EXCEPTION 'batal_peserta_slot: nominal wajib sama dengan dana peserta tersisa'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.ledger_id IS NULL THEN
+    IF EXISTS (SELECT 1 FROM public.ledger_saldo x WHERE x.kunci_idempotensi = kunci) THEN
+      RAISE EXCEPTION 'batal_peserta_slot: entri ledger SLOT_BATAL ada tetapi tidak dirujuk'
+        USING ERRCODE = 'check_violation';
+    END IF;
+  ELSE
+    SELECT x.jenis, x.kunci_idempotensi, x.jumlah_rp, x.akun_id, x.invoice_id INTO l
+      FROM public.ledger_saldo x WHERE x.id = NEW.ledger_id;
+    IF NOT FOUND OR l.jenis IS DISTINCT FROM 'REFUND' OR l.kunci_idempotensi IS DISTINCT FROM kunci
+       OR l.jumlah_rp IS DISTINCT FROM NEW.jumlah_rp OR l.akun_id IS DISTINCT FROM NEW.pembayar_akun_id
+       OR l.invoice_id IS DISTINCT FROM NEW.invoice_id THEN
+      RAISE EXCEPTION 'batal_peserta_slot: entri ledger tidak cocok dengan permintaan batal'
+        USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+  RETURN NEW;
+END $$;

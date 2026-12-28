@@ -771,6 +771,14 @@ async function wajibDalamNilaiBarangPeserta(
   }
 }
 
+/** Peserta pemilik baris invoice (null = baris pesanan individu). */
+async function pesertaBaris(tx: Tx, barisId: string): Promise<string | null> {
+  const r = await tx.execute<{ peserta_id: string | null }>(
+    sql`SELECT peserta_id FROM baris_invoice WHERE id = ${barisId}`,
+  );
+  return r.rows[0]?.peserta_id ?? null;
+}
+
 /** T-067: REFUND SLOT_BATAL maksimal satu entri per peserta, apa pun slot yang dibatalkan. */
 async function wajibSlotBatalPertama(tx: Tx, pesertaId: string, kunci: string): Promise<void> {
   const r = await tx.execute<{ ada: boolean }>(sql`
@@ -786,7 +794,8 @@ async function wajibSlotBatalPertama(tx: Tx, pesertaId: string, kunci: string): 
 
 /**
  * T-067 (AG-09, "dijaga pagar ledger per peserta"): Σ kredit REFUND/REFUND_ONGKIR/SELISIH_HARGA yang
- * diatribusikan ke peserta di invoice ini (referensi baris miliknya atau peserta_grup = dia) + jumlah ≤ Σ nilai
+ * diatribusikan ke peserta di invoice ini (referensi baris miliknya, peserta_grup = dia, atau REFUND_ONGKIR berkunci
+ * `refund_ongkir:{invoice}:{peserta}`) + jumlah ≤ Σ nilai
  * SEMUA baris peserta di invoice itu (barang + biaya admin + ongkir − subsidi − diskon; baris K-29 yang sudah
  * dibatalkan ikut dihitung karena total tagihan tidak berubah). Dihitung di SQL (numeric), di bawah kunci invoice.
  */
@@ -805,7 +814,10 @@ async function wajibDalamDanaPeserta(
                        WHERE l.invoice_id = ${invoiceId}
                          AND l.jenis IN ('REFUND', 'REFUND_ONGKIR', 'SELISIH_HARGA')
                          AND ((l.referensi_jenis = 'BARIS_INVOICE' AND l.referensi_id IN (SELECT id FROM baris))
-                              OR (l.referensi_jenis = 'PESERTA_GRUP' AND l.referensi_id = ${pesertaId}::uuid))),
+                              OR (l.referensi_jenis = 'PESERTA_GRUP' AND l.referensi_id = ${pesertaId}::uuid)
+                              -- T-070: REFUND_ONGKIR ber-referensi INVOICE; pesertanya ada di kunci (§8.2).
+                              OR (l.jenis = 'REFUND_ONGKIR' AND l.kunci_idempotensi
+                                    = 'refund_ongkir:' || ${invoiceId}::uuid::text || ':' || ${pesertaId}::uuid::text))),
                      0)::numeric
             + ${jumlah}::numeric) <= COALESCE((SELECT SUM(nilai_rp) FROM baris), 0)::numeric AS lolos`);
   const b = r.rows[0];
@@ -892,8 +904,18 @@ export async function kredit(tx: Tx, m: MasukanKredit): Promise<HasilKredit> {
       }
       await wajibDalamNilaiBaris(tx, id.referensiId, jumlah);
       await wajibDalamNilaiBarangPeserta(tx, inv.id, { barisId: id.referensiId }, jumlah);
+      // T-070 (review 1): refund baris milik peserta grup juga dijaga pagar dana per peserta (Σ SEMUA kredit
+      // peserta, termasuk SLOT_BATAL/A8/ongkir) — pelepasan kredit cut-off yang ditahan tidak boleh membayar
+      // bagian yang sudah kembali lewat jalur lain. Baris tanpa peserta (pesanan individu) tidak terdampak.
+      const pemilik = await pesertaBaris(tx, id.referensiId);
+      if (pemilik !== null) await wajibDalamDanaPeserta(tx, inv.id, pemilik, jumlah);
     } else if (m.sumber.jenis === "SELISIH_HARGA") {
       await wajibDalamNilaiBarangPeserta(tx, inv.id, { pesertaId: id.referensiId }, jumlah);
+      await wajibDalamDanaPeserta(tx, inv.id, id.referensiId, jumlah);
+    } else if (m.sumber.jenis === "REFUND_ONGKIR") {
+      // T-070 (review 1): pagar dana per peserta (sebelumnya hanya pagar tingkat invoice). Referensi entri =
+      // INVOICE; peserta dari sumber (sudah diverifikasi ada di invoice oleh ikatSumber).
+      await wajibDalamDanaPeserta(tx, inv.id, uuidKanonik(m.sumber.pesertaId), jumlah);
     } else if (m.sumber.jenis === "REFUND" && m.sumber.alasan === "BIAYA_ADMIN_A8") {
       // T-068 CO-04: Σ refund A8 ≤ biaya admin peserta; plus pagar dana per peserta T-067 agar A8 + SLOT_BATAL
       // (atau kredit lain yang diatribusikan ke peserta) tidak pernah melebihi total baris peserta.

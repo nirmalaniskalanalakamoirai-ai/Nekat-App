@@ -382,6 +382,39 @@ describe("csvLaporanHarian", () => {
     expect(() => csvLaporanHarian([{ hitungan: l.hitungan }], true)).toThrow();
   });
 
+  it("snapshot v1 tersimpan (JSON, BELUM_TERSEDIA tanpa field v2) dibaca CSV v2: kolom biaya kirim kosong", () => {
+    // Bentuk persis yang ditulis T-041 (v1) ke kolom jsonb: versi 1, biayaKirimPerOrder hanya status + alasan.
+    const v1 = JSON.parse(
+      JSON.stringify({
+        hitungan: {
+          ...l.hitungan,
+          versi: 1,
+          biayaKirimPerOrder: { status: "BELUM_TERSEDIA", alasan: "belum dicatat" },
+        },
+        nominal: {
+          ...l.nominal,
+          versi: 1,
+          biayaKirimPerOrder: { status: "BELUM_TERSEDIA", alasan: "belum dicatat" },
+        },
+      }),
+    ) as typeof l;
+    expect(() => {
+      periksaVersiLaporan(v1.hitungan);
+      periksaVersiLaporan(v1.nominal);
+    }).not.toThrow();
+    const tanpa = csvLaporanHarian([{ hitungan: v1.hitungan }], false);
+    expect(tanpa).toBe(csvLaporanHarian([{ hitungan: l.hitungan }], false));
+    const dengan = csvLaporanHarian([v1], true);
+    const [kepala, baris] = dengan.split("\r\n");
+    expect(kepala?.split(",").slice(-3)).toEqual([
+      "biaya_kirim_rp",
+      "biaya_kirim_per_order_rp",
+      "penanggungan_ongkir_rp",
+    ]);
+    expect(baris?.endsWith(",152000,,,")).toBe(true);
+    expect(baris?.split(",")).toHaveLength(kepala?.split(",").length ?? -1);
+  });
+
   it("rasio kosong untuk penyebut 0 (sel kosong, bukan 0)", () => {
     const k = susunLaporanHarian("2026-12-18", KOSONG);
     const baris = csvLaporanHarian([k], false).split("\r\n")[1] ?? "";

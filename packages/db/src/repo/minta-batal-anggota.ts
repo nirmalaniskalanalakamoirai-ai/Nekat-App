@@ -147,10 +147,36 @@ async function bacaDana(
     referensi_id: string;
     jumlah_rp: string;
   }>(sql`
-    SELECT jenis, referensi_jenis, referensi_id::text AS referensi_id, jumlah_rp::text AS jumlah_rp
+    SELECT jenis,
+           -- T-070: REFUND_ONGKIR ber-referensi INVOICE; pesertanya = bagian ke-3 kunci refund_ongkir:{inv}:{peserta}.
+           CASE WHEN jenis = 'REFUND_ONGKIR' AND referensi_jenis = 'INVOICE'
+                     AND kunci_idempotensi LIKE 'refund_ongkir:%' THEN 'PESERTA_GRUP'
+                ELSE referensi_jenis END AS referensi_jenis,
+           CASE WHEN jenis = 'REFUND_ONGKIR' AND referensi_jenis = 'INVOICE'
+                     AND kunci_idempotensi LIKE 'refund_ongkir:%' THEN split_part(kunci_idempotensi, ':', 3)
+                ELSE referensi_id::text END AS referensi_id,
+           jumlah_rp::text AS jumlah_rp
       FROM ledger_saldo
      WHERE invoice_id = ${inv.id} AND jenis IN ('REFUND', 'REFUND_ONGKIR', 'SELISIH_HARGA')
      ORDER BY id`);
+  // T-070 (review 1): kredit cut-off yang DITAHAN dan belum dilepas = dana yang SUDAH menjadi hak peserta (akan
+  // ditulis dengan kunci asli saat dilepas). Dipetakan ke jenis & referensi ledger aslinya sehingga dihitung sebagai
+  // kredit; tanpa ini refund SLOT_BATAL membayar bagian yang sama dua kali.
+  const kt = await tx.execute<{
+    jenis: string;
+    referensi_jenis: string;
+    referensi_id: string;
+    jumlah_rp: string;
+  }>(sql`
+    SELECT CASE k.jenis WHEN 'SELISIH_HARGA' THEN 'SELISIH_HARGA' WHEN 'REFUND_ONGKIR' THEN 'REFUND_ONGKIR'
+                        ELSE 'REFUND' END AS jenis,
+           CASE WHEN k.jenis = 'REFUND_ALOKASI' THEN 'BARIS_INVOICE' ELSE 'PESERTA_GRUP' END AS referensi_jenis,
+           (CASE WHEN k.jenis = 'REFUND_ALOKASI' THEN k.baris_invoice_id ELSE k.peserta_id END)::text
+             AS referensi_id,
+           k.jumlah_rp::text AS jumlah_rp
+      FROM kredit_tertahan k
+     WHERE k.invoice_id = ${inv.id} AND k.dilepas_pada IS NULL
+     ORDER BY k.id`);
   const ps = await tx.execute<{ peserta_id: string }>(sql`
     SELECT peserta_id FROM invoice_peserta WHERE invoice_id = ${inv.id} AND aktif ORDER BY peserta_id`);
   return {
@@ -165,7 +191,7 @@ async function bacaDana(
       pesertaId: b.peserta_id,
       nilaiRp: angka(b.nilai_rp),
     })),
-    kredit: kr.rows.map((k) => ({
+    kredit: [...kr.rows, ...kt.rows].map((k) => ({
       jenis: k.jenis,
       referensiJenis: k.referensi_jenis,
       referensiId: k.referensi_id,
@@ -217,9 +243,13 @@ export async function bacaInfoSlotDipindah(
       dibatalkan: batal,
     };
   }
+  const dt = await db.execute<{ dana_ditahan: boolean }>(
+    sql`SELECT dana_ditahan FROM peserta_grup WHERE id = ${m.pesertaId}`,
+  );
   const halangan = halanganMintaBatal(
     {
       statusPeserta: m.statusPeserta,
+      danaDitahan: dt.rows[0]?.dana_ditahan === true,
       statusGrup: gr.status,
       slot: { id: gr.slot_id, status: gr.slot_status, cutOffPada: tgl(gr.cut_off_pada) },
       pindah,
@@ -303,13 +333,14 @@ export async function mintaBatalAnggota(
 
       // 3. reservasi baris peserta (posisi stok SKU) → 4. peserta FOR UPDATE.
       await kunciDanBacaReservasi(tx, m.pesertaId);
-      const p = await tx.execute<{ status: string }>(
-        sql`SELECT status FROM peserta_grup WHERE id = ${m.pesertaId} FOR UPDATE`,
+      const p = await tx.execute<{ status: string; dana_ditahan: boolean }>(
+        sql`SELECT status, dana_ditahan FROM peserta_grup WHERE id = ${m.pesertaId} FOR UPDATE`,
       );
       const statusPeserta = p.rows[0]?.status ?? "";
       const dasar = {
         pesertaId: m.pesertaId,
         statusPeserta,
+        danaDitahan: p.rows[0]?.dana_ditahan === true,
         statusGrup: grup.status,
         slot: { id: slot.id, status: slot.status, cutOffPada: tgl(slot.cut_off_pada) },
         pindah: pindah

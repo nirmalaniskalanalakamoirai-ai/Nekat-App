@@ -390,10 +390,12 @@ async function sumberDana(q: Db | Tx, t: BarisTinjauan): Promise<SumberDana> {
              (SELECT count(*)::int FROM kredit_tertahan k
                WHERE k.peserta_id = p.id AND k.dilepas_pada IS NULL AND k.invoice_id <> i.id) AS lain
         FROM peserta_grup p
-        JOIN kredit_tertahan kt ON kt.peserta_id = p.id
+        -- Deterministik: invoice dari rincian BELUM dilepas yang paling awal (rincian invoice lain → kolom lain > 0).
+        JOIN LATERAL (SELECT k.invoice_id FROM kredit_tertahan k
+                       WHERE k.peserta_id = p.id AND k.dilepas_pada IS NULL
+                       ORDER BY k.id LIMIT 1) kt ON true
         JOIN invoice i ON i.id = kt.invoice_id
-       WHERE p.id = ${t.entitasId}
-       LIMIT 1`);
+       WHERE p.id = ${t.entitasId}`);
     const b = r.rows[0];
     if (b?.["dana_ditahan"] !== true) {
       throw new GalatOperasiPembayaran(

@@ -1076,7 +1076,8 @@ async function terbitkanDalam(tx: Tx, m: PerintahTerbit, o: OpsiRepoCheckout) {
     let biaya = 0n;
     for (const u of unitKuotasi) biaya += BigInt(u.ongkirRp);
     if (rencana.ongkir.grupRp === 0 || biaya > BigInt(rencana.ongkir.grupRp)) {
-      throw new Error("kuotasi ongkir tidak cocok dengan ongkir grup");
+      // Galat bisnis (bukan 500): kuotasi tidak cocok dengan ongkir yang ditagih → host diminta muat ulang.
+      throw new GalatCheckout("ONGKIR_TIDAK_TERSEDIA", { kodeOngkir: "KUOTASI_TIDAK_COCOK" });
     }
     await tx
       .insert(kuotasiOngkir)

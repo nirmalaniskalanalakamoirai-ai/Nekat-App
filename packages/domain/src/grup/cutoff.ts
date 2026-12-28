@@ -1011,8 +1011,10 @@ function kunciHarga(
           big(p.refundAlokasiRp) +
           big(p.refundOngkirRp) +
           big(p.refundBiayaAdminRp);
-        pb.parsial ||= p.adaTakTeralokasi;
       }
+      // T-070 review 1: WA-11 vs WA-07 ditentukan alokasi, bukan penahanan dana (peserta A8 yang kreditnya
+      // ditahan tidak boleh menerima "harga dikunci, pesanan disiapkan").
+      pb.parsial ||= p.adaTakTeralokasi;
       perAkun.set(p.pembayarAkunId, pb);
     }
     if (d.akunAktif.has(p.akunId) && !perAkun.has(p.akunId)) {

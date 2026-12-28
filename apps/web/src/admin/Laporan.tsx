@@ -7,8 +7,10 @@ import { apiLaporan, LABEL_JENIS_TINJAUAN } from "./api";
 import { pesanGalat, waktu } from "./GrupUmum";
 import {
   angka,
+  biayaKirimTersedia,
   jumlahRupiah,
   label,
+  LABEL_BIAYA_KIRIM_ESTIMASI,
   LABEL_ALASAN_BATAL,
   LABEL_PENANGGUNGAN,
   LABEL_KREDIT,
@@ -192,7 +194,7 @@ function Detail({ l, bolehNominal }: { l: RingkasLaporanWeb; bolehNominal: boole
       <KartuNominal
         tanggal={l.tanggal}
         boleh={bolehNominal}
-        biayaTersedia={l.hitungan.biayaKirimPerOrder.status === "TERSEDIA"}
+        biayaTersedia={biayaKirimTersedia(l.hitungan)}
       />
     </section>
   );
@@ -441,13 +443,13 @@ function KartuNominal({
           {data.biayaKirimPerOrder.status === "TERSEDIA" && (
             <>
               <Angka
-                label="Biaya kirim per order"
+                label={LABEL_BIAYA_KIRIM_ESTIMASI}
                 nilai={
                   data.biayaKirimPerOrder.perOrderRp
                     ? rupiahTeks(data.biayaKirimPerOrder.perOrderRp)
                     : "—"
                 }
-                catatan={`biaya armada ${rupiahTeks(data.biayaKirimPerOrder.biayaKirimRp ?? "")} ÷ pesanan lunas grup tercapai`}
+                catatan={`estimasi biaya armada (kuotasi tarif, bukan biaya aktual) ${rupiahTeks(data.biayaKirimPerOrder.biayaKirimRp ?? "")} ÷ pesanan lunas grup tercapai`}
               />
               <Angka
                 label="Ongkir ditanggung NEKAT"

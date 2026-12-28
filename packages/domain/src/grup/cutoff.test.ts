@@ -392,6 +392,29 @@ describe("evaluasiCutoff — grup gagal (akun lunas < minAkun)", () => {
       { alasan: "ALOKASI_PARSIAL", pesertaId: a8.peserta.id, nilaiRp: 500 },
     ]);
   });
+
+  it("review T-070: A8 ditahan (akun peserta beku) di tagihan pembayar AKTIF → pembayar WA-11, bukan WA-07", () => {
+    const a8 = anggota({ qty: 2, lunasMenit: 10 });
+    const xs = [...tiga({ qty: 1, lunasMenit: 0 }), a8];
+    const host = xs[0];
+    if (!host) throw new Error("uji");
+    const inv: InvoiceCutoff = { ...a8.invoice, pembayarAkunId: host.peserta.akunId };
+    const d = grup(xs, {
+      invoice: xs.map((x) => (x === a8 ? inv : x.invoice)),
+      akunAktif: new Set(xs.map((x) => x.peserta.akunId).filter((a) => a !== a8.peserta.akunId)),
+    });
+    const h = kunci(evaluasiCutoff(d, eks({ stok: 3 })));
+    expect(h.peserta.find((p) => p.id === a8.peserta.id)).toMatchObject({
+      statusBaru: "DANA_DITAHAN",
+      danaDitahan: true,
+    });
+    // Kredit ditahan tidak disebut sebagai poin masuk, tetapi template mengikuti alokasi (sebagian tidak tersedia).
+    expect(h.pesan.find((x) => x.akunId === host.peserta.akunId)).toMatchObject({
+      template: "alokasi_parsial",
+      nominalRp: 0,
+    });
+    expect(h.pesan.map((x) => x.akunId)).not.toContain(a8.peserta.akunId);
+  });
 });
 
 describe("evaluasiCutoff — kunci harga", () => {

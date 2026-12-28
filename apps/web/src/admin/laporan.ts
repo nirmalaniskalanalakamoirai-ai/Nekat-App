@@ -168,6 +168,19 @@ export const LABEL_KREDIT: Record<string, string> = {
   BAYAR_TERLAMBAT: "Bayar terlambat",
 };
 
+/**
+ * Biaya kirim v2 berasal dari kuotasi tarif armada saat tagihan terbit (PK-14), BUKAN biaya armada aktual (belum
+ * dicatat) → selalu dilabeli estimasi.
+ */
+export const LABEL_BIAYA_KIRIM_ESTIMASI = "Estimasi biaya kirim per order";
+
+/** Snapshot v1 (dan v2 tanpa sumber) → BELUM_TERSEDIA; hanya status TERSEDIA yang menampilkan angka. */
+export function biayaKirimTersedia(h: {
+  biayaKirimPerOrder?: { status?: unknown } | null;
+}): boolean {
+  return h.biayaKirimPerOrder?.status === "TERSEDIA";
+}
+
 /** Alasan penanggungan ongkir oleh NEKAT (O-13, ongkir-slot §2.1). */
 export const LABEL_PENANGGUNGAN: Record<string, string> = {
   PESERTA_DIKELUARKAN: "Bagian ongkir anggota yang dikeluarkan",
