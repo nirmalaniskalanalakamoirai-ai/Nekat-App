@@ -100,6 +100,28 @@ Disusun oleh Project Manager Senior, 10 Nov 2026. Satu task = satu branch = satu
 | T-071 | Checkout & web pembeli (BS-04, AL-02, CU-03, CU-05, K-49, W-05/N-10/SK-08) | Build & QA | Frontend Developer + Backend Architect | kode | T-072 | done (PR #97 merged 27 Des) |
 | T-070 | Cut-off per peserta: kredit ditahan (CO-05/L-02), refund ongkir, kuotasi/penanggungan ongkir (PK-14/O-13), laporan v2 (LH-03) | Build & QA | Payments & Billing Engineer | kode | T-071 | done (PR #98 merged 28 Des) |
 | T-069 | Terbit otomatis di batas checkout J-04 (CO-01, GR-02, N-06, N-07, O-08, CK-12, K-11) | Build & QA | Backend Architect | kode | T-070 | done (PR #99 merged 28 Des) |
+
+### Fase 2 (PRD `project-specs/fase-2.md`, sementara — disetujui pemilik proyek 28 Des)
+
+| ID | Task | Squad | Agen | Jenis | Bergantung | Status |
+|---|---|---|---|---|---|---|
+| T-073 | Draf PRD Fase 2 + keputusan F2-01..36 | Produk & flow | Product Manager | dokumen | Fase 1 | review (PR) |
+| T-074 | Spec Lingkaran Belanja (G-02) | Produk & flow | Workflow Architect | dokumen | T-073 | siap |
+| T-075 | Lingkaran: skema & API (persetujuan per anggota, nama samaran, undang ulang) | Build & QA | Backend Architect | kode | T-074 | siap |
+| T-076 | Lingkaran: UI "Belanja Bareng lagi" + E2E | Build & QA | Frontend Developer | kode | T-075 | siap |
+| T-077 | Spec + ADR-0002 multi-gudang | Build & QA | Software Architect | dokumen | T-073 | siap |
+| T-078 | Multi-gudang: config, sinkron, peran `operasional_gudang` per gudang | Build & QA | Backend Architect | kode | T-077 | siap |
+| T-079 | Stok per gudang (panel, CSV `kode_gudang`, Gudang API) | Build & QA | Backend Architect | kode | T-078 | siap |
+| T-080 | Picking, daftar antar & laporan per gudang + E2E dua gudang | Build & QA | Backend Architect | kode | T-079 | siap |
+| T-081 | Spec akun usaha (Mitra Grosir & Franchise) | Produk & flow | Workflow Architect | dokumen | T-073 | siap |
+| T-082 | Pengajuan & verifikasi Mitra | Build & QA | Backend Architect + Frontend Developer | kode | T-081 | siap |
+| T-083 | Jalur pesanan Mitra (harga MITRA_GROSIR, bayar di muka) | Build & QA | Backend Architect | kode | T-082 | siap (pakai menunggu F2-22, F2-32) |
+| T-084 | Franchise: outlet, dry-run pagar, flag, kolom harga | Build & QA | Backend Architect | kode | T-081 | siap (pakai menunggu F2-34) |
+| T-085 | Jalur pesanan Franchise | Build & QA | Backend Architect | kode | T-084, T-083 | siap (pakai menunggu F2-34) |
+| T-086 | Spec tempo + daftar periksa hukum & arus kas | Produk & flow | Finance Tracker + Workflow Architect | dokumen | T-073 | siap |
+| T-087 | Tempo E0: skema piutang terpisah, flag mati | Build & QA | Payments & Billing Engineer | kode | T-086 | siap |
+| T-088 | Tempo E1 (undangan, limit empat mata, blokir lewat tempo; flag mati) | Build & QA | Payments & Billing Engineer | kode | T-087 | blocked: pendapat hukum, F2-29, keputusan.md §2 |
+| T-089 | Gerbang rilis Fase 2 per gelombang | Build & QA | AI-Generated Code Auditor + Reality Checker | QA | T-046 | blocked: staging (K-19) |
 | T-045b | Paket deploy tanpa server: Dockerfile, docker-compose, Caddy (HTTPS, CSP, HSTS), backup harian + uji pulih, `deploy/nekat.sh`, panduan server, CI image-deploy | Build & QA | DevOps Automator | kode | T-045 | done (PR #79 merged 24 Des; image-deploy CI lulus dengan image asli) |
 Jumlah: 49 task (14 non-kode, 35 kode).
 

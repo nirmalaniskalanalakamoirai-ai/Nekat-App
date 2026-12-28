@@ -1,5 +1,7 @@
 # Progress
 
+**Update 28 Des WIB (sore):** Pemilik proyek menyetujui mulai Fase 2 tanpa menunggu staging & Meta (rekomendasi agen, sementara). Draf PRD Fase 2 → PR T-073; keputusan F2-01..36 di keputusan-terbuka; task T-074..T-089 di backlog. **Sedang dikerjakan sesi ini:** T-074..T-076 (Lingkaran Belanja) dan T-077..T-080 (multi-gudang). Rilis production Fase 2 tetap setelah pilot Fase 1 + T-046.
+
 **Update 28 Des WIB (siang):** #98 T-070 dan #99 T-069 di-merge manusia. Tidak ada PR agen yang terbuka. Semua task yang bisa dibangun tanpa input luar selesai; sisa: T-045/T-046 (staging), KT-01..07, angka pemilik, persetujuan template WA Meta, teks legal.
 
 **Update 28 Des WIB (sesi interaktif):**
