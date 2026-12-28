@@ -82,10 +82,13 @@ CMD ["node", "dist/server.js"]
 
 # ---------------------------------------------------------------------------------------------------
 FROM node:22.23.4-bookworm-slim AS worker
-ENV TZ=UTC
+# T-069: J-04 terbit otomatis membaca config zona yang SAMA dengan API (di-mount ke /app/konfig).
+ENV TZ=UTC \
+    LOKASI_CONFIG=konfig/lokasi.json
 WORKDIR /app
 COPY --from=bangun-worker /keluar/ ./
 COPY deploy/bin/sehat-worker.js ./bin/
+RUN mkdir -p /app/konfig
 USER node
 HEALTHCHECK --interval=60s --timeout=10s --start-period=30s --retries=3 CMD ["node", "bin/sehat-worker.js"]
 CMD ["node", "dist/main.js"]

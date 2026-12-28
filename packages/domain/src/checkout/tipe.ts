@@ -93,6 +93,11 @@ export interface MasukanSusunTagihan {
   /** Ongkir grup O-03 dari kalkulator T-031 (0 bila tidak ada peserta antar rumah berbarang). */
   readonly ongkirGrupRp: number;
   readonly sekarang: Date;
+  /**
+   * T-069 (K-11 / CO-01): grup gagal (< minAkun) yang dilanjutkan dengan HARGA SATUAN untuk anggota yang memilih
+   * "lanjut harga satuan". `KURANG_AKUN` tidak dilempar dan harga grup tidak pernah berlaku. Hanya terbit otomatis.
+   */
+  readonly hargaSatuanPaksa?: boolean;
 }
 
 /** Snapshot satu baris BARANG (K-15). INTERNAL: memuat modal & versi kanonik — jangan ke klien. */

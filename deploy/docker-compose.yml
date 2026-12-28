@@ -133,7 +133,11 @@ services:
       # Worker tidak membaca token callback Xendit (least privilege, T-030) maupun token dev.
       XENDIT_CALLBACK_TOKEN: ""
       DEV_OTP_TOKEN: ""
+      # T-069: J-04 terbit otomatis (ongkir antar butuh koordinat gudang; VERSI_HARGA_KUNCI dari env_file).
+      LOKASI_CONFIG: konfig/lokasi.json
       TZ: UTC
+    volumes:
+      - ./konfig:/app/konfig:ro
     networks: [data, keluar]
     depends_on:
       siapkan:

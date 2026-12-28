@@ -195,7 +195,12 @@ function susun(m: MasukanSusunTagihan) {
     minTotalRp: m.konfig.minTotalRp,
   });
   if (syarat.totalJenuh) throw new GalatCheckout("NOMINAL_TIDAK_VALID");
-  if (syarat.kurangAkun > 0) throw new GalatCheckout("KURANG_AKUN", { jumlah: syarat.kurangAkun });
+  const paksaSatuan = m.hargaSatuanPaksa === true;
+  if (syarat.kurangAkun > 0 && !paksaSatuan) {
+    throw new GalatCheckout("KURANG_AKUN", { jumlah: syarat.kurangAkun });
+  }
+  // K-11 lanjut harga satuan (T-069): harga grup tidak berlaku walau syarat total terpenuhi.
+  const syaratHarga = syarat.terpenuhi && !paksaSatuan;
 
   const berbarang = peserta.filter((p) => barisBerbarang(p).length > 0);
   const tanpaBarang = peserta.filter((p) => barisBerbarang(p).length === 0).map((p) => p.pesertaId);
@@ -227,7 +232,7 @@ function susun(m: MasukanSusunTagihan) {
 
   const rincian: RincianPeserta[] = berbarang.map((p) => {
     const dasar = barisBerbarang(p).map((b) =>
-      snapshotBaris(m.satuan.get(b.satuanJualId), b.satuanJualId, b.qty, syarat.terpenuhi, m),
+      snapshotBaris(m.satuan.get(b.satuanJualId), b.satuanJualId, b.qty, syaratHarga, m),
     );
     const barisPromo: BarisPromo[] = dasar.map((b) => {
       const info = m.satuan.get(b.satuanJualId);
@@ -310,7 +315,7 @@ function susun(m: MasukanSusunTagihan) {
 
   return {
     syarat,
-    jenisHargaGrup: syarat.terpenuhi ? ("GRUP" as const) : ("SATUAN" as const),
+    jenisHargaGrup: syaratHarga ? ("GRUP" as const) : ("SATUAN" as const),
     peserta: rincian,
     tanpaBarang,
     ongkir: { grupRp: rp(BigInt(m.ongkirGrupRp)), penerimaSisaPesertaId: penerimaSisa },
@@ -354,6 +359,30 @@ export function cekBolehTerbit(m: MasukanCekTerbit): void {
     (p) => p.akunId !== m.hostAkunId && barisBerbarang(p).length > 0 && !p.siap,
   ).length;
   if (belum > 0) throw new GalatCheckout("ANGGOTA_BELUM_SIAP", { jumlah: belum });
+}
+
+/**
+ * T-069 J-04 (K-39, N-07): penerbitan otomatis oleh SISTEM. Tanpa syarat host/Siap (pengeluaran anggota belum Siap
+ * sudah dilakukan J-04 di transaksi sebelumnya; anggota dilindungi CK-12 ikut ditagih). Grup masih mengumpulkan,
+ * slot DIBUKA, TTL terisi, dan SEBELUM cut-off: tagihan kedaluwarsa tepat di cut-off (A-04 tidak dilonggarkan).
+ */
+export function cekBolehTerbitOtomatis(m: {
+  readonly statusGrup: string;
+  readonly statusSlot: string;
+  readonly cutOffPada: Date;
+  readonly ttlMenit: number | null;
+  readonly sekarang: Date;
+}): void {
+  if (!(STATUS_PENGUMPULAN as readonly string[]).includes(m.statusGrup)) {
+    throw new GalatCheckout("GRUP_TUTUP");
+  }
+  if (m.statusSlot !== "DIBUKA") throw new GalatCheckout("SLOT_DITUTUP");
+  if (m.ttlMenit === null || !Number.isSafeInteger(m.ttlMenit) || m.ttlMenit <= 0) {
+    throw new GalatCheckout("KONFIGURASI_BELUM_SIAP");
+  }
+  if (m.sekarang.getTime() >= m.cutOffPada.getTime()) {
+    throw new GalatCheckout("MELEWATI_BATAS_TERBIT");
+  }
 }
 
 const barisSidik = (p: PesertaCheckout) =>

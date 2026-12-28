@@ -48,6 +48,19 @@ const skemaKonfigurasi = z.object({
     .pipe(z.string().regex(/^\d{1,2}$/))
     .transform(Number)
     .pipe(z.number().int().min(1).max(80)),
+  // T-069 J-04: jendela retry terbit otomatis dalam satu run (detik, 10–600). DEFAULT 60 (N-07, nilai teknis).
+  TERBIT_OTOMATIS_MAKS_DETIK: z
+    .string()
+    .optional()
+    .transform((v) => (v === undefined || v.trim() === "" ? "60" : v.trim()))
+    .pipe(z.string().regex(/^\d{1,3}$/))
+    .transform(Number)
+    .pipe(z.number().int().min(10).max(600)),
+  // T-069: config/lokasi.json (koordinat gudang untuk ongkir antar saat terbit otomatis; sama dengan API).
+  LOKASI_CONFIG: z.string().min(1).default("config/lokasi.json"),
+  // T-069: kunci HMAC versi harga baris tagihan — WAJIB sama dengan API (min 32, maks 512, tanpa trim). Kosong atau
+  // tidak sah → J-04 tidak didaftarkan (gagal tertutup HANYA untuk J-04; job lain tetap jalan), lihat bawah.
+  VERSI_HARGA_KUNCI: z.string().optional(),
 });
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -109,6 +122,14 @@ export interface KonfigurasiWorker {
   /** Kunci HMAC nomor HP per versi (daftar izin sandbox). */
   readonly kunciHp: ReadonlyMap<number, Buffer>;
   readonly waKirimPerDetik: number;
+  /** T-069 J-04 terbit otomatis (K-39). `versiHargaKunci` null → job tidak didaftarkan (peringatan saat start). */
+  readonly terbitOtomatis: {
+    readonly maksDetik: number;
+    readonly lokasiConfig: string;
+    readonly versiHargaKunci: string | null;
+    /** Terisi tetapi tidak sah (panjang di luar 32–512, sama dengan API) → J-04 tidak aktif + peringatan. */
+    readonly versiHargaKunciTidakSah: boolean;
+  };
 }
 
 /**
@@ -159,5 +180,20 @@ export function bacaKonfigurasi(env: NodeJS.ProcessEnv): KonfigurasiWorker {
     whatsapp,
     kunciHp,
     waKirimPerDetik: hasil.data.WA_KIRIM_PER_DETIK,
+    terbitOtomatis: {
+      maksDetik: hasil.data.TERBIT_OTOMATIS_MAKS_DETIK,
+      lokasiConfig: hasil.data.LOKASI_CONFIG,
+      ...kunciVersiHarga(hasil.data.VERSI_HARGA_KUNCI),
+    },
   };
+}
+
+/** Validasi identik dengan API (`z.string().min(32).max(512)`, "" = kosong). Nilai tidak pernah dicatat. */
+function kunciVersiHarga(v: string | undefined): {
+  versiHargaKunci: string | null;
+  versiHargaKunciTidakSah: boolean;
+} {
+  if (v === undefined || v === "") return { versiHargaKunci: null, versiHargaKunciTidakSah: false };
+  const sah = v.length >= 32 && v.length <= 512;
+  return { versiHargaKunci: sah ? v : null, versiHargaKunciTidakSah: !sah };
 }

@@ -97,6 +97,12 @@ export interface DataGrupCutoff {
   readonly grupId: string;
   readonly status: string;
   readonly minAkun: number;
+  /**
+   * T-069 (K-11 / CO-01): grup gagal yang dilanjutkan dengan harga satuan untuk anggota "lanjut harga satuan".
+   * G4 (akun lunas < minAkun) tidak berlaku; grup hanya batal bila TIDAK ada akun lunas. Harga final tetap
+   * level SATUAN (level baris tagihan), F = min(D, harga cut-off) tidak pernah naik.
+   */
+  readonly lanjutSatuan?: boolean;
   readonly tagihanDiterbitkan: boolean;
   readonly invoice: readonly InvoiceCutoff[];
   /** SEMUA peserta grup (termasuk status akhir). */
@@ -521,7 +527,9 @@ function evaluasi(d: DataGrupCutoff, eksternal?: EksternalCutoff): KeputusanCuto
   // K-17/K-12: akun berbeda yang lunas, hanya akun AKTIF yang dihitung (B-13.2).
   const akunLunas = new Set(lunas.filter((p) => d.akunAktif.has(p.akunId)).map((p) => p.akunId))
     .size;
-  if (akunLunas < d.minAkun) return batalKurangAkunLunas(d, lunas, akunLunas);
+  if (akunLunas < (d.lanjutSatuan === true ? 1 : d.minAkun)) {
+    return batalKurangAkunLunas(d, lunas, akunLunas);
+  }
 
   // CO-05 (DIPUTUSKAN 2026-12-24 sementara): akun peserta lunas / pembayar tidak AKTIF TIDAK menahan grup. Harga
   // dikunci per peserta; kredit peserta itu ditahan (`danaDitahan`) dan barangnya tetap dikirim (F-10, B-13.3).

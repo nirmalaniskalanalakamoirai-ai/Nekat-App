@@ -109,7 +109,11 @@ export type KodeGalatGrup =
   | "SLOT_PENUH"
   | "ANGGOTA_PUNYA_GRUP_DI_SLOT"
   // T-071 BS-04: pindah ke slot berkapasitas dengan barang yang beratnya belum diisi.
-  | "BERAT_BELUM_DIISI";
+  | "BERAT_BELUM_DIISI"
+  // T-069 (K-39/A-04): isi grup dibekukan setelah batas terbit tagihan (J-04 yang memproses).
+  | "MELEWATI_BATAS_CHECKOUT"
+  // T-069 (K-11/CO-01): pilihan "lanjut harga satuan / batal" belum dibuka atau tidak berlaku untuk peserta ini.
+  | "PILIHAN_GAGAL_TIDAK_TERSEDIA";
 
 /** Galat use case grup. Pesan aman ditampilkan (Bahasa Indonesia, tanpa data internal). */
 export class GalatGrup extends Error {
@@ -153,6 +157,9 @@ export const PESAN_GALAT_GRUP: Readonly<Record<KodeGalatGrup, string>> = {
     "Ada anggota yang sudah punya grup lain di jadwal itu. Pilih jadwal lain.",
   BERAT_BELUM_DIISI:
     "Berat beberapa barang belum tercatat, jadi grup belum bisa dipindah ke jadwal yang muatannya dibatasi. Pilih jadwal lain atau hapus barang itu.",
+  MELEWATI_BATAS_CHECKOUT:
+    "Batas waktu checkout grup ini sudah lewat. Tagihan sedang diproses otomatis.",
+  PILIHAN_GAGAL_TIDAK_TERSEDIA: "Pilihan ini belum tersedia untuk pesananmu.",
 };
 
 export function galatGrup(kode: KodeGalatGrup): GalatGrup {

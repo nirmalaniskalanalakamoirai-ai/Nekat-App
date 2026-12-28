@@ -197,6 +197,8 @@ export const LABEL_ALASAN_BATAL: Record<string, string> = {
   DIBATALKAN_HOST: "Dibatalkan host",
   DIBATALKAN_ADMIN: "Dibatalkan admin",
   TERBIT_OTOMATIS_GAGAL: "Terbit otomatis gagal",
+  SYARAT_GRUP_TIDAK_TERPENUHI: "Syarat grup tidak terpenuhi di batas terbit",
+  TIDAK_ADA_HOST_AKTIF: "Tidak ada host aktif",
   DITAHAN_KEDALUWARSA: "Batas tahan habis",
   SLOT_DIBATALKAN: "Jadwal kirim dibatalkan",
   TANPA_ALASAN: "Tanpa alasan tercatat",

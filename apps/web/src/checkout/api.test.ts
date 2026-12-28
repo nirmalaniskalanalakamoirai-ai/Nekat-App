@@ -131,6 +131,38 @@ describe("apiCheckout", () => {
     expect(panggilan[0]?.method).toBe("PUT");
   });
 
+  it("T-069 pilihan K-11: PUT body hanya pilihan; pratinjau rusak/tidak dikenal → null", async () => {
+    aturCsrfPembeli("tok-mem");
+    pasangFetch(() => kosong204());
+    expect(await apiCheckout.pilihanGagal("QW7RTY", "LANJUT_SATUAN")).toBeNull();
+    expect(panggilan[0]).toMatchObject({
+      method: "PUT",
+      url: "/api/grup/QW7RTY/pilihan-gagal",
+      body: { pilihan: "LANJUT_SATUAN" },
+    });
+    const ok = kePratinjau({
+      ...pratinjauContoh(),
+      pilihanGagal: {
+        batasPada: "2030-01-09T12:00:00Z",
+        pilihanSaya: "BELUM_MEMILIH",
+        perkiraanSatuanRp: -5,
+      },
+    });
+    // Nominal rusak → tidak ditampilkan (null), pilihan tetap ada.
+    expect(ok.pilihanGagal).toEqual({
+      batasPada: "2030-01-09T12:00:00Z",
+      pilihanSaya: "BELUM_MEMILIH",
+      perkiraanSatuanRp: null,
+    });
+    expect(
+      kePratinjau({ ...pratinjauContoh(), pilihanGagal: { batasPada: 1, pilihanSaya: "X" } })
+        .pilihanGagal,
+    ).toBeNull();
+    const lama: Record<string, unknown> = { ...pratinjauContoh() };
+    delete lama["pilihanGagal"];
+    expect(kePratinjau(lama).pilihanGagal).toBeNull();
+  });
+
   it("409 CHECKOUT_BERUBAH: rincian totalTerbaruRp diteruskan di GalatGrup", async () => {
     aturCsrfPembeli("tok-mem");
     pasangFetch(() =>

@@ -15,6 +15,7 @@ import { randomBytes } from "node:crypto";
 import {
   bacaKonfigurasiGrup,
   cekAkunBolehIkut,
+  cekBelumLewatBatasTerbit,
   cekBolehUbahKeranjang,
   cekGrupMasihMengumpulkan,
   cekPindahSlotHost,
@@ -38,6 +39,7 @@ import {
   type KeadaanAnggota,
   type KeadaanGrup,
   type KonfigurasiGrup,
+  type PenyebabSiapDicabut,
   type RepoGrup,
   type SatuanPerId,
   type SlotTersimpan,
@@ -52,6 +54,7 @@ import { sudahSetujuSk } from "./persetujuan-legal.js";
 // O-09 (T-068): kapasitas slot tujuan memakai pemeriksaan CD-06 yang SAMA dengan penerbitan tagihan.
 // (Siklus impor checkout.ts ↔ grup.ts aman: hanya fungsi yang dipakai saat dipanggil, bukan saat modul dimuat.)
 import { kunciDanCekKapasitasSlot } from "./checkout.js";
+import { cekBelumPersiapanJ04 } from "./terbit-otomatis.js";
 import {
   akun,
   alamat,
@@ -263,15 +266,40 @@ export async function selesaikanTujuan(
   };
 }
 
+/** T-069 (CK-12): siapa & apa yang mencabut Siap. `olehAkunId` null = admin/sistem. */
+export interface SebabCabutSiap {
+  readonly penyebab: Exclude<PenyebabSiapDicabut, "SENDIRI">;
+  readonly olehAkunId: string | null;
+}
+
 /**
  * K-22 + CK-11 (T-033b putaran 1, probe P11): perubahan yang bisa mengubah tagihan anggota LAIN (isi keranjang
  * siapa pun, gabung/keluar, tujuan) mencabut "Siap" SEMUA anggota grup beserta pilihan pakai saldo dan total
  * yang disetujui. Dipanggil di dalam kunci grup.
+ * T-069 (CK-12): waktu, penyebab, dan pelaku dicatat per keranjang. Keranjang milik pelaku sendiri dicatat
+ * `SENDIRI` (tidak dilindungi dari pengeluaran otomatis J-04); keranjang anggota lain dilindungi.
  */
-export async function cabutSiapSemua(tx: Tx, grupId: string, sekarang: Date): Promise<void> {
+export async function cabutSiapSemua(
+  tx: Tx,
+  grupId: string,
+  sekarang: Date,
+  sebab: SebabCabutSiap,
+): Promise<void> {
+  const oleh = sebab.olehAkunId;
   await tx
     .update(keranjang)
-    .set({ siapPada: null, pakaiSaldo: false, siapTotalRp: null, diubahPada: sekarang })
+    .set({
+      siapPada: null,
+      pakaiSaldo: false,
+      siapTotalRp: null,
+      diubahPada: sekarang,
+      siapDicabutPada: sekarang,
+      siapDicabutPenyebab:
+        oleh === null
+          ? sebab.penyebab
+          : sql`CASE WHEN ${keranjang.akunId} = ${oleh}::uuid THEN 'SENDIRI' ELSE ${sebab.penyebab} END`,
+      siapDicabutOlehAkunId: oleh,
+    })
     .where(and(eq(keranjang.grupId, grupId), sql`${keranjang.siapPada} IS NOT NULL`));
 }
 
@@ -513,7 +541,10 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
         cekGrupMasihMengumpulkan(g);
         const s = await bacaSlot(tx, g.slotKirimId, "share");
         if (!s) throw galatGrup("SLOT_TIDAK_DITEMUKAN");
+        // (T-069: gabung setelah batas terbit sudah ditolak `batasGabung` ≥ TTL → SLOT_TERLALU_DEKAT_CUTOFF.)
         cekSlotBolehGabung(s, m.sekarang, m.konfig);
+        // CWE-367: gabung yang menunggu kunci sampai sesudah persiapan J-04 tidak boleh mencabut Siap semua.
+        await cekBelumPersiapanJ04(tx, g.id);
         const tujuan = await selesaikanTujuan(tx, m.akunId, m.tujuan);
         cekZona(tujuan.zonaId, g.zonaId);
         cekAntarTersedia(tujuan);
@@ -528,7 +559,7 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
           sekarang: m.sekarang,
         });
         await wajibAkunBolehIkut(tx, m.akunId, m.sekarang);
-        await cabutSiapSemua(tx, g.id, m.sekarang);
+        await cabutSiapSemua(tx, g.id, m.sekarang, { penyebab: "GABUNG", olehAkunId: m.akunId });
         // Anggota baru belum berbarang: syarat tidak berubah, tetapi cache disegarkan (harga terkini).
         const { status } = await perbaruiSyarat(tx, g, m.satuan, m.konfig, m.sekarang);
         return wajibAnggota(await bacaKeadaan(tx, { ...g, status }, m.akunId));
@@ -543,6 +574,9 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
         // Bukan anggota → 404 (tidak membedakan grup ada/tidak, CWE-639).
         if (!p) throw galatGrup("GRUP_TIDAK_DITEMUKAN");
         cekBolehUbahKeranjang(g, s, m.sekarang);
+        cekBelumLewatBatasTerbit(s.cutOffPada, m.konfig.ttlMenit, m.sekarang);
+        // CWE-367: `m.sekarang` diambil sebelum kunci; penanda persiapan J-04 dibaca di bawah kunci grup.
+        await cekBelumPersiapanJ04(tx, g.id);
 
         const [lama] = await tx
           .select({ id: itemKeranjang.id, qty: itemKeranjang.qty })
@@ -590,7 +624,10 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
           }
           // K-22/CK-11 (T-033b): isi keranjang berubah → "Siap" SEMUA anggota dicabut (syarat & harga
           // grup, ongkir, dan total anggota lain bisa ikut berubah).
-          await cabutSiapSemua(tx, g.id, m.sekarang);
+          await cabutSiapSemua(tx, g.id, m.sekarang, {
+            penyebab: "KERANJANG",
+            olehAkunId: m.akunId,
+          });
         }
         const { status, syarat } = await perbaruiSyarat(tx, g, m.satuan, m.konfig, m.sekarang);
         const k = wajibAnggota(await bacaKeadaan(tx, { ...g, status }, m.akunId));
@@ -613,6 +650,9 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
         // K-22: setelah tagihan terbit tidak bisa keluar (K-40: tidak bisa batal setelah bayar). Slot
         // ditutup / lewat cut-off → keluar ditolak (status grup diurus job cut-off T-023).
         cekBolehUbahKeranjang(g, s, m.sekarang);
+        cekBelumLewatBatasTerbit(s.cutOffPada, m.konfig.ttlMenit, m.sekarang);
+        // CWE-367: `m.sekarang` diambil sebelum kunci; penanda persiapan J-04 dibaca di bawah kunci grup.
+        await cekBelumPersiapanJ04(tx, g.id);
 
         // Status akhir peserta keluar sukarela = BATAL (skema belum punya KELUAR; lihat GR-03).
         await tx
@@ -629,7 +669,7 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
             diubahPada: m.sekarang,
           })
           .where(eq(keranjang.id, p.keranjangId));
-        await cabutSiapSemua(tx, g.id, m.sekarang);
+        await cabutSiapSemua(tx, g.id, m.sekarang, { penyebab: "KELUAR", olehAkunId: m.akunId });
 
         if (p.peran !== "HOST") {
           await perbaruiSyarat(tx, g, m.satuan, m.konfig, m.sekarang);
@@ -758,6 +798,8 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
         if (!asal) throw galatGrup("SLOT_TIDAK_DITEMUKAN");
         if (!tujuan) throw galatGrup("SLOT_TUJUAN_TIDAK_VALID");
         cekPindahSlotHost({ grup: g, asal, tujuan, sekarang: m.sekarang, konfig: m.konfig });
+        cekBelumLewatBatasTerbit(asal.cutOffPada, m.konfig.ttlMenit, m.sekarang);
+        await cekBelumPersiapanJ04(tx, g.id);
         // 3. U-03: maks 1 grup per akun per slot — SEMUA anggota hidup (advisory akun × slot tujuan, urut akun).
         for (const x of hidup) {
           await kunciAkunSlot(tx, x.akunId, tujuan.id);
@@ -805,7 +847,10 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
           .returning({ id: grup.id });
         if (u.length !== 1) throw galatGrup("GRUP_TUTUP");
         // Jadwal berubah → total/ongkir yang disetujui tidak lagi pasti sama (K-22/CK-11).
-        await cabutSiapSemua(tx, g.id, m.sekarang);
+        await cabutSiapSemua(tx, g.id, m.sekarang, {
+          penyebab: "PINDAH_SLOT",
+          olehAkunId: m.akunId,
+        });
         const { status } = await perbaruiSyarat(tx, g, m.satuan, m.konfig, m.sekarang);
         // 7. Audit lebih dulu: id-nya masuk kunci WA, sehingga A→B→A→B tetap memberi tahu tiap pemindahan.
         const [jejak] = await tx

@@ -227,6 +227,19 @@ describe("evaluasiCutoff — status & syarat", () => {
   });
 });
 
+describe("evaluasiCutoff — T-069 grup lanjut harga satuan (K-11 / CO-01)", () => {
+  it("akun lunas < minAkun TIDAK dibatalkan (G4 dilewati) → lanjut kunci harga", () => {
+    const xs = [anggota({}), anggota({ status: "DIKELUARKAN" })];
+    expect(evaluasiCutoff(grup(xs)).jenis).toBe("BATAL_KURANG_AKUN_LUNAS");
+    expect(evaluasiCutoff(grup(xs, { lanjutSatuan: true })).jenis).toBe("BUTUH_EKSTERNAL");
+  });
+
+  it("tanpa akun lunas sama sekali → tetap BATAL", () => {
+    const xs = [anggota({ status: "DIKELUARKAN" })];
+    expect(evaluasiCutoff(grup(xs, { lanjutSatuan: true })).jenis).toBe("BATAL_KURANG_AKUN_LUNAS");
+  });
+});
+
 describe("evaluasiCutoff — grup gagal (akun lunas < minAkun)", () => {
   it("2 akun lunas + 1 dikeluarkan → BATAL; refund = seluruh dana (barang + biaya admin + ongkir − subsidi)", () => {
     const a = anggota({ qty: 2, harga: 1_000, admin: 300, ongkir: 400, subsidi: 100 });

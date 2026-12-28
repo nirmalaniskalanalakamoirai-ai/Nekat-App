@@ -112,6 +112,7 @@ export interface BarisGrupMentah extends Record<string, unknown> {
   tagihan_diterbitkan_pada: Date | string | null;
   slot_kirim_id: string;
   gudang_id: string;
+  lanjut_satuan: boolean;
 }
 
 export async function barisGrup(
@@ -120,7 +121,8 @@ export async function barisGrup(
   kunci: boolean,
 ): Promise<BarisGrupMentah | undefined> {
   const r = await tx.execute<BarisGrupMentah>(sql`
-    SELECT id, status, alasan_status, min_akun, tagihan_diterbitkan_pada, slot_kirim_id, gudang_id
+    SELECT id, status, alasan_status, min_akun, tagihan_diterbitkan_pada, slot_kirim_id, gudang_id,
+           lanjut_satuan
       FROM grup WHERE id = ${grupId} ${kunci ? sql`FOR UPDATE` : sql``}`);
   return r.rows[0];
 }
@@ -233,6 +235,7 @@ export async function bacaData(tx: Pembaca, g: BarisGrupMentah): Promise<DataGru
     grupId: g.id,
     status: g.status,
     minAkun: g.min_akun,
+    lanjutSatuan: g.lanjut_satuan,
     tagihanDiterbitkan: g.tagihan_diterbitkan_pada !== null,
     invoice,
     peserta,

@@ -65,5 +65,6 @@ export const pratinjauContoh = (o: Partial<Pratinjau> = {}): Pratinjau => ({
   tagihan: [],
   masalah: null,
   peringatan: null,
+  pilihanGagal: null,
   ...o,
 });

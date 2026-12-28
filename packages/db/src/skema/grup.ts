@@ -24,6 +24,17 @@ import { dropPoint, gudang, slotKirim, zona } from "./lokasi.js";
 
 export const STATUS_KERANJANG = ["AKTIF", "DIPAKAI_GRUP", "DITINGGALKAN"] as const;
 
+/** T-069 (CK-12): penyebab pencabutan "Siap". SENDIRI = pemilik keranjang sendiri (tidak dilindungi). */
+export const PENYEBAB_SIAP_DICABUT = [
+  "SENDIRI",
+  "KERANJANG",
+  "GABUNG",
+  "KELUAR",
+  "TUJUAN",
+  "PINDAH_SLOT",
+  "ADMIN",
+] as const;
+
 export const keranjang = pgTable(
   "keranjang",
   {
@@ -40,6 +51,13 @@ export const keranjang = pgTable(
     pakaiSaldo: boolean("pakai_saldo").notNull().default(false),
     // T-033b putaran 1 (0014, CK-11): total perkiraan yang disetujui saat menekan Siap.
     siapTotalRp: rupiah("siap_total_rp"),
+    // T-069 (0036, CK-12): kapan & karena apa "Siap" dicabut. `siapDicabutOlehAkunId` ≠ pemilik (atau penyebab
+    // ADMIN) = dicabut orang lain → dilindungi dari pengeluaran otomatis J-04. Dikosongkan saat Siap lagi.
+    siapDicabutPada: ts("siap_dicabut_pada"),
+    siapDicabutPenyebab: text("siap_dicabut_penyebab"),
+    siapDicabutOlehAkunId: uuid("siap_dicabut_oleh_akun_id").references(() => akun.id, {
+      onDelete: "restrict",
+    }),
     ...kolomAudit,
   },
   (t) => [
@@ -49,6 +67,10 @@ export const keranjang = pgTable(
       sql`status <> 'DIPAKAI_GRUP' OR grup_id IS NOT NULL`,
     ),
     check("keranjang_siap_hanya_grup", sql`siap_pada IS NULL OR grup_id IS NOT NULL`),
+    check(
+      "keranjang_siap_dicabut_valid",
+      sql`(siap_dicabut_pada IS NULL) = (siap_dicabut_penyebab IS NULL) AND (siap_dicabut_oleh_akun_id IS NULL OR siap_dicabut_pada IS NOT NULL) AND (siap_dicabut_penyebab IS NULL OR ${dalam("siap_dicabut_penyebab", PENYEBAB_SIAP_DICABUT)}) AND (siap_pada IS NULL OR siap_dicabut_pada IS NULL)`,
+    ),
     uniqueIndex("keranjang_pribadi_aktif_uk")
       .on(t.akunId)
       .where(sql`grup_id IS NULL AND status = 'AKTIF'`),
@@ -133,6 +155,14 @@ export const grup = pgTable(
     evaluasiDimulaiPada: ts("evaluasi_dimulai_pada"),
     ditahanPada: ts("ditahan_pada"),
     dibatalkanPada: ts("dibatalkan_pada"),
+    // T-069 (0036, CO-01/K-11): pilihan "lanjut harga satuan / batal" ditawarkan J-04 sebelum batas terbit.
+    pilihanGagalDibukaPada: ts("pilihan_gagal_dibuka_pada"),
+    // T-069: grup gagal (< minAkun) yang dilanjutkan dengan harga satuan untuk anggota LANJUT_SATUAN (K-11).
+    lanjutSatuan: boolean("lanjut_satuan").notNull().default(false),
+    // T-069 (CWE-367): persiapan J-04 sudah berjalan di bawah kunci grup. Penanda tahan lama: setiap perubahan isi
+    // grup (keranjang, keluar, Siap, tujuan, pindah slot, pilihan K-11) memeriksanya di bawah kunci yang sama →
+    // MELEWATI_BATAS_CHECKOUT, walau `sekarang` permintaan diambil sebelum batas.
+    persiapanJ04Pada: ts("persiapan_j04_pada"),
     ...kolomAudit,
   },
   (t) => [
@@ -150,6 +180,10 @@ export const grup = pgTable(
       sql`status <> 'DITAHAN' OR (ditahan_pada IS NOT NULL AND alasan_status IS NOT NULL)`,
     ),
     check("grup_batal_lengkap", sql`status <> 'BATAL' OR dibatalkan_pada IS NOT NULL`),
+    check(
+      "grup_lanjut_satuan_butuh_pilihan",
+      sql`NOT lanjut_satuan OR pilihan_gagal_dibuka_pada IS NOT NULL`,
+    ),
     // Setelah tagihan terbit, grup tidak kembali ke tahap pengumpulan (K-22).
     check(
       "grup_tagihan_terbit_konsisten",
@@ -186,6 +220,8 @@ export const STATUS_PESERTA_NONAKTIF = ["DIKELUARKAN", "BATAL", "DIREFUND"] as c
 export const CARA_KIRIM = ["ANTAR_RUMAH", "DROP_POINT"] as const;
 // K-11 diputuskan: pengguna memilih; BELUM_MEMILIH diperlakukan domain sebagai batal (default K-11).
 export const PILIHAN_SAAT_GAGAL = ["BELUM_MEMILIH", "LANJUT_SATUAN", "BATAL_KE_SALDO"] as const;
+/** T-069: alasan pengeluaran peserta oleh J-04. */
+export const ALASAN_KELUAR_PESERTA = ["BELUM_SIAP", "K11_TIDAK_LANJUT"] as const;
 
 const daftarSql = (nilai: readonly string[]) => nilai.map((n) => `'${n}'`).join(", ");
 
@@ -214,6 +250,8 @@ export const pesertaGrup = pgTable(
     bergabungPada: ts("bergabung_pada").notNull().defaultNow(),
     diperingatkanPada: ts("diperingatkan_pada"), // K-39: peringatan 5 menit sebelum dikeluarkan
     dikeluarkanPada: ts("dikeluarkan_pada"),
+    // T-069 (0036): alasan pengeluaran oleh J-04 (K-39 BELUM_SIAP / K-11 K11_TIDAK_LANJUT); NULL = lainnya.
+    alasanKeluar: text("alasan_keluar"),
     refPengundangAkunId: uuid("ref_pengundang_akun_id").references(() => akun.id, {
       onDelete: "restrict",
     }), // menunggu F-22
@@ -251,6 +289,10 @@ export const pesertaGrup = pgTable(
     check(
       "peserta_dikeluarkan_lengkap",
       sql`status <> 'DIKELUARKAN' OR dikeluarkan_pada IS NOT NULL`,
+    ),
+    check(
+      "peserta_alasan_keluar_valid",
+      sql`alasan_keluar IS NULL OR (${dalam("alasan_keluar", ALASAN_KELUAR_PESERTA)} AND status IN ('DIKELUARKAN', 'BATAL'))`,
     ),
     check(
       "peserta_bukan_pengundang_sendiri",

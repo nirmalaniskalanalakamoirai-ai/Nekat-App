@@ -115,6 +115,20 @@ export interface Pratinjau {
   readonly masalah: MasalahCheckout | null;
   /** T-071: perkiraan kapasitas slot (SLOT_PENUH / BERAT_BELUM_DIISI); informasi, tidak menghalangi Siap. */
   readonly peringatan: MasalahCheckout | null;
+  /**
+   * T-069 (K-11 / CO-01): grup diperkirakan tidak memenuhi syarat sampai batas terbit → pilih lanjut harga satuan
+   * atau batal (tanpa pilihan = batal). null = tidak berlaku / server lama.
+   */
+  readonly pilihanGagal: PilihanGagal | null;
+}
+
+export type NilaiPilihanGagal = "LANJUT_SATUAN" | "BATAL_KE_SALDO";
+
+export interface PilihanGagal {
+  readonly batasPada: string;
+  readonly pilihanSaya: "BELUM_MEMILIH" | NilaiPilihanGagal;
+  /** Perkiraan total tagihanmu dengan harga satuan (server); null = tidak terhitung. */
+  readonly perkiraanSatuanRp: number | null;
 }
 
 export interface HasilTerbit {
@@ -241,6 +255,7 @@ export function kePratinjau(x: unknown): Pratinjau {
   }
   const m = x["masalah"];
   const w = x["peringatan"];
+  const pg = x["pilihanGagal"];
   const dasar = x as unknown as Pratinjau;
   return {
     ...dasar,
@@ -256,6 +271,19 @@ export function kePratinjau(x: unknown): Pratinjau {
     peringatan:
       isObj(w) && isStr(w["kode"]) && isStr(w["pesan"])
         ? { kode: w["kode"], pesan: w["pesan"] }
+        : null,
+    // Rusak / tidak dikenal → null (pilihan tidak ditampilkan; tanpa pilihan = batal, sama dengan server).
+    pilihanGagal:
+      isObj(pg) &&
+      isStr(pg["batasPada"]) &&
+      (pg["pilihanSaya"] === "BELUM_MEMILIH" ||
+        pg["pilihanSaya"] === "LANJUT_SATUAN" ||
+        pg["pilihanSaya"] === "BATAL_KE_SALDO")
+        ? {
+            batasPada: pg["batasPada"],
+            pilihanSaya: pg["pilihanSaya"],
+            perkiraanSatuanRp: isRp(pg["perkiraanSatuanRp"]) ? pg["perkiraanSatuanRp"] : null,
+          }
         : null,
   };
 }
@@ -311,4 +339,7 @@ export const apiCheckout = {
   siap: (kode: string, body: BodySiap) => mintaGrup<null>("PUT", pathApiGrup(kode, "/siap"), body),
   terbitkan: async (kode: string, body: BodyTerbit) =>
     keHasilTerbit(await mintaGrup<unknown>("POST", pathApiGrup(kode, "/tagihan"), body)),
+  /** T-069 K-11: pilihan bila grup tidak memenuhi syarat sampai batas terbit. */
+  pilihanGagal: (kode: string, pilihan: NilaiPilihanGagal) =>
+    mintaGrup<null>("PUT", pathApiGrup(kode, "/pilihan-gagal"), { pilihan }),
 };

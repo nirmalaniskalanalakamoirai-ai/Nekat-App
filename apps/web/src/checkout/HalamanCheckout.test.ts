@@ -138,6 +138,22 @@ describe("HalamanCheckout (render statis)", () => {
     expect(html).toMatch(/aria-disabled="true"[^>]*>Terbitkan tagihan</);
   });
 
+  it("T-069 N-06: host bisa Siap sebagai cadangan terbit otomatis; sudah Siap → batal Siap", () => {
+    const html = render(sebagaiHost(pratinjauContoh()));
+    expect(html).toContain("Bila tagihan tidak sempat kamu terbitkan");
+    expect(html).toContain(">Saya Siap · Rp21.111</button>");
+    const siap = render(
+      sebagaiHost(
+        pratinjauContoh({
+          siap: { saya: true, pakaiSaldo: false, belumSiap: 1, totalDisetujuiRp: 21_111 },
+        }),
+      ),
+    );
+    expect(siap).toContain("Kamu sudah Siap");
+    expect(siap).toContain(">Batal Siap</button>");
+    expect(siap).not.toContain("Saya Siap · Rp");
+  });
+
   it("host: semua Siap, SENDIRI tanpa saldo → tombol terbitkan aktif TANPA nominal (CK-14)", () => {
     const html = render(
       sebagaiHost(
@@ -204,6 +220,26 @@ describe("HalamanCheckout (render statis)", () => {
     );
     expect(html).toContain("Jadwal kirim grup ini sudah penuh.");
     expect(html).toContain("Siap · Rp21.111");
+  });
+
+  it("T-069 K-11: kartu pilihan lanjut harga satuan / batal; pilihan tersimpan ditandai", () => {
+    const html = render(
+      pratinjauContoh({
+        pilihanGagal: {
+          batasPada: "2030-01-09T12:00:00Z",
+          pilihanSaya: "LANJUT_SATUAN",
+          perkiraanSatuanRp: 3_600,
+        },
+      }),
+    );
+    expect(html).toContain("Grup belum memenuhi syarat");
+    expect(html).toContain("19.00 WIB");
+    expect(html).toMatch(/aria-pressed="true"[^>]*>Lanjut dengan harga satuan/);
+    expect(html).toMatch(/aria-pressed="false"[^>]*>Batalkan pesananku/);
+    expect(html).toContain("Perkiraan tagihanmu dengan harga satuan: Rp3.600.");
+    expect(html).toContain("nominal akhir bisa berubah");
+    expect(html).toContain("Pilihan ini hanya dipakai bila grup tidak memenuhi syarat.");
+    expect(render(pratinjauContoh())).not.toContain("Grup belum memenuhi syarat");
   });
 
   it("AL-02: ongkir minimum zona belum diisi → opsi antar nonaktif + pesan jelas, tanpa daftar alamat", () => {

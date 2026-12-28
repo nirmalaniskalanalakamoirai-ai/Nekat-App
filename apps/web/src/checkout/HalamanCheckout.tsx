@@ -24,6 +24,8 @@ import { useZonaTerpilih } from "../zona/simpanan";
 import {
   apiCheckout,
   type BodySiap,
+  type NilaiPilihanGagal,
+  type PilihanGagal,
   type BodyTerbit,
   type CaraBayar,
   type Pratinjau,
@@ -280,7 +282,19 @@ function IsiCheckout({ kode }: { kode: string | null }) {
     },
   });
 
-  const sibuk = tujuanM.isPending || siapM.isPending || terbitM.isPending;
+  // T-069 K-11 / CO-01: pilihan lanjut harga satuan / batal (server menyimpan; tampilan ikut pratinjau baru).
+  const pilihanM = useMutation({
+    mutationFn: (pilihan: NilaiPilihanGagal) => apiCheckout.pilihanGagal(k, pilihan),
+    onMutate: mulaiAksi,
+    onSuccess: () => {
+      void segarkan();
+    },
+    onError: (e) => {
+      galatAksi(e);
+    },
+  });
+
+  const sibuk = tujuanM.isPending || siapM.isPending || terbitM.isPending || pilihanM.isPending;
 
   const tampilan = putuskanTampilanCheckout({
     kodeValid: kode !== null,
@@ -463,6 +477,16 @@ function IsiCheckout({ kode }: { kode: string | null }) {
           {d.peringatan.pesan}
         </p>
       )}
+      {d.pilihanGagal && !d.grup.tagihanTerbit && (
+        <BagianPilihanGagal
+          p={d.pilihanGagal}
+          sibuk={sibuk}
+          online={online}
+          onPilih={(x) => {
+            pilihanM.mutate(x);
+          }}
+        />
+      )}
       {d.masalah && (
         <div className="checkout__masalah l-stack l-stack--sm" role="status">
           <p>{d.masalah.pesan}</p>
@@ -578,6 +602,15 @@ function IsiCheckout({ kode }: { kode: string | null }) {
       {host ? (
         <>
           <p className="checkout__catatan">{T.peringatanTerbit}</p>
+          <BagianHostSiap
+            aksi={aksi}
+            sibuk={sibuk}
+            online={online}
+            onSiap={kirimSiap}
+            onBatalSiap={() => {
+              siapM.mutate({ siap: false, pakaiSaldo: false });
+            }}
+          />
         </>
       ) : (
         <BagianAnggota
@@ -988,6 +1021,114 @@ function BagianHost({
           pHost?.masalah && <p className="checkout__catatan">{pHost.masalah.pesan}</p>
         ))}
     </div>
+  );
+}
+
+/**
+ * T-069 (N-06): host menandai Siap sebagai cadangan bila tagihan tidak sempat ia terbitkan — J-04 menerbitkan
+ * otomatis di batas dan host berbarang yang belum Siap dikeluarkan. Total yang disetujui = total yang tampil.
+ */
+function BagianHostSiap({
+  aksi,
+  sibuk,
+  online,
+  onSiap,
+  onBatalSiap,
+}: {
+  aksi: ReturnType<typeof aksiAnggota>;
+  sibuk: boolean;
+  online: boolean;
+  onSiap: (totalRp: number) => void;
+  onBatalSiap: () => void;
+}) {
+  const judulId = useId();
+  if (aksi.jenis !== "BISA_SIAP" && aksi.jenis !== "SUDAH_SIAP") return null;
+  return (
+    <section className="card l-stack l-stack--sm" aria-labelledby={judulId}>
+      <h2 id={judulId}>{T.hostSiapJudul}</h2>
+      <p className="checkout__catatan">{T.hostSiapIsi}</p>
+      {aksi.jenis === "SUDAH_SIAP" ? (
+        <>
+          <p className="checkout__tebal" role="status">
+            ✓ {T.sudahSiap}
+          </p>
+          {aksi.totalDisetujuiRp !== null && (
+            <p className="num">{T.sudahSiapTotal(aksi.totalDisetujuiRp)}</p>
+          )}
+          <button
+            type="button"
+            className="btn btn--secondary btn--block"
+            onClick={onBatalSiap}
+            disabled={sibuk || !online}
+          >
+            {T.batalSiap}
+          </button>
+        </>
+      ) : (
+        <button
+          type="button"
+          className="btn btn--secondary btn--block"
+          onClick={() => {
+            onSiap(aksi.totalRp);
+          }}
+          disabled={sibuk || !online}
+        >
+          {T.hostSiapTombol(aksi.totalRp)}
+        </button>
+      )}
+    </section>
+  );
+}
+
+/** T-069 (K-11 / CO-01): dua tombol; pilihan tersimpan ditandai `aria-pressed`. Tanpa pilihan = batal. */
+function BagianPilihanGagal({
+  p,
+  sibuk,
+  online,
+  onPilih,
+}: {
+  p: PilihanGagal;
+  sibuk: boolean;
+  online: boolean;
+  onPilih: (x: NilaiPilihanGagal) => void;
+}) {
+  const judulId = useId();
+  return (
+    <section className="card l-stack l-stack--sm" aria-labelledby={judulId}>
+      <h2 id={judulId}>{T.pilihanGagalJudul}</h2>
+      <p>{T.pilihanGagalIsi(jamWibDariIso(p.batasPada))}</p>
+      {p.perkiraanSatuanRp !== null && (
+        <p className="num">{T.pilihanPerkiraan(rupiah(p.perkiraanSatuanRp))}</p>
+      )}
+      <button
+        type="button"
+        className={`btn btn--block ${p.pilihanSaya === "LANJUT_SATUAN" ? "btn--primary" : "btn--secondary"}`}
+        aria-pressed={p.pilihanSaya === "LANJUT_SATUAN"}
+        disabled={sibuk || !online}
+        onClick={() => {
+          onPilih("LANJUT_SATUAN");
+        }}
+      >
+        {T.pilihanLanjut}
+      </button>
+      <button
+        type="button"
+        className={`btn btn--block ${p.pilihanSaya === "BATAL_KE_SALDO" ? "btn--primary" : "btn--secondary"}`}
+        aria-pressed={p.pilihanSaya === "BATAL_KE_SALDO"}
+        disabled={sibuk || !online}
+        onClick={() => {
+          onPilih("BATAL_KE_SALDO");
+        }}
+      >
+        {T.pilihanBatal}
+      </button>
+      {p.pilihanSaya !== "BELUM_MEMILIH" && (
+        <p className="checkout__catatan" role="status">
+          {p.pilihanSaya === "LANJUT_SATUAN" ? T.pilihanLanjutTersimpan : T.pilihanBatalTersimpan}
+        </p>
+      )}
+      <p className="checkout__catatan">{T.pilihanCatatan}</p>
+    </section>
   );
 }
 

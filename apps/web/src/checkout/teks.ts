@@ -147,4 +147,22 @@ export const T = {
   zonaBerbeda: "Drop point ini di luar zona grup. Pilih drop point lain.",
   terlaluSering: "Terlalu banyak permintaan. Coba lagi sebentar lagi.",
   offlineAksi: "Sedang offline. Aksi checkout butuh sinyal.",
+
+  // T-069 K-11 / CO-01: grup diperkirakan tidak memenuhi syarat sampai batas terbit.
+  pilihanGagalJudul: "Grup belum memenuhi syarat",
+  pilihanGagalIsi: (jam: string) =>
+    `Bila sampai pukul ${jam} WIB anggota yang siap bayar masih kurang, pilih: lanjut dengan harga satuan, atau batalkan pesananmu. Tanpa pilihan, pesanan dibatalkan.`,
+  pilihanLanjut: "Lanjut dengan harga satuan",
+  pilihanBatal: "Batalkan pesananku",
+  pilihanLanjutTersimpan: "Pilihanmu: lanjut dengan harga satuan bila grup tidak memenuhi syarat.",
+  pilihanBatalTersimpan: "Pilihanmu: batalkan pesanan bila grup tidak memenuhi syarat.",
+  // T-069 N-06: host juga bisa Siap agar ikut tagihan terbit otomatis (host berbarang yang belum Siap dikeluarkan).
+  hostSiapJudul: "Bila tagihan tidak sempat kamu terbitkan",
+  hostSiapIsi:
+    "Tagihan terbit otomatis saat batas waktu. Tekan Siap agar pesananmu ikut; host yang punya barang tetapi belum Siap dikeluarkan dan peran host pindah.",
+  hostSiapTombol: (rp: number) => `Saya Siap · ${rupiah(rp)}`,
+  pilihanPerkiraan: (rp: string) =>
+    `Perkiraan tagihanmu dengan harga satuan: ${rp}. Ini perkiraan; nominal akhir bisa berubah karena harga, ongkir, dan isi keranjang dihitung ulang saat tagihan terbit.`,
+  pilihanCatatan:
+    "Pilihan ini hanya dipakai bila grup tidak memenuhi syarat. Bila syarat terpenuhi, pesananmu ikut harga Belanja Bareng setelah kamu menekan Siap.",
 } as const;
