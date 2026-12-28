@@ -2,6 +2,7 @@
 // kehilangan presisi, tanggal panjang tanpa geser zona, rentang bawaan unduhan. SEMUA ANGKA FIKTIF.
 import { describe, expect, it } from "vitest";
 import {
+  biayaKirimTersedia,
   jumlahRupiah,
   label,
   LABEL_KREDIT,
@@ -42,5 +43,22 @@ describe("format laporan harian", () => {
     expect(label(LABEL_KREDIT, "KODE_BARU")).toBe("kode baru");
     expect(rentangBawaan("2026-12-19")).toEqual({ dari: "2026-11-20", sampai: "2026-12-19" });
     expect(rentangBawaan(null)).toBeNull();
+  });
+});
+
+describe("snapshot laporan v1 dibaca panel v2 (T-070)", () => {
+  it("v1 (BELUM_TERSEDIA) → kartu biaya kirim tidak menampilkan angka; v2 TERSEDIA → tampil", () => {
+    const v1 = {
+      versi: 1,
+      biayaKirimPerOrder: {
+        status: "BELUM_TERSEDIA",
+        alasan: "Biaya armada belum dicatat sistem.",
+      },
+    };
+    expect(biayaKirimTersedia(v1)).toBe(false);
+    expect(biayaKirimTersedia({ biayaKirimPerOrder: null })).toBe(false);
+    expect(biayaKirimTersedia({})).toBe(false);
+    const v2 = { versi: 2, biayaKirimPerOrder: { status: "TERSEDIA", pesananLunas: 3 } };
+    expect(biayaKirimTersedia(v2)).toBe(true);
   });
 });

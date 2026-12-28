@@ -281,6 +281,8 @@ export {
   type PesertaOngkir,
   type RepoCheckout,
   type TagihanRingkas,
+  type UnitKuotasiOngkir,
+  SUMBER_KUOTASI_TARIF,
 } from "./repo/checkout.js";
 // T-072 AG-06: kontak penuh peserta/paket lewat tombol tercatat.
 export { type KontakPenuhAdmin } from "./repo/kontak-admin.js";

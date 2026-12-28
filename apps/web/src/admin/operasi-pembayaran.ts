@@ -50,7 +50,10 @@ export interface DetailOperasiWeb {
     paidAt: string | null;
   } | null;
   nominal: { jumlahDbRp: number; jumlahGatewayRp: number; mataUang: string } | null;
-  dana: { sumber: "GRUP_BATAL" | "BAYAR_TERLAMBAT" | "SALDO_BALIK"; jumlahRp: number } | null;
+  dana: {
+    sumber: "GRUP_BATAL" | "BAYAR_TERLAMBAT" | "SALDO_BALIK" | "CUTOFF";
+    jumlahRp: number;
+  } | null;
   statusAkunPembayar: string | null;
   rencana: Partial<Record<TindakanPengajuan, RencanaWeb>>;
   pengajuan: PengajuanWeb[];
@@ -108,6 +111,7 @@ export const LABEL_SUMBER_DANA: Record<string, string> = {
   GRUP_BATAL: "Refund grup batal",
   BAYAR_TERLAMBAT: "Pembayaran terlambat",
   SALDO_BALIK: "Poin kembali dari tagihan yang berakhir",
+  CUTOFF: "Selisih harga & refund saat grup dikunci (akun tidak aktif)",
 };
 
 export const LABEL_STATUS_PENGAJUAN: Record<string, string> = {

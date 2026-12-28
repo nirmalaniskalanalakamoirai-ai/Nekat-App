@@ -11,7 +11,14 @@
 
 import { barisCsv } from "@nekat/shared";
 
-export const VERSI_LAPORAN_HARIAN = 1 as const;
+/**
+ * Versi snapshot yang DITULIS laporan baru. v2 (T-070, LH-03/PK-14): `biayaKirimPerOrder` bisa TERSEDIA. Laporan
+ * lama (v1) tidak pernah diubah (trigger snapshot) dan tetap dibaca apa adanya.
+ */
+export const VERSI_LAPORAN_HARIAN = 2 as const;
+/** Versi snapshot yang dikenal pembaca (panel, CSV). */
+export const VERSI_LAPORAN_DIKENAL: readonly number[] = [1, 2];
+export type VersiLaporanHarian = 1 | 2;
 /** Jendela repeat rate (T-010 §4.3: "pesanan selesai > 1 dalam 30 hari"). */
 export const JENDELA_REPEAT_HARI = 30;
 
@@ -129,6 +136,20 @@ export interface MentahLaporanHarian {
     readonly selesai: number;
     readonly codLewatSlot: number;
   };
+  /**
+   * T-070 (LH-03, PK-14, O-13): biaya kirim kohort grup tercapai (cut-off di D). `biayaKirimRp` = Σ
+   * `kuotasi_ongkir.ongkir_rp` (biaya armada hasil tarif, unit yang dipakai tagihan); `pesananLunas` = peserta
+   * berbeda dengan tagihan aktif LUNAS di grup itu (pembagi LH-03); `grupTanpaKuotasi` = grup tercapai yang punya
+   * peserta antar rumah lunas tetapi tanpa kuotasi (tagihan terbit sebelum 0035 → biaya kurang tercatat);
+   * `penanggungan` = Σ `penanggungan_ongkir` kohort per alasan. Opsional: tanpa ini → BELUM_TERSEDIA.
+   */
+  readonly biayaKirim?: {
+    readonly biayaKirimRp: bigint;
+    readonly pesananLunas: number;
+    readonly grupTercapai: number;
+    readonly grupTanpaKuotasi: number;
+    readonly penanggungan: readonly BarisKreditSaldo[];
+  };
   /** Jumlah admin penerima WA-30 yang ditemukan dari konfigurasi (NG-19: 0 → hanya panel). */
   readonly penerimaWa: number;
 }
@@ -144,8 +165,35 @@ export const STATUS_GRUP_BELUM_DIEVALUASI = ["DIBUKA", "AKTIF", "TAGIHAN_TERBIT"
 
 export type StatusTidakTersedia = "BELUM_TERSEDIA";
 
+/** Metrik yang datanya belum ada (v1 selalu; v2 bila sumber tidak mengisi). */
+export interface MetrikBelumTersedia {
+  readonly status: StatusTidakTersedia;
+  readonly alasan: string;
+}
+
+/** v2: hitungan biaya kirim (TANPA Rupiah, N-11). */
+export interface HitunganBiayaKirim {
+  readonly status: "TERSEDIA";
+  /** Pembagi LH-03: pesanan lunas kohort grup tercapai. */
+  readonly pesananLunas: number;
+  readonly grupTercapai: number;
+  readonly grupTanpaKuotasi: number;
+  /** Jumlah baris penanggungan ongkir per alasan. */
+  readonly penanggungan: Readonly<Record<string, number>>;
+}
+
+/** v2: nominal biaya kirim (hanya panel ber-TOTP). */
+export interface NominalBiayaKirim {
+  readonly status: "TERSEDIA";
+  readonly biayaKirimRp: TeksRupiah;
+  /** ⌊biaya kirim ÷ pesanan lunas⌋; null bila pembagi 0. */
+  readonly perOrderRp: TeksRupiah | null;
+  readonly penanggunganOngkirRp: Readonly<Record<string, TeksRupiah>>;
+  readonly penanggunganTotalRp: TeksRupiah;
+}
+
 export interface HitunganLaporanHarian {
-  readonly versi: typeof VERSI_LAPORAN_HARIAN;
+  readonly versi: VersiLaporanHarian;
   readonly tanggal: string;
   readonly grup: {
     readonly dibuka: number;
@@ -187,7 +235,7 @@ export interface HitunganLaporanHarian {
   };
   /** Jumlah entri kredit saldo per jenis ledger (refund/selisih). Nominalnya hanya di `NominalLaporanHarian`. */
   readonly kreditSaldo: Readonly<Record<string, number>>;
-  readonly biayaKirimPerOrder: { readonly status: StatusTidakTersedia; readonly alasan: string };
+  readonly biayaKirimPerOrder: MetrikBelumTersedia | HitunganBiayaKirim;
   readonly operasional: {
     readonly tinjauanTerbuka: Readonly<Record<string, number>>;
     readonly tinjauanTerbukaTotal: number;
@@ -217,7 +265,7 @@ export interface HitunganLaporanHarian {
 export type TeksRupiah = string;
 
 export interface NominalLaporanHarian {
-  readonly versi: typeof VERSI_LAPORAN_HARIAN;
+  readonly versi: VersiLaporanHarian;
   readonly tagihanLunas: {
     readonly totalRp: TeksRupiah;
     readonly saldoDipakaiRp: TeksRupiah;
@@ -226,7 +274,7 @@ export interface NominalLaporanHarian {
     readonly biayaAdminRp: TeksRupiah;
   };
   readonly kreditSaldoRp: Readonly<Record<string, TeksRupiah>>;
-  readonly biayaKirimPerOrder: { readonly status: StatusTidakTersedia; readonly alasan: string };
+  readonly biayaKirimPerOrder: MetrikBelumTersedia | NominalBiayaKirim;
 }
 
 export interface LaporanHarian {
@@ -346,10 +394,46 @@ export function susunLaporanHarian(tanggal: string, m: MentahLaporanHarian): Lap
   // SELESAI (spes §3.6). Grup DITAHAN sudah tercakup tinjauan GRUP_DITAHAN.
   const butir = tinjauanTotal + outboxTotal + (rekonsiliasi.status === "SELESAI" ? 0 : 1);
   const u = m.uangTagihanLunas;
-  const biayaKirim = {
-    status: "BELUM_TERSEDIA" as const,
+  const biayaBelum: MetrikBelumTersedia = {
+    status: "BELUM_TERSEDIA",
     alasan: ALASAN_BELUM_TERSEDIA.BIAYA_KIRIM,
   };
+  let biayaKirimHitungan: MetrikBelumTersedia | HitunganBiayaKirim = biayaBelum;
+  let biayaKirimNominal: MetrikBelumTersedia | NominalBiayaKirim = biayaBelum;
+  if (m.biayaKirim) {
+    const bk = m.biayaKirim;
+    const pembagi = bulat("biayaKirim.pesananLunas", bk.pesananLunas);
+    const grupTercapai = bulat("biayaKirim.grupTercapai", bk.grupTercapai);
+    const tanpaKuotasi = bulat("biayaKirim.grupTanpaKuotasi", bk.grupTanpaKuotasi);
+    if (tanpaKuotasi > grupTercapai) throw new RangeError("grup tanpa kuotasi melebihi grup tercapai");
+    if (typeof bk.biayaKirimRp !== "bigint" || bk.biayaKirimRp < 0n) {
+      throw new RangeError("biaya kirim harus bigint >= 0");
+    }
+    const jumlahTanggung = petaJumlah(bk.penanggungan, "penanggungan");
+    const rpTanggung: Record<string, TeksRupiah> = {};
+    let totalTanggung = 0n;
+    for (const jenis of Object.keys(jumlahTanggung)) {
+      const t = bk.penanggungan.filter((b) => b.jenis === jenis).reduce((a, b) => a + b.totalRp, 0n);
+      if (t < 0n) throw new RangeError(`penanggungan ${jenis} negatif`);
+      rpTanggung[jenis] = rupiah(`penanggungan.${jenis}`, t);
+      totalTanggung += t;
+    }
+    biayaKirimHitungan = {
+      status: "TERSEDIA",
+      pesananLunas: pembagi,
+      grupTercapai,
+      grupTanpaKuotasi: tanpaKuotasi,
+      penanggungan: jumlahTanggung,
+    };
+    biayaKirimNominal = {
+      status: "TERSEDIA",
+      biayaKirimRp: rupiah("biayaKirimRp", bk.biayaKirimRp),
+      // LH-03: pembagi = pesanan lunas; dibulatkan ke bawah (BigInt), null bila 0 (bukan Rp0 palsu).
+      perOrderRp: pembagi === 0 ? null : (bk.biayaKirimRp / BigInt(pembagi)).toString(),
+      penanggunganOngkirRp: rpTanggung,
+      penanggunganTotalRp: totalTanggung.toString(),
+    };
+  }
 
   return {
     hitungan: {
@@ -391,7 +475,7 @@ export function susunLaporanHarian(tanggal: string, m: MentahLaporanHarian): Lap
         repeatRateBp: rasioBp(berulang, pembeli),
       },
       kreditSaldo: kreditJumlah,
-      biayaKirimPerOrder: biayaKirim,
+      biayaKirimPerOrder: biayaKirimHitungan,
       operasional: {
         tinjauanTerbuka: tinjauan,
         tinjauanTerbukaTotal: tinjauanTotal,
@@ -421,7 +505,7 @@ export function susunLaporanHarian(tanggal: string, m: MentahLaporanHarian): Lap
         biayaAdminRp: rupiah("biayaAdminRp", u.biayaAdminRp),
       },
       kreditSaldoRp: kreditRp,
-      biayaKirimPerOrder: biayaKirim,
+      biayaKirimPerOrder: biayaKirimNominal,
     },
   };
 }
@@ -486,6 +570,9 @@ export const KOLOM_CSV_LAPORAN_NOMINAL = [
   "subsidi_ongkir_rp",
   "biaya_admin_rp",
   "kredit_saldo_rp",
+  "biaya_kirim_rp",
+  "biaya_kirim_per_order_rp",
+  "penanggungan_ongkir_rp",
 ] as const;
 
 export interface BarisCsvLaporan {
@@ -532,6 +619,7 @@ export function csvLaporanHarian(daftar: readonly BarisCsvLaporan[], denganNomin
     if (!nominal) throw new Error(`nominal tanggal ${h.tanggal} tidak tersedia`);
     const t = nominal.tagihanLunas;
     const kredit = Object.values(nominal.kreditSaldoRp).reduce((a, b) => a + BigInt(b), 0n);
+    const bk = nominal.biayaKirimPerOrder.status === "TERSEDIA" ? nominal.biayaKirimPerOrder : null;
     isi += barisCsv([
       ...dasar,
       t.totalRp,
@@ -540,6 +628,9 @@ export function csvLaporanHarian(daftar: readonly BarisCsvLaporan[], denganNomin
       t.subsidiOngkirRp,
       t.biayaAdminRp,
       kredit.toString(),
+      bk?.biayaKirimRp ?? null,
+      bk?.perOrderRp ?? null,
+      bk?.penanggunganTotalRp ?? null,
     ]);
   }
   return isi;
@@ -551,7 +642,7 @@ export function csvLaporanHarian(daftar: readonly BarisCsvLaporan[], denganNomin
 export function periksaVersiLaporan(nilai: unknown): void {
   const v =
     nilai !== null && typeof nilai === "object" ? (nilai as Record<string, unknown>)["versi"] : null;
-  if (v !== VERSI_LAPORAN_HARIAN) {
+  if (typeof v !== "number" || !VERSI_LAPORAN_DIKENAL.includes(v)) {
     throw new Error(`versi laporan harian tidak dikenal: ${JSON.stringify(v)}`);
   }
 }

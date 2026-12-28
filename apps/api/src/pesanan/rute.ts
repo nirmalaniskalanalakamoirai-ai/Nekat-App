@@ -82,6 +82,7 @@ function ringkas(b: BarisPesananMentah, sekarang: Date) {
     caraKirim: b.caraKirim,
     statusTagihan: inv?.status ?? null,
     sayaPembayar: inv?.sayaPembayar ?? false,
+    tidakKebagianStok: b.tidakKebagianStok,
     waktu: {
       grupDibuat: b.grupDibuat,
       tagihanTerbit: b.tagihanDiterbitkanPada,

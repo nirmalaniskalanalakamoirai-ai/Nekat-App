@@ -34,6 +34,11 @@ export const KODE_STATUS_PESANAN = [
   "DIKELUARKAN",
   /** Grup / pesanan batal. */
   "BATAL",
+  /**
+   * BS-02 (DIPUTUSKAN 2026-12-25 sementara): grup tetap jalan, tetapi tidak satu pun barang peserta kebagian stok
+   * saat cut-off (A8) — dana kembali ke Poin NEKAT. Bukan "Grup batal".
+   */
+  "TIDAK_KEBAGIAN_STOK",
 ] as const;
 export type KodeStatusPesanan = (typeof KODE_STATUS_PESANAN)[number];
 

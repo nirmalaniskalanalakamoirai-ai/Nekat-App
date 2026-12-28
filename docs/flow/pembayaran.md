@@ -265,7 +265,7 @@ Peringatan sebelum TTL habis: WA pengingat (F-17, jadwal di T-010). **K-39** (pe
 3. Nominal = nilai yang benar-benar dibayar untuk bagian yang batal, **termasuk bagian yang dibayar dengan saldo** (saldo yang dipakai invoice LUNAS ikut kembali sebagai bagian `REFUND`, bukan `SALDO_BALIK`).
 4. Biaya admin akun ikut kembali bila grup batal (K-26). Ongkir yang sudah dibayar kembali bila pengiriman batal (`REFUND_ONGKIR`).
 5. Kredit baru dari pembayaran (`REFUND`, `SELISIH_HARGA`, `BAYAR_TERLAMBAT`, `KOREKSI_ADMIN`) diberi `dapat_dicairkan_sejak` (masa tahan pencairan K-34, nilai konfigurasi kosong). Saldo tetap bisa langsung dipakai belanja.
-6. Akun pembayar DIBEKUKAN → tidak ada kredit; peserta DANA_DITAHAN + tinjauan (F-10). Admin melepas → entri ditulis saat itu dengan kunci yang sama.
+6. Akun pembayar DIBEKUKAN → tidak ada kredit; peserta DANA_DITAHAN + tinjauan (F-10). Admin melepas → entri ditulis saat itu dengan kunci yang sama. **L-02 (DIPUTUSKAN 2026-12-24 sementara, T-070):** akun DIHAPUS diperlakukan sama — kredit ditolak (`AKUN_TIDAK_AKTIF`) dan masuk antrean tinjauan `DANA_DITAHAN`, tidak pernah menggagalkan transaksi pemanggil otomatis (cut-off, TTL, webhook, slot batal); koreksi saldo kredit ke akun DIHAPUS ditolak. **CO-05 (T-070):** saat cut-off, peserta yang akun peserta/pembayarnya tidak AKTIF tidak menahan grup; kreditnya ditahan per sumber di `kredit_tertahan`.
 
 ### 8.2 Tabel sumber kredit/debit
 
@@ -286,6 +286,7 @@ Peringatan sebelum TTL habis: WA pengingat (F-17, jadwal di T-010). **K-39** (pe
 | Koreksi admin (four-eyes) | `KOREKSI_ADMIN` (±) | `koreksi:{pengajuan_id}` | akun target | keputusan koreksi DISETUJUI |
 | Tutup tagihan NOMINAL_TIDAK_COCOK (T-065): kelebihan bayar (TERIMA_NOMINAL) / seluruh nominal (KEMBALIKAN_KE_SALDO) | `KOREKSI_ADMIN` (+), pengaju koreksi = admin A, penyetuju = admin B | `koreksi:{pengajuan_koreksi_id}` | pembayar | persetujuan `pengajuan_tinjauan` |
 | Lepas DANA_DITAHAN (T-065, AG-03) | jenis & kunci ASLI (`refund:{peserta}:GRUP_BATAL:{grup}`, `bayar_terlambat:{pembayaran}`, `saldo-balik:{invoice}`) | sama | pembayar (AKTIF) | persetujuan `pengajuan_tinjauan` |
+| Lepas DANA_DITAHAN cut-off (T-070, CO-05/L-02) | jenis & kunci ASLI tiap baris `kredit_tertahan` (`selisih:`, `refund_ongkir:`, `refund:{peserta}:BIAYA_ADMIN_A8:{grup}`, `refund:{baris}:ALOKASI:{job_cutoff_id}`) | sama | pembayar (AKTIF; akun peserta juga AKTIF) | persetujuan `pengajuan_tinjauan`; Σ baris belum dilepas wajib = `kredit_tertahan_rp`; peserta A8 `DANA_DITAHAN → DIREFUND`, lainnya tetap pada status kirimnya |
 | Pencairan (dikunci H5) | `PENCAIRAN` (−) / `PENCAIRAN_BATAL` (+) | `cair:{pencairan_id}` / `cair-batal:{pencairan_id}` | pemilik | di luar dokumen ini |
 
 Semua kunci **diturunkan dari identitas sumber** (deterministik): eksekusi ulang dari sumber yang sama selalu menghasilkan kunci yang sama → constraint unik menolak entri ganda. Tidak memakai nomor urut (`{seq}`), karena urutan bisa berbeda antar-percobaan dan membuat refund ganda lolos. `job_cutoff_id` = identitas **stabil** satu cut-off (mis. kunci `job_run` `cutoff:{slot_id}`), bukan id percobaan/lease. Rumus nominal kredit cut-off & refund baris: `engine-harga.md` §5.

@@ -237,3 +237,46 @@ export const pencairanSaldo = pgTable(
     index("pencairan_akun_idx").on(t.akunId, t.dibuatPada),
   ],
 );
+
+// ---- T-070 (CO-05, L-02): kredit cut-off yang ditahan (migrasi 0035) ----
+
+export const JENIS_KREDIT_TERTAHAN = [
+  "SELISIH_HARGA",
+  "REFUND_ALOKASI",
+  "REFUND_ONGKIR",
+  "REFUND_BIAYA_ADMIN_A8",
+] as const;
+export type JenisKreditTertahan = (typeof JENIS_KREDIT_TERTAHAN)[number];
+
+/**
+ * Rincian kredit cut-off yang DITAHAN karena akun peserta/pembayar tidak AKTIF saat harga dikunci. Sumber & nominal
+ * dikunci di transaksi cut-off; pelepasan admin menulis ledger dengan kunci asli. Hanya `dilepas_pada` boleh diisi
+ * sekali; baris tidak pernah dihapus (trigger 0035). Σ belum dilepas = `peserta_grup.kredit_tertahan_rp`.
+ */
+export const kreditTertahan = pgTable(
+  "kredit_tertahan",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    pesertaId: uuid("peserta_id").notNull(),
+    grupId: uuid("grup_id").notNull(),
+    invoiceId: uuid("invoice_id")
+      .notNull()
+      .references(() => invoice.id, { onDelete: "restrict" }),
+    jenis: text("jenis").notNull(),
+    barisInvoiceId: uuid("baris_invoice_id"),
+    jobCutoffId: text("job_cutoff_id"),
+    jumlahRp: rupiah("jumlah_rp").notNull(),
+    kodeTolak: text("kode_tolak").notNull(),
+    dibuatPada: ts("dibuat_pada").notNull().defaultNow(),
+    dilepasPada: ts("dilepas_pada"),
+  },
+  (t) => [
+    check("kredit_tertahan_jenis", dalam("jenis", JENIS_KREDIT_TERTAHAN)),
+    check("kredit_tertahan_jumlah_positif", sql`jumlah_rp > 0`),
+    check("kredit_tertahan_kode", sql`kode_tolak IN ('AKUN_DIBEKUKAN', 'AKUN_TIDAK_AKTIF')`),
+    unique("kredit_tertahan_sumber_uk")
+      .on(t.pesertaId, t.jenis, t.barisInvoiceId)
+      .nullsNotDistinct(),
+    index("kredit_tertahan_grup_idx").on(t.grupId),
+  ],
+);

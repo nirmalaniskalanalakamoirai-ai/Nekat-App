@@ -14,6 +14,31 @@ const m = (p: Partial<MasukanStatusPesanan>): MasukanStatusPesanan => ({
 });
 
 describe("statusPesanan", () => {
+  it("BS-02: A8 saat grup tetap jalan → TIDAK_KEBAGIAN_STOK (tab Batal), bukan BATAL; grup BATAL tetap BATAL", () => {
+    for (const p of ["DIREFUND", "DANA_DITAHAN"]) {
+      const s = statusPesanan(
+        m({
+          statusGrup: "HARGA_TERKUNCI",
+          statusPeserta: p,
+          statusTagihan: "LUNAS",
+          tidakKebagianStok: true,
+          waktu: { grupDibuat: T, tagihanTerbit: T, lunas: T, berhenti: null },
+        }),
+      );
+      expect([s.status, s.kelompok]).toEqual(["TIDAK_KEBAGIAN_STOK", "BATAL"]);
+      expect(s.langkah.at(-1)?.kode).toBe("BERHENTI");
+      expect(s.langkah.find((l) => l.kode === "DIKUNCI")?.keadaan).toBe("selesai");
+    }
+    expect(
+      statusPesanan(m({ statusGrup: "BATAL", statusPeserta: "DIREFUND", tidakKebagianStok: true }))
+        .status,
+    ).toBe("BATAL");
+    // DIREFUND tanpa A8 (mis. minta batal T-067) tetap BATAL.
+    expect(statusPesanan(m({ statusGrup: "DIPROSES", statusPeserta: "DIREFUND" })).status).toBe(
+      "BATAL",
+    );
+  });
+
   it("tahap grup → kode & kelompok", () => {
     const kasus: [Partial<MasukanStatusPesanan>, string, string][] = [
       [{}, "MENGUMPULKAN", "BERJALAN"],

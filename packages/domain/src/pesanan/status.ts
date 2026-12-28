@@ -9,6 +9,11 @@ export interface MasukanStatusPesanan {
   /** Status tagihan aktif peserta (null = belum ada tagihan). */
   readonly statusTagihan: string | null;
   readonly sayaPembayar: boolean;
+  /**
+   * BS-02: peserta A8 — semua baris BARANG tagihan aktifnya dikunci cut-off dengan 0 unit teralokasi (status
+   * peserta DIREFUND/DANA_DITAHAN, grup tetap jalan). Dihitung repo dari `baris_invoice.qty_teralokasi`.
+   */
+  readonly tidakKebagianStok?: boolean;
   readonly waktu: {
     readonly grupDibuat: Date;
     readonly tagihanTerbit: Date | null;
@@ -27,6 +32,7 @@ const STATUS_BERHENTI: ReadonlySet<KodeStatusPesanan> = new Set([
   "DIKELUARKAN",
   "BATAL",
   "TIDAK_DITERIMA",
+  "TIDAK_KEBAGIAN_STOK",
 ]);
 
 /** Prioritas: status peserta akhir → status grup akhir → tahap pengiriman → tahap grup. */
@@ -34,6 +40,10 @@ export function kodeStatusPesanan(m: MasukanStatusPesanan): KodeStatusPesanan {
   const p = m.statusPeserta;
   const g = m.statusGrup;
   if (p === "DIKELUARKAN") return "DIKELUARKAN";
+  // BS-02: A8 saat grup tetap jalan → "Tidak kebagian stok", bukan "Grup batal".
+  if (m.tidakKebagianStok === true && g !== "BATAL" && (p === "DIREFUND" || p === "DANA_DITAHAN")) {
+    return "TIDAK_KEBAGIAN_STOK";
+  }
   if (p === "BATAL" || p === "DIREFUND" || g === "BATAL") return "BATAL";
   if (p === "DITERIMA" || g === "SELESAI") return "DITERIMA";
   if (p === "DITOLAK" || p === "TIDAK_DIAMBIL") return "TIDAK_DITERIMA";
@@ -56,7 +66,7 @@ export function kodeStatusPesanan(m: MasukanStatusPesanan): KodeStatusPesanan {
 }
 
 export function kelompokPesanan(s: KodeStatusPesanan): KelompokPesanan {
-  if (s === "DIKELUARKAN" || s === "BATAL") return "BATAL";
+  if (s === "DIKELUARKAN" || s === "BATAL" || s === "TIDAK_KEBAGIAN_STOK") return "BATAL";
   if (s === "DITERIMA" || s === "TIDAK_DITERIMA") return "SELESAI";
   return "BERJALAN";
 }
@@ -76,6 +86,8 @@ const SELESAI_SAMPAI: Record<KodeStatusPesanan, number> = {
   TIDAK_DITERIMA: 5,
   DIKELUARKAN: 0,
   BATAL: 0,
+  // Cut-off sudah berjalan (grup dikunci) sebelum peserta berhenti.
+  TIDAK_KEBAGIAN_STOK: 3,
 };
 
 /**

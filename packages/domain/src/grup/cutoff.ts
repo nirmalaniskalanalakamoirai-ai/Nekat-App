@@ -21,7 +21,11 @@ const MAKS_AMAN = BigInt(Number.MAX_SAFE_INTEGER);
 
 /** Alasan grup DITAHAN di cut-off (`grup.alasan_status`). */
 export const ALASAN_DITAHAN_CUTOFF = [
-  /** Peserta lunas / pembayar tidak AKTIF (dibekukan/dihapus) saat cut-off: admin memutuskan (F-10). */
+  /**
+   * Peserta lunas / pembayar tidak AKTIF saat cut-off. SEJAK T-070 (CO-05, DIPUTUSKAN 2026-12-24 sementara) cut-off
+   * TIDAK lagi menahan seluruh grup karena ini: harga dikunci per peserta, kredit peserta berakun tidak aktif
+   * ditahan (`dana_ditahan`). Kode tetap dikenal untuk grup lama yang sudah DITAHAN dengan alasan ini (G7/G8).
+   */
   "AKUN_TIDAK_AKTIF",
   /** InventorySource gagal/konflik setelah retry (H14, M-03). */
   "STOK_TIDAK_TERKONFIRMASI",
@@ -187,6 +191,15 @@ export interface PesertaFinal {
   readonly akunId: string;
   readonly invoiceId: string;
   readonly pembayarAkunId: string;
+  /** Akun peserta atau pembayar tidak AKTIF (DIBEKUKAN/DIHAPUS) saat cut-off (CO-05, F-10, L-02). */
+  readonly akunTidakAktif: boolean;
+  /**
+   * CO-05: akun tidak aktif DAN ada kredit → SEMUA kredit cut-off peserta ini ditahan (tanpa entri ledger), dicatat
+   * per sumber (`kredit_tertahan`) + tinjauan DANA_DITAHAN. Barang yang teralokasi tetap dikirim (F-10 default).
+   */
+  readonly danaDitahan: boolean;
+  /** Σ kredit yang ditahan (= selisih + refund alokasi + refund ongkir + biaya admin A8) bila `danaDitahan`. */
+  readonly kreditTertahanRp: number;
   /** Σ selisih baris → satu entri `selisih:{grup_id}:{peserta_id}` (0 = tanpa entri). */
   readonly selisihRp: number;
   /** Σ refund alokasi baris (entri per baris). */
@@ -198,7 +211,8 @@ export interface PesertaFinal {
    * 2026-12-24 sementara; kunci `refund:{peserta}:BIAYA_ADMIN_A8:{grup}`). 0 bila bukan A8.
    */
   readonly refundBiayaAdminRp: number;
-  readonly statusBaru: "TERKUNCI" | "DIREFUND";
+  /** A8 dengan dana ditahan → DANA_DITAHAN (dilepas admin → DIREFUND, F-10/A11). */
+  readonly statusBaru: "TERKUNCI" | "DIREFUND" | "DANA_DITAHAN";
   readonly adaTakTeralokasi: boolean;
 }
 
@@ -211,6 +225,32 @@ export interface BarisPicking {
   readonly dropPointId: string | null;
 }
 
+/** Alasan penanggungan ongkir yang dicatat cut-off (ongkir-slot §2.1, O-13, PK-14). */
+export type AlasanPenanggunganCutoff = "PESERTA_DIKELUARKAN" | "ALOKASI_PARSIAL" | "GRATIS_ONGKIR";
+
+/**
+ * Ongkir yang ditanggung NEKAT untuk grup yang harganya dikunci (O-13: TIDAK menahan grup; dicatat untuk laporan
+ * harian LH-03). Satu baris per (alasan, peserta); kunci `tanggung:{grup_id}:{alasan}:{peserta_id}`.
+ * - PESERTA_DIKELUARKAN: bagian ongkir (baris ONGKIR bruto) peserta yang tagihannya tidak lunas (K-12) — tidak
+ *   dibebankan ke anggota lain (P-19).
+ * - ALOKASI_PARSIAL: A8 (semua barang peserta tidak teralokasi) → bagian ongkirnya (bruto) tidak terpakai/kembali.
+ * - GRATIS_ONGKIR: subsidi gratis ongkir (P-20) peserta yang barangnya dikirim.
+ */
+export interface PenanggunganOngkirCutoff {
+  readonly alasan: AlasanPenanggunganCutoff;
+  readonly pesertaId: string;
+  readonly nilaiRp: number;
+}
+
+/** `tanggung:{grup_id}:{alasan}:{peserta_id atau -}` (ongkir-slot §2.1). */
+export function kunciPenanggunganOngkir(
+  grupId: string,
+  alasan: string,
+  pesertaId: string | null,
+): string {
+  return `tanggung:${uuid(grupId)}:${alasan}:${pesertaId === null ? "-" : uuid(pesertaId)}`;
+}
+
 export interface HasilKunciHarga {
   readonly akunLunas: number;
   /** Σ D × q baris BARANG peserta lunas (K-23 dasar; BigInt, laporan saja — K-24). */
@@ -221,6 +261,8 @@ export interface HasilKunciHarga {
   readonly pesan: readonly PesanCutoff[];
   /** Σ unit teralokasi > 0 → outbox `picking:{grup_id}` (G12). */
   readonly totalTeralokasi: number;
+  /** O-13/PK-14: penanggungan ongkir NEKAT (nilai > 0 saja), urut (alasan, peserta). */
+  readonly penanggunganOngkir: readonly PenanggunganOngkirCutoff[];
 }
 
 export type KeputusanCutoff =
@@ -481,13 +523,8 @@ function evaluasi(d: DataGrupCutoff, eksternal?: EksternalCutoff): KeputusanCuto
     .size;
   if (akunLunas < d.minAkun) return batalKurangAkunLunas(d, lunas, akunLunas);
 
-  // F-10 / B-13: akun peserta lunas atau pembayar tidak AKTIF → admin memutuskan (CO-05).
-  for (const p of lunas) {
-    const pembayar = inv.get(p.invoiceId ?? "")?.pembayarAkunId ?? "";
-    if (!d.akunAktif.has(p.akunId) || !d.akunAktif.has(pembayar)) {
-      return ditahan(d, "AKUN_TIDAK_AKTIF", lunas);
-    }
-  }
+  // CO-05 (DIPUTUSKAN 2026-12-24 sementara): akun peserta lunas / pembayar tidak AKTIF TIDAK menahan grup. Harga
+  // dikunci per peserta; kredit peserta itu ditahan (`danaDitahan`) dan barangnya tetap dikirim (F-10, B-13.3).
   return kunciHarga(d, lunas, akunLunas, eksternal);
 }
 
@@ -834,7 +871,17 @@ function kunciHarga(
 
   // Per peserta: selisih (satu entri), refund alokasi (per baris), A8 (semua a = 0).
   const pesertaFinal: PesertaFinal[] = [];
+  const penanggungan: PenanggunganOngkirCutoff[] = [];
   const perInvoiceKredit = new Map<string, bigint>();
+  /** Σ nilai baris jenis tertentu milik peserta di invoice tertentu (tidak dibatalkan). */
+  const jumlahJenis = (pesertaId: string, invoiceId: string, jenis: readonly string[]) => {
+    let n = 0n;
+    for (const b of d.baris) {
+      if (b.pesertaId !== pesertaId || b.invoiceId !== invoiceId || b.dibatalkan) continue;
+      if (jenis.includes(b.jenis)) n += big(b.nilaiRp);
+    }
+    return n;
+  };
   for (const p of lunas) {
     const milik = barisFinal.filter((b) => b.pesertaId === p.id);
     const i = inv.get(p.invoiceId ?? "");
@@ -853,23 +900,61 @@ function kunciHarga(
       }
       if (ongkir < 0n || admin < 0n) return ditahan(d, "DATA_TIDAK_KONSISTEN", lunas);
     }
-    perInvoiceKredit.set(
-      i.id,
-      (perInvoiceKredit.get(i.id) ?? 0n) + selisih + refund + ongkir + admin,
-    );
+    const kreditTotal = selisih + refund + ongkir + admin;
+    perInvoiceKredit.set(i.id, (perInvoiceKredit.get(i.id) ?? 0n) + kreditTotal);
+    // CO-05 / L-02: akun peserta atau pembayar tidak AKTIF (dibaca di bawah `akun` FOR SHARE) → kredit ditahan.
+    const akunTidakAktif = !d.akunAktif.has(p.akunId) || !d.akunAktif.has(i.pembayarAkunId);
+    const danaDitahan = akunTidakAktif && kreditTotal > 0n;
     pesertaFinal.push({
       id: p.id,
       akunId: p.akunId,
       invoiceId: i.id,
       pembayarAkunId: i.pembayarAkunId,
+      akunTidakAktif,
+      danaDitahan,
+      kreditTertahanRp: danaDitahan ? keAman(kreditTotal) : 0,
       selisihRp: keAman(selisih),
       refundAlokasiRp: keAman(refund),
       refundOngkirRp: keAman(ongkir),
       refundBiayaAdminRp: keAman(admin),
-      statusBaru: a8 ? "DIREFUND" : "TERKUNCI",
+      statusBaru: a8 ? (danaDitahan ? "DANA_DITAHAN" : "DIREFUND") : "TERKUNCI",
       adaTakTeralokasi: milik.some((b) => b.qtyTeralokasi < b.qtyPesan),
     });
+    // O-13/PK-14: penanggungan ongkir (bruto) — A8 → ALOKASI_PARSIAL; dikirim → subsidi GRATIS_ONGKIR.
+    if (a8) {
+      const bruto = jumlahJenis(p.id, i.id, ["ONGKIR"]);
+      if (bruto > 0n) {
+        penanggungan.push({ alasan: "ALOKASI_PARSIAL", pesertaId: p.id, nilaiRp: keAman(bruto) });
+      }
+    } else {
+      const subsidi = -jumlahJenis(p.id, i.id, ["SUBSIDI_ONGKIR"]);
+      if (subsidi < 0n) return ditahan(d, "DATA_TIDAK_KONSISTEN", lunas);
+      if (subsidi > 0n) {
+        penanggungan.push({ alasan: "GRATIS_ONGKIR", pesertaId: p.id, nilaiRp: keAman(subsidi) });
+      }
+    }
   }
+  // PESERTA_DIKELUARKAN (K-12, P-19): bagian ongkir peserta yang tagihannya berakhir tanpa lunas.
+  for (const p of urutId(d.peserta)) {
+    if (p.status !== "DIKELUARKAN" || p.invoiceId === null) continue;
+    const i = inv.get(p.invoiceId);
+    if (!i || i.status === "LUNAS" || i.status === "DIGANTI") continue;
+    const bruto = jumlahJenis(p.id, i.id, ["ONGKIR"]);
+    if (bruto > 0n) {
+      penanggungan.push({ alasan: "PESERTA_DIKELUARKAN", pesertaId: p.id, nilaiRp: keAman(bruto) });
+    }
+  }
+  penanggungan.sort((x, y) =>
+    x.alasan !== y.alasan
+      ? x.alasan < y.alasan
+        ? -1
+        : 1
+      : x.pesertaId < y.pesertaId
+        ? -1
+        : x.pesertaId > y.pesertaId
+          ? 1
+          : 0,
+  );
   // Pagar dana per invoice (sama dengan ledger T-021): Σ kredit + yang sudah kembali ≤ total.
   for (const [id, k] of perInvoiceKredit) {
     const i = inv.get(id);
@@ -914,15 +999,27 @@ function kunciHarga(
   );
 
   // WA tepat satu per akun (T-010 §2.1): pembayar dengan unit tak teralokasi → WA-11; pembayar dengan
-  // kredit selisih → WA-07b; selain itu (termasuk anggota non-pembayar) → WA-07.
+  // kredit selisih → WA-07b; selain itu (termasuk anggota non-pembayar) → WA-07. Akun tidak AKTIF tidak menerima
+  // WA (T-010 §2.1 catatan terakhir); kredit yang DITAHAN (CO-05) tidak disebut sebagai Poin masuk.
   const perAkun = new Map<string, { kredit: bigint; parsial: boolean }>();
   for (const p of pesertaFinal) {
-    const pb = perAkun.get(p.pembayarAkunId) ?? { kredit: 0n, parsial: false };
-    pb.kredit +=
-      big(p.selisihRp) + big(p.refundAlokasiRp) + big(p.refundOngkirRp) + big(p.refundBiayaAdminRp);
-    pb.parsial ||= p.adaTakTeralokasi;
-    perAkun.set(p.pembayarAkunId, pb);
-    if (!perAkun.has(p.akunId)) perAkun.set(p.akunId, { kredit: 0n, parsial: false });
+    if (d.akunAktif.has(p.pembayarAkunId)) {
+      const pb = perAkun.get(p.pembayarAkunId) ?? { kredit: 0n, parsial: false };
+      if (!p.danaDitahan) {
+        pb.kredit +=
+          big(p.selisihRp) +
+          big(p.refundAlokasiRp) +
+          big(p.refundOngkirRp) +
+          big(p.refundBiayaAdminRp);
+      }
+      // T-070 review 1: WA-11 vs WA-07 ditentukan alokasi, bukan penahanan dana (peserta A8 yang kreditnya
+      // ditahan tidak boleh menerima "harga dikunci, pesanan disiapkan").
+      pb.parsial ||= p.adaTakTeralokasi;
+      perAkun.set(p.pembayarAkunId, pb);
+    }
+    if (d.akunAktif.has(p.akunId) && !perAkun.has(p.akunId)) {
+      perAkun.set(p.akunId, { kredit: 0n, parsial: false });
+    }
   }
   const pesan: PesanCutoff[] = unik([...perAkun.keys()]).map((akunId) => {
     const x = perAkun.get(akunId) ?? { kredit: 0n, parsial: false };
@@ -945,6 +1042,7 @@ function kunciHarga(
       picking,
       pesan,
       totalTeralokasi,
+      penanggunganOngkir: penanggungan,
     },
   };
 }

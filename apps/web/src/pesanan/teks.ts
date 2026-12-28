@@ -68,6 +68,9 @@ export function teksStatus(s: KodeStatusPesanan, k: KonteksTeksStatus): string {
       return `Dikeluarkan dari grup${kredit}`;
     case "BATAL":
       return `Grup batal${kredit}`;
+    case "TIDAK_KEBAGIAN_STOK":
+      // BS-02: grup tetap jalan; peserta ini tidak kebagian stok sama sekali (A8).
+      return `Tidak kebagian stok${kredit}`;
   }
 }
 
@@ -75,7 +78,14 @@ export function teksStatus(s: KodeStatusPesanan, k: KonteksTeksStatus): string {
 export function nadaStatus(s: KodeStatusPesanan): "success" | "warning" | "danger" | "group" | "" {
   if (s === "DITERIMA" || s === "LUNAS" || s === "DIKUNCI") return "success";
   if (s === "MENUNGGU_BAYAR" || s === "DIPERIKSA" || s === "GRUP_GAGAL") return "warning";
-  if (s === "BATAL" || s === "DIKELUARKAN" || s === "TIDAK_DITERIMA") return "danger";
+  if (
+    s === "BATAL" ||
+    s === "DIKELUARKAN" ||
+    s === "TIDAK_DITERIMA" ||
+    s === "TIDAK_KEBAGIAN_STOK"
+  ) {
+    return "danger";
+  }
   if (s === "MENGUMPULKAN") return "group";
   return "";
 }
@@ -103,7 +113,9 @@ export function labelLangkah(l: LangkahPesanan["kode"], status: KodeStatusPesana
         ? "Dikeluarkan dari grup"
         : status === "TIDAK_DITERIMA"
           ? "Tidak diterima"
-          : "Batal";
+          : status === "TIDAK_KEBAGIAN_STOK"
+            ? "Tidak kebagian stok"
+            : "Batal";
   }
 }
 
