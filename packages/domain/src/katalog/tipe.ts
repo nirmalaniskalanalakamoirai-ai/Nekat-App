@@ -77,12 +77,11 @@ export interface RepoKatalog {
   idGudang(kodeKonfig: string): Promise<string | null>;
   /**
    * T-078a (K3): pemetaan zona AKTIF → `zona.gudang_id` dari DB (hasil sinkron terakhir yang diterima) beserta
-   * stempel `konfigurasi['lokasi.versi_sinkron']`. Opsional hanya untuk repo palsu lama; repo PostgreSQL selalu
-   * menyediakannya (tanpa ini katalog jatuh ke gudang zona di berkas config, perilaku Fase 1).
+   * stempel `konfigurasi['lokasi.versi_sinkron']`.
    */
-  petaZonaGudang?(): Promise<PetaZonaGudang>;
+  petaZonaGudang(): Promise<PetaZonaGudang>;
   /** T-078a (O2): stempel versi sinkron lokasi saja (murah; dibaca paling lama tiap beberapa detik). */
-  versiLokasi?(): Promise<string>;
+  versiLokasi(): Promise<string>;
 }
 
 /** T-078a: zona.kode_konfig → gudang.id (zona aktif saja). */

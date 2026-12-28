@@ -398,7 +398,7 @@ export const ruteKatalog: FastifyPluginCallbackZod<OpsiRuteKatalog> = (r, opsi, 
       if (zona !== undefined) {
         const z = lokasi.zona.find((x) => x.kode === zona);
         if (!z) return { ok: false, status: 400, galat: GALAT.ZONA_TIDAK_DIKENAL };
-        id = await layanan.idGudangZona(zona, z.gudang);
+        id = await layanan.idGudangZona(zona);
         if (id === null) {
           log.error(
             { zona },

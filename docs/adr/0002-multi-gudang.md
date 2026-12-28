@@ -11,6 +11,9 @@ Revisi **v0.2** (putaran perbaikan 1, Reality Checker "PERLU PERBAIKAN"):
 - TOCTOU `gudang.aktif` (O1), stempel versi sinkron lintas proses (O2), short-circuit galat tingkat sumber (O3),
   dan perbaikan kecil O4–O11.
 
+Revisi **v0.4** (T-078a putaran 1 review kode): §5 butir 1 — klaim "tidak ada siklus" untuk DELETE sinkron dikoreksi
+(pemeriksaan FK mengunci baris perujuk); DELETE hanya untuk baris tanpa perujuk + retry 40P01 transaksi grup.
+
 Revisi **v0.3** (T-078a, catatan opsional reviewer): §5 butir 2 — pembaca tidak mengunci drop point dan tidak membaca
 ulang `zona.gudang_id` (sudah di bawah kunci zona); §6 — level kunci `DISABLE/ENABLE TRIGGER` = SHARE ROW EXCLUSIVE.
 
@@ -202,10 +205,18 @@ developer T-078a dalam PR yang sama):
      FOR UPDATE. Versi v0.1 (gudang FOR UPDATE lalu zona) bisa deadlock dengan `buatGrup`, yang memegang zona FOR SHARE
      lalu INSERT grup (KEY SHARE gudang).
    - UPDATE kolom non-kunci (`aktif`, `gudang_id`, `nama`) juga hanya mengambil NO KEY UPDATE.
-   - **DELETE** (lepas entri yang belum dipakai) pasti mengambil FOR UPDATE. DELETE dijalankan di savepoint dengan
-     `SET LOCAL lock_timeout` (nilai teknis). Bila waktu habis atau terkena FK 23503, baris hanya dinonaktifkan.
-     Penunggu tidak pernah menunggu balik sinkron, karena pemegang KEY SHARE tidak meminta kunci yang dipegang sinkron
-     sesudahnya. Jadi tidak ada siklus.
+   - **DELETE** (lepas entri yang belum dipakai) pasti mengambil FOR UPDATE, dan pemeriksaan FK `ON DELETE RESTRICT`
+     mengambil **FOR KEY SHARE pada setiap baris perujuk** (mis. `grup`). Koreksi v0.4 (reviewer T-078a, 40P01
+     direproduksi di PG16): bila baris perujuk itu sedang dipegang FOR UPDATE oleh gabung/ubah keranjang/pindah slot
+     yang menunggu `gudang` FOR SHARE (dipegang sinkron), terjadi siklus. Karena itu:
+     - entri yang ada di konflik pemakaian (dipaksa) **tidak pernah** dicoba dihapus, langsung dinonaktifkan;
+     - entri lain hanya dicoba dihapus bila cek tanpa kunci `NOT EXISTS` pada **semua** tabel perujuk (dari katalog
+       FK) kosong — tanpa baris perujuk, pemeriksaan FK tidak mengunci baris apa pun;
+     - DELETE tetap di savepoint dengan `SET LOCAL lock_timeout` (nilai teknis); waktu habis / FK 23503 (balapan
+       perujuk baru) → baris dinonaktifkan;
+     - jaring pengaman: transaksi mutasi grup (buat, gabung, ubah keranjang, keluar, pindah slot) diulang pada
+       40P01/40001 dengan batas yang sama dengan penerbitan tagihan. Tes regresi deterministik:
+       `packages/db/src/multi-gudang.int.test.ts` ("regresi 40P01").
 2. **Pembaca gudang penerima zona** (`buatGrup`, pesanan individu): `slot_kirim` FOR SHARE → **`zona` FOR SHARE** →
    **`gudang` FOR SHARE** → `selesaikanTujuan` (alamat/drop point) → advisory `(akun, slot)` → stok → …
    - FOR SHARE bentrok dengan NO KEY UPDATE sinkron: pemindahan zona dan penonaktifan gudang menunggu pembaca, dan

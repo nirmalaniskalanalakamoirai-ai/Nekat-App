@@ -83,11 +83,9 @@ export class LayananKatalog {
 
   /**
    * T-078a (K3, S-03): `gudang.id` penerima zona dari DB (`zona.gudang_id`, sinkron terakhir yang diterima), BUKAN
-   * dari berkas config. null = zona belum ada/aktif di DB (config ≠ DB → pemanggil 503). Repo tanpa
-   * `petaZonaGudang` (palsu tes lama) → gudang zona di config (`kodeGudangKonfig`), perilaku Fase 1.
+   * dari berkas config. null = zona belum ada/aktif di DB (config ≠ DB → pemanggil 503).
    */
-  async idGudangZona(zonaKode: string, kodeGudangKonfig: string): Promise<string | null> {
-    if (!this.#o.repo.petaZonaGudang) return this.idGudang(kodeGudangKonfig);
+  async idGudangZona(zonaKode: string): Promise<string | null> {
     return (await this.#petaTerkini()).peta.get(zonaKode) ?? null;
   }
 
@@ -103,14 +101,13 @@ export class LayananKatalog {
     if (this.#muatPeta) return this.#muatPeta;
     const repo = this.#o.repo;
     const janji = (async () => {
-      if (ada && repo.versiLokasi) {
+      if (ada) {
         const versi = await repo.versiLokasi();
         if (versi === ada.data.versi) {
           ada.dicekPada = kini;
           return ada.data;
         }
       }
-      if (!repo.petaZonaGudang) throw new Error("repo katalog tanpa petaZonaGudang");
       const data = await repo.petaZonaGudang();
       this.#peta = { data, dicekPada: kini };
       return data;

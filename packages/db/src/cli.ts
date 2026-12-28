@@ -241,6 +241,12 @@ try {
       }
     }
     for (const w of hasil.peringatan) console.log(`${awalan}PERINGATAN: ${w}`);
+    if (hasil.grupBelumTerbitDiGudangDilepas > 0 && (hasil.kering || argSinkron.paksa)) {
+      console.log(
+        `${awalan}PERINGATAN: ${String(hasil.grupBelumTerbitDiGudangDilepas)} grup belum terbit tagihan di gudang ` +
+          `yang dilepas akan ditolak GUDANG_NONAKTIF dan dibatalkan J-04 berikutnya (tanpa uang bergerak, MG-02).`,
+      );
+    }
     for (const k of hasil.konflik) console.log(`${awalan}KONFLIK: ${k}`);
     for (const k of hasil.konflikPemakaian) {
       const label = argSinkron.paksa ? "DIPAKSA" : "KONFLIK (bisa --paksa)";

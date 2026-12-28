@@ -69,8 +69,8 @@
 
 | ID | Asumsi | Lokasi | Dampak bila > 1 gudang | Ditangani |
 |---|---|---|---|---|
-| S-01 | Galat sinkron stok satu lokasi → `break stok` menghentikan **semua** lokasi berikutnya | `apps/worker/src/inventori/sinkron.ts` | Gudang B tidak disinkron karena gudang A gagal (melanggar B-2) | T-079 |
-| S-02 | `lokasiKeSumber` memfilter `gudang.aktif = true` | `repo/snapshot-inventori.ts` (~73) | Gudang nonaktif paksa: `konfirmasiStok` → stok 0 → alokasi 0 → **refund massal**; picking `DITOLAK` | T-079 |
+| S-01 | Galat sinkron stok satu lokasi → `break stok` menghentikan **semua** lokasi berikutnya | `apps/worker/src/inventori/sinkron.ts` | Gudang B tidak disinkron karena gudang A gagal (melanggar B-2) | T-078a (dimajukan dari T-079) |
+| S-02 | `lokasiKeSumber` memfilter `gudang.aktif = true` | `repo/snapshot-inventori.ts` (~73) | Gudang nonaktif paksa: `konfirmasiStok` → stok 0 → alokasi 0 → **refund massal**; picking `DITOLAK` | T-078a (dimajukan dari T-079) |
 | S-03 | Katalog memetakan zona → gudang dari berkas config di memori | `apps/api/src/katalog/rute.ts` (~372–392) | Config diubah tetapi sinkron ditolak → katalog beda gudang dari `buatGrup` | T-078a |
 | S-04 | `konteksDariGrup`: grup di gudang ≠ gudang zona → `grupBerlaku = false` | `apps/api/src/katalog/konteks-sesi.ts` (~35) | Setelah zona pindah: harga satuan di kartu, harga grup di checkout | T-078a |
 | S-05 | Seri jarak → urutan config, bukan `kode_konfig` alfabet | `packages/domain/src/zona.ts` `tentukanZona` | Menyimpang dari F2-08 | T-078a |
@@ -86,7 +86,7 @@
 | S-15 | Tidak ada constraint DB `drop_point.gudang_id = zona.gudang_id` | hanya kode sinkron | Z-02 hanya dijaga satu lapis | T-078a |
 | S-16 | Tidak ada impor stok CSV (IC-06) | `docs/spec/T-038-import-csv.md` | B-2 butuh CSV stok → impor **terpisah** | T-079 |
 | S-17 | `aturStok` tanpa peringatan di bawah stok terikat | `repo/admin-katalog.ts` | Koreksi/pindah fisik diam-diam memicu alokasi parsial | T-079 |
-| S-18 | Tidak ada konsistensi DB `reservasi_stok.gudang_id` = gudang grup/pesanan | trigger 0010/0030 hanya baris final | Bug kode bisa mereservasi stok gudang lain | T-079 |
+| S-18 | Tidak ada konsistensi DB `reservasi_stok.gudang_id` = gudang grup/pesanan | trigger 0010/0030 hanya baris final | Bug kode bisa mereservasi stok gudang lain | T-078a (dimajukan dari T-079) |
 | S-19 | Alert `PICKING_BELUM_TERKIRIM` & `DAFTAR_ANTAR_SIAP` per slot | `apps/worker/src/pengiriman/jobs.ts` | Dua gudang di satu slot → satu alert campur | T-080a |
 | S-20 | `INVENTORY_SOURCE` satu nilai untuk semua gudang | `packages/adapters/src/inventori/pabrik.ts` | Tanpa mode campuran | Tetap (MG-07) |
 
@@ -99,7 +99,7 @@
 | ID | Invarian | Lapis | Task |
 |---|---|---|---|
 | MG-I1 | `grup.gudang_id`, `pesanan_individu.gudang_id`, `paket.gudang_id`, `daftar_antar.gudang_id` tidak berubah setelah INSERT (`NEW.gudang_id IS DISTINCT FROM OLD.gudang_id` → `check_violation`) | trigger DB + domain | T-078a (grup), T-080a (paket, daftar antar) |
-| MG-I2 | `reservasi_stok.gudang_id` = gudang pemenuhan pemilik baris invoice | trigger DB | T-079 |
+| MG-I2 | `reservasi_stok.gudang_id` = gudang pemenuhan pemilik baris invoice | trigger DB | T-078a (dimajukan dari T-079) |
 | MG-I3 | `paket.gudang_id` = gudang pemenuhan grup/pesanan; setiap `daftar_antar_stop` → `paket.gudang_id = daftar_antar.gudang_id` | trigger DB | T-080a |
 | MG-I4 | `drop_point.gudang_id` = `zona.gudang_id` zonanya (Z-02) | constraint trigger DEFERRABLE | T-078a |
 | MG-I5 | Zona aktif menunjuk tepat satu gudang aktif dan punya ≥ 1 drop point aktif | skema config + sinkron + CHECK yang ada | T-078a |
@@ -162,7 +162,9 @@ Branch `task/T-078a-config-sinkron-multi-gudang`.
 
 1. **Config N × N (B-1).**
    - `config/lokasi.json` versi 1 tetap sah.
-   - `config/lokasi.example.json` ditambah contoh **2 gudang** (PUSAT + CABANG), masing-masing ≥ 1 zona dengan ≥ 1 drop
+   - Contoh **2 gudang** ada di berkas terpisah `config/lokasi.multi-gudang.example.json` (bukan di
+     `config/lokasi.example.json`, yang dipakai uji asap deploy & codespace dengan `MULTI_GUDANG_AKTIF=false`):
+     PUSAT + CABANG, masing-masing ≥ 1 zona dengan ≥ 1 drop
      point, dan koordinat fiktif (`uji: true`). Koordinat asli diisi Joseph (M7).
 2. **Validasi sinkron (B-1, Z-01).** Konflik keras berikut tidak bisa `--paksa`:
    - zona yang menunjuk gudang yang tidak ada (sudah ada di skema);
@@ -182,8 +184,10 @@ Branch `task/T-078a-config-sinkron-multi-gudang`.
    `konflikPemakaian` (bisa `--paksa`). `log_audit SINKRON_LOKASI` mencatat `dipaksa[]` dan hitungan per jenis, tanpa PII.
 5. **Kunci sinkron tanpa deadlock (B1).**
    - Urutan §4: semua kunci baris yang sudah ada memakai **FOR NO KEY UPDATE**. Pemakaian dibaca **sesudah** kunci.
-   - DELETE dijalankan di savepoint dengan `SET LOCAL lock_timeout` (nilai teknis). Bila waktu habis atau terkena
-     FK 23503, baris dinonaktifkan dan dicatat.
+   - DELETE hanya untuk entri yang tidak dipakai dan tidak dirujuk baris mana pun (cek tanpa kunci; pemeriksaan FK
+     pada DELETE mengunci baris perujuk FOR KEY SHARE → siklus dengan pemegang `grup` FOR UPDATE, ADR §5 v0.4), di
+     savepoint dengan `SET LOCAL lock_timeout` (nilai teknis). Bila waktu habis atau terkena FK 23503, baris
+     dinonaktifkan dan dicatat. Transaksi mutasi grup diulang pada 40P01/40001 (jaring pengaman).
    - Sinkron tidak pernah mengunci slot, grup, reservasi, peserta, invoice, atau saldo.
 6. **Kunci pembaca (S-06, S-07, O1).**
    - `buatGrup` dan pesanan individu mengunci `zona` FOR SHARE, lalu `gudang` FOR SHARE, seperti di §4.
@@ -214,7 +218,10 @@ Branch `task/T-078a-config-sinkron-multi-gudang`.
 10. **Drift config ↔ DB.** Job harian menjalankan rencana sinkron **kering**. Selisih ≠ 0 → alert
     `LOKASI_BELUM_DISINKRON` (hitungan langkah per jenis, tanpa koordinat), sekali per hari.
 11. **Gudang nonaktif menutup pesanan baru (K2, MG-02).**
-    - Transaksi di butir 6 menolak dengan 409 `GUDANG_NONAKTIF` bila gudang yang dikunci nonaktif.
+    - Transaksi di butir 6 menolak dengan 409 `GUDANG_NONAKTIF` bila gudang yang dikunci nonaktif. Ubah keranjang
+      hanya menolak **penambahan** qty; mengurangi/menghapus barang tetap boleh.
+    - Sinkron `--kering`/`--paksa` mencetak jumlah grup belum terbit tagihan di gudang yang dilepas (akan dibatalkan
+      J-04 dengan alasan `GUDANG_NONAKTIF`).
     - Teks UI: "Gudang untuk pesanan ini sedang tidak menerima pesanan baru."
     - Grup yang sudah terbit tagihan tidak terdampak.
 12. **Pra-cek baca-saja (O6).** Perintah `node dist/cli.js periksa-multi-gudang` (paket `@nekat/db`) melaporkan hitungan
@@ -385,7 +392,7 @@ Branch `task/T-079-stok-per-gudang`.
    - Penerapan **satu transaksi untuk seluruh berkas**. Urutan kunci §4. Satu baris galat → tidak ada yang diterapkan.
    - Idempoten per `kunci` + hash berkas (pola `impor_produk`). Pratinjau BARU/UBAH/TETAP/GALAT + peringatan
      `DI_BAWAH_TERIKAT` yang wajib dicentang.
-4. **Sinkron Gudang per lokasi (S-01, O3).**
+4. **Sinkron Gudang per lokasi (S-01, O3).** *(Sudah dibangun di T-078a.)*
    - Galat **tingkat permintaan** (`DITOLAK`, `DATA_TIDAK_VALID`, `KONFLIK_IDEMPOTENSI`, dengan `lingkup = "PERMINTAAN"`)
      → hentikan batch lokasi itu saja, lalu lanjut ke lokasi berikutnya.
    - Galat **tingkat sumber** (`lingkup = "SUMBER"`) → hentikan fase stok seluruhnya, seperti sekarang, karena semua
@@ -398,14 +405,14 @@ Branch `task/T-079-stok-per-gudang`.
    - `HasilSinkron.gagal[]` memuat `lokasi` (kode_konfig). Alert `SINKRON_STOK_LOKASI_GAGAL` per lokasi, maksimal sekali
      per jam.
    - Modal tetap global, satu kali per putaran.
-5. **Pemetaan lokasi (K2, S-02).**
+5. **Pemetaan lokasi (K2, S-02).** *(Sudah dibangun di T-078a.)*
    - `lokasiKeSumber(id)` memetakan **setiap** gudang yang ada, aktif atau tidak. `null` hanya bila id tidak ada.
    - `lokasiAktif()` mengembalikan gudang aktif, ditambah gudang nonaktif yang masih punya pekerjaan berjalan, urut id.
 6. **Adapter.**
    - Satu instans `GudangApiInventory` (IG-03), dengan `lokasi` = `kode_konfig`.
    - Respons yang memuat `lokasi` ≠ yang diminta dibuang. Ini sudah berlaku di `getStok`; terapkan juga di konfirmasi
      dan picking.
-7. **Reservasi = gudang pemenuhan (MG-I2, S-18).** Trigger `reservasi_gudang_pemenuhan` (INSERT/UPDATE): `gudang_id`
+7. **Reservasi = gudang pemenuhan (MG-I2, S-18).** *(Sudah dibangun di T-078a.)* Trigger `reservasi_gudang_pemenuhan` (INSERT/UPDATE): `gudang_id`
    wajib = `grup.gudang_id` (lewat baris invoice → invoice) atau `pesanan_individu.gudang_id`. Migrasi gagal keras pada
    data lama yang melanggar (pra-cek §5.1 butir 12).
 8. **Katalog & checkout (F-20).** T-009 tes 11 diperluas ke dua gudang.
@@ -713,3 +720,4 @@ kecil di task terkait.
 |---|---|---|
 | 0.1 | 28 Des 2026 | Draf awal (T-077) |
 | 0.2 | 28 Des 2026 | Putaran perbaikan 1: B1 kunci sinkron FOR NO KEY UPDATE + urutan zona → drop point → gudang + tes paralel TC-MG-023/024/025; B2 isi ulang di bawah append-only (`DISABLE/ENABLE TRIGGER`), penulis mengisi gudang, jendela deploy (isi-bila-NULL, NOT NULL di T-080b); B3 `cakupanGudang` di config rute (`undefined` = GLOBAL) + TC-MG-029, rujukan §3.2 diperbaiki; B4 task dipecah T-078a/b, T-080a/b/c; O1 `gudang` FOR SHARE; O2 stempel `lokasi.versi_sinkron`; O3 `InventoryError.lingkup`; O4 `IS DISTINCT FROM` + catatan MG-01; O5 trigger eksklusif dengan advisory + UPDATE; O6 pra-cek; O8 B-6 sebagian; O9 atribusi muatan ke gudang pemenuhan; O10 TC-MG-026; O11 perapian |
+| 0.3 | 28 Des 2026 | Penyesuaian dari T-078a: contoh 2 gudang di berkas terpisah; ubah keranjang hanya menolak penambahan; S-01, S-02, MG-I2 dimajukan ke T-078a; DELETE sinkron hanya untuk baris tanpa perujuk (40P01, ADR v0.4) |

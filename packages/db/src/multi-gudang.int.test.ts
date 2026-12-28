@@ -343,7 +343,11 @@ describe.skipIf(!URL_ADMIN)("T-078a sinkron multi-gudang & trigger (PostgreSQL n
     await expect(sinkron(tanpaA)).rejects.toThrow(
       /gudang g-a dilepas saat masih menerima grup belum final/,
     );
+    const kering = await sinkron(tanpaA, { kering: true });
+    // Grup DIBUKA dari TC-MG-006 (belum terbit) → akan dibatalkan J-04 (GUDANG_NONAKTIF).
+    expect(kering.grupBelumTerbitDiGudangDilepas).toBe(1);
     const h = await sinkron(tanpaA, { paksa: true });
+    expect(h.grupBelumTerbitDiGudangDilepas).toBe(1);
     expect(ringkas(h.perubahan)).toEqual(["UBAH gudang g-b", "LEPAS gudang g-a DINONAKTIFKAN"]);
     expect(await q(`SELECT aktif FROM gudang WHERE kode_konfig = 'g-a'`)).toEqual([
       { aktif: false },
@@ -389,6 +393,129 @@ describe.skipIf(!URL_ADMIN)("T-078a sinkron multi-gudang & trigger (PostgreSQL n
     expect(await q(`SELECT current_setting('lock_timeout') AS lt`)).toEqual([{ lt: "0" }]);
   });
 });
+
+describe.skipIf(!URL_ADMIN)(
+  "T-078a putaran 1: DELETE sinkron vs pemegang grup FOR UPDATE (regresi 40P01)",
+  () => {
+    let db: Db;
+    let nama = "";
+    const q = async (s: string, p: unknown[] = []) =>
+      (await db.$client.query<Record<string, unknown>>(s, p)).rows;
+    const konfig = (lepasX: boolean) =>
+      bacaKonfigLokasi({
+        versi: 1,
+        uji: true,
+        gudang: [
+          { kode: "g-a", nama: "Gudang A", jenis: "PUSAT", lat: -6.2, lng: 106.6 },
+          ...(lepasX
+            ? []
+            : [{ kode: "g-x", nama: "Gudang X", jenis: "CABANG", lat: -6.2, lng: 106.7 }]),
+        ],
+        zona: [
+          { kode: "z-a", namaKelurahan: "A", gudang: "g-a", dropPoint: [dp("dp-a", 106.6)] },
+          {
+            kode: "z-x",
+            namaKelurahan: "X",
+            gudang: lepasX ? "g-a" : "g-x",
+            dropPoint: lepasX ? [dp("dp-x1", 106.7)] : [dp("dp-x1", 106.7), dp("dp-x2", 106.701)],
+          },
+        ],
+      });
+    /** Jumlah backend DB uji yang sedang menunggu kunci (baris/transaksi). */
+    const menunggu = async () =>
+      Number(
+        (
+          await q(
+            `SELECT count(*) AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`,
+          )
+        )[0]?.["n"],
+      );
+    const tungguMenunggu = async (n: number) => {
+      for (let i = 0; i < 200; i++) {
+        if ((await menunggu()) >= n) return;
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      throw new Error(`tidak ada ${String(n)} backend menunggu kunci`);
+    };
+
+    beforeAll(async () => {
+      ({ db, nama } = await dbBaru("mg_dl"));
+      await jalankanMigrasi(db);
+      await sinkronLokasi(db, konfig(false), { izinkanUji: true, multiGudangAktif: true });
+    });
+
+    afterAll(async () => {
+      await hapusDb(db, nama);
+    });
+
+    it("gudang dilepas yang masih dirujuk grup final: sinkron tidak mencoba DELETE (tanpa FOR KEY SHARE pada grup) → pemegang grup FOR UPDATE yang menunggu gudang tidak deadlock", async () => {
+      // Grup FINAL (bukan pemakaian Z-03) yang merujuk g-x: DELETE gudang lama memeriksa FK dengan FOR KEY SHARE
+      // pada baris grup ini.
+      const akun = String(
+        (
+          await q(
+            `INSERT INTO akun (nomor_hp_e164, hp_hmac, hp_hmac_kunci_versi, hp_terverifikasi_pada)
+           VALUES ('+6281200078999', $1, 1, now()) RETURNING id`,
+            [randomBytes(16)],
+          )
+        )[0]?.["id"],
+      );
+      const slot = String(
+        (
+          await q(`INSERT INTO slot_kirim (zona_id, tanggal, mulai, selesai, cut_off_pada, status)
+                 SELECT id, '2099-03-02', '09:00', '12:00', '2099-03-01T00:00:00Z', 'DITUTUP' FROM zona
+                 WHERE kode_konfig = 'z-x' RETURNING id`)
+        )[0]?.["id"],
+      );
+      const grup = String(
+        (
+          await q(
+            `INSERT INTO grup (kode_link, host_akun_id, zona_id, slot_kirim_id, gudang_id, status, dibatalkan_pada)
+           SELECT 'DLKXAB', $1, z.id, $2, z.gudang_id, 'BATAL', now() FROM zona z WHERE z.kode_konfig = 'z-x'
+           RETURNING id`,
+            [akun, slot],
+          )
+        )[0]?.["id"],
+      );
+      const c = await db.$client.connect(); // pemegang FOR KEY SHARE dp-x2 → menahan sinkron di fase hapus
+      const a = await db.$client.connect(); // transaksi pengguna: grup FOR UPDATE → gudang FOR SHARE
+      try {
+        await c.query("BEGIN");
+        await c.query(`SELECT 1 FROM drop_point WHERE kode_konfig = 'dp-x2' FOR KEY SHARE`);
+        await a.query("BEGIN");
+        await a.query("SET LOCAL deadlock_timeout = '100ms'");
+        await a.query(`SELECT 1 FROM grup WHERE id = $1 FOR UPDATE`, [grup]);
+        const sinkron = sinkronLokasi(db, konfig(true), {
+          izinkanUji: true,
+          multiGudangAktif: true,
+          paksa: true,
+          lockTimeoutHapusMs: 20_000,
+        });
+        // Sinkron sudah memegang gudang FOR NO KEY UPDATE dan menunggu DELETE dp-x2.
+        await tungguMenunggu(1);
+        const bacaGudang = a.query<{ aktif: boolean }>(
+          `SELECT aktif FROM gudang WHERE kode_konfig = 'g-x' FOR SHARE`,
+        );
+        await tungguMenunggu(2);
+        await c.query("COMMIT");
+        const h = await sinkron;
+        const r = await bacaGudang;
+        await a.query("COMMIT");
+        expect(ringkas(h.perubahan)).toEqual([
+          "UBAH zona z-x",
+          "UBAH drop_point dp-x1",
+          "LEPAS drop_point dp-x2 DIHAPUS",
+          "LEPAS gudang g-x DINONAKTIFKAN",
+        ]);
+        // Pengguna membaca gudang yang sudah nonaktif (→ GUDANG_NONAKTIF), bukan 40P01.
+        expect(r.rows).toEqual([{ aktif: false }]);
+      } finally {
+        c.release();
+        a.release();
+      }
+    });
+  },
+);
 
 describe.skipIf(!URL_ADMIN)("T-078a migrasi gagal keras (TC-MG-010)", () => {
   it("data lama melanggar Z-02 → migrasi 0037 berhenti dengan pesan jelas, tanpa perbaikan diam-diam", async () => {
@@ -641,6 +768,49 @@ describe.skipIf(!URL_ADMIN)("T-078a reservasi, pra-cek, sinkron vs picking (fixt
       await k2.query("COMMIT");
     } finally {
       k2.release();
+    }
+  });
+
+  it("TC-MG-025 (deterministik): selama kunci sinkron (zona → drop point → gudang FOR NO KEY UPDATE) dipegang, picking diterima (INSERT paket) & transaksi pola cut-off selesai tanpa menunggu", async () => {
+    const slot = await fx.buatSlot();
+    const g = await grupTerkunciUji(fx, slot, [{}, {}]);
+    const cut = await fx.buatGrup(await fx.buatSlot(), [{}]);
+    const samping = await db.$client.connect();
+    try {
+      await samping.query("BEGIN");
+      await samping.query("SELECT id FROM zona ORDER BY id FOR NO KEY UPDATE");
+      await samping.query("SELECT id FROM drop_point ORDER BY id FOR NO KEY UPDATE");
+      await samping.query("SELECT id FROM gudang ORDER BY id FOR NO KEY UPDATE");
+      const k = await db.$client.connect();
+      try {
+        // Pola J-05: grup FOR UPDATE → slot FOR SHARE → reservasi → tulis grup; lock_timeout pendek = bukti tidak menunggu.
+        await k.query("BEGIN");
+        await k.query("SET LOCAL lock_timeout = '500ms'");
+        await k.query(`SELECT 1 FROM grup WHERE id = $1 FOR UPDATE`, [cut.grupId]);
+        await k.query(
+          `SELECT 1 FROM slot_kirim WHERE id = (SELECT slot_kirim_id FROM grup WHERE id = $1) FOR SHARE`,
+          [cut.grupId],
+        );
+        await k.query(
+          `SELECT r.id FROM reservasi_stok r JOIN baris_invoice b ON b.id = r.baris_invoice_id
+             JOIN invoice i ON i.id = b.invoice_id WHERE i.grup_id = $1 FOR UPDATE OF r`,
+          [cut.grupId],
+        );
+        await k.query(`UPDATE grup SET diubah_pada = now() WHERE id = $1`, [cut.grupId]);
+        await k.query("COMMIT");
+      } finally {
+        k.release();
+      }
+      // INSERT paket: FOR KEY SHARE pada drop_point (FK) cocok dengan FOR NO KEY UPDATE → tidak menunggu.
+      const mulai = Date.now();
+      expect(await terimaSemuaPicking(db)).toBeGreaterThan(0);
+      expect(Date.now() - mulai).toBeLessThan(3_000);
+      expect(
+        await fx.q(`SELECT count(*)::int AS n FROM paket WHERE grup_id = $1`, [g.grupId]),
+      ).toEqual([{ n: 2 }]);
+      await samping.query("COMMIT");
+    } finally {
+      samping.release();
     }
   });
 

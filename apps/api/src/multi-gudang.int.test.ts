@@ -220,6 +220,31 @@ describe.skipIf(!URL_ADMIN)("T-078a multi-gudang lewat HTTP (PostgreSQL nyata)",
     });
   };
 
+  /** Backend DB uji yang sedang menunggu kunci baris/transaksi. */
+  const tungguMenunggu = async (n: number) => {
+    for (let i = 0; i < 400; i++) {
+      const r = await q(
+        `SELECT count(*) AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`,
+      );
+      if (Number(r[0]?.["n"]) >= n) return;
+      await new Promise((ok) => setTimeout(ok, 25));
+    }
+    throw new Error(`tidak ada ${String(n)} backend menunggu kunci`);
+  };
+
+  /**
+   * Daftar gudang config untuk sinkron: gudang aktif di DB + gudang yang dirujuk peta (+ PUSAT), tanpa `kecuali`.
+   * Membuat tiap tes mandiri (tidak bergantung urutan tes lain yang melepas gudang).
+   */
+  const gudangUntuk = async (p: Peta, kecuali: readonly string[]) => {
+    const aktif = new Set(
+      (await q(`SELECT kode_konfig AS k FROM gudang WHERE aktif`)).map((x) => String(x["k"])),
+    );
+    return GUDANG.filter(
+      (g) => !kecuali.includes(g) && (g === "g-a" || aktif.has(g) || Object.values(p).includes(g)),
+    );
+  };
+
   const gudangGrup = async (kode: string) =>
     String(
       (
@@ -472,6 +497,11 @@ describe.skipIf(!URL_ADMIN)("T-078a multi-gudang lewat HTTP (PostgreSQL nyata)",
   it("TC-MG-027: sinkron di 'proses' lain (koneksi terpisah) → API melayani pemetaan baru paling lama 5 dtk + 1 permintaan kemudian", async () => {
     let jam = Date.now();
     const katalog = buatKatalog({ sekarang: () => new Date(jam), cekVersiLokasiMs: 5_000 });
+    // Mandiri: pastikan z-b → g-a lebih dulu (tidak bergantung TC-MG-011).
+    if (peta["z-b"] !== "g-a") {
+      peta = { ...peta, "z-b": "g-a" };
+      await sinkron(peta, { paksa: true });
+    }
     const lain = rangkaiApp(konfigLokasi(peta), katalog);
     try {
       const tamu = await buatAkun();
@@ -500,12 +530,25 @@ describe.skipIf(!URL_ADMIN)("T-078a multi-gudang lewat HTTP (PostgreSQL nyata)",
     const host = await Promise.all(Array.from({ length: 8 }, () => buatAkun()));
     const slot = await buatSlot("z-12");
     peta = { ...peta, "z-12": "g-12" };
-    const [hs, ...hasil] = await Promise.allSettled([
-      sinkron(peta, { paksa: true }),
-      ...host.map((h) => buatGrup("z-12", h, slot)),
-    ]);
-    expect(hs.status).toBe("fulfilled");
-    const sync = (hs as PromiseFulfilledResult<HasilSinkronLokasi>).value;
+    // Deterministik: transaksi samping memegang zona FOR SHARE (= buatGrup yang sedang berjalan) → sinkron pasti
+    // menunggu di langkah kunci zona; 8 buatGrup diluncurkan saat sinkron menunggu, lalu pemegang dilepas.
+    const samping = await db.$client.connect();
+    let hs: PromiseSettledResult<HasilSinkronLokasi>;
+    let hasil: PromiseSettledResult<Awaited<ReturnType<typeof buatGrup>>>[];
+    try {
+      await samping.query("BEGIN");
+      await samping.query(`SELECT 1 FROM zona WHERE kode_konfig = 'z-12' FOR SHARE`);
+      const janjiSinkron = sinkron(peta, { paksa: true, gudang: await gudangUntuk(peta, []) });
+      await tungguMenunggu(1);
+      const janjiGrup = host.map((h) => buatGrup("z-12", h, slot));
+      await new Promise((ok) => setTimeout(ok, 200));
+      await samping.query("COMMIT");
+      [hs, ...hasil] = await Promise.allSettled([janjiSinkron, ...janjiGrup]);
+    } finally {
+      samping.release();
+    }
+    if (hs.status !== "fulfilled") throw hs.reason;
+    const sync = hs.value;
     const dibuat = hasil.map((x) => (x.status === "fulfilled" ? x.value : null));
     expect(dibuat.every((x) => x !== null && x.r.status === 201)).toBe(true);
     const gudang = await Promise.all(dibuat.map((x) => gudangGrup(x?.kode ?? "")));
@@ -549,7 +592,7 @@ describe.skipIf(!URL_ADMIN)("T-078a multi-gudang lewat HTTP (PostgreSQL nyata)",
     const calon = await Promise.all(Array.from({ length: 4 }, () => buatAkun()));
     // Config: g-23 dilepas, zona z-23 dipindah ke g-a.
     const petaBaru = { ...peta, "z-23": "g-a" };
-    const tanpa23 = GUDANG.filter((g) => g !== "g-23");
+    const tanpa23 = await gudangUntuk(petaBaru, ["g-23"]);
     const hasil = await Promise.allSettled([
       ...siap.slice(0, 2).map((g) => terbit(g.host, g.kode)),
       ...buka
@@ -611,9 +654,47 @@ describe.skipIf(!URL_ADMIN)("T-078a multi-gudang lewat HTTP (PostgreSQL nyata)",
 
   it("TC-MG-024: sinkron (pindah zona + nonaktifkan gudang) vs pesanan individu ×8 → tanpa deadlock; gudang pesanan = gudang zona saat commit, reservasi = gudang pesanan", async () => {
     const slot = await buatSlot("z-24");
+    // Deterministik (O1/S-07): transaksi samping memegang zona FOR NO KEY UPDATE (= sinkron) dan memindah zona ke
+    // g-a; pesanan yang rencananya disusun dengan g-24 menunggu zona FOR SHARE, lalu membaca g-a → RencanaBasi →
+    // disusun ulang → terbit di g-a. Lalu zona dikembalikan (data uji).
+    const pindahZona = async (k: { query: (s: string) => Promise<unknown> }, g: string) => {
+      await k.query(
+        `UPDATE zona SET gudang_id = (SELECT id FROM gudang WHERE kode_konfig = '${g}') WHERE kode_konfig = 'z-24'`,
+      );
+      await k.query(
+        `UPDATE drop_point SET gudang_id = (SELECT id FROM gudang WHERE kode_konfig = '${g}')
+          WHERE zona_id = (SELECT id FROM zona WHERE kode_konfig = 'z-24')`,
+      );
+    };
+    const samping = await db.$client.connect();
+    try {
+      await samping.query("BEGIN");
+      await samping.query(`SELECT 1 FROM zona WHERE kode_konfig = 'z-24' FOR NO KEY UPDATE`);
+      const janji = pesanIndividu(await buatAkun(), "z-24", slot);
+      await tungguMenunggu(1);
+      await pindahZona(samping, "g-a");
+      await samping.query("COMMIT");
+      const r = await janji;
+      expect(r.status).toBe(201);
+      expect(
+        (
+          await q(
+            `SELECT gd.kode_konfig AS g FROM pesanan_individu pi JOIN gudang gd ON gd.id = pi.gudang_id
+              WHERE pi.invoice_id = $1`,
+            [(r.json["pesanan"] as { invoiceId: string }).invoiceId],
+          )
+        )[0]?.["g"],
+      ).toBe("g-a");
+      await samping.query("BEGIN");
+      await pindahZona(samping, "g-24");
+      await samping.query("COMMIT");
+    } finally {
+      samping.release();
+    }
+
     const akun = await Promise.all(Array.from({ length: 8 }, () => buatAkun()));
     const petaBaru = { ...peta, "z-24": "g-a" };
-    const tanpa24 = GUDANG.filter((g) => g !== "g-23" && g !== "g-24");
+    const tanpa24 = await gudangUntuk(petaBaru, ["g-24"]);
     const [awal, ...sisa] = akun;
     const hasil = await Promise.allSettled([
       pesanIndividu(awal ?? "", "z-24", slot),
