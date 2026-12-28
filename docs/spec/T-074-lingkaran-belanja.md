@@ -4,7 +4,7 @@
 |---|---|
 | Task | T-074, branch `task/T-074-spec-lingkaran` (berbasis `task/T-073-prd-fase-2`, digabung dengan `main`) |
 | Penyusun | Workflow Architect (squad Produk & flow, pemilik: Randy) |
-| Versi / status | v0.2, 28 Des 2026 — **Draf**, perbaikan putaran 1 atas verdict Reality Checker "PERLU PERBAIKAN" (§17). Menunggu review ulang Reality Checker sebelum T-075a |
+| Versi / status | v0.3, 28 Des 2026 — **Draf**, perbaikan putaran 2 (terakhir) atas verdict Reality Checker (§17). Menunggu review ulang Reality Checker sebelum T-075a |
 | Implementasi | **T-075a** (skema, trigger, `anonimkan_akun`, simpan/persetujuan/keluar/GET), **T-075b** (belanja-lagi, undangan, kait gabung, refactor `buatGrup(tx)`), **T-076** (UI + E2E), task terpisah **"Prasyarat WA marketing SK-05"** (§18) |
 | Sumber wajib | `CLAUDE.md`; `project-specs/fase-2.md` §4.A, §9, §10; `keputusan-terbuka.md` bagian "Dari PRD Fase 2 — 28 Des" (F2-01 s.d. F2-05, **F2-33 DIPUTUSKAN: batas teknis = env**), K-32, K-33, K-35, N-01, N-04, N-13, U-03, GR-01, GR-03, GR-04, SK-05, SK-07, F-22, F-23, CD-06, O-09, LG-02 |
 | Dibaca | `docs/referensi/group-order/README.md` (G-02, R5, R9); `docs/spec/T-004-model-data.md` (§1, §3.1, §3.2, §3.8, §3.15, §6); `T-022a-engine-grup.md`; `T-024-link-grup.md`; `T-010-notifikasi-job.md` (§1.1, §1.7, §2, §3.3, §3.5); `T-017-persetujuan-sk.md`; `docs/flow/group-order.md` (B-01, B-02, B-12, B-13), `docs/flow/ongkir-slot.md` §5, `docs/flow/pembayaran.md` §3 butir 5 (urutan kunci); kode `packages/db/src/skema/{akun,grup,notifikasi,log,operasional}.ts`, `packages/db/src/repo/{grup,outbox-wa}.ts`, `packages/domain/src/grup/aturan.ts`, `packages/domain/src/notifikasi/{templat,pengirim-wa}.ts`, `apps/api/src/grup/{rute,layanan}.ts`, migrasi `0002` (`anonimkan_akun`), `0025` (SECURITY DEFINER), `0029` (trigger `akun_dihapus_cabut_sesi`) |
@@ -19,7 +19,7 @@
 1. **Lingkaran = daftar akun yang masing-masing menyetujui sendiri.** Menyimpan grup hanya membuat wadah dengan pemilik (host). **Tidak ada baris anggota yang dibuat sebelum anggota menekan "Ya"**: tawaran dihitung dari keikutsertaan di grup yang tertaut, bukan dari baris "diundang" (F2-01, R-03).
 2. **"Belanja Bareng lagi" memakai jalur buat grup yang sudah ada** (inti `buatGrup(tx)` T-022a lewat `LayananGrup`: zona, S&K, U-03, slot, batas laju GR-03). Jalur ini menambah tautan `grup_lingkaran` dan baris `undangan_grup` di **transaksi yang sama**. Ketuk ganda dicegah dengan cek idempotensi tepat setelah `lingkaran FOR UPDATE`. Menerima undangan = `POST /api/grup/:kode/gabung` yang sudah ada.
 3. **Privasi:** yang tampil hanya `namaSamaran` (huruf awal + `***`) dan jumlah. Respons tidak memuat id akun, HP, alamat, atau isi keranjang. "Beda zona" dan "Belum bisa diundang" tampil ke pemilik **sebagai jumlah saja** sampai LB-13 diputuskan.
-4. **Hapus akun & keluar = hapus baris**, ditegakkan oleh **trigger DB** pada `akun.status → DIHAPUS`. `anonimkan_akun()` diubah agar mengunci lingkaran milik akun **sebelum** `UPDATE akun`, sehingga urutan kunci `lingkaran → akun` sama di semua jalur dan tidak ada deadlock.
+4. **Hapus akun & keluar = hapus baris**, ditegakkan oleh **trigger DB** pada `akun.status → DIHAPUS`. `anonimkan_akun()` diubah: (a0) kunci advisory global `anonimkan_akun` menserialkan semua hapus akun, lalu (a) lingkaran milik akun dikunci **sebelum** `UPDATE akun`. Urutan kunci `lingkaran → akun` sama di semua jalur. WF-3 mengunci akun calon penerima FOR SHARE dan memeriksa ulang AKTIF sebelum menulis undangan, sehingga undangan tidak bisa lolos dari hapus akun. Bebas deadlock dibuktikan LB-I-38, LB-I-52, LB-I-53, LB-I-54.
 5. **WhatsApp hanya penguat.** Di T-075 undangan WA **hanya log** (gerbang G1). Pengiriman nyata (opt-in promo, cabang MARKETING, WA-42 di katalog) dibangun di task terpisah "Prasyarat WA marketing SK-05" dan baru menyala setelah template disetujui Meta.
 6. **Expand-only**: 4 tabel baru, 1 trigger baru, `CREATE OR REPLACE` `anonimkan_akun`. Tidak ada `ALTER` pada `grup`/`peserta_grup`, tidak ada backfill, dan rollback cukup dengan mematikan flag.
 
@@ -90,10 +90,9 @@ Tabel terpisah dipilih agar tidak perlu `ALTER` pada `grup`, yang dijaga trigger
 | grup_id | uuid | PK, FK `grup` |
 | lingkaran_id | uuid | FK `lingkaran` **ON DELETE SET NULL** (metrik "grup dari lingkaran" tetap ada setelah lingkaran dihapus) |
 | asal | text | `CHECK IN ('SIMPAN','ULANG')`. `SIMPAN` = grup sumber; `ULANG` = dibuat oleh "Belanja Bareng lagi" |
-| dibuat_oleh_akun_id | uuid | FK `akun` NN = pemilik saat grup ULANG dibuat (dipakai cek idempotensi WF-3) |
 | dibuat_pada | timestamptz | NN |
 
-Indeks `(lingkaran_id, asal, dibuat_oleh_akun_id)`. Batas per slot (§6.3) dihitung dengan join `grup.slot_kirim_id` di bawah kunci `lingkaran`, karena tidak bisa dijadikan UK lintas tabel.
+Indeks `(lingkaran_id, asal)`. Batas per slot (§6.3) dihitung dengan join `grup.slot_kirim_id` di bawah kunci `lingkaran`, karena tidak bisa dijadikan UK lintas tabel.
 
 ### 3.4 `undangan_grup`
 
@@ -118,13 +117,19 @@ Kolom `promo_wa` (T-010 §3.5) belum ada di skema (RC-1). Penambahannya pindah k
 
 **Jalur tunggal yang menandai `DIHAPUS` hari ini adalah `anonimkan_akun(p_akun_id)`** (0002, dijadikan SECURITY DEFINER di 0025). Tidak ada kode aplikasi lain yang meng-UPDATE status menjadi `DIHAPUS` (dicek: `grep` migrasi & `packages/db/src`, `apps`).
 
-**(a) `CREATE OR REPLACE FUNCTION anonimkan_akun`** (isi lama dipertahankan persis; atribut SECURITY DEFINER, `search_path`, dan `REVOKE EXECUTE … FROM PUBLIC` dipasang ulang karena `CREATE OR REPLACE` mempertahankan pemilik tetapi T-075a menuliskannya eksplisit). Tambahan **di baris pertama** badan fungsi, sebelum `UPDATE akun`:
+**(a) `CREATE OR REPLACE FUNCTION anonimkan_akun`** (isi lama dipertahankan persis; atribut SECURITY DEFINER, `search_path`, dan `REVOKE EXECUTE … FROM PUBLIC` dipasang ulang karena `CREATE OR REPLACE` mempertahankan pemilik tetapi T-075a menuliskannya eksplisit). Dua tambahan **di awal** badan fungsi, dalam urutan ini, sebelum `UPDATE akun`:
 
 ```sql
+-- (a0) Serialkan semua hapus akun (N1): dua hapus akun paralel atas pemilik/anggota yang saling terkait
+--      tidak boleh masing-masing memegang baris akun-nya lalu meminta akun lawan FOR SHARE di langkah pewaris.
+PERFORM pg_advisory_xact_lock(hashtext('anonimkan_akun'));
+-- (a)  Kunci lingkaran milik akun sebelum baris akun.
 PERFORM 1 FROM lingkaran WHERE pemilik_akun_id = p_akun_id ORDER BY id FOR UPDATE;
 ```
 
-Dengan ini urutan kunci jalur hapus akun = `lingkaran` (milik akun, urut id) → `akun` (UPDATE), sama dengan WF-2/WF-3/WF-4 (§3.8).
+Dengan ini urutan kunci jalur hapus akun = advisory `anonimkan_akun` → `lingkaran` (milik akun, urut id) → `akun` (UPDATE), sama dengan WF-2/WF-3/WF-4 (§3.8) setelah kunci advisory. Kunci advisory hanya diambil oleh `anonimkan_akun` (tidak oleh rute mana pun), sehingga tidak menambah siklus. Hapus akun jarang dan sudah berjalan lewat CS/retensi, jadi serialisasi global dapat diterima.
+
+Tanpa (a0) siklusnya nyata: hapus A (pemilik L1, anggota L2) dan hapus B (pemilik L2, anggota L1) berjalan paralel. Masing-masing memegang baris akun-nya sendiri (UPDATE), lalu langkah pewaris (§6.4 langkah 2) meminta `akun` lawan FOR SHARE. Diuji LB-I-53.
 
 **(b) Trigger `lingkaran_akun_dihapus`** (plpgsql, `SET search_path = pg_catalog, public, pg_temp`, CWE-426 pola T-056), `AFTER UPDATE OF status ON akun FOR EACH ROW WHEN (NEW.status = 'DIHAPUS' AND OLD.status IS DISTINCT FROM 'DIHAPUS')`, di transaksi yang sama (pola `akun_dihapus_cabut_sesi`, 0029):
 
@@ -148,12 +153,12 @@ Hak: pemilik fungsi `anonimkan_akun` dan `app_rw` punya `SELECT ... FOR UPDATE`/
 
 ### 3.8 Urutan kunci (posisi ditambahkan T-075a ke `pembayaran.md` §3 butir 5)
 
-- **`lingkaran` selalu kunci pertama** di semua transaksi yang menyentuhnya: WF-1 (setelah baris dibuat), WF-2, WF-3, WF-4, dan `anonimkan_akun` (sebelum `UPDATE akun`).
-- WF-3 setelah `lingkaran FOR UPDATE`: urutan T-022a buat grup (`slot_kirim` FOR SHARE → advisory `grup-akun-slot` → `peserta_grup` → `akun` FOR SHARE) → `grup_lingkaran` → **`undangan_grup` sebagai kunci daun** setelah peserta (hanya insert/update baris milik grup itu).
+- **`lingkaran` selalu kunci pertama** di semua transaksi yang menyentuhnya: WF-1 (setelah baris dibuat), WF-2, WF-3, WF-4, dan `anonimkan_akun` (sesudah advisory `anonimkan_akun`, sebelum `UPDATE akun`).
+- WF-3 setelah `lingkaran FOR UPDATE`: urutan T-022a buat grup (`slot_kirim` FOR SHARE → advisory `grup-akun-slot` → `peserta_grup` → `akun` host FOR SHARE) → `grup_lingkaran` → **`akun` calon penerima FOR SHARE, urut id** (§6.3 langkah 10, N2) → **`undangan_grup` sebagai kunci daun** (hanya insert baris milik grup itu).
 - WF-1: `grup` FOR UPDATE → `akun` FOR SHARE → insert `lingkaran` (baris baru, belum bisa dikunci pihak lain) → `grup_lingkaran`. Tidak ada siklus karena tidak ada lingkaran lama yang dikunci.
 - Gabung (kait undangan, WF-5): urutan T-022a tetap; `undangan_grup` di posisi daun setelah `peserta_grup`. Gabung tidak mengunci `lingkaran`.
 - **Kunci advisory `lingkaran-slot` dihapus** (v0.1). `lingkaran FOR UPDATE` sudah menserialkan semua "Belanja Bareng lagi" untuk satu lingkaran.
-- 55P03 / 57014 / 40P01 → 503 `LINGKARAN_SIBUK` + `Retry-After` (jaring pengaman; LB-I-38 membuktikan jalur normal tidak menghasilkan 40P01).
+- 55P03 / 57014 / 40P01 → 503 `LINGKARAN_SIBUK` + `Retry-After` (jaring pengaman; LB-I-38, LB-I-52, LB-I-53, dan LB-I-54 membuktikan jalur normal tidak menghasilkan 40P01).
 
 ---
 
@@ -184,7 +189,7 @@ Batas laju permintaan **tidak menambah angka baru**: semua rute lingkaran memaka
 ### 5.1 Simpan sebagai lingkaran (A-1)
 
 Syarat, dicek di dalam transaksi: pemanggil = host hidup grup (`peserta_grup.peran='HOST'`, status tidak nonaktif); `grup.status ∈ {HARGA_TERKUNCI, DIPROSES, SELESAI}`; grup belum disimpan (UK `dibuat_dari_grup_id`) dan belum tertaut ke lingkaran lain (PK `grup_lingkaran`); akun `AKTIF` dan persetujuan F-23 sah; gerbang versi kebijakan §5.4 lolos; Σ lingkaran dimiliki + keanggotaan `SETUJU` < `LINGKARAN_MAKS_PER_AKUN`.
-Hasil: `lingkaran` + `grup_lingkaran(asal='SIMPAN', dibuat_oleh_akun_id = pemanggil)` + `log_audit LINGKARAN_DIBUAT`. **Belum ada anggota.**
+Hasil: `lingkaran` + `grup_lingkaran(asal='SIMPAN')` + `log_audit LINGKARAN_DIBUAT`. **Belum ada anggota.**
 
 ### 5.2 Tawaran & persetujuan anggota (A-2, F2-01)
 
@@ -261,14 +266,14 @@ Balapan: dua "Ya" paralel di kursi terakhir → kunci `lingkaran` menserialkan; 
 |---|---|---|
 | 1 | Rute; ember `GRUP_BATAS_BUAT_AKUN_PER_JAM` (GR-03) **dipakai bersama** `POST /api/grup` | ⟂ 429 + `Retry-After` |
 | 2 | `lingkaran` FOR UPDATE; pemanggil = pemilik | ⟂ tidak berhak → 404; anggota bukan pemilik → 403 `BUKAN_PEMILIK` |
-| 3 | **Idempotensi (sebelum pemilihan slot, tanpa memandang `slotKirimId`)**: ada `grup_lingkaran(L, asal='ULANG', dibuat_oleh_akun_id = pemanggil)` yang grupnya masih mengumpulkan (`DIBUKA`/`AKTIF`, tagihan belum terbit, **di slot mana pun**) dan pemanggil masih host hidupnya → **200 `SUDAH_ADA`** dengan grup itu + ringkasan undangan yang tersimpan. Tidak membuat grup kedua (**H-B08**) | — |
+| 3 | **Idempotensi (sebelum pemilihan slot, tanpa memandang `slotKirimId`)**: ada `grup_lingkaran(L, asal='ULANG')` yang grupnya masih mengumpulkan (`DIBUKA`/`AKTIF`, tagihan belum terbit, **di slot mana pun**) dan **host hidup grup itu saat ini** (`peserta_grup.peran='HOST'`, status tidak nonaktif) **= pemanggil** → **200 `SUDAH_ADA`** dengan grup itu + ringkasan undangan yang tersimpan. Tidak membuat grup kedua (**H-B08**) | — |
 | 4 | Pemilik AKTIF + F-23 (dicek ulang di langkah 8 oleh `buatGrup`) | ⟂ 403 `AKUN_DIBEKUKAN` (**H-B05**), 403 `BELUM_SETUJU_SK` |
 | 5 | ≥ 1 anggota `SETUJU` | ⟂ 409 `LINGKARAN_KOSONG` |
 | 6 | `selesaikanTujuan` → zona tujuan = `lingkaran.zona_id` | ⟂ 403 `LUAR_ZONA`; zona lain → 409 `LINGKARAN_BEDA_ZONA` (LB-06) |
 | 7 | Pilih slot. Kandidat = slot zona, `DIBUKA`, sebelum `batasGabung`, **tidak penuh** (kapasitas terisi ∧ muatan CD-06 ≥ kapasitas, perhitungan sama dengan T-060), pemilik belum punya grup hidup di slot itu (U-03), dan hitungan grup ULANG L di slot itu (semua status, termasuk BATAL) < `LINGKARAN_MAKS_ULANG_PER_SLOT`. Urut `cut_off_pada`, lalu `id`. Dengan `slotKirimId`: slot itu harus memenuhi semua syarat | ⟂ tanpa kandidat → 409 `TIDAK_ADA_SLOT` (**H-B06**); slot dipilih: 404 `SLOT_TIDAK_DITEMUKAN` / 409 `SLOT_DITUTUP` / `SLOT_TERLALU_DEKAT_CUTOFF` / `SLOT_PENUH` / `SUDAH_PUNYA_GRUP_DI_SLOT` / `BATAS_ULANG_SLOT` (**H-B07**); env kosong → 503 |
 | 8 | Panggil inti **`buatGrup(tx, …)`** T-022a di transaksi yang sama (urutan kunci §3.8). `buatGrup` memeriksa ulang slot di bawah `slot_kirim FOR SHARE` (`cekSlotBolehGabung`), sehingga slot yang tertutup atau melewati batas di antara langkah 7 dan 8 ditolak | ⟂ semua galat T-022a diteruskan apa adanya (`SLOT_DITUTUP`, `SLOT_TERLALU_DEKAT_CUTOFF`, …); rollback penuh, tidak ada undangan |
-| 9 | Insert `grup_lingkaran(ULANG, dibuat_oleh_akun_id)` | — |
-| 10 | Tentukan penerima (§6.3.1); insert `undangan_grup` per penerima `ON CONFLICT (grup_id, akun_id) DO NOTHING` | — |
+| 9 | Insert `grup_lingkaran(ULANG)` | — |
+| 10 | Tentukan calon penerima (§6.3.1, dibaca tanpa kunci). **Kunci `akun` semua calon penerima FOR SHARE dalam satu pernyataan, urut `id`** (setelah kunci `lingkaran`, sesuai urutan `lingkaran → akun`), lalu **baca ulang `akun.status` dan baris `anggota_lingkaran` dengan pernyataan baru**. Bukan AKTIF atau baris hilang → digolongkan ulang (`BELUM_BISA` / tidak dihitung). Baru kemudian insert `undangan_grup` per penerima sah `ON CONFLICT (grup_id, akun_id) DO NOTHING`. Alasan (N2): tanpa kunci ini, `undangan_grup(G,p)` yang belum commit tidak terlihat oleh `DELETE` trigger hapus akun p dan akan commit setelah p `DIHAPUS`. Dengan kunci: bila hapus akun p sudah meng-UPDATE akun, WF-3 menunggu lalu melihat `DIHAPUS`; bila WF-3 lebih dulu memegang FOR SHARE, `UPDATE akun` p menunggu WF-3 commit, lalu trigger menghapus undangan yang sudah terlihat. Hapus akun p tidak menunggu apa pun yang dipegang WF-3 (p bukan pemilik L), jadi tidak ada siklus (LB-I-54) | — |
 | 11 | WA: gerbang G1 (§8). Di T-075 selalu **log saja** | — |
 | 12 | `log_audit LINGKARAN_BELANJA_LAGI` (`ref = grup`, `data = { lingkaranId, diundang, bedaZona, belumBisa }`, hitungan saja) → 201 | — |
 
@@ -536,7 +541,7 @@ Lapisan: **U** = unit domain (`packages/domain/src/lingkaran/*.test.ts`), **I** 
 | LB-U-10 | 075b | G1: flag mati atau SK-05 belum ada → keputusan "log saja", tanpa outbox | sesuai |
 | LB-U-11 | 075a | Pemetaan galat → HTTP (tabel §7.1) termasuk 40P01 → 503 | lengkap |
 | LB-U-12 | 075a | Gerbang versi §5.4: `D_akun.berlaku_mulai` <, =, > `D_min`; teks versi "lebih besar" tetapi tanggal lebih awal → ditolak; kunci tidak cocok dokumen mana pun → gagal tertutup | sesuai |
-| LB-U-13 | 075b | Cek idempotensi WF-3: grup ULANG milik pemanggil masih mengumpulkan di slot lain → `SUDAH_ADA`; grup BATAL / tagihan terbit / pemanggil bukan host lagi → tidak | sesuai |
+| LB-U-13 | 075b | Cek idempotensi WF-3: grup ULANG L yang host hidupnya saat ini = pemanggil, masih mengumpulkan di slot lain → `SUDAH_ADA`; grup BATAL / tagihan terbit / host sudah pindah (K-33) → tidak | sesuai |
 
 ### 15.2 Integrasi (PG16 + HTTP)
 
@@ -553,7 +558,7 @@ Lapisan: **U** = unit domain (`packages/domain/src/lingkaran/*.test.ts`), **I** 
 | LB-I-09 | 075a | "Ya" tanpa memenuhi tawaran (akun luar menebak id) | 404 |
 | LB-I-10 | 075a | `LINGKARAN_MAKS_ANGGOTA` tercapai; dua "Ya" paralel di kursi terakhir | satu 200, satu 409 `LINGKARAN_PENUH` |
 | LB-I-11 | 075a | `LINGKARAN_MAKS_PER_AKUN` tercapai (dimiliki + anggota) | 409 `BATAS_LINGKARAN_AKUN` |
-| LB-I-12 | 075a | Env batas kosong / tidak sah | 503 `LINGKARAN_BELUM_SIAP` di simpan/setuju; 503 di belanja-lagi (075b) |
+| LB-I-12 | 075a | Env `LINGKARAN_MAKS_ANGGOTA` / `LINGKARAN_MAKS_PER_AKUN` kosong / tidak sah | 503 `LINGKARAN_BELUM_SIAP` di simpan & persetujuan |
 | LB-I-13 | 075a | Gerbang versi dengan `dokumen_legal` nyata: akun menyetujui versi lebih lama / sama / lebih baru dari `D_min`; kunci menunjuk versi tak ada; F-23 berubah | 409 / 200 / 200 / 503 / 403 `BELUM_SETUJU_SK` |
 | LB-I-14 | 075a | **H-B01** keluar: baris dihapus, undangan TERKIRIM → DIBATALKAN, satu transaksi; pemilik hanya melihat jumlah | sesuai |
 | LB-I-15 | 075a | Pemilik keluar: pewaris AKTIF terawal, baris pewaris dihapus, nama bawaan berubah | sesuai |
@@ -579,7 +584,7 @@ Lapisan: **U** = unit domain (`packages/domain/src/lingkaran/*.test.ts`), **I** 
 | LB-I-35 | 075b | **Regresi T-022a gabung**: seluruh tes `grup.int.test.ts` dan repo grup yang ada lulus tanpa diubah; gabung tanpa undangan tidak menulis apa pun ke `undangan_grup`; urutan kunci gabung tidak berubah | lulus |
 | LB-I-36 | 075a | **Balapan pewaris (H-B14)**: transaksi T1 = `anonimkan_akun(pewaris)` sudah meng-UPDATE akun (belum commit); T2 = pemilik keluar. T2 menunggu `akun` pewaris FOR SHARE; T1 commit; T2 membaca ulang → kandidat berikutnya (atau hapus lingkaran). Juga urutan sebaliknya (T2 lebih dulu memegang `akun` FOR SHARE) | tidak ada 40P01; pemilik akhir = anggota AKTIF yang benar; tidak ada pemilik berstatus DIHAPUS |
 | LB-I-37 | 075a | Pemilik dihapus saat ada lingkaran M yang sedang dipindahkan kepadanya (WF-4 lain memegang `akun` FOR SHARE) | `anonimkan_akun` menunggu, lalu trigger memindahkan/ menghapus M; tanpa deadlock |
-| LB-I-38 | 075a+b | **Tidak ada deadlock**: `anonimkan_akun(pemilik)` dan `belanja-lagi` oleh pemilik yang sama dijalankan paralel berulang (≥ 100 putaran dengan penghalang) | 0 kejadian 40P01; hasil selalu salah satu: (a) grup dibuat lalu lingkaran pindah/dihapus, atau (b) belanja-lagi 404 karena lingkaran sudah tidak dimiliki |
+| LB-I-38 | 075b | **Tidak ada deadlock**: `anonimkan_akun(pemilik)` dan `belanja-lagi` oleh pemilik yang sama dijalankan paralel berulang (≥ 100 putaran dengan penghalang) | 0 kejadian 40P01; hasil selalu salah satu: (a) grup dibuat lalu lingkaran pindah/dihapus, atau (b) belanja-lagi 404 karena lingkaran sudah tidak dimiliki |
 | LB-I-39 | 075b | G1 (T-075): tidak ada outbox untuk undangan, ada log `lingkaran_wa_dilewati` tanpa id akun/HP | sesuai |
 | LB-I-40 | 075a | Flag mati: semua rute 404 `FITUR_NONAKTIF`; trigger hapus akun tetap jalan | sesuai |
 | LB-I-41 | 075a | Log: pino pada persetujuan/keluar tidak pernah memuat `akunId` dan `lingkaranId` di baris yang sama; `log_audit` tanpa id akun; tidak ada nama lingkaran/HP di log mana pun | pemindaian log tes |
@@ -593,6 +598,10 @@ Lapisan: **U** = unit domain (`packages/domain/src/lingkaran/*.test.ts`), **I** 
 | LB-I-49 | 075a | Body ketat: `akunId`, `pemilikAkunId`, `status`, `lingkaranId` di body | 400 |
 | LB-I-50 | 075a | CSRF: tanpa token / token salah / Origin asing / `Sec-Fetch-Site: cross-site` / bukan JSON | 403 / 403 / 403 / 403 / 415 |
 | LB-I-51 | 075a | Calon (tawaran) membuka detail | tampilan calon, tanpa daftar anggota |
+| LB-I-52 | 075a | **`anonimkan_akun` vs jalur T-075a**: hapus akun X paralel berulang (≥ 100 putaran dengan penghalang) dengan (i) "Ya" X ke lingkaran Y, (ii) X keluar dari lingkaran Y, (iii) pemilik Y keluar dengan X sebagai pewaris (WF-4), (iv) X sebagai pemilik keluar | 0 kejadian 40P01; keadaan akhir konsisten (tidak ada baris anggota atau pemilik berstatus DIHAPUS) |
+| LB-I-53 | 075a | **Dua hapus akun paralel saling terkait (N1)**: A pemilik L1 + anggota L2, B pemilik L2 + anggota L1; `anonimkan_akun(A)` dan `anonimkan_akun(B)` paralel berulang | 0 kejadian 40P01 (advisory menserialkan); setelah keduanya: L1 dan L2 dihapus atau pindah ke anggota AKTIF lain; tidak ada referensi ke A/B |
+| LB-I-54 | 075b | **Undangan vs hapus akun (N2)**: penghalang tes membuat WF-3 berhenti setelah membaca calon dan sebelum mengunci akun; `anonimkan_akun(p)` berjalan (dua urutan: hapus commit lebih dulu / WF-3 memegang FOR SHARE lebih dulu) | tidak pernah ada `undangan_grup` untuk p setelah keduanya commit; 0 kejadian 40P01; p tidak terhitung `diundang` bila hapus lebih dulu |
+| LB-I-55 | 075b | Env `LINGKARAN_MAKS_ULANG_PER_SLOT` kosong / tidak sah | belanja-lagi 503 `LINGKARAN_BELUM_SIAP`; tanpa grup |
 
 ### 15.3 E2E (Playwright, T-076)
 
@@ -631,6 +640,7 @@ Lapisan: **U** = unit domain (`packages/domain/src/lingkaran/*.test.ts`), **I** 
 |---|---|---|
 | 2026-12-28 | v0.1: spec awal dari PRD T-073 dan kode `main` + branch T-073 | RC-1..RC-7; LB-01..LB-15 |
 | 2026-12-28 | v0.2: verdict Reality Checker "PERLU PERBAIKAN" | (1) cek idempotensi dipindah tepat setelah `lingkaran FOR UPDATE`, sebelum pilih slot, slot mana pun; (2) `anonimkan_akun` mengunci lingkaran sebelum `akun`, urutan `lingkaran → akun` di semua jalur, prosedur pewaris tanpa kunci baris anggota; (3) batas = env (F2-33), LB-01 jadi usulan; (4) gerbang versi berdasarkan `berlaku_mulai`; (5) "beda zona" jumlah saja + pengungkapan di teks persetujuan; (6) T-075 dipecah 075a/075b + task SK-05; opsional: outbox tanpa kategori + `akunId` di payload, lewat `LayananGrup`, advisory `lingkaran-slot` dihapus, posisi kunci di `pembayaran.md`, tampilan calon untuk DITOLAK, IDOR "jalur kode sama", aturan log, parameter tombol WA-42 terpisah, tes baru, A6 diverifikasi (celah lama, LB-16) |
+| 2026-12-28 | v0.3: putaran 2 (N1, N2) | N1: advisory global `anonimkan_akun` sebelum langkah (a), tes LB-I-53; N2: WF-3 langkah 10 mengunci akun calon penerima FOR SHARE urut id + baca ulang AKTIF, tes LB-I-54; `grup_lingkaran.dibuat_oleh_akun_id` dihapus (idempotensi = host hidup saat ini); LB-I-38 pindah ke T-075b, LB-I-52 untuk T-075a; LB-I-12 dipecah (LB-I-55) |
 
 ---
 
@@ -638,7 +648,7 @@ Lapisan: **U** = unit domain (`packages/domain/src/lingkaran/*.test.ts`), **I** 
 
 | Task | Isi | Tergantung | Tes wajib |
 |---|---|---|---|
-| **T-075a** — Skema & keanggotaan lingkaran | Migrasi §3 (4 tabel, view `v_lingkaran_ringkas`, hak), `CREATE OR REPLACE anonimkan_akun` + trigger §3.6, posisi kunci lingkaran di `docs/flow/pembayaran.md` §3 butir 5, env §4, gerbang versi §5.4, rute `GET /api/lingkaran`, `GET /api/lingkaran/tawaran`, `GET /api/lingkaran/:id`, `POST /api/grup/:kode/lingkaran`, `PATCH`, `persetujuan`, `keluar` (WF-1, WF-2, WF-4) | T-074 | LB-U kolom 075a, LB-I kolom 075a (termasuk LB-I-36/37/38 bagian DB) |
-| **T-075b** — Belanja Bareng lagi & undangan | Refactor `buatGrup(tx)`, `LayananGrup.belanjaLagi`, rute `belanja-lagi`, `GET /api/undangan`, `tolak`, kait `DITERIMA` di gabung, G1 log saja (WF-3, WF-5) | T-075a | LB-U & LB-I kolom 075b, LB-I-35 (regresi), LB-I-38 |
+| **T-075a** — Skema & keanggotaan lingkaran | Migrasi §3 (4 tabel, view `v_lingkaran_ringkas`, hak), `CREATE OR REPLACE anonimkan_akun` + trigger §3.6, posisi kunci lingkaran di `docs/flow/pembayaran.md` §3 butir 5, env §4, gerbang versi §5.4, rute `GET /api/lingkaran`, `GET /api/lingkaran/tawaran`, `GET /api/lingkaran/:id`, `POST /api/grup/:kode/lingkaran`, `PATCH`, `persetujuan`, `keluar` (WF-1, WF-2, WF-4) | T-074 | LB-U kolom 075a, LB-I kolom 075a (termasuk LB-I-36, LB-I-37, LB-I-52, LB-I-53) |
+| **T-075b** — Belanja Bareng lagi & undangan | Refactor `buatGrup(tx)`, `LayananGrup.belanjaLagi`, rute `belanja-lagi`, `GET /api/undangan`, `tolak`, kait `DITERIMA` di gabung, G1 log saja (WF-3, WF-5) | T-075a | LB-U & LB-I kolom 075b, LB-I-35 (regresi), LB-I-38, LB-I-54, LB-I-55 |
 | **T-076** — UI + E2E | §9, LB-E-01..13 | T-075b | LB-E |
 | **Prasyarat WA marketing SK-05** (ID diberi Project Manager Senior) | Kolom `promo_wa` (+ sumber, waktu) di `akun_notifikasi` (RC-1), toggle "Info promo" di Pengaturan (SK-05), cabang `MARKETING` di `evaluasiKirimWa` (RC-2: `promo_wa`, jendela, maks per 7 hari), entri WA-42 di `KATALOG_TEMPLATE_WA`, gerbang G2–G4 untuk undangan lingkaran, cek ulang status undangan di worker | T-075b; persetujuan Meta untuk menyalakan G1 | Uji evaluator marketing, outbox G3 (payload `akunId`, tanpa kategori), H-B09 |
