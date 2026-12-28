@@ -1,5 +1,7 @@
 # Progress
 
+**Update 28 Des WIB (siang):** #98 T-070 dan #99 T-069 di-merge manusia. Tidak ada PR agen yang terbuka. Semua task yang bisa dibangun tanpa input luar selesai; sisa: T-045/T-046 (staging), KT-01..07, angka pemilik, persetujuan template WA Meta, teks legal.
+
 **Update 28 Des WIB (sesi interaktif):**
 - Selesai: #96 T-072 dan #97 T-071 di-merge manusia.
 - PR baru: **#98 T-070** cut-off per peserta (migrasi 0035) dan **#99 T-069** terbit otomatis J-04 (migrasi 0036, ditumpuk di atas #98). Reviewer + Auditor LULUS setelah 1 putaran perbaikan (bayar ganda kredit ditahan + AG-09; race pembekuan batas CWE-367; K-11 grup di bawah minimum).

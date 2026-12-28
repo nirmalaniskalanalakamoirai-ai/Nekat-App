@@ -98,8 +98,8 @@ Disusun oleh Project Manager Senior, 10 Nov 2026. Satu task = satu branch = satu
 | T-068 | Siklus grup §17 (perpanjangan, keluar, host, pindah slot sebelum terbit) | Build & QA | Backend Architect | kode | §17 | done (PR #95 merged 27 Des) |
 | T-072 | Admin, COD & pengerasan login (AG-06, AG-01, K-53, K-54, W-06, AL-04) | Build & QA | Backend Architect + Frontend Developer | kode | §17 | done (PR #96 merged 27 Des) |
 | T-071 | Checkout & web pembeli (BS-04, AL-02, CU-03, CU-05, K-49, W-05/N-10/SK-08) | Build & QA | Frontend Developer + Backend Architect | kode | T-072 | done (PR #97 merged 27 Des) |
-| T-070 | Cut-off per peserta: kredit ditahan (CO-05/L-02), refund ongkir, kuotasi/penanggungan ongkir (PK-14/O-13), laporan v2 (LH-03) | Build & QA | Payments & Billing Engineer | kode | T-071 | review (PR #98; migrasi 0035) |
-| T-069 | Terbit otomatis di batas checkout J-04 (CO-01, GR-02, N-06, N-07, O-08, CK-12, K-11) | Build & QA | Backend Architect | kode | T-070 | review (PR #99; migrasi 0036; ditumpuk di atas #98) |
+| T-070 | Cut-off per peserta: kredit ditahan (CO-05/L-02), refund ongkir, kuotasi/penanggungan ongkir (PK-14/O-13), laporan v2 (LH-03) | Build & QA | Payments & Billing Engineer | kode | T-071 | done (PR #98 merged 28 Des) |
+| T-069 | Terbit otomatis di batas checkout J-04 (CO-01, GR-02, N-06, N-07, O-08, CK-12, K-11) | Build & QA | Backend Architect | kode | T-070 | done (PR #99 merged 28 Des) |
 | T-045b | Paket deploy tanpa server: Dockerfile, docker-compose, Caddy (HTTPS, CSP, HSTS), backup harian + uji pulih, `deploy/nekat.sh`, panduan server, CI image-deploy | Build & QA | DevOps Automator | kode | T-045 | done (PR #79 merged 24 Des; image-deploy CI lulus dengan image asli) |
 Jumlah: 49 task (14 non-kode, 35 kode).
 
