@@ -4,7 +4,7 @@
 // URUTAN KUNCI satu transaksi penerbitan (pembayaran.md §3.5 "Pesanan individu: invoice → pembayaran → akun
 // (FOR SHARE) → akun_saldo", dengan posisi global slot/stok dan `status_cod` T-034):
 //   kunci advisory `pesanan-individu:{akun}:{kunci}` (ruang nama khusus jalur ini; idempotensi klien)
-//   → slot_kirim FOR SHARE → stok SKU (`stok_lokasi` gudang zona FOR UPDATE, urut sku_id) → modal FOR SHARE
+//   → slot_kirim FOR SHARE → [T-078a: zona FOR SHARE → gudang FOR SHARE] → stok SKU (`stok_lokasi` gudang zona FOR UPDATE, urut sku_id) → modal FOR SHARE
 //     (`satuan_jual` → modal_satuan_jual → modal_timpaan, urut satuan_jual_id; `bacaModalEfektifTerkunci`, T-055)
 //   → [CD-06/T-060: slot berkapasitas → kunci advisory `slot-kapasitas:{slot}` + cek Σ muatan slot]
 //   → INSERT invoice (baris baru = terkunci transaksi ini)
@@ -58,6 +58,7 @@ import {
   type OpsiRepoCheckout,
 } from "./checkout.js";
 import { cekKelayakanCodDalamTx } from "./cod.js";
+import { kunciGudangAktif, kunciZonaPenerima } from "./kunci-gudang.js";
 import { KUNCI_KONFIG_GRUP } from "./grup.js";
 import { debitCheckout, kunciLedgerBatch, type Tx } from "./ledger-saldo.js";
 import { angkaMinimum, bacaKonfigArmada } from "./ongkir.js";
@@ -508,6 +509,12 @@ async function terbitkanDalam(
     sekarang: m.sekarang,
   });
   if (t.gudangId === null || t.zonaId === null) throw new GalatCheckout("SLOT_TIDAK_TERSEDIA");
+  // 1b. T-078a (ADR-0002 §5 butir 2): zona FOR SHARE → gudang penerima di bawah kunci; beda dengan rencana (zona
+  //     baru dipindah sinkron) → RencanaBasi. Lalu gudang FOR SHARE: nonaktif → GUDANG_NONAKTIF (MG-02).
+  const zt = await kunciZonaPenerima(tx, t.zonaId);
+  if (!zt?.aktif) throw new GalatCheckout("SLOT_TIDAK_TERSEDIA");
+  if (zt.gudangId !== t.gudangId || zt.gudangId !== m.gudangId) throw new RencanaBasi();
+  if (!(await kunciGudangAktif(tx, zt.gudangId))) throw new GalatCheckout("GUDANG_NONAKTIF");
   // 2. stok SKU → 3. modal terkini (FOR SHARE).
   const rencana = m.rencana;
   await kunciDanCekStokBaris(tx, t.gudangId, rencana.baris, o, m.sekarang);

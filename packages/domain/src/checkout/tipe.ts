@@ -214,7 +214,9 @@ export type KodeGalatCheckout =
   // T-060 (CD-06): kapasitas slot kirim penuh.
   | "SLOT_PENUH"
   // T-071 (BS-04): barang tanpa berat tidak boleh masuk slot berkapasitas.
-  | "BERAT_BELUM_DIISI";
+  | "BERAT_BELUM_DIISI"
+  // T-078a (K2, MG-02): gudang pemenuhan / penerima zona nonaktif → tidak menerima pesanan baru.
+  | "GUDANG_NONAKTIF";
 
 export const PESAN_GALAT_CHECKOUT: Readonly<Record<KodeGalatCheckout, string>> = {
   BUKAN_HOST: "Hanya host yang bisa menerbitkan tagihan grup.",
@@ -245,6 +247,7 @@ export const PESAN_GALAT_CHECKOUT: Readonly<Record<KodeGalatCheckout, string>> =
     "Jadwal kirim grup ini sudah penuh. Minta admin NEKAT memindahkan grup ke jadwal lain, atau kurangi barang.",
   BERAT_BELUM_DIISI:
     "Berat beberapa barang belum tercatat, jadi belum bisa dikirim di jadwal kirim ini (muatannya dibatasi). Hapus barang itu dari keranjang atau minta admin NEKAT melengkapi beratnya.",
+  GUDANG_NONAKTIF: "Gudang untuk pesanan ini sedang tidak menerima pesanan baru.",
 };
 
 /** Galat use case checkout. `rincian` aman ditampilkan (id satuan jual / jumlah, tanpa data akun lain). */

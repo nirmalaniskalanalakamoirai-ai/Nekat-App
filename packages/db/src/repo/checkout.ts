@@ -2,7 +2,7 @@
 // docs/flow/group-order.md B-05/G2, docs/flow/pembayaran.md §3.5 butir 5, §4.1 I1/I2, §5.6, §9.
 //
 // URUTAN KUNCI satu transaksi penerbitan (pembayaran.md §3.5, posisi T-023/T-032 yang sudah dicatat):
-//   grup FOR UPDATE → slot_kirim FOR SHARE → stok SKU (`stok_lokasi` gudang grup FOR UPDATE, urut sku_id)
+//   grup FOR UPDATE → slot_kirim FOR SHARE → [T-078a: gudang FOR SHARE] → stok SKU (`stok_lokasi` gudang grup FOR UPDATE, urut sku_id)
 //   → modal FOR SHARE (`satuan_jual` → modal_satuan_jual → modal_timpaan, urut satuan_jual_id; T-054/T-055)
 //   → [CD-06/T-060: slot berkapasitas → kunci advisory `slot-kapasitas:{slot}` + cek Σ muatan slot]
 //   → peserta_grup FOR UPDATE (urut id) → INSERT invoice (baris baru = terkunci oleh transaksi ini)
@@ -68,6 +68,7 @@ import { cabutSiapSemua, cekAntarTersedia, KUNCI_KONFIG_GRUP, selesaikanTujuan }
 import { bacaKonfigTerbit, kunciAnggota } from "./terbit-otomatis.js";
 import { debitCheckout, kunciLedgerBatch, type Tx } from "./ledger-saldo.js";
 import { bacaModalEfektifTerkunci } from "./modal-efektif.js";
+import { kunciGudangAktif } from "./kunci-gudang.js";
 import { angkaMinimum, bacaKonfigArmada } from "./ongkir.js";
 import {
   bacaAturanPromoAktif,
@@ -941,6 +942,9 @@ async function terbitkanDalam(tx: Tx, m: PerintahTerbit, o: OpsiRepoCheckout) {
   if (!g) return null;
   // Idempoten (K-22: satu penerbitan per grup): grup sudah bertagihan → kembalikan hasil lama.
   if (g.tagihanDiterbitkanPada !== null) return ulangTerbit(tx, g, m);
+  // T-078a (K2, MG-02): gudang pemenuhan FOR SHARE (sesudah slot) — gudang nonaktif tidak menerbitkan tagihan
+  // baru. Grup yang sudah bertagihan tidak terdampak (dikembalikan di atas). Berlaku manual & J-04.
+  if (!(await kunciGudangAktif(tx, g.gudangId))) throw new GalatCheckout("GUDANG_NONAKTIF");
 
   // Data grup dibaca ulang di dalam kunci; wajib sama dengan yang dipakai menyusun rencana.
   const { peserta: pesertaDb } = await bacaPeserta(tx, g.id);

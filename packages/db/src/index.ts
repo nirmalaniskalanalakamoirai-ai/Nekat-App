@@ -43,6 +43,13 @@ export {
   STATUS_GRUP_FINAL,
   GalatSinkronLokasi,
   JENIS_LOG_SINKRON,
+  KUNCI_VERSI_SINKRON_LOKASI,
+  ENV_MULTI_GUDANG,
+  bacaMultiGudangAktif,
+  ringkasPerGudang,
+  type HitunganPemakaian,
+  type OpsiRencanaLokasi,
+  type RingkasGudangSinkron,
   type HasilSinkronLokasi,
   type LangkahSinkronLokasi,
   type OpsiSinkronLokasi,
@@ -51,6 +58,14 @@ export {
   type RencanaSinkronLokasi,
   type StatusLokasiDb,
 } from "./sinkron-lokasi.js";
+export {
+  periksaMultiGudang,
+  teksTemuanMultiGudang,
+  MAKS_ID_TEMUAN,
+  type AturanMultiGudang,
+  type HasilPeriksaMultiGudang,
+  type TemuanMultiGudang,
+} from "./periksa-multi-gudang.js";
 export {
   buatRepoAuthAdmin,
   gantiPeranAdmin,

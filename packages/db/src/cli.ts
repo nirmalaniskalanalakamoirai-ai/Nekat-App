@@ -14,8 +14,13 @@
 //     --config       default: $LOKASI_CONFIG atau config/lokasi.json (relatif ke direktori kerja)
 //     --kering       pratinjau: tampilkan rencana perubahan, tidak menulis apa pun
 //     --izinkan-uji  izinkan config bertanda "uji": true (koordinat fiktif; staging/uji saja)
-//     --paksa        lepas/pindah gudang walau masih ada slot DIBUKA / grup belum final (Z-03; dicatat)
+//     --paksa        lepas/pindah gudang walau masih ada slot DIBUKA / grup belum final / pesanan individu
+//                    berjalan / paket belum selesai (Z-03; dicatat)
+//   Env MULTI_GUDANG_AKTIF (T-078a, F2-30): selain "true", config dengan > 1 gudang ditolak (tidak bisa --paksa).
 //   Exit 1 bila gagal atau (mode kering) ada konflik yang akan menolak sinkron.
+//   node dist/cli.js periksa-multi-gudang   (T-078a, pra-cek baca-saja sebelum deploy T-078a/T-079/T-080a/T-080b)
+//     Melaporkan hitungan & id (tanpa PII) pelanggaran aturan multi-gudang. Tidak menulis apa pun. Exit 1 bila ada
+//     temuan.
 //   node dist/cli.js muat-legal [--folder <path>] [--kering] [--izinkan-draf]   (T-017)
 //     --folder        default: $LEGAL_DIR atau docs/legal (berisi versi.json; relatif ke direktori kerja)
 //     --kering        pratinjau, tidak menulis apa pun
@@ -30,11 +35,19 @@ import { bacaDokumenLegal } from "./legal/manifes.js";
 import { appMasihBisaTulisJurnal, siapkanPeran, sqlSiapkanPeran, type OpsiPeran } from "./peran.js";
 import { muatDokumenLegal } from "./repo/persetujuan-legal.js";
 import { jalankanSeed } from "./seed.js";
-import { sidikIsiKonfig, sinkronLokasi, teksPerubahanLokasi } from "./sinkron-lokasi.js";
+import { periksaMultiGudang, teksTemuanMultiGudang } from "./periksa-multi-gudang.js";
+import {
+  bacaMultiGudangAktif,
+  ENV_MULTI_GUDANG,
+  sidikIsiKonfig,
+  sinkronLokasi,
+  teksPerubahanLokasi,
+} from "./sinkron-lokasi.js";
 
 const PEMAKAIAN =
   "Pemakaian: cli.js migrasi | seed | siapkan-peran [--cetak] [--alihkan-pemilik] [--tanpa-skema-antrean]" +
   " | sinkron-lokasi [--config <path>] [--kering] [--izinkan-uji] [--paksa]" +
+  " | periksa-multi-gudang" +
   " | muat-legal [--folder <path>] [--kering] [--izinkan-draf]";
 
 const [perintah, ...sisa] = process.argv.slice(2);
@@ -44,6 +57,7 @@ if (
   perintah !== "seed" &&
   perintah !== "siapkan-peran" &&
   perintah !== "sinkron-lokasi" &&
+  perintah !== "periksa-multi-gudang" &&
   perintah !== "muat-legal"
 ) {
   console.error(PEMAKAIAN);
@@ -203,6 +217,10 @@ try {
         `${awalan}Muat dokumen legal: ${String(hasil.ditambah.length)} versi baru${hasil.kering ? " (belum diterapkan)" : " dimuat & dicatat di log_audit"}.`,
       );
     }
+  } else if (perintah === "periksa-multi-gudang") {
+    const h = await periksaMultiGudang(db);
+    for (const baris of teksTemuanMultiGudang(h)) console.log(baris);
+    if (h.temuan.some((t) => t.jumlah > 0)) process.exitCode = 1;
   } else if (argSinkron) {
     const isi = await readFile(argSinkron.config, "utf8");
     const konfig = bacaKonfigLokasi(JSON.parse(isi) as unknown);
@@ -211,9 +229,24 @@ try {
       izinkanUji: argSinkron.izinkanUji,
       paksa: argSinkron.paksa,
       sidikKonfig: sidikIsiKonfig(isi),
+      multiGudangAktif: bacaMultiGudangAktif(process.env[ENV_MULTI_GUDANG]),
     });
     const awalan = hasil.kering ? "[kering] " : "";
     for (const p of hasil.perubahan) console.log(awalan + teksPerubahanLokasi(p));
+    if (hasil.kering) {
+      for (const g of hasil.ringkasGudang) {
+        console.log(
+          `${awalan}gudang ${g.kode}: zona ${g.zona.join(", ") || "-"}; ${String(g.langkah)} langkah`,
+        );
+      }
+    }
+    for (const w of hasil.peringatan) console.log(`${awalan}PERINGATAN: ${w}`);
+    if (hasil.grupBelumTerbitDiGudangDilepas > 0 && (hasil.kering || argSinkron.paksa)) {
+      console.log(
+        `${awalan}PERINGATAN: ${String(hasil.grupBelumTerbitDiGudangDilepas)} grup belum terbit tagihan di gudang ` +
+          `yang dilepas akan ditolak GUDANG_NONAKTIF dan dibatalkan J-04 berikutnya (tanpa uang bergerak, MG-02).`,
+      );
+    }
     for (const k of hasil.konflik) console.log(`${awalan}KONFLIK: ${k}`);
     for (const k of hasil.konflikPemakaian) {
       const label = argSinkron.paksa ? "DIPAKSA" : "KONFLIK (bisa --paksa)";

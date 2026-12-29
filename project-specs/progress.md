@@ -1,5 +1,12 @@
 # Progress
 
+**Update 29 Des WIB:**
+- PR Fase 2 terbuka (semua Reviewer LULUS; Auditor LULUS bila data pribadi): #100 T-073 PRD → #101 T-077 spec multi-gudang → #103 T-078a sinkron multi-gudang (migrasi 0037); #100 → #102 T-074 spec Lingkaran → #104 T-075a Lingkaran dasar (migrasi → 0038 setelah #103).
+- Urutan merge: #100, #101, #102, #103, lalu #104 (agen menomori ulang migrasinya).
+- #100 image-deploy gagal karena port 443 runner terpakai → di-re-run.
+- Keputusan sementara baru: MG-01..14, LB-01..18 (angka LB-02 & LB-17 terbuka).
+- **Sedang dikerjakan sesi ini:** T-075b, T-078b.
+
 **Update 28 Des WIB (sore):** Pemilik proyek menyetujui mulai Fase 2 tanpa menunggu staging & Meta (rekomendasi agen, sementara). Draf PRD Fase 2 → PR T-073; keputusan F2-01..36 di keputusan-terbuka; task T-074..T-089 di backlog. **Sedang dikerjakan sesi ini:** T-074..T-076 (Lingkaran Belanja) dan T-077..T-080 (multi-gudang). Rilis production Fase 2 tetap setelah pilot Fase 1 + T-046.
 
 **Update 28 Des WIB (siang):** #98 T-070 dan #99 T-069 di-merge manusia. Tidak ada PR agen yang terbuka. Semua task yang bisa dibangun tanpa input luar selesai; sisa: T-045/T-046 (staging), KT-01..07, angka pemilik, persetujuan template WA Meta, teks legal.
