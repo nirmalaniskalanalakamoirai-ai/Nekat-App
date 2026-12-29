@@ -16,7 +16,7 @@ import {
   bigint,
 } from "drizzle-orm/pg-core";
 import { bytea, dalam, idUuid, kolomAudit, kolomDibuat, ts } from "./_umum.js";
-import { zona } from "./lokasi.js";
+import { gudang, zona } from "./lokasi.js";
 
 export const JENIS_PELANGGAN = ["PERORANGAN", "MITRA_GROSIR", "FRANCHISE"] as const;
 export const STATUS_AKUN = ["AKTIF", "DIBEKUKAN", "DIHAPUS"] as const;
@@ -218,6 +218,31 @@ export const adminPeran = pgTable(
     ...kolomDibuat,
   },
   (t) => [primaryKey({ columns: [t.adminId, t.peranKode] })],
+);
+
+/**
+ * T-078b (ADR-0002 K4, MG-04): cakupan gudang admin berperan `operasional_gudang`. Nol baris = tanpa akses rute
+ * GUDANG. Hanya admin berperan `operasional_gudang` (trigger `admin_gudang_butuh_peran`, migrasi 0038). Ditulis
+ * CLI `cli-admin.js peran --gudang` di bawah advisory `admin-peran`. FK gudang RESTRICT (pagar `periksaFkLokasi`).
+ */
+export const adminGudang = pgTable(
+  "admin_gudang",
+  {
+    adminId: uuid("admin_id")
+      .notNull()
+      .references(() => admin.id, { onDelete: "restrict" }),
+    gudangId: uuid("gudang_id")
+      .notNull()
+      .references(() => gudang.id, { onDelete: "restrict" }),
+    /** Operator yang menugaskan (`--oleh` atau user OS). */
+    dibuatOleh: text("dibuat_oleh").notNull(),
+    ...kolomDibuat,
+  },
+  (t) => [
+    primaryKey({ columns: [t.adminId, t.gudangId] }),
+    index("admin_gudang_gudang_idx").on(t.gudangId),
+    check("admin_gudang_oleh", sql`char_length(btrim(dibuat_oleh)) BETWEEN 1 AND 100`),
+  ],
 );
 
 export const sesi = pgTable(

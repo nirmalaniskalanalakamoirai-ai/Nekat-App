@@ -1,9 +1,26 @@
 // Repositori autentikasi admin (T-036): admin, sesi, izin, kode pemulihan TOTP, log audit login.
 // Rahasia (hash kata sandi, TOTP terenkripsi) hanya keluar dari repo ini ke layanan auth API,
 // tidak pernah ke rute/DTO. Kriptografi dikerjakan di API, bukan di sini.
-import { and, eq, gt, isNull, lt, or, sql } from "drizzle-orm";
+import {
+  PERAN_OPERASIONAL_GUDANG,
+  tanggalWib,
+  tentukanCakupan,
+  type CakupanGudang,
+  type GudangCakupan,
+} from "@nekat/domain";
+import { and, asc, eq, gt, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import type { Db } from "../koneksi.js";
-import { admin, adminPeran, kodePemulihanTotp, logAudit, peranIzin, sesi } from "../skema/index.js";
+import {
+  admin,
+  adminGudang,
+  adminPeran,
+  gudang,
+  kodePemulihanTotp,
+  logAudit,
+  peranIzin,
+  sesi,
+} from "../skema/index.js";
+import { buatPencatatAlert } from "./ttl-tagihan.js";
 
 export interface AdminUntukMasuk {
   readonly id: string;
@@ -26,6 +43,11 @@ export interface SesiAdminAktif {
   readonly kedaluwarsaPada: Date;
   readonly peran: readonly string[];
   readonly izin: readonly string[];
+  /**
+   * T-078b (ADR-0002 K4): cakupan gudang, dibaca ulang setiap permintaan bersama izin (pencabutan langsung
+   * berlaku). `operasional_gudang` → TERBATAS pada `admin_gudang`; selain itu SEMUA.
+   */
+  readonly cakupan: CakupanGudang;
 }
 
 export interface DataAdminBaru {
@@ -89,6 +111,12 @@ export interface RepoAuthAdmin {
   cabutSemuaSesi(adminId: string, sekarang: Date): Promise<void>;
   /** Kejadian login (berhasil/gagal/dikunci) ke `log_audit`, tanpa PII. */
   catatAudit(jenis: string, data: Record<string, unknown>, refId: string | null): Promise<void>;
+  /**
+   * T-078b: alert `ADMIN_TANPA_CAKUPAN` (admin TERBATAS dengan nol gudang membuka rute GUDANG), sekali per hari
+   * WIB per admin (`log_audit` `ALERT_ADMIN_TANPA_CAKUPAN`). true = baru dicatat hari ini (pemanggil menulis log
+   * error/alert); false = sudah tercatat.
+   */
+  catatAlertTanpaCakupan(adminId: string, sekarang: Date): Promise<boolean>;
   jumlahAdmin(): Promise<number>;
   adaNomorHp(nomorHpE164: string): Promise<boolean>;
   buatAdmin(data: DataAdminBaru): Promise<void>;
@@ -252,7 +280,15 @@ export function buatRepoAuthAdmin(db: Db): RepoAuthAdmin {
       const izin = [
         ...new Set(baris.map((b) => b.izin).filter((i): i is string => i !== null)),
       ].sort();
-      return { ...s, peran, izin };
+      const gudangCakupan: GudangCakupan[] = peran.includes(PERAN_OPERASIONAL_GUDANG)
+        ? await db
+            .select({ id: gudang.id, kode: gudang.kodeKonfig, nama: gudang.nama })
+            .from(adminGudang)
+            .innerJoin(gudang, eq(gudang.id, adminGudang.gudangId))
+            .where(eq(adminGudang.adminId, s.adminId))
+            .orderBy(asc(gudang.kodeKonfig))
+        : [];
+      return { ...s, peran, izin, cakupan: tentukanCakupan(peran, gudangCakupan) };
     },
 
     async sentuhSesi(idHash, sekarang) {
@@ -288,6 +324,15 @@ export function buatRepoAuthAdmin(db: Db): RepoAuthAdmin {
         refJenis: refId ? "admin" : null,
         refId,
         data,
+      });
+    },
+
+    async catatAlertTanpaCakupan(adminId, sekarang) {
+      return buatPencatatAlert(db)({
+        kode: "ADMIN_TANPA_CAKUPAN",
+        refJenis: "admin",
+        ref: adminId,
+        jendela: tanggalWib(sekarang),
       });
     },
 
@@ -338,7 +383,15 @@ export function buatRepoAuthAdmin(db: Db): RepoAuthAdmin {
 
 export class GalatGantiPeran extends Error {
   constructor(
-    readonly kode: "TIDAK_ADA" | "OWNER_TERAKHIR" | "PERAN_KOSONG" | "OPERATOR_KOSONG",
+    readonly kode:
+      | "TIDAK_ADA"
+      | "OWNER_TERAKHIR"
+      | "PERAN_KOSONG"
+      | "OPERATOR_KOSONG"
+      | "PERAN_EKSKLUSIF"
+      | "GUDANG_WAJIB"
+      | "GUDANG_DITOLAK"
+      | "GUDANG_TIDAK_ADA",
     pesan: string,
   ) {
     super(pesan);
@@ -346,11 +399,22 @@ export class GalatGantiPeran extends Error {
   }
 }
 
+/** Kode gudang (kode_konfig) dari isian CLI `--gudang k1,k2`: dipangkas, unik, urut. */
+function rapikanKodeGudang(kode: readonly string[] | undefined): string[] | undefined {
+  if (kode === undefined) return undefined;
+  return [...new Set(kode.map((k) => k.trim()).filter((k) => k !== ""))].sort();
+}
+
 /**
  * T-072 AG-01: ganti peran admin lewat CLI operator (belum ada UI kelola admin). Peran lama diganti seluruhnya;
  * owner terakhir tidak bisa kehilangan peran owner (panel tidak boleh tanpa owner). Serial lewat advisory lock.
  * Izin dibaca ulang dari `peran_izin` di setiap permintaan, jadi sesi yang sedang aktif langsung mengikuti peran
  * baru. Tercatat log_audit `ADMIN_PERAN_DIUBAH_CLI` (tanpa PII).
+ *
+ * T-078b (MG-04, spec §5A.1 butir 2–3): `operasional_gudang` eksklusif dan WAJIB `gudang` (kode_konfig, ≥ 1,
+ * semua harus ada); peran lain MENOLAK `gudang`. Cakupan diganti seluruhnya; melepas `operasional_gudang`
+ * menghapus `admin_gudang` di transaksi yang sama. Perubahan cakupan tercatat `ADMIN_CAKUPAN_GUDANG` (kode gudang
+ * sebelum → sesudah). Semua di bawah advisory `admin-peran` (juga diambil trigger eksklusivitas, migrasi 0038).
  */
 export async function gantiPeranAdmin(
   db: Db,
@@ -359,8 +423,15 @@ export async function gantiPeranAdmin(
     readonly peran: readonly string[];
     /** Operator yang menjalankan CLI (--oleh atau user OS); dicatat di log_audit. */
     readonly oleh: string;
+    /** T-078b: kode gudang (kode_konfig) cakupan; wajib untuk `operasional_gudang`, ditolak untuk peran lain. */
+    readonly gudang?: readonly string[] | undefined;
   },
-): Promise<{ readonly sebelum: readonly string[]; readonly sesudah: readonly string[] }> {
+): Promise<{
+  readonly sebelum: readonly string[];
+  readonly sesudah: readonly string[];
+  /** T-078b: kode gudang cakupan sesudah (kosong bila bukan operasional_gudang). */
+  readonly gudang: readonly string[];
+}> {
   const sesudah = [...new Set(m.peran)].sort();
   if (sesudah.length === 0) throw new GalatGantiPeran("PERAN_KOSONG", "Peran wajib diisi.");
   const oleh = m.oleh.trim();
@@ -368,17 +439,58 @@ export async function gantiPeranAdmin(
   if (oleh.length < 1 || oleh.length > 100 || /[\u0000-\u001F\u007F]/.test(oleh)) {
     throw new GalatGantiPeran("OPERATOR_KOSONG", "Nama operator (--oleh) wajib 1–100 karakter.");
   }
+  const operasional = sesudah.includes(PERAN_OPERASIONAL_GUDANG);
+  const kodeGudang = rapikanKodeGudang(m.gudang);
+  if (operasional && sesudah.length > 1) {
+    throw new GalatGantiPeran(
+      "PERAN_EKSKLUSIF",
+      "Peran operasional_gudang tidak bisa digabung dengan peran lain.",
+    );
+  }
+  if (operasional && (kodeGudang === undefined || kodeGudang.length === 0)) {
+    throw new GalatGantiPeran(
+      "GUDANG_WAJIB",
+      "--gudang wajib diisi (kode gudang, pisahkan dengan koma) untuk peran operasional_gudang.",
+    );
+  }
+  if (!operasional && kodeGudang !== undefined) {
+    throw new GalatGantiPeran("GUDANG_DITOLAK", "--gudang hanya untuk peran operasional_gudang.");
+  }
   return db.transaction(async (tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('admin-peran'))`);
     const a = await tx.execute<{ id: string }>(
       sql`SELECT id FROM admin WHERE id = ${m.adminId} FOR UPDATE`,
     );
     if (!a.rows[0]) throw new GalatGantiPeran("TIDAK_ADA", "Admin tidak ditemukan.");
+    const gudangBaru =
+      operasional && kodeGudang
+        ? await tx
+            .select({ id: gudang.id, kode: gudang.kodeKonfig })
+            .from(gudang)
+            .where(inArray(gudang.kodeKonfig, kodeGudang))
+            .orderBy(asc(gudang.kodeKonfig))
+        : [];
+    if (operasional && kodeGudang && gudangBaru.length !== kodeGudang.length) {
+      const ada = new Set(gudangBaru.map((g) => g.kode));
+      throw new GalatGantiPeran(
+        "GUDANG_TIDAK_ADA",
+        `Gudang tidak ditemukan: ${kodeGudang.filter((k) => !ada.has(k)).join(", ")}.`,
+      );
+    }
     const lama = await tx
       .select({ p: adminPeran.peranKode })
       .from(adminPeran)
       .where(eq(adminPeran.adminId, m.adminId));
     const sebelum = lama.map((x) => x.p).sort();
+    const gudangLama = (
+      await tx
+        .select({ kode: gudang.kodeKonfig })
+        .from(adminGudang)
+        .innerJoin(gudang, eq(gudang.id, adminGudang.gudangId))
+        .where(eq(adminGudang.adminId, m.adminId))
+    )
+      .map((g) => g.kode)
+      .sort();
     if (sebelum.includes("owner") && !sesudah.includes("owner")) {
       const n = await tx.execute<{ n: number }>(sql`
         SELECT count(DISTINCT ap.admin_id)::int AS n FROM admin_peran ap JOIN admin ad ON ad.id = ap.admin_id
@@ -387,8 +499,15 @@ export async function gantiPeranAdmin(
         throw new GalatGantiPeran("OWNER_TERAKHIR", "Owner terakhir tidak bisa dilepas perannya.");
       }
     }
+    // Cakupan lama dihapus lebih dulu: peran baru bukan operasional_gudang → tidak ada baris tersisa.
+    await tx.delete(adminGudang).where(eq(adminGudang.adminId, m.adminId));
     await tx.delete(adminPeran).where(eq(adminPeran.adminId, m.adminId));
     await tx.insert(adminPeran).values(sesudah.map((p) => ({ adminId: m.adminId, peranKode: p })));
+    if (gudangBaru.length > 0) {
+      await tx
+        .insert(adminGudang)
+        .values(gudangBaru.map((g) => ({ adminId: m.adminId, gudangId: g.id, dibuatOleh: oleh })));
+    }
     await tx.insert(logAudit).values({
       jenis: "ADMIN_PERAN_DIUBAH_CLI",
       aktor: "SISTEM",
@@ -396,6 +515,17 @@ export async function gantiPeranAdmin(
       refId: m.adminId,
       data: { sebelum, sesudah, oleh },
     });
-    return { sebelum, sesudah };
+    const gudangSesudah = gudangBaru.map((g) => g.kode);
+    if (JSON.stringify(gudangLama) !== JSON.stringify(gudangSesudah)) {
+      // Hanya kode gudang (tanpa PII).
+      await tx.insert(logAudit).values({
+        jenis: "ADMIN_CAKUPAN_GUDANG",
+        aktor: "SISTEM",
+        refJenis: "admin",
+        refId: m.adminId,
+        data: { sebelum: gudangLama, sesudah: gudangSesudah, oleh },
+      });
+    }
+    return { sebelum, sesudah, gudang: gudangSesudah };
   });
 }

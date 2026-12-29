@@ -658,9 +658,9 @@ describe.skipIf(!URL_ADMIN)("T-078a reservasi, pra-cek, sinkron vs picking (fixt
   it("TC-MG-028: periksa-multi-gudang — data bersih → 0; tiap aturan dilanggar → hitungan benar; tidak menulis apa pun", async () => {
     const bersih = await periksaMultiGudang(db);
     expect(bersih.temuan.filter((t) => t.jumlah > 0)).toEqual([]);
+    // T-078b: tabel admin_gudang sudah ada → aturan admin tidak lagi dilewati.
     expect(bersih.temuan.filter((t) => t.dilewati !== undefined).map((t) => t.aturan)).toEqual([
       "PAKET_DAFTAR_ANTAR_GUDANG_NULL",
-      "ADMIN_OPERASIONAL_GUDANG_TANPA_CAKUPAN",
     ]);
     expect(teksTemuanMultiGudang(bersih).at(-1)).toBe("Pra-cek multi-gudang: bersih.");
 

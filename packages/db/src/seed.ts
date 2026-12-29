@@ -224,6 +224,8 @@ export const SEED_PERAN: readonly (readonly [kode: string, nama: string])[] = [
   ["admin", "Admin"],
   ["operasional_senior", "Operasional senior"],
   ["cs", "Customer service"],
+  // T-078b (F2-09): cakupan gudang di `admin_gudang`; eksklusif (trigger migrasi 0038).
+  ["operasional_gudang", "Operasional gudang"],
 ];
 
 /**
@@ -245,6 +247,20 @@ export const SEED_IZIN_CS: readonly string[] = [
   "pii.lihat",
 ];
 
+/**
+ * T-078b (MG-03 bawaan: `pii.lihat` + `pengiriman.unduh_kontak` dibatasi cakupan; tanpa retur & laporan): peran
+ * `operasional_gudang`. Semua rute admin selain DIRI/GUDANG tetap 403 bagi peran ini (cakupan TERBATAS).
+ * `stok.impor` menyusul di T-079.
+ */
+export const SEED_IZIN_OPERASIONAL_GUDANG: readonly string[] = [
+  "stok.ubah",
+  "pengiriman.lihat",
+  "pengiriman.ubah_status",
+  "pengiriman.serah_kode",
+  "pengiriman.unduh_kontak",
+  "pii.lihat",
+];
+
 /** Pasangan peran → izin hasil seed (dipakai seed & tes). */
 export function pasanganPeranIzinSeed(): { peranKode: string; izinKode: string }[] {
   const hasil = SEED_IZIN.flatMap(([kode, , hanyaOwner]) => {
@@ -254,6 +270,9 @@ export function pasanganPeranIzinSeed(): { peranKode: string; izinKode: string }
     return peranIzin.map((p) => ({ peranKode: p, izinKode: kode }));
   });
   for (const kode of SEED_IZIN_CS) hasil.push({ peranKode: "cs", izinKode: kode });
+  for (const kode of SEED_IZIN_OPERASIONAL_GUDANG) {
+    hasil.push({ peranKode: "operasional_gudang", izinKode: kode });
+  }
   return hasil;
 }
 
