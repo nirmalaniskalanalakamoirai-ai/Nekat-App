@@ -42,6 +42,10 @@ export const SKEMA_ANTREAN_BAWAAN = "pgboss";
 export const FUNGSI_KHUSUS_PEMILIK = [
   "public.anonimkan_akun(uuid)",
   "public.pangkas_webhook_payload(timestamptz)",
+  // T-075a (O4): pewaris lingkaran jalur SISTEM (trigger hapus akun di dalam `anonimkan_akun`); aplikasi tidak
+  // memanggilnya. Tanpa EXECUTE, UPDATE akun → DIHAPUS oleh role app (di luar `anonimkan_akun`) gagal tertutup.
+  "public.lingkaran_pindah_pemilik(uuid)",
+  "public.lingkaran_akun_dihapus()",
 ] as const;
 
 const POLA_NAMA = /^[a-z_][a-z0-9_]{0,62}$/;

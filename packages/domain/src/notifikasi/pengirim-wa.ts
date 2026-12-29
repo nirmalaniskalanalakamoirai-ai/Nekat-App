@@ -344,6 +344,19 @@ const POLA_URL = /(https?:\/\/|www\.|wa\.me|[a-z0-9-]+\.(com|id|net|org|me|co|li
 const POLA_DERET_ANGKA = /\d{6,}/;
 
 /**
+ * T-075a: teks bebas buatan pengguna (nama grup / nama lingkaran) dirapikan ke satu baris: karakter kendali
+ * (baris baru, tab, …) jadi spasi, spasi beruntun disatukan, lalu di-trim. Aturan SAMA dengan sanitasi WA.
+ */
+export function rapikanTeksSatuBaris(s: string): string {
+  return s.replace(POLA_KENDALI, " ").replace(/\s+/g, " ").trim();
+}
+
+/** T-010 §1.1: true bila teks memuat pola URL atau deret angka ≥ 6 (nomor HP/link disisipkan lewat nama). */
+export function memuatUrlAtauNomor(s: string): boolean {
+  return POLA_URL.test(s) || POLA_DERET_ANGKA.test(s.replace(/[\s.-]/g, ""));
+}
+
+/**
  * Sanitasi nama grup untuk variabel WA (T-010 §1.1): buang baris baru/tab, maks 30 karakter, tolak URL dan
  * deret angka ≥ 6 (nomor HP/link lewat nama grup). Kosong/ditolak → "Belanja Bareng" (TC-NJ-26).
  */

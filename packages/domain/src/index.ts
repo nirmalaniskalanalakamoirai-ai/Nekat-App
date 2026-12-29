@@ -13,6 +13,7 @@ export * from "./pembayaran/index.js";
 export * from "./saldo/index.js";
 export * from "./legal/index.js";
 export * from "./grup/index.js";
+export * from "./lingkaran/index.js";
 export * from "./ongkir/index.js";
 export * from "./promo/index.js";
 export * from "./checkout/index.js";

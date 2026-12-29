@@ -12,7 +12,8 @@ import { ruteAlamat, type OpsiRuteAlamat } from "./alamat/rute.js";
 import { ruteCheckout, type OpsiRuteCheckout } from "./checkout/rute.js";
 import { ruteCod, type OpsiRuteCod } from "./cod/rute.js";
 import { rutePesananIndividu, type OpsiRutePesananIndividu } from "./pesanan-individu/rute.js";
-import { ruteGrup, type OpsiRuteGrup } from "./grup/rute.js";
+import { buatPembatasGrup, ruteGrup, type OpsiRuteGrup } from "./grup/rute.js";
+import { ruteLingkaran, type OpsiRuteLingkaran } from "./lingkaran/rute.js";
 import type { LayananKatalog } from "./katalog/layanan.js";
 import type { LayananPromoKatalog } from "./katalog/promo.js";
 import { ruteKatalog, type PenentuKonteksHarga } from "./katalog/rute.js";
@@ -64,7 +65,11 @@ export const REDAKSI_LOG = [
 export function samarkanUrlLog(url: string): string {
   const tanpaQuery = url.split("?")[0] ?? "";
   // `/api/grup/saya` (T-027) bukan kode: dibiarkan agar log tetap bisa dibaca.
-  return tanpaQuery.replace(/^\/+api\/+grup\/+(?!saya(?:\/|$))[^/?]+/i, "/api/grup/[kode]");
+  // T-075a: id lingkaran juga disamarkan (`/api/lingkaran/[id]`; `tawaran` bukan id) agar baris log akses yang
+  // memuat id lingkaran tidak pernah ada.
+  return tanpaQuery
+    .replace(/^\/+api\/+grup\/+(?!saya(?:\/|$))[^/?]+/i, "/api/grup/[kode]")
+    .replace(/^\/+api\/+lingkaran\/+(?!tawaran(?:\/|$))[^/?]+/i, "/api/lingkaran/[id]");
 }
 
 /** Serializer `req` log akses: seperti bawaan Fastify, dengan URL disamarkan. */
@@ -202,6 +207,11 @@ export interface OpsiApp {
    * 401. Tanpa repo: 503 setelah lolos autentikasi.
    */
   readonly akun?: OpsiRuteAkun | null;
+  /**
+   * T-075a Lingkaran Belanja. Tanpa `autentikasi` rute selalu 401; tanpa repo 503; flag `fitur.lingkaran` mati →
+   * 404. Batas laju memakai ember GR-03 yang SAMA dengan rute grup (`grup.batas`).
+   */
+  readonly lingkaran?: Omit<OpsiRuteLingkaran, "pembatas"> | null;
 }
 
 const skemaGalat = z.object({ kode: z.string(), pesan: z.string() });
@@ -410,7 +420,13 @@ export function buatApp(opsi: OpsiApp = {}) {
   void app.register(ruteWebhookXendit, opsi.webhookXendit ?? { layanan: null, periksaToken: null });
 
   // T-022a grup & keranjang grup. Ditolak 401 sampai login pembeli (T-016).
-  void app.register(ruteGrup, opsi.grup ?? { layanan: null });
+  // T-075a: ember batas laju GR-03 satu instance untuk rute grup & lingkaran (enumerasi `:kode`/`:id` bersama).
+  const pembatasGrup = opsi.grup?.pembatas ?? buatPembatasGrup(opsi.grup?.batas);
+  void app.register(ruteGrup, { ...(opsi.grup ?? { layanan: null }), pembatas: pembatasGrup });
+  void app.register(ruteLingkaran, {
+    ...(opsi.lingkaran ?? { repo: null, batas: null, originDiizinkan: [] }),
+    pembatas: pembatasGrup,
+  });
 
   // T-031 pratinjau ongkir (antar rumah / drop point). Ditolak 401 sampai login pembeli (T-016).
   void app.register(ruteOngkir, opsi.ongkir ?? { layanan: null });

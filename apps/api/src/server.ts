@@ -37,6 +37,7 @@ import {
   buatRepoStatusPesanan,
   buatRepoKodeAmbil,
   buatRepoGrup,
+  buatRepoLingkaran,
   buatRepoKatalog,
   buatRepoKonfirmasi,
   buatRepoMasukPembeli,
@@ -59,6 +60,7 @@ import {
   type RepoSaldo,
 } from "@nekat/db";
 import {
+  bacaBatasLingkaran,
   batasUsiaModalP10,
   KONFIGURASI_HARGA_BAWAAN,
   LayananBayar,
@@ -77,6 +79,7 @@ import type { OpsiRutePesananIndividu } from "./pesanan-individu/rute.js";
 import { LayananGrup } from "./grup/layanan.js";
 import { buatKonteksHargaSesi } from "./katalog/konteks-sesi.js";
 import { BATAS_GRUP_BAWAAN, type OpsiRuteGrup } from "./grup/rute.js";
+import type { OpsiRuteLingkaran } from "./lingkaran/rute.js";
 import { LayananKatalog } from "./katalog/layanan.js";
 import { LayananPromoKatalog, sumberDampakKatalog } from "./katalog/promo.js";
 import { LayananLegalPg, type LayananLegal } from "./legal/layanan.js";
@@ -526,6 +529,17 @@ const grup: OpsiRuteGrup = {
   },
 };
 
+// T-075a Lingkaran Belanja: batas teknis = env `LINGKARAN_MAKS_*` (F2-33) TANPA nilai bawaan; kosong / tidak sah →
+// bagian fitur terkait gagal tertutup (503), API tetap jalan. Flag `fitur.lingkaran` di tabel konfigurasi (mati →
+// 404). Ember batas laju = ember rute grup (GR-03).
+const batasLingkaran = bacaBatasLingkaran(process.env);
+const lingkaran: Omit<OpsiRuteLingkaran, "pembatas"> = {
+  repo: db ? buatRepoLingkaran(db) : null,
+  batas: batasLingkaran.batas,
+  originDiizinkan: masuk?.originDiizinkan ?? [],
+  ...autentikasiPembeli,
+};
+
 let lokasi;
 try {
   lokasi = await muatKonfigLokasi(env.data.LOKASI_CONFIG);
@@ -630,6 +644,7 @@ const app = buatApp({
   legal,
   webhookXendit,
   grup,
+  lingkaran,
   ongkir,
   checkout,
   pesananIndividu,
@@ -648,6 +663,13 @@ if (galatLegal)
   app.log.error({ legal: galatLegal }, "legal: manifes/berkas tidak bisa dibaca: rute legal 503");
 else if (!legal) app.log.warn("DATABASE_URL belum diisi: rute legal & persetujuan menjawab 503");
 if (!lokasi) app.log.warn("config/lokasi.json belum ada: rute zona menjawab 503");
+for (const p of batasLingkaran.peringatan) {
+  // Nama variabel & alasan saja (bukan nilainya).
+  app.log.warn(
+    { alert: "KONFIGURASI_TIDAK_VALID", env: p.env, alasan: p.alasan },
+    "lingkaran: batas env kosong/tidak sah, bagian fitur terkait gagal tertutup (503)",
+  );
+}
 if (!penyandiKodeAmbil) {
   app.log.warn(
     "KODE_AMBIL_KUNCI belum diisi: kode ambil drop point nonaktif (pembeli 503, serah hanya tanpa kode + TOTP)",

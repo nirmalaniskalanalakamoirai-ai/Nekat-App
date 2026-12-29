@@ -239,6 +239,8 @@ export {
 } from "./repo/persetujuan-legal.js";
 // T-022a: engine grup inti (buat/gabung/keluar, keranjang grup, syarat grup).
 export { buatRepoGrup, KUNCI_KONFIG_GRUP, type OpsiRepoGrup } from "./repo/grup.js";
+// T-075a: Lingkaran Belanja (simpan, persetujuan, keluar, bacaan). Port `RepoLingkaran` di @nekat/domain.
+export { buatRepoLingkaran, type OpsiRepoLingkaran } from "./repo/lingkaran.js";
 // T-031: armada & tarif ongkir (panel admin, versi append-only) + data pratinjau ongkir pembeli.
 export {
   buatRepoAdminOngkir,
