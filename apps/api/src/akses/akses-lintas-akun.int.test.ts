@@ -1270,11 +1270,44 @@ describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQ
     }
     expect(gagal).toEqual([]);
     expect(await jejakOps()).toBe(sebelum);
-    // Admin SEMUA (owner) di rute GET yang sama tidak pernah mendapat 403 TANPA_IZIN.
-    for (const r of global.filter((x) => x.method === "GET")) {
-      const res = await mintaAdmin(adminOwner, r.method, isiParam(r.path));
-      expect(res.body === BODI_TANPA_IZIN, `${r.kunci} owner`).toBe(false);
+    // Admin SEMUA (owner) di rute GET yang sama: status PERSIS (id acak → 404, parameter wajib kosong → 400,
+    // repo tak dirangkai di app uji ini → 503); tidak pernah 403.
+    const STATUS_SEMUA: Readonly<Record<string, number>> = {
+      "GET /api/admin/cod/akun/:id": 404,
+      "GET /api/admin/cod/ambang": 200,
+      "GET /api/admin/cod/pesanan/:id": 404,
+      "GET /api/admin/cod/pesanan": 200,
+      "GET /api/admin/cod/retur": 200,
+      "GET /api/admin/cod": 200,
+      "GET /api/admin/grup-opsi": 200,
+      "GET /api/admin/grup/:id": 404,
+      "GET /api/admin/grup": 200,
+      "GET /api/admin/harga/produk/:id": 404,
+      "GET /api/admin/harga": 200,
+      "GET /api/admin/impor-produk/template": 200,
+      "GET /api/admin/kategori": 200,
+      "GET /api/admin/laporan/:tanggal": 400,
+      "GET /api/admin/laporan": 200,
+      "GET /api/admin/log": 200,
+      "GET /api/admin/ongkir": 200,
+      "GET /api/admin/pengiriman/slot/:id": 404,
+      "GET /api/admin/pengiriman/slot": 200,
+      "GET /api/admin/pesanan": 200,
+      "GET /api/admin/produk/:id": 404,
+      "GET /api/admin/produk": 200,
+      "GET /api/admin/promo": 200,
+      "GET /api/admin/slot": 200,
+      "GET /api/admin/stok": 400,
+      "GET /api/admin/tinjauan/:id/operasi": 503,
+      "GET /api/admin/tinjauan": 200,
+    };
+    const getGlobal = global.filter((x) => x.method === "GET");
+    expect(getGlobal.map((r) => r.kunci).sort()).toEqual(Object.keys(STATUS_SEMUA).sort());
+    const statusSemua: Record<string, number> = {};
+    for (const r of getGlobal) {
+      statusSemua[r.kunci] = (await mintaAdmin(adminOwner, r.method, isiParam(r.path))).statusCode;
     }
+    expect(statusSemua).toEqual(STATUS_SEMUA);
     // MG-12: /log GLOBAL → operasional_gudang 403.
     expect((await mintaAdmin(adminOps, "GET", "/api/admin/log")).statusCode).toBe(403);
     // DIRI tetap lolos: /saya memuat cakupan TERBATAS.

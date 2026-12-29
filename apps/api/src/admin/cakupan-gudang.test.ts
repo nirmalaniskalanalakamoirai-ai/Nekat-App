@@ -4,9 +4,9 @@
 // izin → validasi body; GUDANG di luar cakupan → 404 identik; nol cakupan → 403 + alert sekali per hari.
 // SEMUA DATA FIKTIF.
 import type { FastifyInstance } from "fastify";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { buatApp } from "../app.js";
-import { buatAdminBaru } from "./buat-admin.js";
+import { buatAdminBaru, GalatBuatAdmin } from "./buat-admin.js";
 import { COOKIE_PRA, COOKIE_SESI } from "./http-util.js";
 import { buatRahasiaTotp, kodeTotp, langkahTotp, type ParameterScrypt } from "./kripto.js";
 import { LayananAuthAdmin } from "./layanan-auth.js";
@@ -276,5 +276,53 @@ describe("T-078b cakupan gudang admin (hook runtime, repo palsu)", () => {
     l.repo.aturPeran(l.staf, ["admin"]);
     expect((await l.minta(terbatas, "GET", "/api/admin/uji/tanpa-kelas")).statusCode).toBe(200);
     await l.app.close();
+  });
+
+  it("audit O4: ruteUji ditolak saat NODE_ENV=production (plugin admin gagal dirakit)", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    try {
+      const repo = new RepoAuthPalsu();
+      const app = buatApp({
+        logger: false,
+        admin: {
+          auth: new LayananAuthAdmin({ repo, konfig: KONFIG_UJI, scrypt: SCRYPT_UJI }),
+          katalog: repoKatalogPalsu(),
+          sumberInventori: "local",
+          originDiizinkan: KONFIG_UJI.originDiizinkan,
+          ruteUji: () => undefined,
+        },
+      });
+      await expect(app.ready()).rejects.toThrow(/ruteUji hanya untuk tes/);
+      await app.close().catch(() => undefined);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("review: buat admin dengan peran operasional_gudang ditolak (arahkan ke peran --gudang)", async () => {
+    const jam = new Date("2026-12-29T03:00:00Z");
+    const repo = new RepoAuthPalsu();
+    const rahasia = buatRahasiaTotp();
+    const dasar = {
+      nama: "Uji",
+      kataSandi: SANDI,
+      rahasiaTotp: rahasia,
+      kodeKonfirmasi: kodeTotp(rahasia, langkahTotp(jam)),
+    };
+    await buatAdminBaru(
+      repo,
+      KONFIG_UJI,
+      { ...dasar, nomorHpE164: HP_OWNER, peran: "owner" },
+      { sekarang: jam, scrypt: SCRYPT_UJI },
+    );
+    const p = buatAdminBaru(
+      repo,
+      KONFIG_UJI,
+      { ...dasar, nomorHpE164: HP_STAF, peran: "operasional_gudang" },
+      { sekarang: jam, scrypt: SCRYPT_UJI },
+    );
+    await expect(p).rejects.toBeInstanceOf(GalatBuatAdmin);
+    await expect(p).rejects.toThrow(/peran --peran operasional_gudang --gudang/);
+    expect(repo.admin.size).toBe(1);
   });
 });

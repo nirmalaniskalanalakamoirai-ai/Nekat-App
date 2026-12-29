@@ -12,8 +12,7 @@
 //                                                            lain; tercatat log_audit ADMIN_CAKUPAN_GUDANG)
 //
 // Peran (AG-01, keputusan.md §17 sementara): owner | admin | operasional_senior | cs (+ T-078b operasional_gudang,
-// cakupan per gudang; `buat --peran operasional_gudang` membuat admin TANPA cakupan = tanpa akses sampai `peran
-// --gudang` dijalankan). `grup.batalkan` &
+// cakupan per gudang; hanya lewat `peran --gudang`, `buat --peran operasional_gudang` ditolak). `grup.batalkan` &
 // `slot.batalkan` hanya owner + operasional_senior; cs baca saja + kontak penuh tercatat (AG-06). Belum ada UI
 // kelola admin di panel → ganti peran lewat CLI ini (tercatat log_audit; owner terakhir tidak bisa dilepas).
 //
@@ -113,6 +112,11 @@ if (perintah !== "peran" && values.gudang !== undefined) {
   keluarGalat("--gudang hanya untuk perintah peran (peran operasional_gudang).");
 }
 const peran = values.peran ?? "owner";
+if (perintah === "buat" && peran === "operasional_gudang") {
+  keluarGalat(
+    "Peran operasional_gudang tidak bisa dipakai saat membuat admin. Buat dengan peran lain, lalu jalankan: cli-admin.js peran --hp … --peran operasional_gudang --gudang <kode>.",
+  );
+}
 const daftarPeran = peran
   .split(",")
   .map((p) => p.trim())
@@ -248,11 +252,6 @@ try {
     kodeKonfirmasi: kode,
   });
   console.log(`\nAdmin dibuat (id ${hasil.id}, peran ${peran}).`);
-  if (peran === "operasional_gudang") {
-    console.log(
-      "Admin ini belum punya cakupan gudang (tanpa akses). Jalankan: cli-admin.js peran --peran operasional_gudang --gudang <kode>.",
-    );
-  }
   console.log("=== Kode pemulihan (tampil sekali, simpan di password manager tim) ===");
   for (const k of hasil.kodePemulihan) console.log(`  ${k}`);
 } catch (err) {

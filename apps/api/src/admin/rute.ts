@@ -340,6 +340,11 @@ function tanpaUndefined<T extends Record<string, unknown>>(
 
 export const ruteAdmin: FastifyPluginCallbackZod<OpsiRuteAdmin> = (r, opsi, selesai) => {
   const { auth, katalog } = opsi;
+  // Audit O4: kait rute khusus tes tidak boleh hidup di production.
+  if (opsi.ruteUji !== undefined && process.env["NODE_ENV"] === "production") {
+    selesai(new Error("ruteUji hanya untuk tes; tidak boleh diisi saat NODE_ENV=production"));
+    return;
+  }
   const batasMasuk = new BatasLaju({ maks: opsi.batasMasukPerMenit ?? 10, jendelaMs: 60_000 });
   const batasUmum = new BatasLaju({ maks: opsi.batasUmumPerMenit ?? 300, jendelaMs: 60_000 });
   const batasMasukGlobal = new BatasLaju({

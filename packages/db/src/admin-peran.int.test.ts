@@ -314,6 +314,132 @@ describe.skipIf(!URL_ADMIN)("ganti peran admin T-072 (PostgreSQL nyata)", () => 
       expect(n[0]?.["id"]).toBe(3);
     });
 
+    it("audit O1: perubahan admin_peran / admin_gudang di REPEATABLE READ atau SERIALIZABLE ditolak (gagal tertutup)", async () => {
+      const target = await f.satu(
+        "INSERT INTO admin (nama, nomor_hp_e164) VALUES ('Ops Iso', '+6281300007207') RETURNING id",
+      );
+      for (const iso of ["REPEATABLE READ", "SERIALIZABLE"]) {
+        const k = await f.db.$client.connect();
+        try {
+          await k.query(`BEGIN ISOLATION LEVEL ${iso}`);
+          await expect(
+            k.query(`INSERT INTO admin_peran (admin_id, peran_kode) VALUES ($1, 'cs')`, [target]),
+          ).rejects.toMatchObject({ code: "23514", message: /READ COMMITTED/ });
+          await k.query("ROLLBACK");
+          await k.query(`BEGIN ISOLATION LEVEL ${iso}`);
+          await expect(
+            k.query(
+              `INSERT INTO admin_gudang (admin_id, gudang_id, dibuat_oleh) VALUES ($1, $2, 'x')`,
+              [target, f.id.gudang],
+            ),
+          ).rejects.toMatchObject({ code: "23514", message: /READ COMMITTED/ });
+          await k.query("ROLLBACK");
+        } finally {
+          k.release();
+        }
+      }
+      expect(await peran(target)).toEqual([]);
+      // READ COMMITTED (bawaan) tetap jalan.
+      await f.q(`INSERT INTO admin_peran (admin_id, peran_kode) VALUES ($1, 'cs')`, [target]);
+      expect(await peran(target)).toEqual(["cs"]);
+    });
+
+    it("audit O2: DELETE/UPDATE langsung baris operasional_gudang → admin_gudang ikut terhapus di transaksi yang sama", async () => {
+      const kodeA = await kodeGudang(f.id.gudang);
+      await gantiPeranAdmin(f.db, {
+        adminId: ops,
+        peran: ["operasional_gudang"],
+        oleh: "uji",
+        gudang: [kodeA],
+      });
+      expect(await cakupan(ops)).toEqual([kodeA]);
+      await f.q(`DELETE FROM admin_peran WHERE admin_id = $1`, [ops]);
+      expect(await cakupan(ops)).toEqual([]);
+      // UPDATE peran operasional_gudang → peran lain juga melepas cakupan.
+      await gantiPeranAdmin(f.db, {
+        adminId: ops,
+        peran: ["operasional_gudang"],
+        oleh: "uji",
+        gudang: [kodeA],
+      });
+      await f.q(`UPDATE admin_peran SET peran_kode = 'cs' WHERE admin_id = $1`, [ops]);
+      expect(await cakupan(ops)).toEqual([]);
+      // Rollback → cakupan kembali utuh (dalam transaksi yang sama).
+      await gantiPeranAdmin(f.db, {
+        adminId: ops,
+        peran: ["operasional_gudang"],
+        oleh: "uji",
+        gudang: [kodeA],
+      });
+      const k = await f.db.$client.connect();
+      try {
+        await k.query("BEGIN");
+        await k.query(`DELETE FROM admin_peran WHERE admin_id = $1`, [ops]);
+        await k.query("ROLLBACK");
+      } finally {
+        k.release();
+      }
+      expect(await cakupan(ops)).toEqual([kodeA]);
+      expect(
+        (await periksaMultiGudang(f.db)).temuan.find(
+          (t) => t.aturan === "ADMIN_OPERASIONAL_GUDANG_TANPA_CAKUPAN",
+        )?.jumlah,
+      ).toBe(0);
+    });
+
+    it("review: UPDATE admin_gudang SET admin_id = admin non-operasional → ditolak", async () => {
+      // ops masih operasional_gudang bercakupan gudang A (tes sebelumnya); staf = cs + operasional_senior.
+      await expect(
+        f.q(`UPDATE admin_gudang SET admin_id = $1 WHERE admin_id = $2`, [staf, ops]),
+      ).rejects.toMatchObject({ code: "23514" });
+      expect(await cakupan(staf)).toEqual([]);
+      expect((await cakupan(ops)).length).toBe(1);
+    });
+
+    it("audit O3: gudang nonaktif tidak bisa ditugaskan; cakupan sesi menyaring gudang nonaktif", async () => {
+      const mati = await f.satu(
+        `INSERT INTO gudang (kode_konfig, nama, jenis, aktif) VALUES ('g-peran-mati', 'Gudang Mati', 'CABANG', false) RETURNING id`,
+      );
+      await expect(
+        gantiPeranAdmin(f.db, {
+          adminId: ops,
+          peran: ["operasional_gudang"],
+          oleh: "uji",
+          gudang: ["g-peran-mati", "g-peran-2"],
+        }),
+      ).rejects.toMatchObject({ kode: "GUDANG_NONAKTIF", message: /g-peran-mati/ });
+      await gantiPeranAdmin(f.db, {
+        adminId: ops,
+        peran: ["operasional_gudang"],
+        oleh: "uji",
+        gudang: ["g-peran-2"],
+      });
+      const repo = buatRepoAuthAdmin(f.db);
+      const idHash = Buffer.alloc(32, 7);
+      await repo.buatSesi({
+        idHash,
+        adminId: ops,
+        faktorKeduaPada: new Date(),
+        kedaluwarsaPada: new Date(Date.now() + 3_600_000),
+        sekarang: new Date(),
+      });
+      expect((await repo.cariSesi(idHash, new Date(), 30))?.cakupan).toMatchObject({
+        jenis: "TERBATAS",
+        gudang: [{ kode: "g-peran-2" }],
+      });
+      // Gudang cakupan dinonaktifkan (sinkron --paksa) → cakupan efektif kosong (gagal tertutup).
+      await f.q(`UPDATE gudang SET aktif = false WHERE id = $1`, [gudangLain]);
+      try {
+        expect((await repo.cariSesi(idHash, new Date(), 30))?.cakupan).toEqual({
+          jenis: "TERBATAS",
+          gudang: [],
+        });
+      } finally {
+        await f.q(`UPDATE gudang SET aktif = true WHERE id = $1`, [gudangLain]);
+      }
+      expect(mati).toBeTruthy();
+    });
+
     it("pra-cek: operasional_gudang tanpa cakupan & bergabung peran lain dilaporkan (id tanpa PII)", async () => {
       const temuan = async () =>
         Object.fromEntries(

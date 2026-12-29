@@ -11,9 +11,15 @@
 --      `admin-peran` (sama dengan `gantiPeranAdmin`), lalu menolak admin yang memegang `operasional_gudang` bersama
 --      peran lain. AFTER ROW: baris lain dari perintah yang sama sudah terlihat; advisory menyerialkan dua transaksi
 --      yang menambah peran berbeda (READ COMMITTED: setiap query plpgsql memakai snapshot baru sesudah kunci).
+--      Audit O1 (CWE-362): di REPEATABLE READ/SERIALIZABLE snapshot transaksi tetap, sehingga baris yang baru di-commit
+--      transaksi lain sesudah kunci didapat TIDAK terlihat → pemeriksaan bisa dilewati. Trigger menolak (gagal
+--      tertutup) bila `transaction_isolation` ≠ 'read committed'. Semua jalur aplikasi/CLI memakai READ COMMITTED.
 --   4. `admin_gudang_butuh_peran` (BEFORE INSERT OR UPDATE ON admin_gudang): admin wajib berperan
---      `operasional_gudang` (di bawah advisory yang sama). Melepas peran menghapus baris `admin_gudang` di transaksi
---      yang sama (kode `gantiPeranAdmin`).
+--      `operasional_gudang` (di bawah advisory yang sama, juga hanya READ COMMITTED).
+--   5. Audit O2 `admin_peran_lepas_cakupan` (AFTER DELETE OR UPDATE ON admin_peran): baris `operasional_gudang` yang
+--      dihapus / diubah menjadi peran lain / dipindah admin → `admin_gudang` admin lama dihapus di transaksi yang sama
+--      (tidak ada cakupan yatim, apa pun jalurnya; `gantiPeranAdmin` juga menghapusnya lebih dulu). TRUNCATE
+--      `admin_peran` ditolak (`tolak_truncate`, pola 0025) karena melewati trigger baris DELETE.
 -- `log_audit.jenis` tidak dibatasi CHECK: jenis baru `ADMIN_CAKUPAN_GUDANG`, `ALERT_ADMIN_TANPA_CAKUPAN`.
 -- NOMOR: 0039 (sesudah 0038_lingkaran_t075a di main). `when` 1799200000000 > 0038 (1799100000000).
 
@@ -46,6 +52,10 @@ CREATE INDEX "admin_gudang_gudang_idx" ON "admin_gudang" ("gudang_id");
 CREATE OR REPLACE FUNCTION admin_peran_operasional_eksklusif() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
 BEGIN
+  IF current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'admin_peran: perubahan peran wajib di READ COMMITTED (sekarang %), O1',
+      current_setting('transaction_isolation') USING ERRCODE = 'check_violation';
+  END IF;
   PERFORM pg_advisory_xact_lock(hashtext('admin-peran'));
   IF EXISTS (SELECT 1 FROM admin_peran WHERE admin_id = NEW.admin_id AND peran_kode = 'operasional_gudang')
      AND EXISTS (SELECT 1 FROM admin_peran WHERE admin_id = NEW.admin_id AND peran_kode <> 'operasional_gudang')
@@ -64,6 +74,10 @@ CREATE TRIGGER "admin_peran_operasional_eksklusif" AFTER INSERT OR UPDATE ON "ad
 CREATE OR REPLACE FUNCTION admin_gudang_butuh_peran() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
 BEGIN
+  IF current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'admin_gudang: perubahan cakupan wajib di READ COMMITTED (sekarang %), O1',
+      current_setting('transaction_isolation') USING ERRCODE = 'check_violation';
+  END IF;
   PERFORM pg_advisory_xact_lock(hashtext('admin-peran'));
   IF NOT EXISTS (SELECT 1 FROM admin_peran WHERE admin_id = NEW.admin_id AND peran_kode = 'operasional_gudang')
   THEN
@@ -75,3 +89,22 @@ END $$;
 --> statement-breakpoint
 CREATE TRIGGER "admin_gudang_butuh_peran" BEFORE INSERT OR UPDATE ON "admin_gudang"
   FOR EACH ROW EXECUTE FUNCTION admin_gudang_butuh_peran();
+--> statement-breakpoint
+
+-- 5. Lepas peran → cakupan ikut terhapus -----------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION admin_peran_lepas_cakupan() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
+BEGIN
+  IF OLD.peran_kode = 'operasional_gudang'
+     AND (TG_OP = 'DELETE' OR NEW.peran_kode <> 'operasional_gudang' OR NEW.admin_id <> OLD.admin_id) THEN
+    DELETE FROM admin_gudang WHERE admin_id = OLD.admin_id;
+  END IF;
+  RETURN NULL;
+END $$;
+--> statement-breakpoint
+CREATE TRIGGER "admin_peran_lepas_cakupan" AFTER DELETE OR UPDATE ON "admin_peran"
+  FOR EACH ROW EXECUTE FUNCTION admin_peran_lepas_cakupan();
+--> statement-breakpoint
+-- TRUNCATE melewati trigger baris DELETE di atas (cakupan yatim) → ditolak, pola 0025 (pagar pengerasan DB).
+CREATE TRIGGER "admin_peran_tolak_truncate" BEFORE TRUNCATE ON "admin_peran"
+  FOR EACH STATEMENT EXECUTE FUNCTION tolak_truncate();

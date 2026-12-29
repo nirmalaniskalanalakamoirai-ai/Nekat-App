@@ -285,7 +285,8 @@ export function buatRepoAuthAdmin(db: Db): RepoAuthAdmin {
             .select({ id: gudang.id, kode: gudang.kodeKonfig, nama: gudang.nama })
             .from(adminGudang)
             .innerJoin(gudang, eq(gudang.id, adminGudang.gudangId))
-            .where(eq(adminGudang.adminId, s.adminId))
+            // Audit O3: gudang nonaktif tidak memberi cakupan (gagal tertutup).
+            .where(and(eq(adminGudang.adminId, s.adminId), eq(gudang.aktif, true)))
             .orderBy(asc(gudang.kodeKonfig))
         : [];
       return { ...s, peran, izin, cakupan: tentukanCakupan(peran, gudangCakupan) };
@@ -391,7 +392,8 @@ export class GalatGantiPeran extends Error {
       | "PERAN_EKSKLUSIF"
       | "GUDANG_WAJIB"
       | "GUDANG_DITOLAK"
-      | "GUDANG_TIDAK_ADA",
+      | "GUDANG_TIDAK_ADA"
+      | "GUDANG_NONAKTIF",
     pesan: string,
   ) {
     super(pesan);
@@ -412,7 +414,7 @@ function rapikanKodeGudang(kode: readonly string[] | undefined): string[] | unde
  * baru. Tercatat log_audit `ADMIN_PERAN_DIUBAH_CLI` (tanpa PII).
  *
  * T-078b (MG-04, spec §5A.1 butir 2–3): `operasional_gudang` eksklusif dan WAJIB `gudang` (kode_konfig, ≥ 1,
- * semua harus ada); peran lain MENOLAK `gudang`. Cakupan diganti seluruhnya; melepas `operasional_gudang`
+ * semua harus ada dan aktif); peran lain MENOLAK `gudang`. Cakupan diganti seluruhnya; melepas `operasional_gudang`
  * menghapus `admin_gudang` di transaksi yang sama. Perubahan cakupan tercatat `ADMIN_CAKUPAN_GUDANG` (kode gudang
  * sebelum → sesudah). Semua di bawah advisory `admin-peran` (juga diambil trigger eksklusivitas, migrasi 0039).
  */
@@ -465,7 +467,7 @@ export async function gantiPeranAdmin(
     const gudangBaru =
       operasional && kodeGudang
         ? await tx
-            .select({ id: gudang.id, kode: gudang.kodeKonfig })
+            .select({ id: gudang.id, kode: gudang.kodeKonfig, aktif: gudang.aktif })
             .from(gudang)
             .where(inArray(gudang.kodeKonfig, kodeGudang))
             .orderBy(asc(gudang.kodeKonfig))
@@ -476,6 +478,11 @@ export async function gantiPeranAdmin(
         "GUDANG_TIDAK_ADA",
         `Gudang tidak ditemukan: ${kodeGudang.filter((k) => !ada.has(k)).join(", ")}.`,
       );
+    }
+    // Audit O3: cakupan hanya ke gudang aktif.
+    const nonaktif = gudangBaru.filter((g) => !g.aktif).map((g) => g.kode);
+    if (nonaktif.length > 0) {
+      throw new GalatGantiPeran("GUDANG_NONAKTIF", `Gudang nonaktif: ${nonaktif.join(", ")}.`);
     }
     const lama = await tx
       .select({ p: adminPeran.peranKode })
