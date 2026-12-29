@@ -105,14 +105,19 @@ Disusun oleh Project Manager Senior, 10 Nov 2026. Satu task = satu branch = satu
 
 | ID | Task | Squad | Agen | Jenis | Bergantung | Status |
 |---|---|---|---|---|---|---|
-| T-073 | Draf PRD Fase 2 + keputusan F2-01..36 | Produk & flow | Product Manager | dokumen | Fase 1 | review (PR) |
-| T-074 | Spec Lingkaran Belanja (G-02) | Produk & flow | Workflow Architect | dokumen | T-073 | siap |
-| T-075 | Lingkaran: skema & API (persetujuan per anggota, nama samaran, undang ulang) | Build & QA | Backend Architect | kode | T-074 | siap |
+| T-073 | Draf PRD Fase 2 + keputusan F2-01..36 | Produk & flow | Product Manager | dokumen | Fase 1 | review (PR #100) |
+| T-074 | Spec Lingkaran Belanja (G-02) | Produk & flow | Workflow Architect | dokumen | T-073 | review (PR #102) |
+| T-075a | Lingkaran: skema, persetujuan, keluar, hapus akun | Build & QA | Backend Architect | kode | T-074 | review (PR #104; migrasi → 0038 setelah #103) |
+| T-075b | Lingkaran: Belanja Bareng lagi, undangan, hook gabung, refactor buatGrup(tx) | Build & QA | Backend Architect | kode | T-075a | siap |
+| T-075c | Prasyarat WA marketing SK-05 (promo_wa, cabang MARKETING, WA-42, toggle) | Build & QA | Backend Architect | kode | T-075b | siap (kirim nyata menunggu Meta) |
 | T-076 | Lingkaran: UI "Belanja Bareng lagi" + E2E | Build & QA | Frontend Developer | kode | T-075 | siap |
-| T-077 | Spec + ADR-0002 multi-gudang | Build & QA | Software Architect | dokumen | T-073 | siap |
-| T-078 | Multi-gudang: config, sinkron, peran `operasional_gudang` per gudang | Build & QA | Backend Architect | kode | T-077 | siap |
+| T-077 | Spec + ADR-0002 multi-gudang | Build & QA | Software Architect | dokumen | T-073 | review (PR #101) |
+| T-078a | Multi-gudang: sinkron, kunci, trigger, katalog dari DB | Build & QA | Backend Architect | kode | T-077 | review (PR #103; migrasi 0037) |
+| T-078b | Multi-gudang: peran `operasional_gudang`, admin_gudang, cakupan rute | Build & QA | Backend Architect | kode | T-078a | siap |
 | T-079 | Stok per gudang (panel, CSV `kode_gudang`, Gudang API) | Build & QA | Backend Architect | kode | T-078 | siap |
-| T-080 | Picking, daftar antar & laporan per gudang + E2E dua gudang | Build & QA | Backend Architect | kode | T-079 | siap |
+| T-080a | Paket & daftar antar per gudang, J-08, picking, panel | Build & QA | Backend Architect | kode | T-079 | siap |
+| T-080b | armada_gudang, peringatan kapasitas, laporan v3 | Build & QA | Backend Architect | kode | T-080a | siap |
+| T-080c | E2E dua gudang | Build & QA | Test Automation Engineer | kode | T-080b | siap |
 | T-081 | Spec akun usaha (Mitra Grosir & Franchise) | Produk & flow | Workflow Architect | dokumen | T-073 | siap |
 | T-082 | Pengajuan & verifikasi Mitra | Build & QA | Backend Architect + Frontend Developer | kode | T-081 | siap |
 | T-083 | Jalur pesanan Mitra (harga MITRA_GROSIR, bayar di muka) | Build & QA | Backend Architect | kode | T-082 | siap (pakai menunggu F2-22, F2-32) |
