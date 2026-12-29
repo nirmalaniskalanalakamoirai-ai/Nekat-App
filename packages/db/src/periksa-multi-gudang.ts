@@ -143,7 +143,7 @@ export async function periksaMultiGudang(db: Db): Promise<HasilPeriksaMultiGudan
                    AND NOT EXISTS (SELECT 1 FROM admin_gudang ag WHERE ag.admin_id = ap.admin_id)`,
           ),
         );
-        // MG-04: operasional_gudang bergabung peran lain (dicegah trigger 0038; data sebelum trigger / bypass).
+        // MG-04: operasional_gudang bergabung peran lain (dicegah trigger 0039; data sebelum trigger / bypass).
         temuan.push(
           await hitung(
             tx,

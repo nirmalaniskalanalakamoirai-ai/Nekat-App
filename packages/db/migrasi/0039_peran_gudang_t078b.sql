@@ -15,8 +15,7 @@
 --      `operasional_gudang` (di bawah advisory yang sama). Melepas peran menghapus baris `admin_gudang` di transaksi
 --      yang sama (kode `gantiPeranAdmin`).
 -- `log_audit.jenis` tidak dibatasi CHECK: jenis baru `ADMIN_CAKUPAN_GUDANG`, `ALERT_ADMIN_TANPA_CAKUPAN`.
--- NOMOR: 0038 (sesudah 0037_multi_gudang_sinkron_t078a). `when` 1799100000000 > 0037 (1799000000000).
--- CATATAN MERGE: T-075a juga memakai 0037→0038; koordinator menomori ulang saat merge (pagar periksaJurnalMigrasi).
+-- NOMOR: 0039 (sesudah 0038_lingkaran_t075a di main). `when` 1799200000000 > 0038 (1799100000000).
 
 -- 1. Peran & izin -----------------------------------------------------------------------------------------------
 INSERT INTO "peran" ("kode", "nama") VALUES ('operasional_gudang', 'Operasional gudang')

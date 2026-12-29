@@ -222,7 +222,7 @@ export const adminPeran = pgTable(
 
 /**
  * T-078b (ADR-0002 K4, MG-04): cakupan gudang admin berperan `operasional_gudang`. Nol baris = tanpa akses rute
- * GUDANG. Hanya admin berperan `operasional_gudang` (trigger `admin_gudang_butuh_peran`, migrasi 0038). Ditulis
+ * GUDANG. Hanya admin berperan `operasional_gudang` (trigger `admin_gudang_butuh_peran`, migrasi 0039). Ditulis
  * CLI `cli-admin.js peran --gudang` di bawah advisory `admin-peran`. FK gudang RESTRICT (pagar `periksaFkLokasi`).
  */
 export const adminGudang = pgTable(

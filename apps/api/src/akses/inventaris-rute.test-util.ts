@@ -22,7 +22,10 @@ export type KelasRute =
   /** Sesi pembeli, tanpa id di path: data selalu milik akun sesi (daftar tidak memuat milik akun lain). */
   | { readonly jenis: "PEMBELI" }
   /** Sesi pembeli + id/kode milik akun tertentu: akun lain → 404 IDENTIK dengan id yang tidak ada. */
-  | { readonly jenis: "PEMBELI_ID"; readonly sumber: "TAGIHAN" | "PESANAN" | "GRUP" | "ALAMAT" }
+  | {
+      readonly jenis: "PEMBELI_ID";
+      readonly sumber: "TAGIHAN" | "PESANAN" | "GRUP" | "ALAMAT" | "LINGKARAN";
+    }
   /** Kode grup = kapabilitas link undangan (T-024): non-anggota boleh melihat ringkasan / bergabung. */
   | { readonly jenis: "PEMBELI_KAPABILITAS"; readonly alasan: string }
   /** Langkah masuk admin (kata sandi, TOTP). */
@@ -90,6 +93,9 @@ export const INVENTARIS_RUTE: Readonly<Record<string, KelasRute>> = {
   "GET /api/akun/pengaturan": { jenis: "PEMBELI" },
   "PUT /api/akun/pengaturan": { jenis: "PEMBELI" },
   "GET /api/akun/ringkasan-aturan": { jenis: "PEMBELI" },
+  // T-075a Lingkaran Belanja: daftar & tawaran selalu milik akun sesi (tanpa id akun lain).
+  "GET /api/lingkaran": { jenis: "PEMBELI" },
+  "GET /api/lingkaran/tawaran": { jenis: "PEMBELI" },
 
   // ---- Pembeli ber-id (anti-IDOR) ----
   "POST /api/tagihan/:id/bayar": { jenis: "PEMBELI_ID", sumber: "TAGIHAN" },
@@ -113,6 +119,13 @@ export const INVENTARIS_RUTE: Readonly<Record<string, KelasRute>> = {
   "POST /api/grup/:kode/tagihan": { jenis: "PEMBELI_ID", sumber: "GRUP" },
   // T-069 K-11/CO-01: pilihan lanjut harga satuan / batal — hanya peserta grup itu.
   "PUT /api/grup/:kode/pilihan-gagal": { jenis: "PEMBELI_ID", sumber: "GRUP" },
+  // T-075a: simpan grup sebagai lingkaran — hanya host grup itu; bukan peserta → 404 identik.
+  "POST /api/grup/:kode/lingkaran": { jenis: "PEMBELI_ID", sumber: "GRUP" },
+  // T-075a: predikat akses pemilik ∨ anggota (SETUJU/DITOLAK) ∨ tawaran berlaku; lain → 404 identik (§7.2).
+  "GET /api/lingkaran/:id": { jenis: "PEMBELI_ID", sumber: "LINGKARAN" },
+  "PATCH /api/lingkaran/:id": { jenis: "PEMBELI_ID", sumber: "LINGKARAN" },
+  "POST /api/lingkaran/:id/persetujuan": { jenis: "PEMBELI_ID", sumber: "LINGKARAN" },
+  "POST /api/lingkaran/:id/keluar": { jenis: "PEMBELI_ID", sumber: "LINGKARAN" },
   "GET /api/grup/:kode": {
     jenis: "PEMBELI_KAPABILITAS",
     alasan: "link undangan: non-anggota hanya melihat ringkasan tanpa data peserta (K-32, API-G03)",

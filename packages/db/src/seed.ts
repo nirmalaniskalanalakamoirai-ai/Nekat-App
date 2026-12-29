@@ -224,7 +224,7 @@ export const SEED_PERAN: readonly (readonly [kode: string, nama: string])[] = [
   ["admin", "Admin"],
   ["operasional_senior", "Operasional senior"],
   ["cs", "Customer service"],
-  // T-078b (F2-09): cakupan gudang di `admin_gudang`; eksklusif (trigger migrasi 0038).
+  // T-078b (F2-09): cakupan gudang di `admin_gudang`; eksklusif (trigger migrasi 0039).
   ["operasional_gudang", "Operasional gudang"],
 ];
 

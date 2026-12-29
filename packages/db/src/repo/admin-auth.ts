@@ -414,7 +414,7 @@ function rapikanKodeGudang(kode: readonly string[] | undefined): string[] | unde
  * T-078b (MG-04, spec §5A.1 butir 2–3): `operasional_gudang` eksklusif dan WAJIB `gudang` (kode_konfig, ≥ 1,
  * semua harus ada); peran lain MENOLAK `gudang`. Cakupan diganti seluruhnya; melepas `operasional_gudang`
  * menghapus `admin_gudang` di transaksi yang sama. Perubahan cakupan tercatat `ADMIN_CAKUPAN_GUDANG` (kode gudang
- * sebelum → sesudah). Semua di bawah advisory `admin-peran` (juga diambil trigger eksklusivitas, migrasi 0038).
+ * sebelum → sesudah). Semua di bawah advisory `admin-peran` (juga diambil trigger eksklusivitas, migrasi 0039).
  */
 export async function gantiPeranAdmin(
   db: Db,

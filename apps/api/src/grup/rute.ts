@@ -40,6 +40,34 @@ export interface OpsiRuteGrup {
   readonly autentikasi?: AutentikasiPembeli;
   /** Batas laju teknis (bukan aturan bisnis); bawaan = `BATAS_GRUP_BAWAAN`. Dari env di server.ts. */
   readonly batas?: Partial<BatasGrup>;
+  /**
+   * T-075a: ember batas laju yang DIPAKAI BERSAMA rute lingkaran (GR-03, §7.3 spec T-074: enumerasi `:id`
+   * lingkaran = ember yang sama dengan `:kode`). Diisi `buatApp`; kosong → dibuat dari `batas`.
+   */
+  readonly pembatas?: PembatasGrup;
+}
+
+/** Ember batas laju GR-03 (memori per proses). Satu instance per app, dipakai rute grup & lingkaran. */
+export interface PembatasGrup {
+  readonly enumAkun: PenghitungJendela;
+  readonly enumIp: PenghitungJendela;
+  readonly umum: BatasLaju;
+  readonly umumIp: BatasLaju;
+  readonly buat: BatasLaju;
+  readonly pindah: BatasLaju;
+}
+
+export function buatPembatasGrup(batas: Partial<BatasGrup> = {}): PembatasGrup {
+  const b: BatasGrup = { ...BATAS_GRUP_BAWAAN, ...batas };
+  const MENIT = 60_000;
+  return {
+    enumAkun: new PenghitungJendela({ maks: b.enumerasiPerAkunPerMenit, jendelaMs: MENIT }),
+    enumIp: new PenghitungJendela({ maks: b.enumerasiPerIpPerMenit, jendelaMs: MENIT }),
+    umum: new BatasLaju({ maks: b.permintaanPerAkunPerMenit, jendelaMs: MENIT }),
+    umumIp: new BatasLaju({ maks: b.permintaanPerIpPerMenit, jendelaMs: MENIT }),
+    buat: new BatasLaju({ maks: b.buatPerAkunPerJam, jendelaMs: 60 * MENIT }),
+    pindah: new BatasLaju({ maks: b.pindahSlotPerAkunPerJam, jendelaMs: 60 * MENIT }),
+  };
 }
 
 export interface BatasGrup {
@@ -379,14 +407,12 @@ function kodePg(err: unknown): string | null {
 }
 
 export const ruteGrup: FastifyPluginCallbackZod<OpsiRuteGrup> = (r, opsi, selesai) => {
-  const b: BatasGrup = { ...BATAS_GRUP_BAWAAN, ...opsi.batas };
-  const MENIT = 60_000;
-  const enumAkun = new PenghitungJendela({ maks: b.enumerasiPerAkunPerMenit, jendelaMs: MENIT });
-  const enumIp = new PenghitungJendela({ maks: b.enumerasiPerIpPerMenit, jendelaMs: MENIT });
-  const batasUmum = new BatasLaju({ maks: b.permintaanPerAkunPerMenit, jendelaMs: MENIT });
-  const batasUmumIp = new BatasLaju({ maks: b.permintaanPerIpPerMenit, jendelaMs: MENIT });
-  const batasBuat = new BatasLaju({ maks: b.buatPerAkunPerJam, jendelaMs: 60 * MENIT });
-  const batasPindah = new BatasLaju({ maks: b.pindahSlotPerAkunPerJam, jendelaMs: 60 * MENIT });
+  const p = opsi.pembatas ?? buatPembatasGrup(opsi.batas);
+  const { enumAkun, enumIp } = p;
+  const batasUmum = p.umum;
+  const batasUmumIp = p.umumIp;
+  const batasBuat = p.buat;
+  const batasPindah = p.pindah;
   const pakaiKode = (url: string | undefined) => url?.includes(":kode") === true;
 
   r.setErrorHandler((err, req, reply) => {
