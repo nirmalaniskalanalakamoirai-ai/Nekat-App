@@ -227,7 +227,7 @@ describe("sinkronInventori", () => {
       batasHilangStokPersen: 50,
     });
     expect(catatan.stok.map((x) => x.isiNol)).toEqual([false, true]);
-    expect(h.gagal).toContainEqual({ bagian: "stok", kode: "STOK_BANYAK_HILANG" });
+    expect(h.gagal).toContainEqual({ bagian: "stok", kode: "STOK_BANYAK_HILANG", lokasi: LOKASI });
   });
 
   it("respons modal `data: []` → anomali, modal TIDAK dikosongkan", async () => {
@@ -268,13 +268,77 @@ describe("sinkronInventori", () => {
     });
     expect(h.gagal).toEqual([
       { bagian: "sku", kode: "SUMBER_TIDAK_TERJANGKAU" },
-      { bagian: "stok", kode: "SUMBER_TIDAK_TERJANGKAU" },
+      { bagian: "stok", kode: "SUMBER_TIDAK_TERJANGKAU", lokasi: LOKASI },
       { bagian: "modal", kode: "SUMBER_TIDAK_TERJANGKAU" },
     ]);
     // Berhenti setelah batch pertama gagal (tidak menghajar Gudang yang sedang mati).
     expect(catatan.stok).toEqual([]);
     expect(catatan.modal).toEqual([]);
     expect(catatan.audit[0]?.jenis).toBe("SINKRON_GUDANG_SEBAGIAN");
+  });
+});
+
+describe("T-078a sinkron stok per lokasi (S-01, O3)", () => {
+  const A = "0190b000-0000-7000-8000-00000000000a";
+  const B = "0190b000-0000-7000-8000-00000000000b";
+  const C = "0190b000-0000-7000-8000-00000000000c";
+
+  function jalankan(galatA: InventoryError) {
+    const { repo, catatan } = repoPalsu();
+    const disimpan: string[] = [];
+    const dipanggil: string[] = [];
+    const pengumpul = new PengumpulPeristiwaSinkron();
+    const dasar = inventoryPalsu(pengumpul);
+    const r: RepoSinkronInventori = {
+      ...repo,
+      lokasiAktif: () => Promise.resolve([A, B, C]),
+      simpanStok: (l, ids, stok, o) => {
+        disimpan.push(l);
+        return repo.simpanStok(l, ids, stok, o);
+      },
+    };
+    const inventory = inventoryPalsu(pengumpul, {
+      getStok: (ids, l) => {
+        dipanggil.push(l);
+        return l === A ? Promise.reject(galatA) : dasar.getStok(ids, l);
+      },
+    });
+    return sinkronInventori({ inventory, repo: r, pengumpul }).then((h) => ({
+      h,
+      catatan,
+      disimpan,
+      dipanggil,
+    }));
+  }
+
+  it("TC-MG-035: lokasi A DITOLAK (lingkup PERMINTAAN) → A berhenti, B & C tetap tersimpan", async () => {
+    const galat = new InventoryError("DITOLAK", "lokasi ditolak");
+    expect(galat.lingkup).toBe("PERMINTAAN");
+    const { h, disimpan, dipanggil } = await jalankan(galat);
+    // A: hanya batch pertama dicoba (batch berikutnya di lokasi yang sama dihentikan).
+    expect(dipanggil.filter((l) => l === A)).toHaveLength(1);
+    expect([...new Set(disimpan)]).toEqual([B, C]);
+    expect(h.gagal).toEqual([{ bagian: "stok", kode: "DITOLAK", lokasi: A }]);
+  });
+
+  it("TC-MG-043: SUMBER_TIDAK_TERJANGKAU / DIBATASI / 401 (DITOLAK lingkup SUMBER) di lokasi pertama → fase stok berhenti", async () => {
+    for (const galat of [
+      new InventoryError("SUMBER_TIDAK_TERJANGKAU", "mati"),
+      new InventoryError("DIBATASI", "429"),
+      new InventoryError("DITOLAK", "HTTP 401", { lingkup: "SUMBER" }),
+    ]) {
+      const { h, disimpan, dipanggil } = await jalankan(galat);
+      expect(galat.lingkup).toBe("SUMBER");
+      expect(dipanggil).toEqual([A]);
+      expect(disimpan).toEqual([]);
+      expect(h.gagal).toEqual([{ bagian: "stok", kode: galat.kode, lokasi: A }]);
+    }
+  });
+
+  it("DATA_TIDAK_VALID per batch → batch berikutnya di lokasi yang sama tetap dicoba (perilaku lama)", async () => {
+    const { dipanggil, disimpan } = await jalankan(new InventoryError("DATA_TIDAK_VALID", "x"));
+    expect(dipanggil.filter((l) => l === A)).toHaveLength(2);
+    expect([...new Set(disimpan)]).toEqual([B, C]);
   });
 });
 

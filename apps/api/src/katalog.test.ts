@@ -118,6 +118,15 @@ function buatData(
       return Promise.resolve(data);
     },
     idGudang: (kode) => Promise.resolve(kode === KODE_GUDANG ? GUDANG : null),
+    // T-078a: pemetaan zona → gudang dari DB (palsu: semua zona config yang menunjuk KODE_GUDANG).
+    petaZonaGudang: () =>
+      Promise.resolve({
+        versi: "1",
+        peta: new Map(
+          lokasi.zona.filter((z) => z.gudang === KODE_GUDANG).map((z) => [z.kode, GUDANG]),
+        ),
+      }),
+    versiLokasi: () => Promise.resolve("1"),
   };
   const repoInventori: PembacaSnapshotInventori = {
     stok: (ids, gudangId): Promise<BarisStokLokal[]> =>
@@ -602,6 +611,8 @@ describe("API katalog (T-025)", () => {
       repo: {
         muatData: () => Promise.reject(new Error("koneksi postgres://rahasia@db gagal")),
         idGudang: () => Promise.resolve(GUDANG),
+        petaZonaGudang: () => Promise.resolve({ versi: "1", peta: new Map([[KODE_ZONA, GUDANG]]) }),
+        versiLokasi: () => Promise.resolve("1"),
       },
       snapshot: { stok: () => Promise.resolve([]), modal: () => Promise.resolve([]) },
       sumber: "local",

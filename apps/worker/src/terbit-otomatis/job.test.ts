@@ -215,6 +215,20 @@ describe("J-04 orkestrasi", () => {
     expect(jejak).toContain("batal:TERBIT_OTOMATIS_GAGAL:STOK_KURANG");
   });
 
+  it("T-078a (MG-02): gudang pemenuhan nonaktif → BATAL tanpa retry; alert J-04 membawa alasan GUDANG_NONAKTIF", async () => {
+    const { repo, jejak } = repoPalsu({});
+    let n = 0;
+    const { log } = await jalankan(repo, () => {
+      n++;
+      return Promise.reject(new GalatCheckout("GUDANG_NONAKTIF"));
+    });
+    expect(n).toBe(1);
+    expect(jejak).toContain("batal:TERBIT_OTOMATIS_GAGAL:GUDANG_NONAKTIF");
+    expect(log).toContainEqual(
+      expect.objectContaining({ kode: "J04_GAGAL_BATAL", kodeGalat: "GUDANG_NONAKTIF" }),
+    );
+  });
+
   it("galat TUTUP (host/cut-off lebih dulu) → tanpa efek, lease SELESAI", async () => {
     const { repo, jejak } = repoPalsu({});
     const { r } = await jalankan(repo, () =>

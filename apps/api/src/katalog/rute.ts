@@ -180,14 +180,26 @@ const GALAT = {
  */
 export interface KonteksHargaKatalog {
   readonly grupBerlaku: boolean;
+  /**
+   * T-078a (K3, S-04): gudang PEMENUHAN grup tunggal sesi di zona yang diminta, bila berbeda dari gudang penerima
+   * zona (zona sudah dipindah gudang setelah grup dibuat). Snapshot kartu & detail memakai gudang ini agar stok
+   * dan harga sama dengan checkout grup. undefined = gudang penerima zona.
+   */
+  readonly gudangId?: string;
 }
 
 export const KONTEKS_KATALOG: KonteksHargaKatalog = { grupBerlaku: false };
 
+/** Lokasi permintaan katalog: gudang penerima zona (DB) + kode zona (null = tanpa zona → PUSAT). */
+export interface LokasiKatalog {
+  readonly gudangId: string;
+  readonly zonaKode: string | null;
+}
+
 /** Penentu konteks per permintaan (server.ts: sesi pembeli + grup saya). null = tamu (tanpa sesi). */
 export type PenentuKonteksHarga = (
   req: FastifyRequest,
-  gudangId: string,
+  lokasi: LokasiKatalog,
 ) => Promise<KonteksHargaKatalog | null>;
 
 /**
@@ -319,12 +331,12 @@ export const ruteKatalog: FastifyPluginCallbackZod<OpsiRuteKatalog> = (r, opsi, 
   async function konteksDari(
     req: FastifyRequest,
     reply: FastifyReply,
-    gudangId: string,
+    lok: LokasiKatalog,
   ): Promise<KonteksHargaKatalog> {
     if (!penentuKonteks) return KONTEKS_KATALOG;
     void reply.header("vary", "cookie");
     try {
-      const k = await penentuKonteks(req, gudangId);
+      const k = await penentuKonteks(req, lok);
       if (k === null) {
         void reply.header("cache-control", "private, no-cache");
         return KONTEKS_KATALOG;
@@ -371,30 +383,74 @@ export const ruteKatalog: FastifyPluginCallbackZod<OpsiRuteKatalog> = (r, opsi, 
   });
   const pusat = lokasi?.gudang.find((g) => g.jenis === "PUSAT")?.kode ?? null;
 
-  /** Zona → gudang penerima (F-20). Tanpa zona: gudang PUSAT. */
-  async function ambilSnapshot(
+  /**
+   * Zona → gudang penerima (F-20). T-078a (K3, S-03): pemetaan dari DB (`zona.gudang_id`, cache bertanda stempel
+   * versi sinkron), bukan dari berkas config. Berkas config tetap sumber daftar zona yang dikenal (M7); zona di
+   * config yang belum ada/aktif di DB → 503 BELUM_SIAP. Tanpa zona: gudang PUSAT (MG-06, perilaku lama).
+   */
+  async function gudangDari(
     zona: string | undefined,
     log: FastifyBaseLogger,
-  ): Promise<Hasil<{ snapshot: SnapshotKatalog; gudangId: string }>> {
+  ): Promise<Hasil<string>> {
     if (!layanan || !lokasi || !pusat) return { ok: false, status: 503, galat: GALAT.BELUM_SIAP };
-    let kodeGudang = pusat;
-    if (zona !== undefined) {
-      const z = lokasi.zona.find((x) => x.kode === zona);
-      if (!z) return { ok: false, status: 400, galat: GALAT.ZONA_TIDAK_DIKENAL };
-      kodeGudang = z.gudang;
-    }
     try {
-      const id = await layanan.idGudang(kodeGudang);
-      if (id === null) {
-        log.error({ kodeGudang }, "katalog: gudang dari config/lokasi.json tidak ada di DB");
-        return { ok: false, status: 503, galat: GALAT.BELUM_SIAP };
+      let id: string | null;
+      if (zona !== undefined) {
+        const z = lokasi.zona.find((x) => x.kode === zona);
+        if (!z) return { ok: false, status: 400, galat: GALAT.ZONA_TIDAK_DIKENAL };
+        id = await layanan.idGudangZona(zona);
+        if (id === null) {
+          log.error(
+            { zona },
+            "katalog: zona dari config/lokasi.json belum ada/aktif di DB (sinkron?)",
+          );
+        }
+      } else {
+        id = await layanan.idGudang(pusat);
+        if (id === null) {
+          log.error(
+            { kodeGudang: pusat },
+            "katalog: gudang dari config/lokasi.json tidak ada di DB",
+          );
+        }
       }
-      return { ok: true, nilai: { snapshot: await layanan.snapshot(id), gudangId: id } };
+      if (id === null) return { ok: false, status: 503, galat: GALAT.BELUM_SIAP };
+      return { ok: true, nilai: id };
+    } catch (err) {
+      log.error({ err }, "katalog: gagal memuat pemetaan zona → gudang");
+      return { ok: false, status: 503, galat: GALAT.TIDAK_TERSEDIA };
+    }
+  }
+
+  async function snapshotDari(
+    gudangId: string,
+    log: FastifyBaseLogger,
+  ): Promise<Hasil<SnapshotKatalog>> {
+    if (!layanan) return { ok: false, status: 503, galat: GALAT.BELUM_SIAP };
+    try {
+      return { ok: true, nilai: await layanan.snapshot(gudangId) };
     } catch (err) {
       // H14: sumber stok/DB tak terjangkau. Detail hanya di log (tanpa data pribadi).
       log.error({ err }, "katalog: gagal memuat snapshot");
       return { ok: false, status: 503, galat: GALAT.TIDAK_TERSEDIA };
     }
+  }
+
+  /**
+   * Gudang → konteks sesi → snapshot. T-078a (S-04): grup tunggal sesi di zona ini yang gudang pemenuhannya
+   * berbeda dari gudang penerima zona → snapshot gudang grup (kartu = detail = checkout).
+   */
+  async function ambilSnapshotSesi(
+    req: FastifyRequest,
+    reply: FastifyReply,
+    zona: string | undefined,
+  ): Promise<Hasil<{ snapshot: SnapshotKatalog; konteks: KonteksHargaKatalog }>> {
+    const g = await gudangDari(zona, req.log);
+    if (!g.ok) return g;
+    const konteks = await konteksDari(req, reply, { gudangId: g.nilai, zonaKode: zona ?? null });
+    const s = await snapshotDari(konteks.gudangId ?? g.nilai, req.log);
+    if (!s.ok) return s;
+    return { ok: true, nilai: { snapshot: s.nilai, konteks } };
   }
 
   r.get(
@@ -406,10 +462,12 @@ export const ruteKatalog: FastifyPluginCallbackZod<OpsiRuteKatalog> = (r, opsi, 
       },
     },
     async (req, reply) => {
-      const s = await ambilSnapshot(req.query.zona, req.log);
+      const g = await gudangDari(req.query.zona, req.log);
+      if (!g.ok) return reply.code(g.status).send(g.galat);
+      const s = await snapshotDari(g.nilai, req.log);
       if (!s.ok) return reply.code(s.status).send(s.galat);
       return {
-        kategori: s.nilai.snapshot.kategori.map((k) => ({ ...k, subkategori: [...k.subkategori] })),
+        kategori: s.nilai.kategori.map((k) => ({ ...k, subkategori: [...k.subkategori] })),
       };
     },
   );
@@ -424,9 +482,10 @@ export const ruteKatalog: FastifyPluginCallbackZod<OpsiRuteKatalog> = (r, opsi, 
     },
     async (req, reply) => {
       const q = req.query;
-      const s = await ambilSnapshot(q.zona, req.log);
+      const s = await ambilSnapshotSesi(req, reply, q.zona);
       if (!s.ok) return reply.code(s.status).send(s.galat);
       const snap = s.nilai.snapshot;
+      const konteks = s.nilai.konteks;
       const hasil = potongHalaman(
         saringProduk(snap.produk, {
           kategori: q.kategori,
@@ -437,7 +496,6 @@ export const ruteKatalog: FastifyPluginCallbackZod<OpsiRuteKatalog> = (r, opsi, 
         q.perHalaman,
       );
       const promoDari = await penentuPromo(q.zona, snap, req.log);
-      const konteks = await konteksDari(req, reply, s.nilai.gudangId);
       return {
         produk: hasil.isi.map((p) => keKartu(p, promoDari(p), snap, konteks)),
         halaman: hasil.halaman,
@@ -464,7 +522,7 @@ export const ruteKatalog: FastifyPluginCallbackZod<OpsiRuteKatalog> = (r, opsi, 
       },
     },
     async (req, reply) => {
-      const s = await ambilSnapshot(req.query.zona, req.log);
+      const s = await ambilSnapshotSesi(req, reply, req.query.zona);
       if (!s.ok) return reply.code(s.status).send(s.galat);
       // Produk tidak tayang (tanpa harga, harga ditahan, nonaktif, terlarang) = tidak ada.
       const snap = s.nilai.snapshot;
@@ -474,8 +532,7 @@ export const ruteKatalog: FastifyPluginCallbackZod<OpsiRuteKatalog> = (r, opsi, 
         : (snap.produkPerSlug?.get(kunci) ?? snap.produk.find((x) => x.slug === kunci));
       if (!p) return reply.code(404).send(GALAT.PRODUK_TIDAK_ADA);
       const promoDari = await penentuPromo(req.query.zona, snap, req.log);
-      const konteks = await konteksDari(req, reply, s.nilai.gudangId);
-      return keDetail(p, promoDari(p), snap, konteks);
+      return keDetail(p, promoDari(p), snap, s.nilai.konteks);
     },
   );
   selesai();

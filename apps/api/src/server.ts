@@ -54,6 +54,7 @@ import {
   jadwalkanCekDb,
   periksaSetelanPeran,
   rencanakanSinkronLokasi,
+  bacaMultiGudangAktif,
   teksPerubahanLokasi,
   type Db,
   type RepoSaldo,
@@ -113,6 +114,8 @@ const skemaEnv = z.object({
   ),
   // Path config zona (T-015). File tidak ada = zona belum diatur (rute zona 503).
   LOKASI_CONFIG: z.string().min(1).default("config/lokasi.json"),
+  // T-078a (K7, F2-30): pagar multi-gudang; hanya "true" yang menyalakan. Dipakai cek selisih config → DB saat start.
+  MULTI_GUDANG_AKTIF: z.string().optional(),
   // Folder dokumen legal + manifes versi.json (T-017). Teks dibaca sekali saat start.
   LEGAL_DIR: z.preprocess(
     (v) => (v === "" ? undefined : v),
@@ -712,7 +715,9 @@ if (db && lokasi) {
   const konfigLokasi = lokasi;
   void (async () => {
     try {
-      const rencana = rencanakanSinkronLokasi(konfigLokasi, await bacaStatusLokasiDb(dbLokasi));
+      const rencana = rencanakanSinkronLokasi(konfigLokasi, await bacaStatusLokasiDb(dbLokasi), {
+        multiGudangAktif: bacaMultiGudangAktif(env.data.MULTI_GUDANG_AKTIF),
+      });
       if (rencana.langkah.length > 0 || rencana.konflik.length > 0) {
         app.log.warn(
           {

@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { jarakMeter, koordinatValid, tentukanZona, type ZonaLayanan } from "./zona.js";
+import {
+  jarakMeter,
+  koordinatValid,
+  periksaTumpangTindihZona,
+  tentukanZona,
+  TOLERANSI_SERI_METER,
+  type ZonaLayanan,
+} from "./zona.js";
 
 // Titik uji fiktif di sekitar Tangerang (bukan alamat nyata).
 const DP_A = { kode: "dp-a", nama: "Drop point A", lat: -6.2, lng: 106.6, radiusMeter: 2500 };
@@ -59,5 +66,78 @@ describe("tentukanZona", () => {
 describe("koordinatValid", () => {
   it("menolak Infinity", () => {
     expect(koordinatValid({ lat: Number.POSITIVE_INFINITY, lng: 0 })).toBe(false);
+  });
+});
+
+// T-078a (F2-08): tumpang tindih zona. Koordinat FIKTIF.
+describe("tentukanZona seri & tumpang tindih (T-078a)", () => {
+  const dp = (kode: string, lat: number, lng: number, radiusMeter = 2500) => ({
+    kode,
+    nama: `DP ${kode}`,
+    lat,
+    lng,
+    radiusMeter,
+  });
+  const titik = { lat: -6.2, lng: 106.65 };
+  // Dua drop point berjarak sama dari `titik` (simetris di garis bujur).
+  const zonaB = { kode: "zona-b", namaKelurahan: "B", dropPoint: [dp("dp-b", -6.2, 106.64)] };
+  const zonaA = { kode: "zona-a", namaKelurahan: "A", dropPoint: [dp("dp-z", -6.2, 106.66)] };
+
+  it("TC-MG-001: jarak seri → kode zona alfabet; urutan berkas dibalik → hasil sama", () => {
+    const h1 = tentukanZona(titik, [zonaB, zonaA]);
+    const h2 = tentukanZona(titik, [zonaA, zonaB]);
+    expect(h1).toMatchObject({ status: "DALAM_ZONA", zonaKode: "zona-a", dropPointKode: "dp-z" });
+    expect(h2).toEqual(h1);
+  });
+
+  it("TC-MG-001: zona sama, drop point seri → kode drop point alfabet", () => {
+    const z = {
+      kode: "zona-c",
+      namaKelurahan: "C",
+      dropPoint: [dp("dp-y", -6.2, 106.66), dp("dp-x", -6.2, 106.64)],
+    };
+    expect(tentukanZona(titik, [z])).toMatchObject({ dropPointKode: "dp-x" });
+    expect(tentukanZona(titik, [{ ...z, dropPoint: [...z.dropPoint].reverse() }])).toMatchObject({
+      dropPointKode: "dp-x",
+    });
+  });
+
+  it("bukan seri (lebih dekat > toleransi) → yang terdekat tetap menang, apa pun kodenya", () => {
+    const dekat = {
+      kode: "zona-z",
+      namaKelurahan: "Z",
+      dropPoint: [dp("dp-dekat", -6.2, 106.651)],
+    };
+    expect(tentukanZona(titik, [zonaA, dekat])).toMatchObject({ zonaKode: "zona-z" });
+    expect(TOLERANSI_SERI_METER).toBe(1);
+  });
+
+  it("TC-MG-002: peringatan per pasangan drop point zona berbeda yang beririsan; tanpa koordinat", () => {
+    const w = periksaTumpangTindihZona([
+      { ...zonaB, gudang: "g-1" },
+      { ...zonaA, gudang: "g-2" },
+      // Jauh (≈ 11 km) → tidak beririsan.
+      {
+        kode: "zona-jauh",
+        namaKelurahan: "J",
+        gudang: "g-1",
+        dropPoint: [dp("dp-jauh", -6.2, 106.75)],
+      },
+    ]);
+    expect(w).toEqual([
+      "drop point dp-b (zona zona-b, gudang g-1) tumpang tindih dengan dp-z (zona zona-a, gudang g-2)",
+    ]);
+    expect(w.join(" ")).not.toMatch(/106|-6\.|meter|\bm\b/);
+    // Satu zona dengan dua drop point berdekatan bukan tumpang tindih antar-zona.
+    expect(
+      periksaTumpangTindihZona([
+        {
+          kode: "z",
+          namaKelurahan: "Z",
+          gudang: "g",
+          dropPoint: [dp("a", -6.2, 106.6), dp("b", -6.2, 106.601)],
+        },
+      ]),
+    ).toEqual([]);
   });
 });

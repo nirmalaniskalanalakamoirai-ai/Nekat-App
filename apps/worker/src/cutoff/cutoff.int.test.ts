@@ -3,7 +3,10 @@
 // diganti port palsu. Jalan bila DATABASE_URL_TEST diisi.
 // SEMUA ANGKA FIKTIF (bukan harga/margin/modal NEKAT; keputusan #6).
 import { randomBytes } from "node:crypto";
+import { GudangApiInventory } from "@nekat/adapters";
 import {
+  buatPemetaanSumberPg,
+  buatPenyimpanIdempotensiPg,
   buatDb,
   buatRepoCutoff,
   buatRepoOperasiPembayaran,
@@ -20,6 +23,8 @@ import { InventoryError, permintaanPickingSchema } from "@nekat/shared";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { selaraskanModalUji } from "./fixture-skenario.test-util.js";
 import { buatPortStokCutoff, jalankanCutoff, type OpsiCutoff } from "./job.js";
+// Mock server Gudang khusus tes (tidak diekspor paket adapters, tidak ikut build).
+import { mulaiMockGudang } from "../../../../packages/adapters/src/inventori/mock-gudang.test-util.js";
 
 const URL_ADMIN = process.env["DATABASE_URL_TEST"];
 const hex = (n = 4) => randomBytes(n).toString("hex");
@@ -1580,5 +1585,62 @@ describe.skipIf(!URL_ADMIN)("T-023 cut-off grup J-05 (PostgreSQL nyata)", () => 
       expect(await outboxGrup(g.grupId, "PICKING")).toHaveLength(1);
     }
     expect(await cariSelisihSaldo(db)).toEqual([]);
+  });
+
+  it("T-078a S-02 (ujung ke ujung, mode gudang): gudang dinonaktifkan paksa dengan grup bertagihan → cut-off memakai stok nyata Gudang → alokasi penuh, tanpa refund", async () => {
+    const mock = await mulaiMockGudang();
+    try {
+      const slot = await buatSlot();
+      const g = await buatGrup(slot, [{ qty: 2 }, { qty: 1 }, { qty: 1 }]);
+      const sumber = `G-S02-${hex()}`;
+      await q(`INSERT INTO pemetaan_sku_sumber (sku_id, sku_sumber_id) VALUES ($1, $2)`, [
+        g.sku,
+        sumber,
+      ]);
+      mock.stok = [
+        {
+          skuId: sumber,
+          lokasi: "g-cutoff",
+          tersedia: 100,
+          satuan: "pcs",
+          dataPada: "2026-11-26T05:00:00+07:00",
+        },
+      ];
+      // Z-03 --paksa: gudang nonaktif, grup tetap menempel (K1/K2).
+      await q(`UPDATE gudang SET aktif = false WHERE id = $1`, [v("gudang")]);
+      const inventory = new GudangApiInventory({
+        klien: { baseUrl: mock.url, ambilToken: () => mock.token, izinkanHttpLokalUntukTes: true },
+        pemetaan: buatPemetaanSumberPg(db),
+        idempotensi: buatPenyimpanIdempotensiPg(db),
+        retry: { tidur: () => Promise.resolve() },
+      });
+      const ledgerAwal = await ledgerGrup(g.grupId);
+      await jalankanCutoff(
+        opsi(waktuUji(), {
+          stok: buatPortStokCutoff({
+            inventory,
+            repo,
+            // Data mock bertanggal tetap; batas umur dilonggarkan khusus tes ini (bukan angka bisnis).
+            maksUmurDataMenit: 10_000_000,
+            sumberStok: "gudang",
+            tidur: () => Promise.resolve(),
+          }),
+        }),
+      );
+      // Sebelum T-078a: lokasiKeSumber(gudang nonaktif) = null → stok 0 → alokasi 0 → refund semua peserta.
+      expect(await statusGrup(g.grupId)).toBe("HARGA_TERKUNCI");
+      const baris = await q(
+        `SELECT b.qty, b.qty_teralokasi FROM baris_invoice b JOIN invoice i ON i.id = b.invoice_id
+          WHERE i.grup_id = $1 AND b.jenis = 'BARANG'`,
+        [g.grupId],
+      );
+      expect(baris.length).toBe(3);
+      for (const b of baris) expect(b["qty_teralokasi"]).toBe(b["qty"]);
+      expect(await ledgerGrup(g.grupId)).toBe(ledgerAwal);
+      expect(mock.permintaan.some((p) => p.path === "/v1/stok/konfirmasi")).toBe(true);
+    } finally {
+      await q(`UPDATE gudang SET aktif = true WHERE id = $1`, [v("gudang")]);
+      await mock.tutup();
+    }
   });
 });

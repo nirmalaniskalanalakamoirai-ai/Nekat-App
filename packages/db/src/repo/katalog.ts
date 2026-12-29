@@ -9,11 +9,14 @@ import {
   gudang,
   hargaLevel,
   kategori,
+  konfigurasi,
   modalTimpaan,
   produk,
   satuanJual,
   sku,
+  zona,
 } from "../skema/index.js";
+import { KUNCI_VERSI_SINKRON_LOKASI } from "../sinkron-lokasi.js";
 
 /** Batas parameter per `IN (...)` agar query tetap di bawah batas parameter PostgreSQL. */
 const POTONGAN_IN = 5_000;
@@ -123,6 +126,15 @@ async function muat(db: Pembaca): Promise<DataKatalog> {
   };
 }
 
+/** Stempel `lokasi.versi_sinkron` sebagai teks (baris tidak ada = "0"). */
+async function bacaVersi(q: Pick<Db, "select">): Promise<string> {
+  const [b] = await q
+    .select({ nilai: konfigurasi.nilai })
+    .from(konfigurasi)
+    .where(eq(konfigurasi.kunci, KUNCI_VERSI_SINKRON_LOKASI));
+  return b === undefined ? "0" : JSON.stringify(b.nilai);
+}
+
 export function buatRepoKatalog(db: Db): RepoKatalog {
   return {
     muatData(): Promise<DataKatalog> {
@@ -131,6 +143,23 @@ export function buatRepoKatalog(db: Db): RepoKatalog {
         accessMode: "read only",
       });
     },
+
+    // T-078a (K3, O2): stempel & pemetaan dibaca dalam satu snapshot (repeatable read) agar versi = isi peta.
+    petaZonaGudang() {
+      return db.transaction(
+        async (tx) => {
+          const versi = await bacaVersi(tx);
+          const baris = await tx
+            .select({ kode: zona.kodeKonfig, gudangId: zona.gudangId })
+            .from(zona)
+            .where(eq(zona.aktif, true));
+          return { versi, peta: new Map(baris.map((b) => [b.kode, b.gudangId])) };
+        },
+        { isolationLevel: "repeatable read", accessMode: "read only" },
+      );
+    },
+
+    versiLokasi: () => bacaVersi(db),
 
     async idGudang(kodeKonfig: string): Promise<string | null> {
       const [baris] = await db

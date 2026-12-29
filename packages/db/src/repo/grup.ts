@@ -3,6 +3,9 @@
 // Urutan kunci (pembayaran.md §3.5 butir 5) di SEMUA mutasi:
 //   grup FOR UPDATE → slot_kirim FOR SHARE → [stok SKU: tidak dipakai T-022a] → advisory xact lock
 //   (akun × slot, U-03) → peserta_grup (FOR UPDATE / insert) → akun FOR SHARE.
+// T-078a (ADR-0002 §5): transaksi yang menerima pesanan baru mengunci `gudang` FOR SHARE sesudah slot (grup:
+// `grup.gudang_id`; buat grup: `zona` FOR SHARE → `gudang` FOR SHARE) dan menolak GUDANG_NONAKTIF. Tidak pernah
+// FOR SHARE/UPDATE pada `drop_point` (lihat repo/kunci-gudang.ts).
 // Buat grup belum punya baris grup: mulai dari slot_kirim. Transaksi yang MENGUBAH slot wajib mengunci
 // grup-grup di slot itu lebih dulu (urut id), atau tidak memegang kunci slot saat mengunci grup.
 // Tidak ada stok yang dikunci/dipotong: barang di keranjang tidak memotong stok (P-08); stok hanya dibaca
@@ -55,6 +58,7 @@ import { sudahSetujuSk } from "./persetujuan-legal.js";
 // (Siklus impor checkout.ts ↔ grup.ts aman: hanya fungsi yang dipakai saat dipanggil, bukan saat modul dimuat.)
 import { kunciDanCekKapasitasSlot } from "./checkout.js";
 import { cekBelumPersiapanJ04 } from "./terbit-otomatis.js";
+import { kunciGudangAktif, kunciZonaPenerima } from "./kunci-gudang.js";
 import {
   akun,
   alamat,
@@ -87,6 +91,20 @@ export const KUNCI_KONFIG_GRUP = {
  * berulang). Bukan angka bisnis.
  */
 export const MAKS_PINDAH_SLOT_PER_GRUP_PER_HARI = 3;
+
+/** Batas percobaan ulang transaksi mutasi grup pada 40P01/40001 (teknis; sama dengan penerbitan tagihan). */
+export const PERCOBAAN_TX_MAKS = 4;
+const JEDA_ULANG_TX_MS = 25;
+
+function kodeGalatPgGrup(err: unknown): string | null {
+  let e: unknown = err;
+  for (let i = 0; i < 4 && typeof e === "object" && e !== null; i++) {
+    const kode = (e as { code?: unknown }).code;
+    if (typeof kode === "string" && /^[0-9A-Z]{5}$/.test(kode)) return kode;
+    e = (e as { cause?: unknown }).cause;
+  }
+  return null;
+}
 
 /** Percobaan membuat kode unik sebelum menyerah (ruang 32^6; tabrakan sangat jarang, M-10). */
 const PERCOBAAN_KODE = 8;
@@ -492,8 +510,8 @@ export async function bacaKonfigurasi(db: Pembaca): Promise<KonfigurasiGrup> {
 /**
  * T-075b (spec T-074 §10): inti buat grup T-022a TANPA membuka transaksi — dipanggil `buatGrup` (transaksi sendiri,
  * perilaku & urutan kunci `POST /api/grup` tidak berubah) dan "Belanja Bareng lagi" (`repo/lingkaran.ts`, di dalam
- * transaksi yang sudah memegang `lingkaran` FOR UPDATE). Urutan kunci: slot_kirim FOR SHARE → (alamat FOR SHARE,
- * daun) → advisory akun × slot (U-03) → insert grup & peserta host → akun FOR SHARE.
+ * transaksi yang sudah memegang `lingkaran` FOR UPDATE). Urutan kunci: slot_kirim FOR SHARE → zona FOR SHARE →
+ * gudang FOR SHARE (T-078a) → (alamat FOR SHARE, daun) → advisory akun × slot (U-03) → insert grup & peserta host → akun FOR SHARE.
  */
 export async function buatGrupDalamTx(
   tx: Tx,
@@ -503,6 +521,10 @@ export async function buatGrupDalamTx(
   // Belum ada baris grup: kunci pertama = slot_kirim (FOR SHARE), lalu akun × slot.
   const s = await bacaSlot(tx, m.slotKirimId, "share");
   if (!s) throw galatGrup("SLOT_TIDAK_DITEMUKAN");
+  // T-078a: zona FOR SHARE → gudang penerima FOR SHARE (gudang dibaca di bawah kunci zona, tanpa baca ulang).
+  const z = await kunciZonaPenerima(tx, s.zonaId);
+  if (!z) throw galatGrup("SLOT_TIDAK_DITEMUKAN");
+  if (!(await kunciGudangAktif(tx, z.gudangId))) throw galatGrup("GUDANG_NONAKTIF");
   const tujuan = await selesaikanTujuan(tx, m.akunId, m.tujuan);
   cekZona(tujuan.zonaId, s.zonaId);
   cekAntarTersedia(tujuan);
@@ -510,9 +532,6 @@ export async function buatGrupDalamTx(
   await kunciAkunSlot(tx, m.akunId, s.id);
   if (await punyaGrupDiSlot(tx, m.akunId, s.id)) throw galatGrup("SUDAH_PUNYA_GRUP_DI_SLOT");
   await wajibAkunBolehIkut(tx, m.akunId, m.sekarang);
-
-  const [z] = await tx.select({ gudangId: zona.gudangId }).from(zona).where(eq(zona.id, s.zonaId));
-  if (!z) throw galatGrup("SLOT_TIDAK_DITEMUKAN");
 
   let baris: BarisGrup | undefined;
   for (let i = 0; i < PERCOBAAN_KODE && !baris; i++) {
@@ -554,6 +573,22 @@ export async function keadaanAnggotaDalamTx(
 
 export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
   const acak = opsi.acak ?? ((n: number) => randomBytes(n));
+  /**
+   * Perbaikan putaran 1 T-078a (jaring pengaman): transaksi mutasi grup diulang bila PostgreSQL membatalkannya
+   * karena deadlock/serialisasi (40P01/40001), maks. `PERCOBAAN_TX_MAKS` kali dengan jeda naik — sama dengan
+   * batas penerbitan tagihan. Transaksi yang dibatalkan tidak meninggalkan efek, jadi aman diulang.
+   */
+  const txUlang = async <T>(f: (tx: Tx) => Promise<T>): Promise<T> => {
+    for (let i = 0; ; i++) {
+      try {
+        return await db.transaction(f);
+      } catch (e) {
+        const k = kodeGalatPgGrup(e);
+        if ((k !== "40P01" && k !== "40001") || i + 1 >= PERCOBAAN_TX_MAKS) throw e;
+        await new Promise((r) => setTimeout(r, JEDA_ULANG_TX_MS * (i + 1)));
+      }
+    }
+  };
 
   return {
     konfigurasi: () => bacaKonfigurasi(db),
@@ -567,14 +602,16 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
     },
 
     // T-075b: inti `buatGrupDalamTx` dipakai juga "Belanja Bareng lagi" (repo/lingkaran.ts) di transaksinya sendiri.
-    buatGrup: (m) => db.transaction((tx) => buatGrupDalamTx(tx, m, acak)),
+    buatGrup: (m) => txUlang((tx) => buatGrupDalamTx(tx, m, acak)),
 
     gabung: (m) =>
-      db.transaction(async (tx) => {
+      txUlang(async (tx) => {
         const g = await kunciGrup(tx, m.kode);
         cekGrupMasihMengumpulkan(g);
         const s = await bacaSlot(tx, g.slotKirimId, "share");
         if (!s) throw galatGrup("SLOT_TIDAK_DITEMUKAN");
+        // T-078a: gudang pemenuhan grup FOR SHARE (gabung = pesanan baru di gudang itu).
+        if (!(await kunciGudangAktif(tx, g.gudangId))) throw galatGrup("GUDANG_NONAKTIF");
         // (T-069: gabung setelah batas terbit sudah ditolak `batasGabung` ≥ TTL → SLOT_TERLALU_DEKAT_CUTOFF.)
         cekSlotBolehGabung(s, m.sekarang, m.konfig);
         // CWE-367: gabung yang menunggu kunci sampai sesudah persiapan J-04 tidak boleh mencabut Siap semua.
@@ -603,10 +640,12 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
       }),
 
     ubahItem: (m) =>
-      db.transaction(async (tx) => {
+      txUlang(async (tx) => {
         const g = await kunciGrup(tx, m.kode);
         const s = await bacaSlot(tx, g.slotKirimId, "share");
         if (!s) throw galatGrup("SLOT_TIDAK_DITEMUKAN");
+        // T-078a: gudang FOR SHARE di posisinya; nonaktif hanya menolak PENAMBAHAN (mengurangi tetap boleh).
+        const gudangAktif = await kunciGudangAktif(tx, g.gudangId);
         const p = await kunciPesertaSaya(tx, g.id, m.akunId);
         // Bukan anggota → 404 (tidak membedakan grup ada/tidak, CWE-639).
         if (!p) throw galatGrup("GRUP_TIDAK_DITEMUKAN");
@@ -637,6 +676,7 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
           qtyBaru: m.qty,
           jumlahBaris: jml?.n ?? 0,
         });
+        if (m.qty > qtyLama && !gudangAktif) throw galatGrup("GUDANG_NONAKTIF");
         if (m.qty > qtyLama) {
           // Akun dibekukan tidak bisa menambah barang (B-13); mengurangi tetap boleh.
           const st = await statusAkun(tx, m.akunId);
@@ -678,7 +718,7 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
       }),
 
     keluar: (m) =>
-      db.transaction(async (tx): Promise<HasilKeluar> => {
+      txUlang(async (tx): Promise<HasilKeluar> => {
         const g = await kunciGrup(tx, m.kode);
         const s = await bacaSlot(tx, g.slotKirimId, "share");
         if (!s) throw galatGrup("SLOT_TIDAK_DITEMUKAN");
@@ -793,7 +833,7 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
       }),
 
     pindahSlot: (m) =>
-      db.transaction(async (tx) => {
+      txUlang(async (tx) => {
         // 1. grup FOR UPDATE. Keanggotaan dicek PALING AWAL (peserta dibaca tanpa kunci; posisi kunci peserta
         //    tetap sesudah slot/advisory) agar non-anggota hanya mendapat 404 yang sama dengan kode tidak ada,
         //    tanpa membocorkan status grup/slot (CWE-639). Peran diperiksa ulang di bawah kunci peserta.
@@ -834,6 +874,8 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
         const tujuan = slotR.find((x) => x.id === m.slotTujuanId);
         if (!asal) throw galatGrup("SLOT_TIDAK_DITEMUKAN");
         if (!tujuan) throw galatGrup("SLOT_TUJUAN_TIDAK_VALID");
+        // T-078a: gudang pemenuhan FOR SHARE sesudah kedua slot.
+        if (!(await kunciGudangAktif(tx, g.gudangId))) throw galatGrup("GUDANG_NONAKTIF");
         cekPindahSlotHost({ grup: g, asal, tujuan, sekarang: m.sekarang, konfig: m.konfig });
         cekBelumLewatBatasTerbit(asal.cutOffPada, m.konfig.ttlMenit, m.sekarang);
         await cekBelumPersiapanJ04(tx, g.id);
