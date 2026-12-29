@@ -196,6 +196,10 @@ export function fiturLingkaranAktif(nilai: unknown): boolean {
 }
 
 // ---------- WhatsApp gerbang G1 (§8) ----------
+//
+// CATATAN (putaran 1): T-075a belum membuat undangan, jadi gerbang ini BELUM dipanggil kode production. Sengaja
+// dipertahankan di sini bersama uji LB-U-10 agar T-075b (WF-3 langkah 11) tinggal memanggilnya; jangan dipakai
+// untuk mengirim apa pun sebelum task "Prasyarat WA marketing SK-05" ter-merge.
 
 /**
  * Task "Prasyarat WA marketing SK-05" (opt-in promo, cabang MARKETING, WA-42 di katalog) BELUM ter-merge. Selama

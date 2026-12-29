@@ -1151,11 +1151,14 @@ describe.skipIf(!URL_ADMIN)("T-075a Lingkaran Belanja (PostgreSQL nyata)", () =>
     const w2 = await akunDb("Waris Dua");
     const lPindah = await lingkaranDb(p, [beku, w, w2]);
     const lHapus = await lingkaranDb(p);
+    await q(`UPDATE lingkaran SET nama = 'Arisan Bu Pemilik' WHERE id = $1`, [lPindah]);
     await q(`UPDATE akun SET status = 'DIBEKUKAN', dibekukan_alasan = 'uji' WHERE id = $1`, [beku]);
+    const auSebelum = await angka(`SELECT COALESCE(max(id), 0)::int AS n FROM log_audit`);
     await hapusAkun(p);
-    expect(await q(`SELECT pemilik_akun_id FROM lingkaran WHERE id = $1`, [lPindah])).toEqual([
-      { pemilik_akun_id: w },
-    ]);
+    // O2: nama bebas pemilik lama dikosongkan saat pindah karena hapus akun (nama bawaan dari pemilik baru).
+    expect(await q(`SELECT pemilik_akun_id, nama FROM lingkaran WHERE id = $1`, [lPindah])).toEqual(
+      [{ pemilik_akun_id: w, nama: null }],
+    );
     expect(
       await angka(
         `SELECT count(*)::int AS n FROM anggota_lingkaran WHERE lingkaran_id = $1 AND akun_id = $2`,
@@ -1163,25 +1166,69 @@ describe.skipIf(!URL_ADMIN)("T-075a Lingkaran Belanja (PostgreSQL nyata)", () =>
       ),
     ).toBe(0);
     expect(await angka(`SELECT count(*)::int AS n FROM lingkaran WHERE id = $1`, [lHapus])).toBe(0);
+    // O1: satu baris hitungan per hapus akun, TANPA ref lingkaran (tidak menautkan akun ke lingkarannya).
+    expect(
+      await q(
+        `SELECT ref_id FROM log_audit WHERE ref_jenis = 'lingkaran' AND ref_id = ANY($1::text[])`,
+        [[lPindah, lHapus]],
+      ),
+    ).toEqual([]);
     const au = await q(
-      `SELECT jenis, aktor, ref_id, data FROM log_audit WHERE ref_jenis = 'lingkaran' AND ref_id = ANY($1::text[]) ORDER BY jenis`,
-      [[lPindah, lHapus]],
+      `SELECT jenis, aktor, ref_jenis, ref_id, data FROM log_audit WHERE id > $1 AND jenis LIKE 'LINGKARAN%'`,
+      [auSebelum],
     );
     expect(au).toEqual([
       {
-        jenis: "LINGKARAN_DIHAPUS",
+        jenis: "LINGKARAN_AKUN_DIHAPUS",
         aktor: "SISTEM",
-        ref_id: lHapus,
-        data: { sebab: "AKUN_DIHAPUS" },
-      },
-      {
-        jenis: "LINGKARAN_PEMILIK_PINDAH",
-        aktor: "SISTEM",
-        ref_id: lPindah,
-        data: { sebab: "AKUN_DIHAPUS" },
+        ref_jenis: null,
+        ref_id: null,
+        data: { pemilikPindah: 1, lingkaranDihapus: 1 },
       },
     ]);
     for (const a of [p, beku, w, w2]) expect(JSON.stringify(au)).not.toContain(a);
+    expect(await referensiDihapus()).toBe(0);
+  });
+
+  it('LB-I-52 (vi) deterministik: hapus akun X sudah meng-UPDATE akun (belum commit) → "Tidak" X (dari tanpa baris / dari SETUJU) menunggu akun X, lalu 404; tidak ada baris DITOLAK untuk akun DIHAPUS', async () => {
+    for (const dariSetuju of [false, true]) {
+      const y = await akunDb("Ypsi");
+      const x = await akunDb("Xeno");
+      const l = await lingkaranDb(y, dariSetuju ? [x] : []);
+      if (!dariSetuju) {
+        const g = await buatGrup([y, x]);
+        await q(
+          `INSERT INTO grup_lingkaran (grup_id, lingkaran_id, asal) VALUES ($1, $2, 'SIMPAN')`,
+          [g.id, l],
+        );
+      }
+      const k = await db.$client.connect();
+      try {
+        await k.query("BEGIN");
+        await hapusAkun(x, k);
+        const tidak = buatRepoLingkaran(db)
+          .persetujuan({
+            akunId: x,
+            lingkaranId: l,
+            setuju: false,
+            sumber: "HALAMAN_GRUP",
+            batas: BATAS_LONGGAR,
+            sekarang: new Date(),
+          })
+          .then(
+            () => "OK",
+            (e: unknown) => (e instanceof GalatLingkaran ? e.kode : "LAIN"),
+          );
+        await tungguAdaYangMenungguKunci();
+        await k.query("COMMIT");
+        expect(await tidak, `dariSetuju=${String(dariSetuju)}`).toBe("LINGKARAN_TIDAK_DITEMUKAN");
+      } finally {
+        k.release();
+      }
+      expect(
+        await angka(`SELECT count(*)::int AS n FROM anggota_lingkaran WHERE akun_id = $1`, [x]),
+      ).toBe(0);
+    }
     expect(await referensiDihapus()).toBe(0);
   });
 
@@ -1293,10 +1340,7 @@ describe.skipIf(!URL_ADMIN)("T-075a Lingkaran Belanja (PostgreSQL nyata)", () =>
     ]);
     expect(
       await q(`SELECT jenis, aktor FROM log_audit WHERE ref_id = $1 ORDER BY id`, [lid]),
-    ).toEqual([
-      { jenis: "LINGKARAN_PEMILIK_PINDAH", aktor: "PENGGUNA" },
-      { jenis: "LINGKARAN_PEMILIK_PINDAH", aktor: "SISTEM" },
-    ]);
+    ).toEqual([{ jenis: "LINGKARAN_PEMILIK_PINDAH", aktor: "PENGGUNA" }]);
     expect(await referensiDihapus()).toBe(0);
   });
 
@@ -1324,7 +1368,7 @@ describe.skipIf(!URL_ADMIN)("T-075a Lingkaran Belanja (PostgreSQL nyata)", () =>
     );
   }
 
-  it(`LB-I-52: anonimkan_akun(X) paralel berulang (${String(PUTARAN)}×5) dengan "Ya" X, X keluar, pemilik keluar (X pewaris), X pemilik keluar, X pemilik ganti nama → 0 kejadian 40P01, keadaan akhir konsisten`, async () => {
+  it(`LB-I-52: anonimkan_akun(X) paralel berulang (${String(PUTARAN)}×7) dengan "Ya" X, X keluar, pemilik keluar (X pewaris), X pemilik keluar, X pemilik ganti nama, "Tidak" X dari tanpa baris & dari SETUJU → 0 kejadian 40P01, keadaan akhir konsisten`, async () => {
     const repo: RepoLingkaran = buatRepoLingkaran(db);
     const kodePg: string[] = [];
     const s = () => new Date();
@@ -1385,6 +1429,38 @@ describe.skipIf(!URL_ADMIN)("T-075a Lingkaran Belanja (PostgreSQL nyata)", () =>
         expect(await q(`SELECT pemilik_akun_id FROM lingkaran WHERE id = $1`, [l])).toEqual([
           { pemilik_akun_id: z },
         ]);
+      }
+      // (vi) "Tidak" X dari TIDAK ADA baris (tawaran berlaku) dan dari SETUJU, sambil X dihapus (putaran 1,
+      //      CWE-362): baris DITOLAK tidak boleh bertahan untuk akun DIHAPUS.
+      for (const dariSetuju of [false, true]) {
+        const y = await akunDb("Ypsi");
+        const x = await akunDb("Xeno");
+        const l = await lingkaranDb(y, dariSetuju ? [x] : []);
+        if (!dariSetuju) {
+          const g = await buatGrup([y, x]);
+          await q(
+            `INSERT INTO grup_lingkaran (grup_id, lingkaran_id, asal) VALUES ($1, $2, 'SIMPAN')`,
+            [g.id, l],
+          );
+        }
+        await paralel(
+          [
+            () =>
+              repo.persetujuan({
+                akunId: x,
+                lingkaranId: l,
+                setuju: false,
+                sumber: "HALAMAN_GRUP",
+                batas: BATAS_LONGGAR,
+                sekarang: s(),
+              }),
+            () => hapusAkun(x),
+          ],
+          kodePg,
+        );
+        expect(
+          await angka(`SELECT count(*)::int AS n FROM anggota_lingkaran WHERE akun_id = $1`, [x]),
+        ).toBe(0);
       }
       // (v) X sebagai pemilik mengganti nama (lingkaran → akun X FOR SHARE) sambil X dihapus: tanpa langkah (a)
       //     `anonimkan_akun` (akun X → lingkaran) jalur ini membentuk siklus.

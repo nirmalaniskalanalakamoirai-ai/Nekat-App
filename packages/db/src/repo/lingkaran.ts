@@ -140,6 +140,8 @@ async function aksesLingkaran(
   akunId: string,
   lingkaranId: string,
   kunci: boolean,
+  /** Dijalankan tepat setelah baris lingkaran terkunci, SEBELUM predikat akses dibaca (mis. kunci akun sesi). */
+  setelahKunci?: () => Promise<void>,
 ): Promise<{ l: BarisLingkaran; akses: Akses } | null> {
   const [l] = await baris<BarisLingkaran>(
     tx,
@@ -148,6 +150,7 @@ async function aksesLingkaran(
       : sql`SELECT id, pemilik_akun_id, nama FROM lingkaran WHERE id = ${lingkaranId}`,
   );
   if (!l) return null;
+  await setelahKunci?.();
   if (l.pemilik_akun_id === akunId) return { l, akses: "PEMILIK" };
   const [a] = await baris<{ status: string }>(
     tx,
@@ -264,7 +267,8 @@ async function pindahkanAtauHapus(
   const kandidat = await baris<{ akun_id: string; disetujui_pada: Date; status: string }>(
     tx,
     sql`SELECT a.akun_id, a.disetujui_pada, ak.status FROM anggota_lingkaran a JOIN akun ak ON ak.id = a.akun_id
-         WHERE a.lingkaran_id = ${lingkaranId} AND a.status = 'SETUJU'`,
+         WHERE a.lingkaran_id = ${lingkaranId} AND a.status = 'SETUJU'
+         ORDER BY a.disetujui_pada, a.akun_id`,
   );
   const urut = urutKandidatPewaris(
     kandidat.map((k) => ({
@@ -485,9 +489,19 @@ export function buatRepoLingkaran(db: Db, opsi: OpsiRepoLingkaran = {}): RepoLin
 
     async persetujuan(m) {
       return db.transaction(async (tx): Promise<HasilPersetujuanLingkaran> => {
-        // 2. lingkaran FOR UPDATE (kunci pertama) + predikat akses.
-        const a = await aksesLingkaran(tx, m.akunId, m.lingkaranId, true);
-        if (!a) throw galatLingkaran("LINGKARAN_TIDAK_DITEMUKAN");
+        // 2. lingkaran FOR UPDATE (kunci pertama) → advisory per akun → akun sesi FOR SHARE, LALU predikat akses
+        //    dibaca (pernyataan baru). CWE-362 (putaran 1): insert/upsert `anggota_lingkaran` hanya mengambil
+        //    KEY SHARE pada akun lewat FK, sedangkan `UPDATE akun` di `anonimkan_akun` = NO KEY UPDATE (kompatibel),
+        //    jadi tanpa FOR SHARE baris DITOLAK/SETUJU bisa ditulis setelah trigger hapus akun menghapusnya dan
+        //    bertahan untuk akun DIHAPUS. Dengan FOR SHARE: hapus akun yang sudah berjalan → kita menunggu lalu
+        //    melihat DIHAPUS (404); kita lebih dulu → UPDATE akun menunggu kita commit, trigger menghapus baris kita.
+        const akun: { status: string | null } = { status: null };
+        const a = await aksesLingkaran(tx, m.akunId, m.lingkaranId, true, async () => {
+          akun.status = await kunciAkunSesi(tx, m.akunId);
+        });
+        if (!a || akun.status === null || akun.status === "DIHAPUS") {
+          throw galatLingkaran("LINGKARAN_TIDAK_DITEMUKAN");
+        }
         if (a.akses === "PEMILIK") throw galatLingkaran("PEMILIK_TIDAK_BISA_GABUNG");
         const L = m.lingkaranId;
 
@@ -524,8 +538,7 @@ export function buatRepoLingkaran(db: Db, opsi: OpsiRepoLingkaran = {}): RepoLin
             hasil: "SETUJU_SUDAH",
           };
         }
-        const statusAkun = await kunciAkunSesi(tx, m.akunId);
-        const syarat = await cekSyaratAkun(tx, m.akunId, statusAkun, m.batas, m.sekarang);
+        const syarat = await cekSyaratAkun(tx, m.akunId, akun.status, m.batas, m.sekarang);
         cekBatasAnggota(await jumlahSetuju(tx, L), syarat.maksAnggota);
         cekBatasPerAkun(await jumlahLingkaranAkun(tx, m.akunId), syarat.maksPerAkun);
         await tx.execute(

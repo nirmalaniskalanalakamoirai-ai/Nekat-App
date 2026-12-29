@@ -171,6 +171,16 @@ describe.skipIf(!URL_ADMIN)("T-075a hak DB lingkaran (role terpisah, PostgreSQL 
       n: 1,
     });
     await expect(q(app, `SELECT anonimkan_akun($1)`, [x])).rejects.toThrow(/permission denied/);
+    // O4: pewaris jalur SISTEM hanya untuk pemilik; UPDATE akun → DIHAPUS oleh role app di luar anonimkan_akun
+    // gagal tertutup di trigger (satu-satunya jalur DIHAPUS tetap anonimkan_akun).
+    await expect(q(app, `SELECT lingkaran_pindah_pemilik($1)`, [l])).rejects.toThrow(
+      /permission denied/,
+    );
+    const pemilik2 = await akun("Pemilik Dua");
+    await lingkaran(pemilik2, []);
+    await expect(
+      q(app, `UPDATE akun SET status = 'DIHAPUS' WHERE id = $1`, [pemilik2]),
+    ).rejects.toThrow(/permission denied/);
   });
 
   it("LB-I-32/33 (hak): anonimkan_akun oleh pemilik fungsi (migrator) → trigger menghapus keanggotaan & undangan, memindahkan / menghapus lingkaran tanpa galat izin", async () => {

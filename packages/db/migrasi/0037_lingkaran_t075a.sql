@@ -204,10 +204,17 @@ BEGIN
 END;
 $$;
 --> statement-breakpoint
+-- Tidak dipanggil kode aplikasi (WF-4 aplikasi = repo TS). EXECUTE hanya untuk pemilik: `siapkan-peran` mencabutnya
+-- lagi dari role app (FUNGSI_KHUSUS_PEMILIK, O4), sehingga UPDATE akun → DIHAPUS di luar `anonimkan_akun` oleh role
+-- app gagal di trigger (gagal tertutup; satu-satunya jalur DIHAPUS tetap `anonimkan_akun`, §3.6 A1).
 REVOKE EXECUTE ON FUNCTION lingkaran_pindah_pemilik(uuid) FROM PUBLIC;
 --> statement-breakpoint
 
--- 6b. Trigger hapus akun (pola `akun_dihapus_cabut_sesi`, 0029). `log_audit` tanpa id akun (LB-03).
+-- 6b. Trigger hapus akun (pola `akun_dihapus_cabut_sesi`, 0029). `log_audit`: SATU baris hitungan per hapus akun,
+--     TANPA ref lingkaran dan tanpa id akun (putaran 1, O1): baris ber-ref lingkaran yang ditulis di transaksi yang
+--     sama dengan `ANONIMISASI_AKUN` (ref akun) akan menautkan akun yang dihapus ke lingkarannya (LB-03).
+--     Nama lingkaran yang berpindah karena hapus akun dikosongkan (O2): nama bebas buatan pemilik lama bisa memuat
+--     identitasnya; nama bawaan dihitung ulang dari samaran pemilik baru.
 CREATE OR REPLACE FUNCTION lingkaran_akun_dihapus() RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = pg_catalog, public, pg_temp
@@ -215,6 +222,8 @@ AS $$
 DECLARE
   l record;
   pewaris uuid;
+  n_pindah int := 0;
+  n_hapus int := 0;
 BEGIN
   -- 1–2. Keanggotaan (SETUJU & DITOLAK) dan undangan akun itu. FK anak tidak mengunci induk saat DELETE.
   DELETE FROM public.anggota_lingkaran WHERE akun_id = NEW.id;
@@ -227,14 +236,17 @@ BEGIN
     pewaris := public.lingkaran_pindah_pemilik(l.id);
     IF pewaris IS NULL THEN
       DELETE FROM public.lingkaran WHERE id = l.id;
-      INSERT INTO public.log_audit (jenis, aktor, ref_jenis, ref_id, data)
-        VALUES ('LINGKARAN_DIHAPUS', 'SISTEM', 'lingkaran', l.id::text, jsonb_build_object('sebab', 'AKUN_DIHAPUS'));
+      n_hapus := n_hapus + 1;
     ELSE
-      INSERT INTO public.log_audit (jenis, aktor, ref_jenis, ref_id, data)
-        VALUES ('LINGKARAN_PEMILIK_PINDAH', 'SISTEM', 'lingkaran', l.id::text,
-                jsonb_build_object('sebab', 'AKUN_DIHAPUS'));
+      UPDATE public.lingkaran SET nama = NULL WHERE id = l.id;
+      n_pindah := n_pindah + 1;
     END IF;
   END LOOP;
+  IF n_pindah + n_hapus > 0 THEN
+    INSERT INTO public.log_audit (jenis, aktor, ref_jenis, ref_id, data)
+      VALUES ('LINGKARAN_AKUN_DIHAPUS', 'SISTEM', NULL, NULL,
+              jsonb_build_object('pemilikPindah', n_pindah, 'lingkaranDihapus', n_hapus));
+  END IF;
   RETURN NULL;
 END;
 $$;

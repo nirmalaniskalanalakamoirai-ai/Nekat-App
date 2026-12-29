@@ -260,19 +260,21 @@ export const ruteLingkaran: FastifyPluginCallbackZod<OpsiRuteLingkaran> = (r, op
   const tolak = (reply: FastifyReply, detik: number) =>
     reply.code(429).header("retry-after", String(detik)).send(GALAT_LINGKARAN.TERLALU_SERING);
 
-  // Flag lalu batas laju (sebelum validasi body: body tidak valid tetap terhitung). Enumerasi `:id`/`:kode`:
+  // Batas laju umum lalu flag (sebelum validasi body: body tidak valid tetap terhitung). Enumerasi `:id`/`:kode`:
   // jatah direservasi di sini dan dikembalikan di onResponse bila hasilnya bukan 404 (ember grup yang sama).
   const reservasi = new WeakMap<object, { ka: string; ki: string; ta: number; ti: number }>();
   r.addHook("preValidation", async (req, reply) => {
     const akunId = req.akunSesi?.akunId;
     if (!akunId) return;
     if (!opsi.repo) return reply.code(503).send(GALAT_LINGKARAN.BELUM_SIAP);
-    if (!(await opsi.repo.fiturAktif()))
-      return reply.code(404).send(GALAT_LINGKARAN.FITUR_NONAKTIF);
     const ka = `a:${akunId}`;
     const ki = `i:${req.ip}`;
     if (!p.umum.ambil(ka)) return tolak(reply, p.umum.sisaDetik(ka));
     if (!p.umumIp.ambil(ki)) return tolak(reply, p.umumIp.sisaDetik(ki));
+    // O5 (putaran 1): flag dibaca SETELAH batas laju umum (permintaan berlebih tidak menyentuh DB) dan SEBELUM
+    // reservasi enumerasi (404 FITUR_NONAKTIF tidak menghabiskan jatah enumerasi).
+    if (!(await opsi.repo.fiturAktif()))
+      return reply.code(404).send(GALAT_LINGKARAN.FITUR_NONAKTIF);
     if (pakaiId(req.routeOptions.url)) {
       const ta = p.enumAkun.ambilJatah(ka);
       if (ta === null) return tolak(reply, p.enumAkun.sisaDetik(ka));
