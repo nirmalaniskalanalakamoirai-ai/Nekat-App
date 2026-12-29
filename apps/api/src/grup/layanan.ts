@@ -10,11 +10,15 @@ import {
   GalatGrup,
   hitungSyaratGrup,
   rincianKeranjangGrup,
+  type BatasLingkaran,
   type HasilKeluar,
   type KeadaanAnggota,
   type KeadaanGrup,
   type KonfigurasiGrup,
   type RepoGrup,
+  type RepoLingkaran,
+  type RingkasanUndangan,
+  type HasilBelanjaLagiRepo,
   type SatuanPerId,
   type SlotTersimpan,
   type StatusSyaratGrup,
@@ -34,6 +38,16 @@ export interface OpsiLayananGrup {
   readonly repo: RepoGrup;
   readonly katalog: Pick<LayananKatalog, "snapshot">;
   readonly sekarang?: () => Date;
+  /** T-075b "Belanja Bareng lagi" (WF-3). Kosong → `belanjaLagi` tidak tersedia (rute 503). */
+  readonly lingkaran?: Pick<RepoLingkaran, "belanjaLagi">;
+}
+
+/** T-075b: hasil `LayananGrup.belanjaLagi` (spec T-074 §10). */
+export interface HasilBelanjaLagi {
+  readonly hasil: "BARU" | "SUDAH_ADA";
+  readonly konteks: KonteksGrup;
+  readonly undangan: RingkasanUndangan;
+  readonly wa: HasilBelanjaLagiRepo["wa"];
 }
 
 export interface KonteksGrup {
@@ -107,6 +121,35 @@ export class LayananGrup {
       konfig,
     });
     return this.#konteks(k, await this.#satuan(k.grup.gudangId), konfig);
+  }
+
+  /** T-075b: `belanjaLagi` bisa dipanggil (repo lingkaran terpasang). */
+  get bisaBelanjaLagi(): boolean {
+    return this.#o.lingkaran !== undefined;
+  }
+
+  /**
+   * T-075b WF-3 (spec T-074 §6.3, §10): konfigurasi grup disiapkan di sini lalu SATU transaksi repo lingkaran
+   * (yang memanggil inti `buatGrup(tx)` T-022a). Snapshot katalog gudang grup → `KonteksBelanja` sama dengan
+   * `POST /api/grup`. `akunId` dari sesi; zona selalu diturunkan server dari `tujuan`.
+   */
+  async belanjaLagi(m: {
+    readonly akunId: string;
+    readonly lingkaranId: string;
+    readonly tujuan: TujuanKirim;
+    readonly slotKirimId: string | null;
+    readonly batas: BatasLingkaran;
+  }): Promise<HasilBelanjaLagi> {
+    const repoLingkaran = this.#o.lingkaran;
+    if (!repoLingkaran) throw new Error("repo lingkaran belum dipasang");
+    const konfig = await this.#o.repo.konfigurasi();
+    const h = await repoLingkaran.belanjaLagi({ ...m, konfig, sekarang: this.#sekarang() });
+    return {
+      hasil: h.hasil,
+      konteks: this.#konteks(h.keadaan, await this.#satuan(h.keadaan.grup.gudangId), konfig),
+      undangan: h.undangan,
+      wa: h.wa,
+    };
   }
 
   /** `null` = kode tidak ada (404). */

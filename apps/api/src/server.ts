@@ -505,7 +505,16 @@ if (db) {
 
 // T-022a: rute grup memakai sesi login OTP T-016 (cookie + CSRF untuk mutasi). Login nonaktif → 401.
 // T-016c: instance autentikasi yang SAMA dengan saldo & tagihan (403 CSRF / akun dibekukan / dihapus).
-const layananGrup = db && katalog ? new LayananGrup({ repo: buatRepoGrup(db), katalog }) : null;
+// T-075b: repo lingkaran dipasang ke layanan grup ("Belanja Bareng lagi" = jalur buat grup yang sama).
+const repoLingkaran = db ? buatRepoLingkaran(db) : null;
+const layananGrup =
+  db && katalog
+    ? new LayananGrup({
+        repo: buatRepoGrup(db),
+        katalog,
+        ...(repoLingkaran ? { lingkaran: repoLingkaran } : {}),
+      })
+    : null;
 // T-064 (KP-01): harga grup per sesi di kartu & detail (tepat satu grup berjalan, syarat terpenuhi).
 const konteksHargaKatalog =
   layananGrup && autentikasiPembeli.autentikasi
@@ -531,8 +540,9 @@ const grup: OpsiRuteGrup = {
 // 404). Ember batas laju = ember rute grup (GR-03).
 const batasLingkaran = bacaBatasLingkaran(process.env);
 const lingkaran: Omit<OpsiRuteLingkaran, "pembatas"> = {
-  repo: db ? buatRepoLingkaran(db) : null,
+  repo: repoLingkaran,
   batas: batasLingkaran.batas,
+  layananGrup,
   originDiizinkan: masuk?.originDiizinkan ?? [],
   ...autentikasiPembeli,
 };

@@ -173,7 +173,8 @@ async function kunciAkunSlot(tx: Tx, akunId: string, slotId: string): Promise<vo
   );
 }
 
-async function punyaGrupDiSlot(tx: Tx, akunId: string, slotId: string): Promise<boolean> {
+/** U-03: akun peserta hidup grup belum final di slot itu. T-075b: dipakai juga pemilihan slot lingkaran. */
+export async function punyaGrupDiSlot(tx: Tx, akunId: string, slotId: string): Promise<boolean> {
   const [x] = await tx
     .select({ id: pesertaGrup.id })
     .from(pesertaGrup)
@@ -336,6 +337,19 @@ async function barisSemua(tx: Pembaca, grupId: string): Promise<BarisKeranjangGr
     .orderBy(asc(itemKeranjang.dibuatPada), asc(itemKeranjang.id));
 }
 
+/** T-075b: undangan TERKIRIM akun ini untuk grup ini → DITERIMA (kunci daun). */
+async function tandaiUndanganDiterima(
+  tx: Tx,
+  grupId: string,
+  akunId: string,
+  sekarang: Date,
+): Promise<void> {
+  await tx.execute(
+    sql`UPDATE undangan_grup SET status = 'DITERIMA', diputus_pada = ${sekarang}
+         WHERE grup_id = ${grupId} AND akun_id = ${akunId} AND status = 'TERKIRIM'`,
+  );
+}
+
 /** Hitung ulang syarat di dalam kunci grup → tulis cache + status DIBUKA ⇄ AKTIF (update bersyarat). */
 async function perbaruiSyarat(
   tx: Tx,
@@ -460,7 +474,7 @@ async function insertPeserta(
   });
 }
 
-async function bacaKonfigurasi(db: Pembaca): Promise<KonfigurasiGrup> {
+export async function bacaKonfigurasi(db: Pembaca): Promise<KonfigurasiGrup> {
   const kunci = Object.values(KUNCI_KONFIG_GRUP);
   const baris = await db
     .select({ kunci: konfigurasi.kunci, nilai: konfigurasi.nilai })
@@ -473,6 +487,69 @@ async function bacaKonfigurasi(db: Pembaca): Promise<KonfigurasiGrup> {
     ttlMenit: peta.get(KUNCI_KONFIG_GRUP.ttlMenit),
     minMenitGrupBaru: peta.get(KUNCI_KONFIG_GRUP.minMenitGrupBaru),
   });
+}
+
+/**
+ * T-075b (spec T-074 §10): inti buat grup T-022a TANPA membuka transaksi — dipanggil `buatGrup` (transaksi sendiri,
+ * perilaku & urutan kunci `POST /api/grup` tidak berubah) dan "Belanja Bareng lagi" (`repo/lingkaran.ts`, di dalam
+ * transaksi yang sudah memegang `lingkaran` FOR UPDATE). Urutan kunci: slot_kirim FOR SHARE → (alamat FOR SHARE,
+ * daun) → advisory akun × slot (U-03) → insert grup & peserta host → akun FOR SHARE.
+ */
+export async function buatGrupDalamTx(
+  tx: Tx,
+  m: Parameters<RepoGrup["buatGrup"]>[0],
+  acak: (n: number) => Uint8Array,
+): Promise<KeadaanAnggota> {
+  // Belum ada baris grup: kunci pertama = slot_kirim (FOR SHARE), lalu akun × slot.
+  const s = await bacaSlot(tx, m.slotKirimId, "share");
+  if (!s) throw galatGrup("SLOT_TIDAK_DITEMUKAN");
+  const tujuan = await selesaikanTujuan(tx, m.akunId, m.tujuan);
+  cekZona(tujuan.zonaId, s.zonaId);
+  cekAntarTersedia(tujuan);
+  cekSlotBolehGabung(s, m.sekarang, m.konfig);
+  await kunciAkunSlot(tx, m.akunId, s.id);
+  if (await punyaGrupDiSlot(tx, m.akunId, s.id)) throw galatGrup("SUDAH_PUNYA_GRUP_DI_SLOT");
+  await wajibAkunBolehIkut(tx, m.akunId, m.sekarang);
+
+  const [z] = await tx.select({ gudangId: zona.gudangId }).from(zona).where(eq(zona.id, s.zonaId));
+  if (!z) throw galatGrup("SLOT_TIDAK_DITEMUKAN");
+
+  let baris: BarisGrup | undefined;
+  for (let i = 0; i < PERCOBAAN_KODE && !baris; i++) {
+    [baris] = await tx
+      .insert(grup)
+      .values({
+        kodeLink: kodeGrupDariAcak(acak(6)),
+        hostAkunId: m.akunId,
+        zonaId: s.zonaId,
+        slotKirimId: s.id,
+        gudangId: z.gudangId,
+        status: "DIBUKA",
+        minAkun: m.konfig.minAkun,
+      })
+      .onConflictDoNothing({ target: grup.kodeLink })
+      .returning(kolomGrup);
+  }
+  if (!baris) throw galatGrup("KODE_GAGAL_DIBUAT");
+  await insertPeserta(tx, {
+    grupId: baris.id,
+    akunId: m.akunId,
+    peran: "HOST",
+    tujuan: tujuan.kolom,
+    sekarang: m.sekarang,
+  });
+  return wajibAnggota(await bacaKeadaan(tx, baris, m.akunId));
+}
+
+/** T-075b: keadaan anggota akun di grup `grupId` (tanpa kunci baru). Bukan anggota → `GRUP_TIDAK_DITEMUKAN`. */
+export async function keadaanAnggotaDalamTx(
+  tx: Tx,
+  grupId: string,
+  akunId: string,
+): Promise<KeadaanAnggota> {
+  const [g] = await tx.select(kolomGrup).from(grup).where(eq(grup.id, grupId));
+  if (!g) throw galatGrup("GRUP_TIDAK_DITEMUKAN");
+  return wajibAnggota(await bacaKeadaan(tx, g, akunId));
 }
 
 export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
@@ -489,51 +566,8 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
       return g ?? null;
     },
 
-    buatGrup: (m) =>
-      db.transaction(async (tx) => {
-        // Belum ada baris grup: kunci pertama = slot_kirim (FOR SHARE), lalu akun × slot.
-        const s = await bacaSlot(tx, m.slotKirimId, "share");
-        if (!s) throw galatGrup("SLOT_TIDAK_DITEMUKAN");
-        const tujuan = await selesaikanTujuan(tx, m.akunId, m.tujuan);
-        cekZona(tujuan.zonaId, s.zonaId);
-        cekAntarTersedia(tujuan);
-        cekSlotBolehGabung(s, m.sekarang, m.konfig);
-        await kunciAkunSlot(tx, m.akunId, s.id);
-        if (await punyaGrupDiSlot(tx, m.akunId, s.id)) throw galatGrup("SUDAH_PUNYA_GRUP_DI_SLOT");
-        await wajibAkunBolehIkut(tx, m.akunId, m.sekarang);
-
-        const [z] = await tx
-          .select({ gudangId: zona.gudangId })
-          .from(zona)
-          .where(eq(zona.id, s.zonaId));
-        if (!z) throw galatGrup("SLOT_TIDAK_DITEMUKAN");
-
-        let baris: BarisGrup | undefined;
-        for (let i = 0; i < PERCOBAAN_KODE && !baris; i++) {
-          [baris] = await tx
-            .insert(grup)
-            .values({
-              kodeLink: kodeGrupDariAcak(acak(6)),
-              hostAkunId: m.akunId,
-              zonaId: s.zonaId,
-              slotKirimId: s.id,
-              gudangId: z.gudangId,
-              status: "DIBUKA",
-              minAkun: m.konfig.minAkun,
-            })
-            .onConflictDoNothing({ target: grup.kodeLink })
-            .returning(kolomGrup);
-        }
-        if (!baris) throw galatGrup("KODE_GAGAL_DIBUAT");
-        await insertPeserta(tx, {
-          grupId: baris.id,
-          akunId: m.akunId,
-          peran: "HOST",
-          tujuan: tujuan.kolom,
-          sekarang: m.sekarang,
-        });
-        return wajibAnggota(await bacaKeadaan(tx, baris, m.akunId));
-      }),
+    // T-075b: inti `buatGrupDalamTx` dipakai juga "Belanja Bareng lagi" (repo/lingkaran.ts) di transaksinya sendiri.
+    buatGrup: (m) => db.transaction((tx) => buatGrupDalamTx(tx, m, acak)),
 
     gabung: (m) =>
       db.transaction(async (tx) => {
@@ -562,6 +596,9 @@ export function buatRepoGrup(db: Db, opsi: OpsiRepoGrup = {}): RepoGrup {
         await cabutSiapSemua(tx, g.id, m.sekarang, { penyebab: "GABUNG", olehAkunId: m.akunId });
         // Anggota baru belum berbarang: syarat tidak berubah, tetapi cache disegarkan (harga terkini).
         const { status } = await perbaruiSyarat(tx, g, m.satuan, m.konfig, m.sekarang);
+        // T-075b WF-5: undangan lingkaran (bila ada) → DITERIMA di transaksi gabung yang sama. `undangan_grup` =
+        // kunci DAUN sesudah peserta (spec T-074 §3.8). Tanpa undangan: UPDATE 0 baris, tanpa kunci/efek.
+        await tandaiUndanganDiterima(tx, g.id, m.akunId, m.sekarang);
         return wajibAnggota(await bacaKeadaan(tx, { ...g, status }, m.akunId));
       }),
 

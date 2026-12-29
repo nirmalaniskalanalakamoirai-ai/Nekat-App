@@ -190,7 +190,7 @@ const skemaSyarat = z.object({
   terpenuhi: z.boolean(),
 });
 
-const skemaSlot = z.object({
+export const skemaSlot = z.object({
   id: z.string(),
   tanggal: z.string(),
   mulai: z.string(),
@@ -239,7 +239,7 @@ const skemaBaris = z.object({
   harga: skemaHargaBaris.nullable(),
 });
 
-const skemaKonteks = z.object({
+export const skemaKonteks = z.object({
   grup: skemaGrupRingkas.extend({ peranSaya: z.enum(["HOST", "ANGGOTA"]) }),
   /** K-32: hanya keranjang akun sesi. */
   keranjang: z.object({
@@ -296,9 +296,9 @@ const skemaKeluar = z.object({
   grupBatal: z.boolean(),
 });
 
-const pathLink = (kode: string) => `/g/${kode}`;
+export const pathLink = (kode: string) => `/g/${kode}`;
 
-const keSlot = (s: KonteksGrup["keadaan"]["slot"]) => ({
+export const keSlot = (s: KonteksGrup["keadaan"]["slot"]) => ({
   id: s.id,
   tanggal: s.tanggal,
   mulai: s.mulai,
