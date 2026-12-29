@@ -80,6 +80,37 @@ function cekKandidat(
   if (k.jumlahUlang >= m.maksUlangPerSlot) throw galatLingkaran("BATAS_ULANG_SLOT");
 }
 
+/** Syarat murah (tanpa kueri): slot DIBUKA dan sebelum `batasGabung` (sama dengan `cekSlotBolehGabung`). */
+export function slotLolosWaktu(
+  slot: SlotUntukGrup,
+  sekarang: Date,
+  konfig: KonfigurasiGrup,
+): boolean {
+  try {
+    cekSlotBolehGabung(slot, sekarang, konfig);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Kandidat lolos semua syarat WF-3 langkah 7 (dipakai repo untuk evaluasi lazy, urutan sama). */
+export function kandidatSlotSah(
+  k: KandidatSlotBelanjaLagi,
+  m: {
+    readonly sekarang: Date;
+    readonly konfig: KonfigurasiGrup;
+    readonly maksUlangPerSlot: number;
+  },
+): boolean {
+  try {
+    cekKandidat(k, m);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Slot untuk grup ULANG. Tanpa `slotKirimId`: kandidat sah pertama urut `cut_off_pada` lalu `id` (slot tertutup /
  * terlalu dekat cut-off / penuh / ada grup pemilik / batas ULANG tercapai dilewati); habis → `TIDAK_ADA_SLOT`

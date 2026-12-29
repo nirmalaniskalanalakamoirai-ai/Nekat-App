@@ -5,6 +5,8 @@ import { GalatGrup } from "../grup/tipe.js";
 import type { KonfigurasiGrup } from "../grup/tipe.js";
 import {
   golongkanAnggota,
+  kandidatSlotSah,
+  slotLolosWaktu,
   grupUlangIdempoten,
   keadaanUndangan,
   pilihSlotBelanjaLagi,
@@ -161,6 +163,30 @@ describe("LB-U-06 pemilihan slot WF-3 langkah 7", () => {
       "SUDAH_PUNYA_GRUP_DI_SLOT",
     );
     expect(kodeGalat(() => pilih([k("s1", 5, { jumlahUlang: 2 })], "s1"))).toBe("BATAS_ULANG_SLOT");
+  });
+
+  it("evaluasi lazy repo (slotLolosWaktu + kandidatSlotSah) sama dengan pilihSlotBelanjaLagi", () => {
+    const daftar = [
+      k("s1", 5, { status: "DITUTUP" }),
+      k("s2", 0.5),
+      k("s3", 6, { penuh: true }),
+      k("s4", 7, { pemilikPunyaGrup: true }),
+      k("s5", 8, { jumlahUlang: 2 }),
+      k("s6", 9),
+    ];
+    const opsi = { sekarang: SEKARANG, konfig: KONFIG, maksUlangPerSlot: 2 };
+    const lazy = daftar.find(
+      (x) => slotLolosWaktu(x.slot, SEKARANG, KONFIG) && kandidatSlotSah(x, opsi),
+    );
+    expect(lazy?.slot.id).toBe(pilih(daftar));
+    expect(daftar.map((x) => slotLolosWaktu(x.slot, SEKARANG, KONFIG))).toEqual([
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+    ]);
   });
 
   it("slotPenuh (CD-06 untuk grup baru tanpa barang): tanpa batas / sisa / tepat penuh / lewat / rusak", () => {

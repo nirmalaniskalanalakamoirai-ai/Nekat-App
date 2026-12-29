@@ -255,13 +255,57 @@ describe.skipIf(!URL_ADMIN)("T-075b Belanja Bareng lagi & undangan (PostgreSQL n
   }
 
   /** Slot DIBUKA; `hariCutOff` = hari dari sekarang (cut-off), slot mulai sehari sesudahnya. */
-  async function slotBaru(z: Zona, hariCutOff: number): Promise<string> {
+  async function slotBaru(z: Zona, hariCutOff: number, kapasitasGram?: number): Promise<string> {
     return satu(
-      `INSERT INTO slot_kirim (zona_id, tanggal, mulai, selesai, cut_off_pada)
+      `INSERT INTO slot_kirim (zona_id, tanggal, mulai, selesai, cut_off_pada, kapasitas_gram)
        VALUES ($1, (now() AT TIME ZONE 'Asia/Jakarta')::date + $2::int + 1, make_time(1 + ($3::int % 20), 0, 0),
-               make_time(1 + ($3::int % 20), 30, 0), now() + make_interval(days => $2::int))
+               make_time(1 + ($3::int % 20), 30, 0), now() + make_interval(days => $2::int), $4)
        RETURNING id`,
-      [z.id, hariCutOff, hariKe++],
+      [z.id, hariCutOff, hariKe++, kapasitasGram ?? null],
+    );
+  }
+
+  /**
+   * CD-06 nyata: muatan hidup `gram` di slot = grup TAGIHAN_TERBIT (akun pengisi) + invoice DITERBITKAN + baris
+   * BARANG satuan 1000 g × (gram / 1000). Perhitungan dibaca `muatanSlotGram` (sama dengan penerbitan tagihan).
+   */
+  async function isiMuatanSlot(z: Zona, slot: string, gram: number): Promise<void> {
+    if (!id["sj1000"]) {
+      const pr = await satu(
+        `INSERT INTO produk (kategori_id, nama, bebas_ppn) SELECT id, 'Produk Uji Berat', true FROM kategori
+          WHERE kode = 'gula' RETURNING id`,
+      );
+      const sku = await satu(
+        `INSERT INTO sku (produk_id, kode_sku, satuan_dasar) VALUES ($1, 'BLG-1000', 'pcs') RETURNING id`,
+        [pr],
+      );
+      id["sj1000"] = await satu(
+        `INSERT INTO satuan_jual (sku_id, jenis, isi_satuan_dasar, berat_gram, tayang)
+         VALUES ($1, 'PCS_1', 1, 1000, true) RETURNING id`,
+        [sku],
+      );
+    }
+    const pengisi = await akunDb("Pengisi");
+    const g = await grupDb(z, slot, [pengisi], "TAGIHAN_TERBIT", "now()");
+    const [p] = await q(`SELECT id FROM peserta_grup WHERE grup_id = $1`, [g.id]);
+    const inv = await satu(
+      `INSERT INTO invoice (nomor, grup_id, pembayar_akun_id, diterbitkan_pada, ttl_menit, kedaluwarsa_pada,
+         subtotal_barang_rp, total_rp, saldo_dipakai_rp, sisa_bayar_rp)
+       VALUES ($1, $2, $3, date_trunc('second', now()), 60, date_trunc('second', now()) + interval '60 minutes',
+         1000, 1000, 0, 1000) RETURNING id`,
+      [`BLG-${randomBytes(4).toString("hex")}`, g.id, pengisi],
+    );
+    await q(`INSERT INTO invoice_peserta (invoice_id, peserta_id, grup_id) VALUES ($1, $2, $3)`, [
+      inv,
+      p?.["id"],
+      g.id,
+    ]);
+    await q(
+      `INSERT INTO baris_invoice (invoice_id, peserta_id, jenis, satuan_jual_id, nama_snapshot, qty,
+         level_harga, harga_dibayar_rp, modal_snapshot_rp, versi_harga, bebas_ppn, ppn_faktor_pembilang,
+         ppn_faktor_penyebut, nilai_rp)
+       VALUES ($1, $2, 'BARANG', $3, 'Uji', $4::int, 'SATUAN', 1000, 1, 'v-uji', true, 1, 1, $4::int * 1000)`,
+      [inv, p?.["id"], v("sj1000"), gram / 1000],
     );
   }
 
@@ -969,6 +1013,153 @@ describe.skipIf(!URL_ADMIN)("T-075b Belanja Bareng lagi & undangan (PostgreSQL n
     expect(await undanganUntuk(m1)).toBe(0);
   });
 
+  it("LB-I-22b: cut-off slot dimajukan di antara pemilihan slot dan buatGrup → 409 SLOT_TERLALU_DEKAT_CUTOFF dari T-022a; rollback penuh", async () => {
+    const z = await zonaBaru();
+    const p = await akunDb("Pemilik");
+    const m1 = await akunDb("Anggota");
+    const lid = await lingkaranDb(z, p, [m1]);
+    await slotBaru(z, 5);
+    // TTL uji 60 menit (angka uji): batasGabung = cut-off − 60 menit.
+    const konfig = { ...(await buatRepoGrup(db).konfigurasi()), ttlMenit: 60 };
+    const grupSebelum = await angka(`SELECT count(*)::int AS n FROM grup`);
+    const repo = buatRepoLingkaran(db, {
+      penghalang: {
+        slotDipilih: async (slot) => {
+          await q(
+            `UPDATE slot_kirim SET cut_off_pada = now() + interval '30 minutes' WHERE id = $1`,
+            [slot],
+          );
+        },
+      },
+    });
+    await expect(
+      repo.belanjaLagi({
+        akunId: p,
+        lingkaranId: lid,
+        tujuan: { jenis: "DROP_POINT", dropPointId: z.dp },
+        slotKirimId: null,
+        batas: BATAS,
+        konfig,
+        sekarang: new Date(),
+      }),
+    ).rejects.toMatchObject({ kode: "SLOT_TERLALU_DEKAT_CUTOFF" });
+    expect(await angka(`SELECT count(*)::int AS n FROM grup`)).toBe(grupSebelum);
+    expect(
+      await angka(
+        `SELECT count(*)::int AS n FROM grup_lingkaran WHERE lingkaran_id = $1 AND asal = 'ULANG'`,
+        [lid],
+      ),
+    ).toBe(0);
+    expect(await undanganUntuk(m1)).toBe(0);
+  });
+
+  it("LB-I-21 (H-B06): slot terdekat penuh (CD-06, kapasitas_gram nyata) → slot berikut; semua penuh → 409 TIDAK_ADA_SLOT; slotKirimId penuh → 409 SLOT_PENUH", async () => {
+    const z = await zonaBaru();
+    const host = await akunHttp("Gita");
+    const m1 = await akunHttp("Hadi");
+    const lid = await lingkaranDb(z, host.akunId, [m1.akunId]);
+    const penuh1 = await slotBaru(z, 5, 1000);
+    const sisa = await slotBaru(z, 6, 5000);
+    const lewat = await slotBaru(z, 7, 1000);
+    await isiMuatanSlot(z, penuh1, 1000); // tepat penuh
+    await isiMuatanSlot(z, sisa, 1000); // masih ada sisa
+    await isiMuatanSlot(z, lewat, 2000); // melewati kapasitas
+    const pilihPenuh = await belanjaLagi(host, lid, z, penuh1);
+    expect(pilihPenuh.status).toBe(409);
+    expect(pilihPenuh.json["kode"]).toBe("SLOT_PENUH");
+    const r = await belanjaLagi(host, lid, z);
+    expect(r.status, r.body).toBe(201);
+    expect((grupDari(r)["slot"] as { id: string }).id).toBe(sisa);
+
+    // Lingkaran kedua di zona yang semua slotnya penuh → TIDAK_ADA_SLOT, tanpa grup.
+    const z2 = await zonaBaru();
+    const host2 = await akunHttp("Ilham");
+    const m2 = await akunHttp("Jati");
+    const lid2 = await lingkaranDb(z2, host2.akunId, [m2.akunId], {
+      slotSumber: await slotBaru(z2, 900, 1000),
+    });
+    for (const h of [3, 4]) await isiMuatanSlot(z2, await slotBaru(z2, h, 1000), 1000);
+    // Slot sumber juga penuh (dan pemilik sudah punya grup di sana).
+    const [src] = await q(
+      `SELECT g.slot_kirim_id FROM lingkaran l JOIN grup g ON g.id = l.dibuat_dari_grup_id WHERE l.id = $1`,
+      [lid2],
+    );
+    await isiMuatanSlot(z2, String(src?.["slot_kirim_id"]), 1000);
+    const habis = await belanjaLagi(host2, lid2, z2);
+    expect(habis.status).toBe(409);
+    expect(habis.json["kode"]).toBe("TIDAK_ADA_SLOT");
+    expect(
+      await angka(
+        `SELECT count(*)::int AS n FROM grup_lingkaran WHERE lingkaran_id = $1 AND asal = 'ULANG'`,
+        [lid2],
+      ),
+    ).toBe(0);
+  });
+
+  it("LB-I-30 (H-B08): dua lingkaran mengundang akun yang sama ke dua grup di slot yang sama → dua undangan; terima kedua → 409 SUDAH_PUNYA_GRUP_DI_SLOT; GET menandai BENTROK_SLOT", async () => {
+    const z = await zonaBaru();
+    const h1 = await akunHttp("Kurnia");
+    const h2 = await akunHttp("Lukas");
+    const x = await akunHttp("Mega");
+    const l1 = await lingkaranDb(z, h1.akunId, [x.akunId]);
+    const l2 = await lingkaranDb(z, h2.akunId, [x.akunId]);
+    const slot = await slotBaru(z, 5);
+    const r1 = await belanjaLagi(h1, l1, z);
+    const r2 = await belanjaLagi(h2, l2, z);
+    expect([r1.status, r2.status]).toEqual([201, 201]);
+    for (const r of [r1, r2]) expect((grupDari(r)["slot"] as { id: string }).id).toBe(slot);
+    const k1 = String(grupDari(r1)["kode"]);
+    const k2 = String(grupDari(r2)["kode"]);
+    expect(await undanganUntuk(x.akunId)).toBe(2);
+    expect((await minta(x, "POST", `/api/grup/${k1}/gabung`, { tujuan: tujuanDp(z) })).status).toBe(
+      200,
+    );
+    const kedua = await minta(x, "POST", `/api/grup/${k2}/gabung`, { tujuan: tujuanDp(z) });
+    expect(kedua.status).toBe(409);
+    expect(kedua.json["kode"]).toBe("SUDAH_PUNYA_GRUP_DI_SLOT");
+    const d = (await minta(x, "GET", "/api/undangan")).json["undangan"] as {
+      grup: { kode: string };
+      keadaan: string;
+    }[];
+    const keadaan = Object.fromEntries(d.map((u) => [u.grup.kode, u.keadaan]));
+    expect(keadaan).toEqual({ [k1]: "DITERIMA", [k2]: "BENTROK_SLOT" });
+  });
+
+  it("LB-I-31: undangan kedaluwarsa saat baca — tagihan sudah terbit / lewat batasGabung → KEDALUWARSA", async () => {
+    const z = await zonaBaru();
+    const host = await akunHttp("Nadia");
+    const m1 = await akunHttp("Oscar");
+    const m2 = await akunHttp("Putri");
+    const l1 = await lingkaranDb(z, host.akunId, [m1.akunId]);
+    await slotBaru(z, 5);
+    const r = await belanjaLagi(host, l1, z);
+    expect(r.status, r.body).toBe(201);
+    const [g] = await q(`SELECT id, slot_kirim_id FROM grup WHERE kode_link = $1`, [
+      grupDari(r)["kode"],
+    ]);
+    await q(
+      `UPDATE grup SET status = 'TAGIHAN_TERBIT', tagihan_diterbitkan_pada = now() WHERE id = $1`,
+      [g?.["id"]],
+    );
+    const d = (await minta(m1, "GET", "/api/undangan")).json["undangan"] as { keadaan: string }[];
+    expect(d.map((u) => u.keadaan)).toEqual(["KEDALUWARSA"]);
+
+    // Lewat batasGabung: jam baca sesudah cut-off slot grup (repo, jam ditentukan tes).
+    const host2 = await akunHttp("Qila");
+    const l2 = await lingkaranDb(z, host2.akunId, [m2.akunId]);
+    const r2 = await belanjaLagi(host2, l2, z);
+    expect(r2.status, r2.body).toBe(201);
+    const cutOff = new Date((grupDari(r2)["slot"] as { cutOffPada: string }).cutOffPada);
+    const repo = buatRepoLingkaran(db);
+    const sebelum = await repo.daftarUndangan({
+      akunId: m2.akunId,
+      sekarang: new Date(cutOff.getTime() - 60_000),
+    });
+    expect(sebelum.map((u) => u.keadaan)).toEqual(["BARU"]);
+    const sesudah = await repo.daftarUndangan({ akunId: m2.akunId, sekarang: cutOff });
+    expect(sesudah.map((u) => u.keadaan)).toEqual(["KEDALUWARSA"]);
+  });
+
   it(`LB-I-38: anonimkan_akun(pemilik) dan belanja-lagi pemilik yang sama paralel ${String(PUTARAN)} putaran → 0 kejadian 40P01; hasil selalu (a) grup dibuat lalu lingkaran pindah/dihapus atau (b) 404`, async () => {
     const z = await zonaBaru();
     const slotSumber = await slotBaru(z, 900);
@@ -1035,4 +1226,52 @@ describe.skipIf(!URL_ADMIN)("T-075b Belanja Bareng lagi & undangan (PostgreSQL n
       ),
     ).toBe(0);
   }, 300_000);
+
+  // TERAKHIR di berkas: menambah dokumen Kebijakan Privasi wajib-setuju-ulang (memengaruhi semua akun sesudahnya).
+  it("LB-I-27: galat T-022a di langkah 8 (S&K/Kebijakan Privasi baru belum disetujui saat buatGrup) → rollback penuh; tanpa grup, grup_lingkaran, atau undangan_grup", async () => {
+    const z = await zonaBaru();
+    const p = await akunDb("Pemilik");
+    const m1 = await akunDb("Anggota");
+    const lid = await lingkaranDb(z, p, [m1]);
+    await slotBaru(z, 5);
+    const konfig = await buatRepoGrup(db).konfigurasi();
+    const grupSebelum = await angka(`SELECT count(*)::int AS n FROM grup`);
+    const repo = buatRepoLingkaran(db, {
+      penghalang: {
+        // Lolos langkah 4 (S&K sah), lalu versi baru wajib setuju ulang berlaku sebelum langkah 8.
+        slotDipilih: async () => {
+          await q(
+            `INSERT INTO dokumen_legal (jenis, versi, hash_isi, berlaku_mulai, wajib_setuju_ulang)
+             VALUES ('KEBIJAKAN_PRIVASI', 'kp-baru-uji', $1, now() - interval '1 second', true)`,
+            [randomBytes(32)],
+          );
+        },
+      },
+    });
+    await expect(
+      repo.belanjaLagi({
+        akunId: p,
+        lingkaranId: lid,
+        tujuan: { jenis: "DROP_POINT", dropPointId: z.dp },
+        slotKirimId: null,
+        batas: BATAS,
+        konfig,
+        sekarang: new Date(),
+      }),
+    ).rejects.toMatchObject({ name: "GalatGrup", kode: "BELUM_SETUJU_SK" });
+    expect(await angka(`SELECT count(*)::int AS n FROM grup`)).toBe(grupSebelum);
+    expect(
+      await angka(
+        `SELECT count(*)::int AS n FROM grup_lingkaran WHERE lingkaran_id = $1 AND asal = 'ULANG'`,
+        [lid],
+      ),
+    ).toBe(0);
+    expect(await undanganUntuk(m1)).toBe(0);
+    expect(
+      await angka(
+        `SELECT count(*)::int AS n FROM log_audit WHERE jenis = 'LINGKARAN_BELANJA_LAGI' AND data->>'lingkaranId' = $1`,
+        [lid],
+      ),
+    ).toBe(0);
+  });
 });

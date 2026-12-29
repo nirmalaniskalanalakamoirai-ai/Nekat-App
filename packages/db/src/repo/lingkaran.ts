@@ -30,6 +30,9 @@ import {
   ringkasUndangan,
   slotPenuh,
   STATUS_GRUP_AKHIR,
+  STATUS_PENGUMPULAN,
+  kandidatSlotSah,
+  slotLolosWaktu,
   zonaAcuan,
   type GolonganAnggotaUndangan,
   type KandidatSlotBelanjaLagi,
@@ -85,6 +88,7 @@ const GRUP_BERHASIL = daftarSql(STATUS_GRUP_BERHASIL);
 const PESERTA_TANPA_TAWARAN = daftarSql(STATUS_PESERTA_TANPA_TAWARAN);
 const PESERTA_NONAKTIF = daftarSql(STATUS_PESERTA_NONAKTIF);
 const GRUP_AKHIR = daftarSql(STATUS_GRUP_AKHIR);
+const GRUP_PENGUMPULAN = daftarSql(STATUS_PENGUMPULAN);
 
 /** Batas teknis jumlah undangan yang dibaca `GET /api/undangan` (terbaru dulu; bukan angka bisnis). */
 export const MAKS_UNDANGAN_DIBACA = 50;
@@ -748,7 +752,12 @@ async function belanjaLagiDalamTx(
   acak: (n: number) => Uint8Array,
   penghalang: OpsiRepoLingkaran["penghalang"],
 ): Promise<HasilBelanjaLagiRepo> {
-  // 2. lingkaran FOR UPDATE (kunci pertama); tidak berhak → 404 identik; anggota/calon → 403 BUKAN_PEMILIK.
+  // 2. Pra-cek akses TANPA kunci (audit O3): akun luar / anggota tidak pernah mengambil `lingkaran` FOR UPDATE
+  //    (tidak bisa menahan pemilik atau hapus akun). Lalu `lingkaran` FOR UPDATE (kunci pertama) + cek ULANG di bawah
+  //    kunci (pemilik bisa berpindah di antaranya). Tidak berhak → 404 identik; anggota/calon → 403 BUKAN_PEMILIK.
+  const pra = await aksesLingkaran(tx, m.akunId, m.lingkaranId, false);
+  if (!pra) throw galatLingkaran("LINGKARAN_TIDAK_DITEMUKAN");
+  if (pra.akses !== "PEMILIK") throw galatLingkaran("BUKAN_PEMILIK");
   const a = await aksesLingkaran(tx, m.akunId, m.lingkaranId, true);
   if (!a) throw galatLingkaran("LINGKARAN_TIDAK_DITEMUKAN");
   if (a.akses !== "PEMILIK") throw galatLingkaran("BUKAN_PEMILIK");
@@ -772,7 +781,7 @@ async function belanjaLagiDalamTx(
                  WHERE p.grup_id = g.id AND p.peran = 'HOST' AND p.status NOT IN (${PESERTA_NONAKTIF})
                  ORDER BY p.id LIMIT 1) AS host
           FROM grup_lingkaran gl JOIN grup g ON g.id = gl.grup_id
-         WHERE gl.lingkaran_id = ${L} AND gl.asal = 'ULANG' AND g.status IN ('DIBUKA', 'AKTIF')`,
+         WHERE gl.lingkaran_id = ${L} AND gl.asal = 'ULANG' AND g.status IN (${GRUP_PENGUMPULAN})`,
   );
   const ada = grupUlangIdempoten(
     ulang.map((u) => ({
@@ -844,26 +853,50 @@ async function belanjaLagiDalamTx(
       : sql`SELECT id, zona_id, status, cut_off_pada, kapasitas_gram::text AS kapasitas FROM slot_kirim
              WHERE id = ${m.slotKirimId} AND zona_id = ${zonaLingkaran}`,
   );
-  const kandidat: KandidatSlotBelanjaLagi[] = [];
-  for (const s of slotMentah) {
+  // Lazy (urut cut_off_pada, id = urutan `pilihSlotBelanjaLagi`): syarat murah dulu, kueri kapasitas / batas ULANG /
+  // U-03 hanya untuk slot yang masih mungkin; berhenti di kandidat sah pertama.
+  const opsiSlot = {
+    sekarang: m.sekarang,
+    konfig: m.konfig,
+    maksUlangPerSlot: m.batas.maksUlangPerSlot,
+  };
+  const kandidatDari = async (s: (typeof slotMentah)[number]): Promise<KandidatSlotBelanjaLagi> => {
     const [u] = await baris<{ n: number }>(
       tx,
       sql`SELECT count(*)::int AS n FROM grup_lingkaran gl JOIN grup g ON g.id = gl.grup_id
            WHERE gl.lingkaran_id = ${L} AND gl.asal = 'ULANG' AND g.slot_kirim_id = ${s.id}`,
     );
-    kandidat.push({
+    return {
       slot: { id: s.id, zonaId: s.zona_id, status: s.status, cutOffPada: new Date(s.cut_off_pada) },
       penuh: s.kapasitas !== null && slotPenuh(Number(s.kapasitas), await muatanSlotGram(tx, s.id)),
       pemilikPunyaGrup: await punyaGrupDiSlot(tx, m.akunId, s.id),
       jumlahUlang: u?.n ?? 0,
+    };
+  };
+  let slotId: string | null = null;
+  if (m.slotKirimId !== null) {
+    const s = slotMentah[0];
+    slotId = pilihSlotBelanjaLagi(s ? [await kandidatDari(s)] : [], {
+      ...opsiSlot,
+      slotKirimId: m.slotKirimId,
     });
+  } else {
+    for (const s of slotMentah) {
+      const dasar = {
+        id: s.id,
+        zonaId: s.zona_id,
+        status: s.status,
+        cutOffPada: new Date(s.cut_off_pada),
+      };
+      if (!slotLolosWaktu(dasar, m.sekarang, m.konfig)) continue;
+      const k = await kandidatDari(s);
+      if (kandidatSlotSah(k, opsiSlot)) {
+        slotId = k.slot.id;
+        break;
+      }
+    }
+    if (slotId === null) throw galatLingkaran("TIDAK_ADA_SLOT");
   }
-  const slotId = pilihSlotBelanjaLagi(kandidat, {
-    slotKirimId: m.slotKirimId,
-    sekarang: m.sekarang,
-    konfig: m.konfig,
-    maksUlangPerSlot: m.batas.maksUlangPerSlot,
-  });
   await penghalang?.slotDipilih?.(slotId);
 
   // 8. Inti buat grup T-022a di transaksi yang sama (galat T-022a diteruskan; rollback penuh).
@@ -895,6 +928,20 @@ async function belanjaLagiDalamTx(
     tx,
     anggota.map((x) => x.akun_id),
   );
+  // U-03 anggota dalam SATU kueri (aturan sama dengan `punyaGrupDiSlot`: peserta hidup, grup belum final).
+  const sibuk = new Set(
+    anggota.length === 0
+      ? []
+      : (
+          await baris<{ akun_id: string }>(
+            tx,
+            sql`SELECT DISTINCT p.akun_id FROM peserta_grup p JOIN grup g ON g.id = p.grup_id
+                 WHERE p.akun_id IN (${daftarId(anggota.map((x) => x.akun_id))})
+                   AND g.slot_kirim_id = ${slotId}
+                   AND p.status NOT IN (${PESERTA_NONAKTIF}) AND g.status NOT IN (${GRUP_AKHIR})`,
+          )
+        ).map((r) => r.akun_id),
+  );
   const golongan = new Map<string, GolonganAnggotaUndangan>();
   for (const x of anggota) {
     golongan.set(
@@ -903,7 +950,7 @@ async function belanjaLagiDalamTx(
         akunAktif: x.status === "AKTIF",
         zonaAcuan: zonaAkun.get(x.akun_id) ?? null,
         zonaGrup: keadaan.grup.zonaId,
-        punyaGrupDiSlot: await punyaGrupDiSlot(tx, x.akun_id, slotId),
+        punyaGrupDiSlot: sibuk.has(x.akun_id),
       }),
     );
   }
