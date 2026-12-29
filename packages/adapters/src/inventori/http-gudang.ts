@@ -152,7 +152,10 @@ export class KlienGudang {
     }
     if (res.status === 401 || res.status === 403) {
       await batalkanBody(res);
-      throw new InventoryError("DITOLAK", `Gudang menolak kredensial (HTTP ${res.status})`);
+      // T-078a (O3): kredensial berlaku untuk SEMUA lokasi (satu host, MG-07) → lingkup SUMBER.
+      throw new InventoryError("DITOLAK", `Gudang menolak kredensial (HTTP ${res.status})`, {
+        lingkup: "SUMBER",
+      });
     }
     if (res.status === 409 && p.kunciIdempotensi !== undefined) {
       await batalkanBody(res);

@@ -1,0 +1,55 @@
+{
+  "$komentar": "CONTOH 2 gudang (T-078a, ADR-0002): PUSAT + CABANG, masing-masing ≥ 1 zona dengan ≥ 1 drop point. Koordinat FIKTIF (uji: true) — koordinat asli diisi Joseph (M7). Format sama dengan config/lokasi.example.json. Sinkron config ini butuh MULTI_GUDANG_AKTIF=true (F2-30; di production menunggu MG-09). Drop point mengikuti gudang zonanya (Z-02). Zona yang lingkarannya beririsan diberi peringatan saat sinkron; jarak seri → kode zona alfabet (F2-08).",
+  "versi": 1,
+  "uji": true,
+  "gudang": [
+    {
+      "kode": "gudang-pusat",
+      "nama": "Gudang & Toko Pusat",
+      "jenis": "PUSAT",
+      "lat": -6.2,
+      "lng": 106.6
+    },
+    {
+      "kode": "gudang-cabang-timur",
+      "nama": "Gudang Cabang Timur",
+      "jenis": "CABANG",
+      "lat": -6.2,
+      "lng": 106.7
+    }
+  ],
+  "zona": [
+    {
+      "kode": "zona-pilot",
+      "namaKelurahan": "Kelurahan Pilot",
+      "gudang": "gudang-pusat",
+      "dropPoint": [
+        {
+          "kode": "dp-pusat",
+          "nama": "Drop point Toko Pusat",
+          "alamatPublik": "Toko pusat NEKAT",
+          "jamAmbil": "08.00–20.00",
+          "lat": -6.2,
+          "lng": 106.6,
+          "radiusMeter": 2500
+        }
+      ]
+    },
+    {
+      "kode": "zona-timur",
+      "namaKelurahan": "Kelurahan Timur",
+      "gudang": "gudang-cabang-timur",
+      "dropPoint": [
+        {
+          "kode": "dp-timur",
+          "nama": "Drop point Cabang Timur",
+          "alamatPublik": "Gudang cabang timur NEKAT",
+          "jamAmbil": "08.00–17.00",
+          "lat": -6.2,
+          "lng": 106.7,
+          "radiusMeter": 2500
+        }
+      ]
+    }
+  ]
+}

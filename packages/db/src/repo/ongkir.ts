@@ -315,7 +315,9 @@ export function buatRepoAdminOngkir(db: Db): RepoAdminOngkir {
         const r = await tx.execute<{ id: string; minimum: string | null; versi: string }>(sql`
           SELECT id, ongkir_minimum_rp::text AS minimum,
                  (extract(epoch from diubah_pada) * 1000000)::bigint::text AS versi
-            FROM zona WHERE kode_konfig = ${kode} FOR UPDATE`);
+            FROM zona WHERE kode_konfig = ${kode} FOR NO KEY UPDATE`);
+        // T-078a: FOR NO KEY UPDATE (kolom non-kunci) — tidak bentrok dengan FOR KEY SHARE pemeriksaan FK INSERT
+        // grup/peserta/pesanan yang merujuk zona; tetap serial dengan sinkron lokasi & pembaca zona FOR SHARE.
         const z = r.rows[0];
         if (!z) throw new GalatRepoAdmin("TIDAK_ADA", "Zona tidak ditemukan.");
         if (z.versi !== versiSebelum) {

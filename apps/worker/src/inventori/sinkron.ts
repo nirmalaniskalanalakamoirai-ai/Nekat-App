@@ -2,7 +2,10 @@
 //
 // Alur satu putaran:
 // 1. `listSku()` penuh → status aktif SKU terpetakan (`sku.aktif_di_sumber`).
-// 2. Per cabang aktif, per batch 200 SKU: `getStok` → `stok_lokasi` (+ `disinkron_pada`).
+// 2. Per cabang aktif (+ nonaktif yang masih punya pekerjaan berjalan, T-078a/S-02), per batch 200 SKU:
+//    `getStok` → `stok_lokasi` (+ `disinkron_pada`). T-078a (S-01/O3): galat lingkup PERMINTAAN menghentikan
+//    lokasi itu saja (lokasi berikutnya tetap disinkron, B-2); galat lingkup SUMBER (host sama untuk semua
+//    lokasi, MG-07) menghentikan fase stok seluruhnya.
 // 3. Per batch 200 SKU: `getHargaModal` → `modal_satuan_jual` (sumber GUDANG). Modal HANYA modal:
 //    harga jual & margin tidak dihitung/diisi (CLAUDE.md, keputusan #6).
 // Bagian yang gagal (setelah retry adapter) dicatat dan dilewati; snapshot lamanya dibiarkan menua
@@ -87,8 +90,8 @@ export interface HasilSinkron {
     naik: number;
     peringatanRupiah: number;
   };
-  /** Kode galat per bagian yang gagal (tanpa pesan bebas). */
-  readonly gagal: readonly { bagian: string; kode: string }[];
+  /** Kode galat per bagian yang gagal (tanpa pesan bebas). `lokasi` = gudang.id untuk bagian stok (T-078a). */
+  readonly gagal: readonly { bagian: string; kode: string; lokasi?: string }[];
 }
 
 function kodeGalat(e: unknown): string {
@@ -106,7 +109,7 @@ export async function sinkronInventori(o: OpsiSinkron): Promise<HasilSinkron> {
     };
   }
   const sekarang = o.sekarang ?? (() => new Date());
-  const gagal: { bagian: string; kode: string }[] = [];
+  const gagal: { bagian: string; kode: string; lokasi?: string }[] = [];
 
   const skuIds = await o.repo.skuTerpetakan();
   const batch = pecahBatch(skuIds);
@@ -137,7 +140,7 @@ export async function sinkronInventori(o: OpsiSinkron): Promise<HasilSinkron> {
 
   let stokDisimpan = 0;
   stok: for (const lokasiId of await o.repo.lokasiAktif()) {
-    for (const ids of batch) {
+    lokasi: for (const ids of batch) {
       const sebelum = o.pengumpul.jumlahTidakValid;
       try {
         const stok = await o.inventory.getStok(ids, lokasiId);
@@ -146,22 +149,25 @@ export async function sinkronInventori(o: OpsiSinkron): Promise<HasilSinkron> {
         let isiNol = o.pengumpul.jumlahTidakValid === sebelum;
         if (stok.length === 0 && ids.length > 0) {
           isiNol = false;
-          gagal.push({ bagian: "stok", kode: "STOK_KOSONG" });
+          gagal.push({ bagian: "stok", kode: "STOK_KOSONG", lokasi: lokasiId });
         } else if (
           o.batasHilangStokPersen != null &&
           ((ids.length - stok.length) * 100) / ids.length > o.batasHilangStokPersen
         ) {
           isiNol = false;
-          gagal.push({ bagian: "stok", kode: "STOK_BANYAK_HILANG" });
+          gagal.push({ bagian: "stok", kode: "STOK_BANYAK_HILANG", lokasi: lokasiId });
         }
         stokDisimpan += await o.repo.simpanStok(lokasiId, ids, stok, {
           isiNol,
           waktu: sekarang(),
         });
       } catch (e) {
-        gagal.push({ bagian: "stok", kode: kodeGalat(e) });
-        // Sumber tak terjangkau / ditolak: batch & cabang berikutnya kemungkinan sama → berhenti.
-        if (e instanceof InventoryError && e.kode !== "DATA_TIDAK_VALID") break stok;
+        gagal.push({ bagian: "stok", kode: kodeGalat(e), lokasi: lokasiId });
+        if (!(e instanceof InventoryError) || e.kode === "DATA_TIDAK_VALID") continue;
+        // T-078a (O3): sumber tak terjangkau / dibatasi / kredensial ditolak → semua lokasi satu host → berhenti.
+        if (e.lingkup === "SUMBER") break stok;
+        // Ditolak / konflik untuk lokasi ini saja → batch lokasi ini dihentikan, lanjut lokasi berikutnya (B-2).
+        break lokasi;
       }
     }
   }

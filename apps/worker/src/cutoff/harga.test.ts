@@ -47,6 +47,8 @@ function port(produk = [produkSederhana(1)], gagal = false, u: OpsiUji = {}) {
     repo: {
       muatData: () => (gagal ? Promise.reject(new Error("db")) : Promise.resolve(data)),
       idGudang: () => Promise.resolve(GUDANG),
+      petaZonaGudang: () => Promise.resolve({ versi: "1", peta: new Map<string, string>() }),
+      versiLokasi: () => Promise.resolve("1"),
     },
     snapshot,
     sumber: u.sumber ?? "local",
@@ -163,6 +165,8 @@ describe("buatPortHargaCutoff — cache berversi (T-054)", () => {
           return Promise.resolve(data);
         },
         idGudang: () => Promise.resolve(GUDANG),
+        petaZonaGudang: () => Promise.resolve({ versi: "1", peta: new Map<string, string>() }),
+        versiLokasi: () => Promise.resolve("1"),
       },
       snapshot: { stok: () => Promise.resolve([]), modal: () => Promise.resolve([]) },
       ...(o.versi === false
@@ -258,6 +262,8 @@ describe("buatPortHargaCutoff — galat sementara (T-055)", () => {
       repo: {
         muatData: () => (di === "muat" ? tolak() : Promise.resolve(data)),
         idGudang: () => Promise.resolve(GUDANG),
+        petaZonaGudang: () => Promise.resolve({ versi: "1", peta: new Map<string, string>() }),
+        versiLokasi: () => Promise.resolve("1"),
       },
       snapshot: {
         stok: () => (di === "snapshot" ? tolak() : Promise.resolve([])),
@@ -335,6 +341,8 @@ describe("buatPortHargaCutoff — galat sementara (T-055)", () => {
           return gagal ? Promise.reject(galatPg("40P01")) : Promise.resolve(data);
         },
         idGudang: () => Promise.resolve(GUDANG),
+        petaZonaGudang: () => Promise.resolve({ versi: "1", peta: new Map<string, string>() }),
+        versiLokasi: () => Promise.resolve("1"),
       },
       snapshot: { stok: () => Promise.resolve([]), modal: () => Promise.resolve([]) },
       versi: { versiPerSku: () => Promise.resolve(new Map([[uid(2001), "v1"]])) },

@@ -84,14 +84,16 @@ describe.skipIf(!URL_ADMIN)("snapshot inventori & outbox picking (PostgreSQL nya
   });
 
   describe("pemetaan sumber", () => {
-    it("SKU dua arah; ID bukan UUID / tanpa pemetaan tidak muncul; lokasi = kode_konfig gudang aktif", async () => {
+    it("SKU dua arah; ID bukan UUID / tanpa pemetaan tidak muncul; lokasi = kode_konfig gudang (aktif atau tidak)", async () => {
       const p = buatPemetaanSumberPg(db);
       expect(await p.skuKeSumber([v("a"), v("lokal"), "bukan-uuid", v("a").toUpperCase()])).toEqual(
         new Map([[v("a"), "G-A"]]),
       );
       expect(await p.skuDariSumber(["G-B", "G-TIDAK-ADA"])).toEqual(new Map([["G-B", v("b")]]));
       expect(await p.lokasiKeSumber(v("g1"))).toBe("gudang-pusat");
-      expect(await p.lokasiKeSumber(v("g2"))).toBeNull();
+      // T-078a (K2, S-02, TC-MG-037): gudang nonaktif tetap dipetakan; null hanya bila id tidak ada.
+      expect(await p.lokasiKeSumber(v("g2"))).toBe("gudang-tutup");
+      expect(await p.lokasiKeSumber("0190a000-0000-7000-8000-00000000dead")).toBeNull();
       expect(await p.lokasiKeSumber("x")).toBeNull();
     });
   });
@@ -546,5 +548,28 @@ describe.skipIf(!URL_ADMIN)("snapshot inventori & outbox picking (PostgreSQL nya
       );
       expect(t).toEqual([{ entitas_jenis: "grup", e: grupId }]);
     });
+  });
+
+  it("TC-MG-037: lokasiAktif = gudang aktif + gudang nonaktif yang masih punya grup belum final, urut id", async () => {
+    const r = buatRepoSinkronInventori(db);
+    const sebelum = await r.lokasiAktif();
+    expect(sebelum).not.toContain(v("g2"));
+    // Grup belum final di gudang nonaktif (zona nonaktif boleh tanpa drop point pusat).
+    const zonaId = await satu(
+      `INSERT INTO zona (kode_konfig, nama_kelurahan, gudang_id, aktif) VALUES ('zona-tutup', 'Tutup', '${v("g2")}', false) RETURNING id`,
+    );
+    const slotId =
+      await satu(`INSERT INTO slot_kirim (zona_id, tanggal, mulai, selesai, cut_off_pada, status)
+      VALUES ('${zonaId}', '2026-12-30', '09:00', '12:00', '2026-12-29T00:00:00Z', 'DITUTUP') RETURNING id`);
+    const akunId =
+      await satu(`INSERT INTO akun (nomor_hp_e164, hp_hmac, hp_hmac_kunci_versi, hp_terverifikasi_pada)
+      VALUES ('+6281200000377', '\\x${randomBytes(16).toString("hex")}', 1, now()) RETURNING id`);
+    await q(`INSERT INTO grup (kode_link, host_akun_id, zona_id, slot_kirim_id, gudang_id, status)
+      VALUES ('MGTUTP', '${akunId}', '${zonaId}', '${slotId}', '${v("g2")}', 'HARGA_TERKUNCI')`);
+    const sesudah = await r.lokasiAktif();
+    expect(sesudah).toEqual([...sebelum, v("g2")].sort());
+    // Grup final → gudang nonaktif tidak lagi disinkron.
+    await q(`UPDATE grup SET status = 'BATAL', dibatalkan_pada = now() WHERE kode_link = 'MGTUTP'`);
+    expect(await r.lokasiAktif()).toEqual(sebelum);
   });
 });

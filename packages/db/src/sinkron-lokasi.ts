@@ -16,11 +16,35 @@
 // - Pagar skema: semua FK ke gudang/zona/drop_point harus ON DELETE RESTRICT (bukan CASCADE /
 //   SET NULL / NO ACTION deferrable) agar "hapus bila belum dipakai" tidak ikut menghapus riwayat.
 // - Semua dalam satu transaksi + advisory lock; tiap perubahan dicatat di log_audit (aktor SISTEM).
+//
+// T-078a (ADR-0002 §5 butir 1, spec §5.1 butir 2–5, 8):
+// - Kunci tanpa deadlock (B1): advisory `7015002` → SEMUA `zona` FOR NO KEY UPDATE (urut id) → `drop_point`
+//   FOR NO KEY UPDATE (urut id) → `gudang` FOR NO KEY UPDATE (urut id) → baca ulang pemakaian → tulis. Tidak pernah
+//   FOR UPDATE pada baris yang sudah ada (FOR KEY SHARE dari pemeriksaan FK penulis grup/pesanan/paket tetap jalan).
+//   DELETE hanya untuk baris yang TIDAK dirujuk siapa pun (cek tanpa kunci, putaran 1: pemeriksaan FK RESTRICT
+//   pada DELETE mengunci baris perujuk FOR KEY SHARE → bisa siklus dengan pemegang `grup` FOR UPDATE), di savepoint
+//   dengan `lock_timeout` teknis; waktu habis / FK 23503 (balapan) → nonaktifkan.
+//   Tidak pernah mengunci slot, grup, reservasi, peserta, invoice, atau saldo.
+// - Pemakaian Z-03 diperluas: pesanan individu berjalan dan paket belum akhir (per zona, drop point, gudang).
+// - Pagar K7 (F2-30): > 1 gudang aktif saat `MULTI_GUDANG_AKTIF` ≠ true → konflik keras (tidak bisa --paksa).
+// - Z-02 (MG-I4): drop point mengikuti gudang zonanya, TERMASUK drop point nonaktif zona itu (constraint trigger
+//   0037 memeriksanya saat commit).
+// - Peringatan tumpang tindih zona (F2-08), tanpa koordinat.
+// - Stempel `konfigurasi['lokasi.versi_sinkron']` naik di transaksi yang sama bila ada perubahan (K3/O2).
 import { createHash } from "node:crypto";
+import { periksaTumpangTindihZona } from "@nekat/domain";
 import type { KonfigLokasi } from "@nekat/shared";
 import { and, eq, sql, type SQL } from "drizzle-orm";
 import type { Db } from "./koneksi.js";
+import {
+  grupBelumFinal,
+  paketBelumAkhir,
+  pesananIndividuBerjalan,
+  STATUS_GRUP_FINAL,
+} from "./repo/pekerjaan-lokasi.js";
 import { dropPoint, gudang, logAudit, STATUS_PESERTA_NONAKTIF, zona } from "./skema/index.js";
+
+export { STATUS_GRUP_FINAL };
 
 export type JenisEntitasLokasi = "gudang" | "zona" | "drop_point";
 export type NilaiLokasi = Record<string, string | boolean | null>;
@@ -51,8 +75,10 @@ export interface RencanaSinkronLokasi {
   readonly langkah: readonly LangkahSinkronLokasi[];
   /** Tidak kosong = sinkron ditolak, tidak ada yang ditulis (tidak bisa dipaksa). */
   readonly konflik: readonly string[];
-  /** Masih dipakai slot DIBUKA / grup belum final (Z-03). Menolak sinkron kecuali `paksa`. */
+  /** Masih dipakai slot DIBUKA / grup belum final / pesanan / paket (Z-03). Menolak sinkron kecuali `paksa`. */
   readonly konflikPemakaian: readonly string[];
+  /** T-078a (F2-08): zona tumpang tindih. Tidak menolak sinkron. */
+  readonly peringatan: readonly string[];
 }
 
 export interface HasilSinkronLokasi {
@@ -62,7 +88,39 @@ export interface HasilSinkronLokasi {
   readonly konflik: readonly string[];
   /** Mode kering: konflik pemakaian; mode terapkan dengan `paksa`: yang dipaksa lewat. */
   readonly konflikPemakaian: readonly string[];
+  /** T-078a: peringatan tumpang tindih zona (tanpa koordinat). */
+  readonly peringatan: readonly string[];
+  /** T-078a: hitungan pemakaian per jenis (global, tanpa PII) yang terlihat di bawah kunci. */
+  readonly hitunganPemakaian: HitunganPemakaian;
+  /** T-078a: gudang aktif sesudah rencana diterapkan (per kode), untuk keluaran kering per gudang. */
+  readonly ringkasGudang: readonly RingkasGudangSinkron[];
+  /**
+   * T-078a putaran 1: grup tahap pengumpulan (belum terbit tagihan) di gudang yang dilepas/dinonaktifkan rencana ini.
+   * Terbit manual & J-04 akan ditolak GUDANG_NONAKTIF (MG-02) → J-04 membatalkannya (TERBIT_OTOMATIS_GAGAL, tanpa
+   * uang bergerak). Ditampilkan CLI pada --kering/--paksa.
+   */
+  readonly grupBelumTerbitDiGudangDilepas: number;
 }
+
+export interface RingkasGudangSinkron {
+  readonly kode: string;
+  readonly zona: readonly string[];
+  readonly langkah: number;
+}
+
+export interface HitunganPemakaian {
+  readonly slotDibuka: number;
+  readonly grupBelumFinal: number;
+  readonly pesananIndividuBerjalan: number;
+  readonly paketBerjalan: number;
+}
+
+const HITUNGAN_NOL: HitunganPemakaian = {
+  slotDibuka: 0,
+  grupBelumFinal: 0,
+  pesananIndividuBerjalan: 0,
+  paketBerjalan: 0,
+};
 
 // ---- Status DB (dirujuk lewat kode, bukan id, agar rencana mudah dibaca & diuji) ----
 
@@ -101,6 +159,15 @@ export interface PemakaianAktifLokasi {
   readonly dropPointPesertaHidup: readonly string[];
   /** Gudang penerima grup belum final. */
   readonly gudangGrupBelumFinal: readonly string[];
+  // T-078a (spec §5.1 butir 4): pesanan individu berjalan & paket belum akhir. Opsional: tidak diisi = tidak ada.
+  readonly zonaPesananIndividu?: readonly string[];
+  readonly dropPointPesananIndividu?: readonly string[];
+  readonly gudangPesananIndividu?: readonly string[];
+  readonly zonaPaketBerjalan?: readonly string[];
+  readonly dropPointPaketBerjalan?: readonly string[];
+  /** Per gudang PEMENUHAN paket (grup/pesanan), bukan gudang drop point. */
+  readonly gudangPaketBerjalan?: readonly string[];
+  readonly hitungan?: HitunganPemakaian;
 }
 export interface StatusLokasiDb {
   readonly gudang: readonly BarisGudangDb[];
@@ -109,9 +176,6 @@ export interface StatusLokasiDb {
   /** Tidak diisi = tidak ada pemakaian aktif. */
   readonly pemakaian?: PemakaianAktifLokasi;
 }
-
-/** Status grup yang sudah final (tidak ada lagi pengiriman/penagihan berjalan). */
-export const STATUS_GRUP_FINAL = ["GAGAL", "BATAL", "SELESAI"] as const;
 
 type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 type Eksekutor = Db | Tx;
@@ -164,6 +228,29 @@ function targetDariKonfig(k: KonfigLokasi): Target {
   return t;
 }
 
+/** Target config + drop point nonaktif yang wajib mengikuti gudang zonanya (Z-02). */
+function targetLengkap(konfig: KonfigLokasi, status: StatusLokasiDb): Target {
+  const t = targetDariKonfig(konfig);
+  // Z-02: drop point NONAKTIF yang tidak ada di config tetap mengikuti gudang zonanya bila zona itu ada di config
+  // (tetap nonaktif); selain itu constraint trigger `drop_point_ikut_gudang_zona` menolak commit. Drop point
+  // aktif di luar config dilepas seperti biasa (penonaktifannya juga menyalin gudang zona, lihat fase 5).
+  for (const d of status.dropPoint) {
+    if (d.aktif || t.dropPoint.has(d.kode)) continue;
+    const z = t.zona.get(d.zona);
+    if (z && z.gudang !== d.gudang) {
+      t.dropPoint.set(d.kode, {
+        zona: d.zona,
+        gudang: z.gudang,
+        nama: d.nama,
+        alamatPublik: d.alamatPublik,
+        jamAmbil: d.jamAmbil,
+        aktif: false,
+      });
+    }
+  }
+  return t;
+}
+
 function beda(
   sebelum: NilaiLokasi,
   sesudah: NilaiLokasi,
@@ -203,6 +290,19 @@ function rencanakanJenis<B extends { kode: string; aktif: boolean }>(
   return { simpan, lepas };
 }
 
+/** Nama env pagar aktivasi multi-gudang (K7, F2-30). */
+export const ENV_MULTI_GUDANG = "MULTI_GUDANG_AKTIF";
+
+/** `MULTI_GUDANG_AKTIF`: hanya literal "true" yang menyalakan (bawaan false, gagal tertutup). */
+export function bacaMultiGudangAktif(nilai: string | undefined): boolean {
+  return nilai === "true";
+}
+
+export interface OpsiRencanaLokasi {
+  /** K7 (F2-30): false (bawaan) → config dengan > 1 gudang aktif = konflik keras. */
+  readonly multiGudangAktif?: boolean;
+}
+
 /**
  * Fungsi murni: bandingkan config dengan isi DB. Urutan langkah = urutan penerapan
  * (gudang → zona → drop point, lalu pelepasan drop point → zona → gudang).
@@ -210,9 +310,17 @@ function rencanakanJenis<B extends { kode: string; aktif: boolean }>(
 export function rencanakanSinkronLokasi(
   konfig: KonfigLokasi,
   status: StatusLokasiDb,
+  opsi: OpsiRencanaLokasi = {},
 ): RencanaSinkronLokasi {
-  const t = targetDariKonfig(konfig);
+  const t = targetLengkap(konfig, status);
   const konflik: string[] = [];
+  // K7: setiap gudang di config menjadi aktif; gudang di luar config dilepas (nonaktif/dihapus).
+  if (opsi.multiGudangAktif !== true && t.gudang.size > 1) {
+    konflik.push(
+      `config memuat ${String(t.gudang.size)} gudang aktif, padahal ${ENV_MULTI_GUDANG} bukan true ` +
+        `(F2-30: multi-gudang di balik pagar mati bawaan; tidak bisa --paksa)`,
+    );
+  }
   for (const d of status.dropPoint) {
     const tujuan = t.dropPoint.get(d.kode);
     if (tujuan && tujuan.zona !== d.zona) {
@@ -224,13 +332,26 @@ export function rencanakanSinkronLokasi(
   }
   const p = status.pemakaian;
   const konflikPemakaian: string[] = [];
+  const gabung = (alasan: (string | null)[]) => alasan.filter((x) => x !== null).join(" & ");
   const alasanZona = (kode: string) =>
-    [
+    gabung([
       p?.zonaSlotDibuka.includes(kode) ? "slot kirim DIBUKA" : null,
       p?.zonaGrupBelumFinal.includes(kode) ? "grup belum final" : null,
-    ]
-      .filter((x) => x !== null)
-      .join(" & ");
+      p?.zonaPesananIndividu?.includes(kode) ? "pesanan individu berjalan" : null,
+      p?.zonaPaketBerjalan?.includes(kode) ? "paket belum selesai" : null,
+    ]);
+  const alasanDropPoint = (kode: string) =>
+    gabung([
+      p?.dropPointPesertaHidup.includes(kode) ? "dipilih peserta grup belum final" : null,
+      p?.dropPointPesananIndividu?.includes(kode) ? "dipilih pesanan individu berjalan" : null,
+      p?.dropPointPaketBerjalan?.includes(kode) ? "tujuan paket belum selesai" : null,
+    ]);
+  const alasanGudang = (kode: string) =>
+    gabung([
+      p?.gudangGrupBelumFinal.includes(kode) ? "menerima grup belum final" : null,
+      p?.gudangPesananIndividu?.includes(kode) ? "memenuhi pesanan individu berjalan" : null,
+      p?.gudangPaketBerjalan?.includes(kode) ? "memenuhi paket belum selesai" : null,
+    ]);
   for (const zDb of status.zona) {
     const tujuan = t.zona.get(zDb.kode);
     const alasan = alasanZona(zDb.kode);
@@ -260,24 +381,52 @@ export function rencanakanSinkronLokasi(
     aktif: b.aktif,
   }));
   for (const l of d.lepas) {
-    if (p?.dropPointPesertaHidup.includes(l.kode))
-      konflikPemakaian.push(
-        `drop point ${l.kode} dilepas saat masih dipilih peserta grup belum final`,
-      );
+    const alasan = alasanDropPoint(l.kode);
+    if (alasan) konflikPemakaian.push(`drop point ${l.kode} dilepas saat masih ${alasan}`);
   }
   for (const l of z.lepas) {
     const alasan = alasanZona(l.kode);
     if (alasan) konflikPemakaian.push(`zona ${l.kode} dilepas saat masih ada ${alasan}`);
   }
   for (const l of g.lepas) {
-    if (p?.gudangGrupBelumFinal.includes(l.kode))
-      konflikPemakaian.push(`gudang ${l.kode} dilepas saat masih menerima grup belum final`);
+    const alasan = alasanGudang(l.kode);
+    if (alasan) konflikPemakaian.push(`gudang ${l.kode} dilepas saat masih ${alasan}`);
   }
+  const peringatan = periksaTumpangTindihZona(
+    konfig.zona.map((x) => ({
+      kode: x.kode,
+      namaKelurahan: x.namaKelurahan,
+      gudang: x.gudang,
+      dropPoint: x.dropPoint,
+    })),
+  );
   return {
     langkah: [...g.simpan, ...z.simpan, ...d.simpan, ...d.lepas, ...z.lepas, ...g.lepas],
     konflik,
     konflikPemakaian,
+    peringatan,
   };
+}
+
+/** Keluaran kering per gudang (spec §5.2.2): zona per gudang sesudah sinkron + jumlah langkah yang menyentuhnya. */
+export function ringkasPerGudang(
+  konfig: KonfigLokasi,
+  rencana: RencanaSinkronLokasi,
+): RingkasGudangSinkron[] {
+  const zonaGudang = new Map(konfig.zona.map((z) => [z.kode, z.gudang]));
+  const dpGudang = new Map(
+    konfig.zona.flatMap((z) => z.dropPoint.map((d) => [d.kode, z.gudang] as const)),
+  );
+  return konfig.gudang.map((g) => ({
+    kode: g.kode,
+    zona: konfig.zona.filter((z) => z.gudang === g.kode).map((z) => z.kode),
+    langkah: rencana.langkah.filter(
+      (l) =>
+        (l.jenis === "gudang" && l.kode === g.kode) ||
+        (l.jenis === "zona" && zonaGudang.get(l.kode) === g.kode) ||
+        (l.jenis === "drop_point" && dpGudang.get(l.kode) === g.kode),
+    ).length,
+  }));
 }
 
 // ---- Baca DB ----
@@ -314,24 +463,58 @@ export async function bacaStatusLokasiDb(db: Eksekutor): Promise<StatusLokasiDb>
       aktif: dropPoint.aktif,
     })
     .from(dropPoint);
-  const final = sql.raw(STATUS_GRUP_FINAL.map((x) => `'${x}'`).join(", "));
   const nonaktif = sql.raw(STATUS_PESERTA_NONAKTIF.map((x) => `'${x}'`).join(", "));
   const daftarKode = async (kueri: SQL) =>
     ((await db.execute(kueri)).rows as { kode: string }[]).map((r) => r.kode).sort();
+  const hitung = async (kueri: SQL) =>
+    Number(((await db.execute(kueri)).rows as { n: string | number }[])[0]?.n ?? 0);
+  // Pesanan individu berjalan & paket belum akhir (T-078a). Gudang paket = gudang PEMENUHAN (grup/pesanan).
+  const piBerjalan = sql`FROM pesanan_individu pi JOIN invoice i ON i.id = pi.invoice_id
+      WHERE ${pesananIndividuBerjalan("pi", "i")}`;
+  const paketBerjalan = sql`FROM paket pk
+      LEFT JOIN grup gp ON gp.id = pk.grup_id
+      LEFT JOIN pesanan_individu pp ON pp.invoice_id = pk.invoice_id
+      WHERE ${paketBelumAkhir("pk")}`;
   const pemakaian: PemakaianAktifLokasi = {
     zonaSlotDibuka: await daftarKode(sql`
       SELECT DISTINCT z.kode_konfig AS kode FROM slot_kirim s JOIN zona z ON z.id = s.zona_id
       WHERE s.status = 'DIBUKA'`),
     zonaGrupBelumFinal: await daftarKode(sql`
       SELECT DISTINCT z.kode_konfig AS kode FROM grup g JOIN zona z ON z.id = g.zona_id
-      WHERE g.status NOT IN (${final})`),
+      WHERE ${grupBelumFinal("g")}`),
     dropPointPesertaHidup: await daftarKode(sql`
       SELECT DISTINCT d.kode_konfig AS kode FROM peserta_grup p
       JOIN grup g ON g.id = p.grup_id JOIN drop_point d ON d.id = p.drop_point_id
-      WHERE g.status NOT IN (${final}) AND p.status NOT IN (${nonaktif})`),
+      WHERE ${grupBelumFinal("g")} AND p.status NOT IN (${nonaktif})`),
     gudangGrupBelumFinal: await daftarKode(sql`
       SELECT DISTINCT gd.kode_konfig AS kode FROM grup g JOIN gudang gd ON gd.id = g.gudang_id
-      WHERE g.status NOT IN (${final})`),
+      WHERE ${grupBelumFinal("g")}`),
+    zonaPesananIndividu: await daftarKode(sql`
+      SELECT DISTINCT z.kode_konfig AS kode FROM zona z
+      WHERE EXISTS (SELECT 1 ${piBerjalan} AND pi.zona_id = z.id)`),
+    dropPointPesananIndividu: await daftarKode(sql`
+      SELECT DISTINCT d.kode_konfig AS kode FROM drop_point d
+      WHERE EXISTS (SELECT 1 ${piBerjalan} AND pi.drop_point_id = d.id)`),
+    gudangPesananIndividu: await daftarKode(sql`
+      SELECT DISTINCT gd.kode_konfig AS kode FROM gudang gd
+      WHERE EXISTS (SELECT 1 ${piBerjalan} AND pi.gudang_id = gd.id)`),
+    zonaPaketBerjalan: await daftarKode(sql`
+      SELECT DISTINCT z.kode_konfig AS kode FROM zona z
+      WHERE EXISTS (SELECT 1 ${paketBerjalan} AND COALESCE(gp.zona_id, pp.zona_id) = z.id)`),
+    dropPointPaketBerjalan: await daftarKode(sql`
+      SELECT DISTINCT d.kode_konfig AS kode FROM drop_point d
+      WHERE EXISTS (SELECT 1 ${paketBerjalan} AND pk.drop_point_id = d.id)`),
+    gudangPaketBerjalan: await daftarKode(sql`
+      SELECT DISTINCT gd.kode_konfig AS kode FROM gudang gd
+      WHERE EXISTS (SELECT 1 ${paketBerjalan} AND COALESCE(gp.gudang_id, pp.gudang_id) = gd.id)`),
+    hitungan: {
+      slotDibuka: await hitung(sql`SELECT count(*) AS n FROM slot_kirim WHERE status = 'DIBUKA'`),
+      grupBelumFinal: await hitung(
+        sql`SELECT count(*) AS n FROM grup g WHERE ${grupBelumFinal("g")}`,
+      ),
+      pesananIndividuBerjalan: await hitung(sql`SELECT count(*) AS n ${piBerjalan}`),
+      paketBerjalan: await hitung(sql`SELECT count(*) AS n ${paketBerjalan}`),
+    },
   };
   const kodeGudang = new Map(g.map((x) => [x.id, x.kode]));
   const kodeZona = new Map(z.map((x) => [x.id, x.kode]));
@@ -396,11 +579,19 @@ export interface OpsiSinkronLokasi {
   readonly sidikKonfig?: string;
   /** Lewati konflik pemakaian (Z-03): slot DIBUKA / grup belum final. Dicatat di log_audit. */
   readonly paksa?: boolean;
+  /** K7 (F2-30): nilai env `MULTI_GUDANG_AKTIF` (lihat `bacaMultiGudangAktif`). Bawaan false. */
+  readonly multiGudangAktif?: boolean;
+  /** Nilai teknis `lock_timeout` DELETE di savepoint (ms). Bawaan 2.000. */
+  readonly lockTimeoutHapusMs?: number;
 }
 
 /** Kunci advisory transaksi: cegah dua sinkron berjalan bersamaan. */
 const KUNCI_SINKRON = 7_015_002;
 export const JENIS_LOG_SINKRON = "SINKRON_LOKASI";
+/** K3/O2: stempel versi sinkron lokasi (dibaca proses API untuk membuang cache pemetaan zona → gudang). */
+export const KUNCI_VERSI_SINKRON_LOKASI = "lokasi.versi_sinkron";
+/** Nilai teknis: batas tunggu DELETE baris lokasi yang masih dikunci FK (KEY SHARE) penulis lain. */
+const LOCK_TIMEOUT_HAPUS_MS = 2_000;
 
 export function sidikIsiKonfig(isi: string): string {
   return createHash("sha256").update(isi).digest("hex");
@@ -416,17 +607,114 @@ function kodePg(e: unknown): string | undefined {
   return undefined;
 }
 
-/** Hapus di savepoint; bila masih dirujuk (FK 23503) → false dan savepoint dibatalkan. */
-async function cobaHapus(tx: Tx, hapus: (sp: Tx) => Promise<unknown>): Promise<boolean> {
+/**
+ * Hapus di savepoint dengan `lock_timeout` teknis (DELETE = FOR UPDATE, bentrok dengan FOR KEY SHARE penulis FK).
+ * Masih dirujuk (FK 23503) atau kunci tidak didapat dalam batas (55P03) → false, savepoint dibatalkan (termasuk
+ * `SET LOCAL`-nya), pemanggil menonaktifkan baris. Sukses → `lock_timeout` dikembalikan ke nilai sebelumnya.
+ */
+async function cobaHapus(
+  tx: Tx,
+  lockTimeoutMs: number,
+  hapus: (sp: Tx) => Promise<unknown>,
+): Promise<boolean> {
   try {
     await tx.transaction(async (sp) => {
+      const r = await sp.execute<{ lt: string }>(sql`SELECT current_setting('lock_timeout') AS lt`);
+      const sebelum = r.rows[0]?.lt ?? "0";
+      await sp.execute(
+        sql`SELECT set_config('lock_timeout', ${`${String(lockTimeoutMs)}ms`}, true)`,
+      );
       await hapus(sp);
+      await sp.execute(sql`SELECT set_config('lock_timeout', ${sebelum}, true)`);
     });
     return true;
   } catch (e) {
-    if (kodePg(e) === "23503") return false;
+    const k = kodePg(e);
+    if (k === "23503" || k === "55P03") return false;
     throw e;
   }
+}
+
+type TabelLokasi = "gudang" | "zona" | "drop_point";
+
+/**
+ * Perujuk FK (tabel, kolom) ke `id` tabel lokasi, dari katalog PostgreSQL (termasuk tabel yang ditambah kemudian).
+ * Nama sudah di-quote oleh PostgreSQL (`regclass`, `quote_ident`), bukan masukan pengguna.
+ */
+async function perujukLokasi(
+  tx: Tx,
+  tabel: TabelLokasi,
+): Promise<{ tabel: string; kolom: string }[]> {
+  const r = await tx.execute<{ tabel: string; kolom: string }>(sql`
+    SELECT c.conrelid::regclass::text AS tabel, quote_ident(a.attname) AS kolom
+      FROM pg_constraint c
+      JOIN LATERAL unnest(c.conkey, c.confkey) AS k(fk, pk) ON true
+      JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.fk
+      JOIN pg_attribute pa ON pa.attrelid = c.confrelid AND pa.attnum = k.pk
+     WHERE c.contype = 'f' AND c.confrelid = ${tabel}::regclass AND pa.attname = 'id'
+     ORDER BY 1, 2`);
+  return r.rows;
+}
+
+/**
+ * Perbaikan putaran 1 (reviewer T-078a, 40P01): DELETE hanya dicoba bila baris TIDAK dirujuk siapa pun (cek tanpa
+ * kunci). Pemeriksaan FK RESTRICT pada DELETE mengambil FOR KEY SHARE pada baris perujuk (mis. `grup`); transaksi
+ * gabung/ubah keranjang/pindah slot memegang `grup` FOR UPDATE sambil menunggu `gudang` FOR SHARE yang dipegang
+ * sinkron (FOR NO KEY UPDATE) → siklus. Tanpa baris perujuk, pemeriksaan FK tidak mengunci apa pun. `abaikanZonaNonaktif`:
+ * penunjuk `zona.drop_point_pusat_id` dari zona NONAKTIF dikosongkan di savepoint hapus, jadi tidak dihitung.
+ */
+async function masihDirujuk(
+  tx: Tx,
+  perujuk: readonly { tabel: string; kolom: string }[],
+  id: string,
+  abaikanZonaNonaktif = false,
+): Promise<boolean> {
+  for (const p of perujuk) {
+    const tambahan =
+      abaikanZonaNonaktif && p.tabel === "zona" && p.kolom === "drop_point_pusat_id"
+        ? sql` AND aktif`
+        : sql``;
+    const r = await tx.execute<{ ada: boolean }>(
+      sql`SELECT EXISTS (SELECT 1 FROM ${sql.raw(p.tabel)} WHERE ${sql.raw(p.kolom)} = ${id}${tambahan}) AS ada`,
+    );
+    if (r.rows[0]?.ada === true) return true;
+  }
+  return false;
+}
+
+/** Grup DIBUKA/AKTIF tanpa tagihan di gudang yang dilepas (kode). */
+async function hitungGrupBelumTerbit(q: Eksekutor, rencana: RencanaSinkronLokasi): Promise<number> {
+  const kode = rencana.langkah
+    .filter((l) => l.jenis === "gudang" && l.aksi === "LEPAS")
+    .map((l) => l.kode);
+  if (kode.length === 0) return 0;
+  const r = await q.execute<{ n: string }>(sql`
+    SELECT count(*) AS n FROM grup g JOIN gudang gd ON gd.id = g.gudang_id
+     WHERE gd.kode_konfig IN (${sql.join(
+       kode.map((k) => sql`${k}`),
+       sql`, `,
+     )}) AND g.status IN ('DIBUKA', 'AKTIF') AND g.tagihan_diterbitkan_pada IS NULL`);
+  return Number(r.rows[0]?.n ?? 0);
+}
+
+/** K3/O2: naikkan stempel versi di transaksi sinkron (baris dibuat bila belum ada). */
+async function naikkanVersiSinkron(tx: Tx): Promise<void> {
+  await tx.execute(sql`
+    INSERT INTO konfigurasi (kunci, nilai) VALUES (${KUNCI_VERSI_SINKRON_LOKASI}, '{"versi": 2}'::jsonb)
+    ON CONFLICT (kunci) DO UPDATE
+      SET nilai = jsonb_build_object('versi',
+            COALESCE((konfigurasi.nilai->>'versi')::bigint, 1) + 1),
+          diubah_pada = now()`);
+}
+
+/**
+ * ADR-0002 §5 butir 1: semua baris lokasi yang ada dikunci FOR NO KEY UPDATE, urutan zona → drop point → gudang
+ * (sama dengan pembaca: zona FOR SHARE → gudang FOR SHARE). Tidak pernah FOR UPDATE.
+ */
+async function kunciLokasi(tx: Tx): Promise<void> {
+  await tx.execute(sql`SELECT id FROM zona ORDER BY id FOR NO KEY UPDATE`);
+  await tx.execute(sql`SELECT id FROM drop_point ORDER BY id FOR NO KEY UPDATE`);
+  await tx.execute(sql`SELECT id FROM gudang ORDER BY id FOR NO KEY UPDATE`);
 }
 
 const adaLepas = (r: RencanaSinkronLokasi) => r.langkah.some((l) => l.aksi === "LEPAS");
@@ -451,17 +739,24 @@ export async function sinkronLokasi(
       'config bertanda "uji": true (koordinat fiktif); tidak disinkronkan ke DB tanpa izin eksplisit (--izinkan-uji)',
     );
   }
+  const rencanaOpsi: OpsiRencanaLokasi = { multiGudangAktif: opsi.multiGudangAktif === true };
   if (opsi.kering === true) {
     // Transaksi read-only: pratinjau dijamin tidak menulis apa pun.
+    // (Tanpa kunci baris: FOR NO KEY UPDATE tidak boleh di transaksi read-only; hasil = perkiraan.)
     return db.transaction(
       async (tx) => {
-        const rencana = rencanakanSinkronLokasi(konfig, await bacaStatusLokasiDb(tx));
+        const status = await bacaStatusLokasiDb(tx);
+        const rencana = rencanakanSinkronLokasi(konfig, status, rencanaOpsi);
         const fk = adaLepas(rencana) ? await periksaFkLokasi(tx) : [];
         return {
           kering: true,
           perubahan: rencana.langkah,
           konflik: [...fk, ...rencana.konflik],
           konflikPemakaian: rencana.konflikPemakaian,
+          peringatan: rencana.peringatan,
+          hitunganPemakaian: status.pemakaian?.hitungan ?? HITUNGAN_NOL,
+          ringkasGudang: ringkasPerGudang(konfig, rencana),
+          grupBelumTerbitDiGudangDilepas: await hitungGrupBelumTerbit(tx, rencana),
         };
       },
       { accessMode: "read only" },
@@ -470,21 +765,27 @@ export async function sinkronLokasi(
 
   return db.transaction(async (tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(${KUNCI_SINKRON})`);
+    // B1: kunci dulu, pemakaian dibaca SESUDAH kunci (pembaca yang sudah commit pasti terlihat; yang belum
+    // memegang FOR SHARE ditunggu; yang datang belakangan menunggu sinkron dan membaca gudang baru).
+    await kunciLokasi(tx);
     const status = await bacaStatusLokasiDb(tx);
-    const rencana = rencanakanSinkronLokasi(konfig, status);
+    const rencana = rencanakanSinkronLokasi(konfig, status, rencanaOpsi);
     if (rencana.konflik.length > 0) throw new GalatSinkronLokasi(rencana.konflik.join("; "));
     if (rencana.konflikPemakaian.length > 0 && opsi.paksa !== true) {
       throw new GalatSinkronLokasi(
-        `${rencana.konflikPemakaian.join("; ")} — tutup slot/selesaikan grup dulu, atau --paksa`,
+        `${rencana.konflikPemakaian.join("; ")} — tutup slot/selesaikan grup & pesanan dulu, atau --paksa`,
       );
     }
+    const hitunganPemakaian = status.pemakaian?.hitungan ?? HITUNGAN_NOL;
+    const grupBelumTerbitDiGudangDilepas = await hitungGrupBelumTerbit(tx, rencana);
+    const lockMs = Math.trunc(opsi.lockTimeoutHapusMs ?? LOCK_TIMEOUT_HAPUS_MS);
     // Pagar skema sebelum fase pelepasan (dan sebelum ada yang ditulis).
     if (adaLepas(rencana)) {
       const fk = await periksaFkLokasi(tx);
       if (fk.length > 0) throw new GalatSinkronLokasi(fk.join("; "));
     }
 
-    const t = targetDariKonfig(konfig);
+    const t = targetLengkap(konfig, status);
     const idGudang = new Map(status.gudang.map((x) => [x.kode, x.id]));
     const idZona = new Map(status.zona.map((x) => [x.kode, x.id]));
     const idDp = new Map(status.dropPoint.map((x) => [x.kode, x.id]));
@@ -539,7 +840,7 @@ export async function sinkronLokasi(
         nama: v.nama,
         alamatPublik: v.alamatPublik,
         jamAmbil: v.jamAmbil,
-        aktif: true,
+        aktif: v.aktif,
       };
       if (l.aksi === "TAMBAH") {
         const [baris] = await tx
@@ -577,36 +878,77 @@ export async function sinkronLokasi(
         .set({ aktif: false, diubahPada: kini })
         .where(eq(zona.id, wajib(idZona, l.kode, "zona")));
     }
+    // Entri yang masih dipakai (konflik pemakaian yang dipaksa) tidak pernah dicoba dihapus: langsung nonaktif.
+    const pem = status.pemakaian;
+    const dipakai = {
+      drop_point: new Set([
+        ...(pem?.dropPointPesertaHidup ?? []),
+        ...(pem?.dropPointPesananIndividu ?? []),
+        ...(pem?.dropPointPaketBerjalan ?? []),
+      ]),
+      zona: new Set([
+        ...(pem?.zonaSlotDibuka ?? []),
+        ...(pem?.zonaGrupBelumFinal ?? []),
+        ...(pem?.zonaPesananIndividu ?? []),
+        ...(pem?.zonaPaketBerjalan ?? []),
+      ]),
+      gudang: new Set([
+        ...(pem?.gudangGrupBelumFinal ?? []),
+        ...(pem?.gudangPesananIndividu ?? []),
+        ...(pem?.gudangPaketBerjalan ?? []),
+      ]),
+    };
+    const perujuk = new Map<TabelLokasi, { tabel: string; kolom: string }[]>();
+    const bolehCobaHapus = async (jenis: TabelLokasi, kode: string, id: string) => {
+      if (dipakai[jenis].has(kode)) return false;
+      let daftar = perujuk.get(jenis);
+      if (!daftar) {
+        daftar = await perujukLokasi(tx, jenis);
+        perujuk.set(jenis, daftar);
+      }
+      return !(await masihDirujuk(tx, daftar, id, jenis === "drop_point"));
+    };
     for (const l of langkahJenis("drop_point", "LEPAS")) {
       const id = wajib(idDp, l.kode, "drop point");
-      const terhapus = await cobaHapus(tx, async (sp) => {
-        // FK zona.drop_point_pusat_id → drop_point ON DELETE RESTRICT: dicek seketika (walau FK-nya
-        // DEFERRABLE), jadi penunjuk dari zona nonaktif dikosongkan dulu (zona aktif sudah dipindah ke
-        // drop point pusat baru di langkah 4). Bila hapus gagal karena perujuk lain, savepoint ikut
-        // membatalkan pengosongan ini.
-        await sp
-          .update(zona)
-          .set({ dropPointPusatId: null, diubahPada: kini })
-          .where(and(eq(zona.dropPointPusatId, id), eq(zona.aktif, false)));
-        await sp.delete(dropPoint).where(eq(dropPoint.id, id));
-      });
+      const terhapus =
+        (await bolehCobaHapus("drop_point", l.kode, id)) &&
+        (await cobaHapus(tx, lockMs, async (sp) => {
+          // FK zona.drop_point_pusat_id → drop_point ON DELETE RESTRICT: dicek seketika (walau FK-nya
+          // DEFERRABLE), jadi penunjuk dari zona nonaktif dikosongkan dulu (zona aktif sudah dipindah ke
+          // drop point pusat baru di langkah 4). Bila hapus gagal karena perujuk lain, savepoint ikut
+          // membatalkan pengosongan ini.
+          await sp
+            .update(zona)
+            .set({ dropPointPusatId: null, diubahPada: kini })
+            .where(and(eq(zona.dropPointPusatId, id), eq(zona.aktif, false)));
+          await sp.delete(dropPoint).where(eq(dropPoint.id, id));
+        }));
       if (!terhapus) {
+        // Z-02: drop point nonaktif tetap mengikuti gudang zonanya (zona bisa saja baru dipindah gudang).
         await tx
           .update(dropPoint)
-          .set({ aktif: false, diubahPada: kini })
+          .set({
+            aktif: false,
+            gudangId: sql`(SELECT z.gudang_id FROM zona z WHERE z.id = ${dropPoint.zonaId})`,
+            diubahPada: kini,
+          })
           .where(eq(dropPoint.id, id));
       }
       hasil.set(l, { ...l, hasil: terhapus ? "DIHAPUS" : "DINONAKTIFKAN" });
     }
     for (const l of langkahJenis("zona", "LEPAS")) {
       const id = wajib(idZona, l.kode, "zona");
-      const terhapus = await cobaHapus(tx, (sp) => sp.delete(zona).where(eq(zona.id, id)));
+      const terhapus =
+        (await bolehCobaHapus("zona", l.kode, id)) &&
+        (await cobaHapus(tx, lockMs, (sp) => sp.delete(zona).where(eq(zona.id, id))));
       hasil.set(l, { ...l, hasil: terhapus ? "DIHAPUS" : "DINONAKTIFKAN" });
     }
     for (const l of langkahJenis("gudang", "LEPAS")) {
       const id = wajib(idGudang, l.kode, "gudang");
       await tx.update(gudang).set({ aktif: false, diubahPada: kini }).where(eq(gudang.id, id));
-      const terhapus = await cobaHapus(tx, (sp) => sp.delete(gudang).where(eq(gudang.id, id)));
+      const terhapus =
+        (await bolehCobaHapus("gudang", l.kode, id)) &&
+        (await cobaHapus(tx, lockMs, (sp) => sp.delete(gudang).where(eq(gudang.id, id))));
       hasil.set(l, { ...l, hasil: terhapus ? "DIHAPUS" : "DINONAKTIFKAN" });
     }
 
@@ -626,16 +968,23 @@ export async function sinkronLokasi(
             ...(p.aksi === "TAMBAH" ? { sesudah: p.sesudah } : {}),
             ...(p.hasil ? { hasil: p.hasil } : {}),
             ...(opsi.sidikKonfig ? { sidikKonfig: opsi.sidikKonfig } : {}),
-            ...(rencana.konflikPemakaian.length > 0 ? { dipaksa: rencana.konflikPemakaian } : {}),
+            ...(rencana.konflikPemakaian.length > 0
+              ? { dipaksa: rencana.konflikPemakaian, hitunganPemakaian }
+              : {}),
           },
         })),
       );
+      await naikkanVersiSinkron(tx);
     }
     return {
       kering: false,
       perubahan,
       konflik: [],
       konflikPemakaian: rencana.konflikPemakaian,
+      peringatan: rencana.peringatan,
+      hitunganPemakaian,
+      ringkasGudang: ringkasPerGudang(konfig, rencana),
+      grupBelumTerbitDiGudangDilepas,
     };
   });
 }
