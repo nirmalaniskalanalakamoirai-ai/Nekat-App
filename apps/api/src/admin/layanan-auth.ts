@@ -311,6 +311,14 @@ export class LayananAuthAdmin {
     return s;
   }
 
+  /**
+   * T-078b: alert `ADMIN_TANPA_CAKUPAN` sekali per hari WIB per admin. true = baru dicatat (pemanggil menulis log
+   * error ber-`alert` untuk error tracking).
+   */
+  catatTanpaCakupan(adminId: string): Promise<boolean> {
+    return this.#repo.catatAlertTanpaCakupan(adminId, this.#sekarang());
+  }
+
   /** Sesi pra yang masih hidup (untuk validasi CSRF langkah 2). */
   async adaSesiPra(token: string): Promise<boolean> {
     const s = await this.#repo.cariSesi(sha256(token), this.#sekarang(), this.#k.sesiIdleMenit);

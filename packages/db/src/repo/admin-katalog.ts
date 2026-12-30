@@ -181,7 +181,13 @@ export interface RepoAdminKatalog {
     }) => { ok: true; isiSatuanDasar: number; beratGram: number } | { ok: false; alasan: string },
     log: KonteksLog,
   ): Promise<void>;
-  daftarGudang(): Promise<{ id: string; kode: string; nama: string; aktif: boolean }[]>;
+  /**
+   * T-078b (kelas GUDANG): `gudangIds` = saringan cakupan admin TERBATAS; null = semua gudang (SEMUA).
+   * `jumlahZonaAktif` = zona aktif yang menunjuk gudang itu (gudang penerima zona, ADR-0002 K1).
+   */
+  daftarGudang(
+    gudangIds?: readonly string[] | null,
+  ): Promise<{ id: string; kode: string; nama: string; aktif: boolean; jumlahZonaAktif: number }[]>;
   daftarStok(q: {
     gudangId: string;
     cari?: string | undefined;
@@ -639,10 +645,21 @@ export function buatRepoAdminKatalog(db: Db): RepoAdminKatalog {
       );
     },
 
-    async daftarGudang() {
+    async daftarGudang(gudangIds = null) {
+      if (gudangIds !== null && gudangIds.length === 0) return [];
       return db
-        .select({ id: gudang.id, kode: gudang.kodeKonfig, nama: gudang.nama, aktif: gudang.aktif })
+        .select({
+          id: gudang.id,
+          kode: gudang.kodeKonfig,
+          nama: gudang.nama,
+          aktif: gudang.aktif,
+          // Kolom ditulis eksplisit "gudang".id: drizzle bisa merender ${gudang.id} tanpa nama tabel di
+          // daftar select, sehingga di subquery terikat ke zona.id.
+          jumlahZonaAktif: sql<number>`(SELECT count(*)::int FROM zona z
+                                         WHERE z.gudang_id = "gudang"."id" AND z.aktif)`,
+        })
         .from(gudang)
+        .where(gudangIds === null ? undefined : inArray(gudang.id, [...gudangIds]))
         .orderBy(asc(gudang.jenis), asc(gudang.kodeKonfig));
     },
 

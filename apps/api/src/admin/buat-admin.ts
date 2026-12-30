@@ -3,7 +3,7 @@
 // ditampilkan sekali, TOTP wajib dikonfirmasi dengan satu kode sebelum akun tersimpan (H9).
 import { randomBytes } from "node:crypto";
 import type { RepoAuthAdmin } from "@nekat/db";
-import { PERAN_ADMIN, type PeranAdmin } from "@nekat/domain";
+import { PERAN_ADMIN, PERAN_OPERASIONAL_GUDANG, type PeranAdmin } from "@nekat/domain";
 import type { KonfigAdmin } from "./konfig.js";
 import {
   buatKodePemulihan,
@@ -76,6 +76,13 @@ export async function buatAdminBaru(
   }
   if (!(PERAN_ADMIN as readonly string[]).includes(input.peran)) {
     throw new GalatBuatAdmin("Peran wajib owner atau admin.");
+  }
+  // T-078b (review): admin operasional_gudang wajib bercakupan → dibuat dengan peran lain, lalu
+  // `cli-admin.js peran --peran operasional_gudang --gudang <kode>` (satu transaksi, tercatat).
+  if (input.peran === PERAN_OPERASIONAL_GUDANG) {
+    throw new GalatBuatAdmin(
+      "Peran operasional_gudang tidak bisa dipakai saat membuat admin. Buat dengan peran lain, lalu jalankan: cli-admin.js peran --peran operasional_gudang --gudang <kode>.",
+    );
   }
   const galatSandi = cekKataSandi(input.kataSandi, input.nomorHpE164);
   if (galatSandi) throw new GalatBuatAdmin(galatSandi);

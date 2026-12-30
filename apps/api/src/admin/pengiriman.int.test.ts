@@ -179,6 +179,11 @@ describe.skipIf(!URL_ADMIN)("panel picking & antar T-040 (PostgreSQL nyata)", ()
       "admin:pengiriman.unduh_kontak",
       // T-072 AG-01: cs hanya lihat; operasional_senior = izin admin.
       "cs:pengiriman.lihat",
+      // T-078b (MG-03): operasional_gudang tanpa retur; dibatasi cakupan gudang.
+      "operasional_gudang:pengiriman.lihat",
+      "operasional_gudang:pengiriman.serah_kode",
+      "operasional_gudang:pengiriman.ubah_status",
+      "operasional_gudang:pengiriman.unduh_kontak",
       "operasional_senior:pengiriman.lihat",
       "operasional_senior:pengiriman.retur",
       "operasional_senior:pengiriman.serah_kode",
