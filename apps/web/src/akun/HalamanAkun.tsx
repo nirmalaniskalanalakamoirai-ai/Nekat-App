@@ -6,6 +6,8 @@ import { useId, useState } from "react";
 import { Link, Navigate, useLocation, useNavigate } from "react-router";
 import { GalatGrup } from "../grup/api";
 import { useOnline } from "../jaringan/online";
+import { jumlahUndanganBaru } from "../lingkaran/logika";
+import { useFiturLingkaran, useUndangan } from "../lingkaran/kueri";
 import { apiMasuk } from "../masuk/api";
 import { tujuanBilaBelumMasuk } from "../masuk/tujuan";
 import { atributTema, type PilihanTema } from "../rute";
@@ -84,6 +86,10 @@ export function HalamanAkun() {
   const [galat, setGalat] = useState<string | null>(null);
   const [tema, setTema] = useState<PilihanTema>(bacaTema);
   const idTema = useId();
+  // T-076: Pengaturan → Lingkaran (flag mati / belum masuk → tautan tidak dirender, LB-E-09).
+  const fiturLingkaran = useFiturLingkaran();
+  const undanganQ = useUndangan(fiturLingkaran === "AKTIF");
+  const nUndangan = jumlahUndanganBaru(undanganQ.data);
 
   const q = useQuery({
     queryKey: KUNCI_PENGATURAN,
@@ -204,6 +210,27 @@ export function HalamanAkun() {
           <li>
             <Link to="/saldo">{T.saldo}</Link>
           </li>
+          {fiturLingkaran === "AKTIF" && (
+            <>
+              <li>
+                <Link to="/lingkaran">Lingkaran Belanja</Link>
+              </li>
+              <li>
+                <Link to="/undangan">
+                  Undangan
+                  {nUndangan > 0 && (
+                    <>
+                      {" "}
+                      <span className="lencana num" aria-hidden="true">
+                        {nUndangan}
+                      </span>
+                      <span className="sr-only">, {String(nUndangan)} undangan baru</span>
+                    </>
+                  )}
+                </Link>
+              </li>
+            </>
+          )}
           <li>
             <Link to="/legal/syarat">{T.syarat}</Link>
           </li>

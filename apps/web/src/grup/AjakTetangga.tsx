@@ -1,6 +1,6 @@
 // `TombolAjakWhatsApp` + `LembarBagikan` (T-008 §4, T-024). Lembar = <dialog> bawaan (modal: fokus
 // terjebak, Esc menutup, fokus kembali ke pemicu). Pesan tanpa harga & tanpa data anggota.
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { dataBagikan, teksAjakan, urlWhatsApp, type SlotAjakan, type SyaratAjakan } from "./link";
 
 const MAKS_PESAN = 500;
@@ -11,9 +11,18 @@ export interface AjakTetanggaProps {
   slot: SlotAjakan;
   online: boolean;
   varian: "utama" | "sekunder";
+  /** T-076: lembar langsung dibuka saat komponen muncul (hasil "Belanja Bareng lagi", spec T-074 §9). */
+  bukaSaatMuncul?: boolean;
 }
 
-export function AjakTetangga({ link, syarat, slot, online, varian }: AjakTetanggaProps) {
+export function AjakTetangga({
+  link,
+  syarat,
+  slot,
+  online,
+  varian,
+  bukaSaatMuncul = false,
+}: AjakTetanggaProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const kotakLink = useRef<HTMLInputElement>(null);
   const tombolKirim = useRef<HTMLButtonElement>(null);
@@ -55,6 +64,15 @@ export function AjakTetangga({ link, syarat, slot, online, varian }: AjakTetangg
   };
 
   const sisa = MAKS_PESAN - isi.length;
+
+  // Sekali saat muncul (bukan setiap render); `buka` membaca props terbaru.
+  const sudahDibuka = useRef(false);
+  useEffect(() => {
+    if (!bukaSaatMuncul || sudahDibuka.current) return;
+    sudahDibuka.current = true;
+    if (dialog.current?.open !== true) buka();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bukaSaatMuncul]);
 
   return (
     <>

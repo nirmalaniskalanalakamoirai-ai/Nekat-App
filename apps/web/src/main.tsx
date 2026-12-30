@@ -69,6 +69,18 @@ const HalamanAkun = lazy(() =>
 const HalamanSaldo = lazy(() =>
   import("./akun/HalamanSaldo").then((m) => ({ default: m.HalamanSaldo })),
 );
+// T-076: Lingkaran Belanja (daftar, detail, kotak Undangan), lazy.
+const HalamanLingkaran = lazy(() =>
+  import("./lingkaran/HalamanLingkaran").then((m) => ({ default: m.HalamanLingkaran })),
+);
+const HalamanDetailLingkaran = lazy(() =>
+  import("./lingkaran/HalamanDetailLingkaran").then((m) => ({
+    default: m.HalamanDetailLingkaran,
+  })),
+);
+const HalamanUndangan = lazy(() =>
+  import("./lingkaran/HalamanUndangan").then((m) => ({ default: m.HalamanUndangan })),
+);
 const memuat = (
   <p className="l-container" role="status">
     Memuat…
@@ -148,6 +160,21 @@ const HALAMAN_JADI: Record<string, ReactElement> = {
   "/saldo": (
     <Suspense fallback={memuat}>
       <HalamanSaldo />
+    </Suspense>
+  ),
+  "/lingkaran": (
+    <Suspense fallback={memuat}>
+      <HalamanLingkaran />
+    </Suspense>
+  ),
+  "/lingkaran/:id": (
+    <Suspense fallback={memuat}>
+      <HalamanDetailLingkaran />
+    </Suspense>
+  ),
+  "/undangan": (
+    <Suspense fallback={memuat}>
+      <HalamanUndangan />
     </Suspense>
   ),
 };

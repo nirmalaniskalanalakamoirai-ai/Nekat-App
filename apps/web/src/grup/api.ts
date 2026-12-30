@@ -229,7 +229,7 @@ async function pastikanCsrf(segarkan: boolean): Promise<string | null> {
   return ambilCsrfPembeli();
 }
 
-type Metode = "GET" | "POST" | "PUT" | "DELETE";
+type Metode = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
 async function kirim<T>(
   method: Metode,

@@ -6,6 +6,7 @@ import type { DetailPesanan, SlotDipindahPesanan } from "@nekat/shared";
 import { useState } from "react";
 import { Link, Navigate, useLocation, useParams } from "react-router";
 import { useOnline } from "../jaringan/online";
+import { AjakanGabungLingkaran } from "../lingkaran/AjakanGabung";
 import { tujuanBilaBelumMasuk } from "../masuk/tujuan";
 import { rupiah } from "../tagihan/format";
 import { ambilDetailPesanan, GalatPesanan, mintaBatalPesanan } from "./api";
@@ -222,6 +223,9 @@ function Detail({ d, online }: { d: DetailPesanan; online: boolean }) {
           )}
         </section>
       )}
+
+      {/* T-076: ajakan Lingkaran Belanja dari grup yang berhasil (spec T-074 §9, H-11). */}
+      <AjakanGabungLingkaran sumber="STATUS_PESANAN" aktif={d.kodeGrup !== null} />
 
       {d.kreditSaldoRp > 0 && (
         <div className="card pesanan__kredit">

@@ -3,6 +3,8 @@ import { Link, NavLink, Outlet, useLocation, useMatches } from "react-router";
 import { ID_PITA_OFFLINE, useOnline } from "../jaringan/online";
 import { jumlahBaris } from "../keranjang/keranjang";
 import { useKeranjang } from "../keranjang/simpanan";
+import { useUndangan } from "../lingkaran/kueri";
+import { jumlahUndanganBaru } from "../lingkaran/logika";
 import { NAVIGASI_BAWAH, tampilkanNavigasiBawah } from "../rute";
 import { TEKS } from "../teks/id";
 import { useZonaTerpilih } from "../zona/simpanan";
@@ -21,6 +23,8 @@ export function AppShell() {
   // Lencana keranjang (T-007 §3.3): jumlah baris keranjang sementara zona aktif.
   const [keranjang] = useKeranjang(zona?.zonaKode ?? null);
   const nBaris = jumlahBaris(keranjang);
+  // T-076: lencana undangan Lingkaran di tombol Akun. Flag mati (404) / belum masuk (401) → tanpa lencana.
+  const nUndangan = jumlahUndanganBaru(useUndangan().data);
   const denganNavigasi = tampilkanNavigasiBawah(pathname);
   const matches = useMatches();
   const judul = matches
@@ -89,6 +93,7 @@ export function AppShell() {
         <nav className="l-bottomnav" aria-label="Navigasi utama">
           {NAVIGASI_BAWAH.map((n) => {
             const lencana = n.ikon === "keranjang" && nBaris > 0;
+            const lencanaUndangan = n.ikon === "akun" && nUndangan > 0;
             return (
               <NavLink key={n.ke} to={n.ke} end={n.ke === "/"} className="tap bottomnav__item">
                 <span className="ikon-lencana">
@@ -98,9 +103,17 @@ export function AppShell() {
                       {nBaris}
                     </span>
                   )}
+                  {lencanaUndangan && (
+                    <span className="lencana num" aria-hidden="true">
+                      {nUndangan}
+                    </span>
+                  )}
                 </span>
                 <span className="bottomnav__label">{n.label}</span>
                 {lencana && <span className="sr-only">, {TEKS.jumlahBarangSr(nBaris)}</span>}
+                {lencanaUndangan && (
+                  <span className="sr-only">, {String(nUndangan)} undangan baru</span>
+                )}
               </NavLink>
             );
           })}

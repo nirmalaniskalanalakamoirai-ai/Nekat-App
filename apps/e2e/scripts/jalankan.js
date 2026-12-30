@@ -304,6 +304,11 @@ async function nyalakanTumpukan() {
     // bisa dilonggarkan lewat env (tetap 10/menit), jadi tiap laptop admin uji membawa X-Forwarded-For alamat
     // TEST-NET sendiri (fixtures/admin.ts `contextAdmin`); permintaan pembeli tanpa header tetap 127.0.0.1.
     TRUST_PROXY: "127.0.0.1",
+    // T-076 Lingkaran Belanja (F2-33): batas teknis env HANYA UNTUK UJI E2E (angka fiktif, bukan LB-02). Production
+    // tidak punya nilai bawaan: diisi manusia saat deploy (kosong = gagal tertutup 503).
+    LINGKARAN_MAKS_ANGGOTA: "20",
+    LINGKARAN_MAKS_PER_AKUN: "20",
+    LINGKARAN_MAKS_ULANG_PER_SLOT: "3",
   };
 
   log("migrasi, seed, sinkron lokasi (uji), muat legal (draf)");

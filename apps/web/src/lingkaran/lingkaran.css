@@ -1,0 +1,69 @@
+/* Lingkaran Belanja (T-076). Semua warna lewat token T-007; mobile first. Kerangka & lembar memakai grup.css. */
+.lingkaran__kembali {
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+  text-decoration: none;
+  min-height: var(--tap-min);
+  display: inline-flex;
+  align-items: center;
+}
+.lingkaran__kembali:hover {
+  text-decoration: underline;
+}
+.lingkaran__ajakan h2 {
+  font-size: var(--text-lg);
+  margin: 0;
+}
+.lingkaran__ajakan p {
+  margin: 0;
+}
+.lingkaran__persetujuan {
+  font-size: var(--text-sm);
+  line-height: var(--leading-normal);
+  color: var(--color-text);
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-2);
+}
+/* Ya / Tidak sama lebar & sama menonjol (tanpa pilihan bawaan, §9). */
+.lingkaran__yatidak {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-3);
+}
+.lingkaran__daftar,
+.lingkaran__undangan {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--space-3);
+}
+.lingkaran__item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+.lingkaran__item p {
+  margin: 0;
+}
+.lingkaran__nama {
+  font-weight: var(--weight-semibold);
+  overflow-wrap: anywhere;
+}
+.lingkaran h1 {
+  overflow-wrap: anywhere;
+}
+.lingkaran__undangan h2 {
+  font-size: var(--text-lg);
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.lingkaran__undangan--mati {
+  background: var(--color-surface-2);
+  color: var(--color-text-muted);
+}
+.lingkaran__undangan--mati dd {
+  color: var(--color-text-muted);
+}
