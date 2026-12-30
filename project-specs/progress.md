@@ -1,5 +1,11 @@
 # Progress
 
+**Update 30 Des WIB:**
+- PR terbuka (urutan merge): #105 T-075b → #107 T-076 UI Lingkaran (ditumpuk di #105); #106 T-078b (migrasi 0039) → #108 T-079 stok per gudang (migrasi 0040, ditumpuk di #106). Semua Reviewer LULUS (Auditor LULUS untuk #105, #106, #108). CI #105 & #106 hijau.
+- Spec Fase 2 lulus Reality Checker: T-081 akun usaha (v0.3.1) dan T-086 tempo (v0.4) → PR dokumen. Keputusan sementara baru AU-xx & TP-xx; **terbuka untuk pemilik**: AU-02/03/06/15/16/18/22/23, TP-01/02/12.
+- ⚠️ AU-06: DS-03 (level promo = jenis_pelanggan) bertentangan dengan F2-17 — wajib diputuskan Randy sebelum Mitra pertama disetujui.
+- Berikutnya: T-080a (paket & daftar antar per gudang), T-082a1 (skema akun usaha), T-087 (ledger piutang E0, flag mati).
+
 **Update 29 Des WIB (malam):**
 - Manusia: #100–#104 di-merge (T-073, T-077, T-074, T-078a, T-075a; migrasi 0037 multi-gudang, 0038 lingkaran).
 - PR baru: **#105 T-075b** Lingkaran Belanja Bareng lagi & undangan (tanpa migrasi) dan **#106 T-078b** peran `operasional_gudang` & cakupan rute admin (migrasi 0039). Reviewer + Auditor LULUS. Keduanya tidak saling konflik.

@@ -110,22 +110,24 @@ Disusun oleh Project Manager Senior, 10 Nov 2026. Satu task = satu branch = satu
 | T-075a | Lingkaran: skema, persetujuan, keluar, hapus akun | Build & QA | Backend Architect | kode | T-074 | done (PR #104 merged 29 Des) |
 | T-075b | Lingkaran: Belanja Bareng lagi, undangan, hook gabung, refactor buatGrup(tx) | Build & QA | Backend Architect | kode | T-075a | review (PR #105) |
 | T-075c | Prasyarat WA marketing SK-05 (promo_wa, cabang MARKETING, WA-42, toggle) | Build & QA | Backend Architect | kode | T-075b | siap (kirim nyata menunggu Meta) |
-| T-076 | Lingkaran: UI "Belanja Bareng lagi" + E2E | Build & QA | Frontend Developer | kode | T-075 | siap |
+| T-076 | Lingkaran: UI "Belanja Bareng lagi" + E2E | Build & QA | Frontend Developer | kode | T-075b | review (PR #107) |
 | T-077 | Spec + ADR-0002 multi-gudang | Build & QA | Software Architect | dokumen | T-073 | done (PR #101 merged 29 Des) |
 | T-078a | Multi-gudang: sinkron, kunci, trigger, katalog dari DB | Build & QA | Backend Architect | kode | T-077 | done (PR #103 merged 29 Des) |
 | T-078b | Multi-gudang: peran `operasional_gudang`, admin_gudang, cakupan rute | Build & QA | Backend Architect | kode | T-078a | review (PR #106; migrasi 0039) |
-| T-079 | Stok per gudang (panel, CSV `kode_gudang`, Gudang API) | Build & QA | Backend Architect | kode | T-078 | siap |
+| T-079 | Stok per gudang (panel, CSV `kode_gudang`, Gudang API) | Build & QA | Backend Architect | kode | T-078b | review (PR #108; migrasi 0040) |
 | T-080a | Paket & daftar antar per gudang, J-08, picking, panel | Build & QA | Backend Architect | kode | T-079 | siap |
 | T-080b | armada_gudang, peringatan kapasitas, laporan v3 | Build & QA | Backend Architect | kode | T-080a | siap |
 | T-080c | E2E dua gudang | Build & QA | Test Automation Engineer | kode | T-080b | siap |
-| T-081 | Spec akun usaha (Mitra Grosir & Franchise) | Produk & flow | Workflow Architect | dokumen | T-073 | siap |
+| T-081 | Spec akun usaha (Mitra Grosir & Franchise) | Produk & flow | Workflow Architect | dokumen | T-073 | review (PR) — build dipecah T-082a1/a2/a3, T-082b–d, T-083a, T-083b0, T-083b–c, T-084a–c, T-085a–b |
 | T-082 | Pengajuan & verifikasi Mitra | Build & QA | Backend Architect + Frontend Developer | kode | T-081 | siap |
 | T-083 | Jalur pesanan Mitra (harga MITRA_GROSIR, bayar di muka) | Build & QA | Backend Architect | kode | T-082 | siap (pakai menunggu F2-22, F2-32) |
 | T-084 | Franchise: outlet, dry-run pagar, flag, kolom harga | Build & QA | Backend Architect | kode | T-081 | siap (pakai menunggu F2-34) |
 | T-085 | Jalur pesanan Franchise | Build & QA | Backend Architect | kode | T-084, T-083 | siap (pakai menunggu F2-34) |
-| T-086 | Spec tempo + daftar periksa hukum & arus kas | Produk & flow | Finance Tracker + Workflow Architect | dokumen | T-073 | siap |
+| T-086 | Spec tempo + daftar periksa hukum & arus kas | Produk & flow | Payments & Billing Engineer | dokumen | T-073 | review (PR) |
 | T-087 | Tempo E0: skema piutang terpisah, flag mati | Build & QA | Payments & Billing Engineer | kode | T-086 | siap |
-| T-088 | Tempo E1 (undangan, limit empat mata, blokir lewat tempo; flag mati) | Build & QA | Payments & Billing Engineer | kode | T-087 | blocked: pendapat hukum, F2-29, keputusan.md §2 |
+| T-088a | Tempo E1 jalur uang (flag mati) | Build & QA | Payments & Billing Engineer | kode | T-087, T-083b | siap (aktivasi blocked: F2-29, keputusan.md §2) |
+| T-088b | Tempo E1 sisi admin (undangan, limit, hapus buku, tinjauan, gerbang) | Build & QA | Payments & Billing Engineer | kode | T-088a | siap (aktivasi blocked) |
+| T-088c | Tempo KYC | Build & QA | Payments & Billing Engineer | kode | T-088b | blocked: pendapat hukum |
 | T-089 | Gerbang rilis Fase 2 per gelombang | Build & QA | AI-Generated Code Auditor + Reality Checker | QA | T-046 | blocked: staging (K-19) |
 | T-045b | Paket deploy tanpa server: Dockerfile, docker-compose, Caddy (HTTPS, CSP, HSTS), backup harian + uji pulih, `deploy/nekat.sh`, panduan server, CI image-deploy | Build & QA | DevOps Automator | kode | T-045 | done (PR #79 merged 24 Des; image-deploy CI lulus dengan image asli) |
 Jumlah: 49 task (14 non-kode, 35 kode).
