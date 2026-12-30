@@ -1,5 +1,7 @@
-// Tipe Lingkaran Belanja (T-075a, docs/spec/T-074-lingkaran-belanja.md v0.3). TANPA angka bisnis: batas teknis
-// dari env (F2-33) tanpa nilai bawaan di kode; kosong/tidak sah = fitur terkait gagal tertutup.
+// Tipe Lingkaran Belanja (T-075a/T-075b, docs/spec/T-074-lingkaran-belanja.md v0.3). TANPA angka bisnis: batas
+// teknis dari env (F2-33) tanpa nilai bawaan di kode; kosong/tidak sah = fitur terkait gagal tertutup.
+import type { KeadaanAnggota, SlotTersimpan, TujuanKirim } from "../grup/port.js";
+import type { KonfigurasiGrup } from "../grup/tipe.js";
 
 /** `anggota_lingkaran.status`: tidak ada status "diundang/keluar" (keluar = baris dihapus, §3.2). */
 export const STATUS_ANGGOTA_LINGKARAN = ["SETUJU", "DITOLAK"] as const;
@@ -67,7 +69,14 @@ export type KodeGalatLingkaran =
   | "PERLU_SETUJU_KEBIJAKAN_BARU"
   | "LINGKARAN_PENUH"
   | "PEMILIK_TIDAK_BISA_GABUNG"
-  | "NAMA_TIDAK_VALID";
+  | "NAMA_TIDAK_VALID"
+  // T-075b (WF-3, WF-5)
+  | "LINGKARAN_KOSONG"
+  | "LINGKARAN_BEDA_ZONA"
+  | "TIDAK_ADA_SLOT"
+  | "BATAS_ULANG_SLOT"
+  | "UNDANGAN_TIDAK_DITEMUKAN"
+  | "UNDANGAN_SUDAH_DITERIMA";
 
 /** Galat use case lingkaran. Pesan aman ditampilkan (Bahasa Indonesia, tanpa data internal). */
 export class GalatLingkaran extends Error {
@@ -97,6 +106,12 @@ export const PESAN_GALAT_LINGKARAN: Readonly<Record<KodeGalatLingkaran, string>>
   LINGKARAN_PENUH: "Lingkaran ini sudah penuh.",
   PEMILIK_TIDAK_BISA_GABUNG: "Kamu pemilik lingkaran ini.",
   NAMA_TIDAK_VALID: "Nama lingkaran belum sesuai. Pakai 1–40 huruf tanpa link atau nomor.",
+  LINGKARAN_KOSONG: "Belum ada anggota yang bisa diajak. Tunggu anggota menyetujui dulu.",
+  LINGKARAN_BEDA_ZONA: "Tujuan kirim ini di zona lain. Lingkaran hanya bisa belanja di zonanya.",
+  TIDAK_ADA_SLOT: "Belum ada jadwal kirim yang bisa dipakai. Coba lagi nanti.",
+  BATAS_ULANG_SLOT: "Jadwal ini sudah dipakai lingkaran ini. Pilih jadwal lain.",
+  UNDANGAN_TIDAK_DITEMUKAN: "Undangan tidak ditemukan.",
+  UNDANGAN_SUDAH_DITERIMA: "Kamu sudah ikut grup ini.",
 };
 
 export const galatLingkaran = (kode: KodeGalatLingkaran): GalatLingkaran =>
@@ -122,12 +137,7 @@ export interface DaftarLingkaranSaya {
 }
 
 export type AlasanTidakBisaBelanjaLagi =
-  | "BUKAN_PEMILIK"
-  | "AKUN_DIBEKUKAN"
-  | "LINGKARAN_KOSONG"
-  | "LINGKARAN_BELUM_SIAP"
-  /** "Belanja Bareng lagi" dibangun T-075b. */
-  | "BELUM_TERSEDIA";
+  "BUKAN_PEMILIK" | "AKUN_DIBEKUKAN" | "LINGKARAN_KOSONG" | "LINGKARAN_BELUM_SIAP";
 
 export type DetailLingkaran =
   | {
@@ -169,6 +179,50 @@ export interface HasilKeluarLingkaran {
   readonly lingkaranDihapus: boolean;
 }
 
+// ---------- T-075b: Belanja Bareng lagi (WF-3) & undangan (WF-5) ----------
+
+/** Golongan anggota SETUJU saat "Belanja Bareng lagi" (§6.3.1). */
+export type GolonganAnggotaUndangan = "DIUNDANG" | "BEDA_ZONA" | "BELUM_BISA";
+
+/**
+ * Keluaran untuk pemilik (§5.3, bawaan sampai LB-13): samaran HANYA untuk yang diundang; beda zona & belum bisa
+ * hanya jumlah (tanpa nama, tanpa alasan).
+ */
+export interface RingkasanUndangan {
+  readonly diundang: readonly string[];
+  readonly bedaZona: number;
+  readonly belumBisa: number;
+}
+
+/** G1 (§8): keputusan WA undangan. Di T-075 selalu `kirim: false` (log saja, tanpa outbox). */
+export type KeputusanWaUndangan =
+  { readonly kirim: true } | { readonly kirim: false; readonly alasan: "TEMPLATE_BELUM_DISETUJUI" };
+
+export interface HasilBelanjaLagiRepo {
+  readonly hasil: "BARU" | "SUDAH_ADA";
+  /** Grup ULANG (host = pemilik). INTERNAL: memuat `barisSemua` → jangan dikirim ke klien. */
+  readonly keadaan: KeadaanAnggota;
+  readonly undangan: RingkasanUndangan;
+  /** Hanya untuk `BARU`: jumlah undangan yang benar-benar ditulis + keputusan G1 (untuk log). */
+  readonly wa: { readonly keputusan: KeputusanWaUndangan; readonly jumlah: number } | null;
+}
+
+/** Keadaan undangan saat dibaca (§3.4: kedaluwarsa tidak disimpan). */
+export type KeadaanUndangan = "BARU" | "DITERIMA" | "KEDALUWARSA" | "BENTROK_SLOT";
+
+export interface UndanganSaya {
+  readonly id: string;
+  /** null = lingkaran sudah dihapus (tautan SET NULL); undangan tetap bisa dipakai selama grup mengumpulkan. */
+  readonly lingkaran: { readonly nama: string; readonly samaranPemilik: string } | null;
+  readonly grup: {
+    readonly kode: string;
+    readonly slot: SlotTersimpan;
+    /** `batasGabung` slot grup (jam tutup gabung). */
+    readonly jamTutup: Date;
+  };
+  readonly keadaan: KeadaanUndangan;
+}
+
 /** Port repo lingkaran (implementasi PostgreSQL di `@nekat/db`). `akunId` SELALU dari sesi. */
 export interface RepoLingkaran {
   /** Flag `fitur.lingkaran` (konfigurasi). Hanya jsonb `true` yang menyalakan; lain = mati. */
@@ -206,4 +260,32 @@ export interface RepoLingkaran {
     readonly lingkaranId: string;
     readonly sekarang: Date;
   }): Promise<HasilKeluarLingkaran>;
+  /**
+   * T-075b WF-3 "Belanja Bareng lagi" (§6.3): SATU transaksi = `lingkaran` FOR UPDATE → idempotensi → slot →
+   * inti `buatGrup(tx)` T-022a → `grup_lingkaran(ULANG)` → akun calon penerima FOR SHARE (urut id) →
+   * `undangan_grup` (daun). Galat T-022a (`GalatGrup`) diteruskan apa adanya.
+   */
+  belanjaLagi(m: {
+    readonly akunId: string;
+    readonly lingkaranId: string;
+    readonly tujuan: TujuanKirim;
+    readonly slotKirimId: string | null;
+    readonly batas: BatasLingkaran;
+    readonly konfig: KonfigurasiGrup;
+    readonly sekarang: Date;
+  }): Promise<HasilBelanjaLagiRepo>;
+  /** T-075b: undangan milik akun sesi (TERKIRIM/DITERIMA), terbaru dulu. Tanpa kunci. */
+  daftarUndangan(m: {
+    readonly akunId: string;
+    readonly sekarang: Date;
+  }): Promise<readonly UndanganSaya[]>;
+  /**
+   * T-075b WF-5 tolak: `WHERE id AND akun_id = sesi` (lain → `UNDANGAN_TIDAK_DITEMUKAN`). Sudah diterima → 409;
+   * sudah ditolak / dibatalkan / kedaluwarsa → tanpa perubahan (`berubah: false`).
+   */
+  tolakUndangan(m: {
+    readonly akunId: string;
+    readonly undanganId: string;
+    readonly sekarang: Date;
+  }): Promise<{ readonly berubah: boolean }>;
 }

@@ -152,6 +152,7 @@ interface MilikA {
   readonly alamatId: string;
   readonly pesananIndividuId: string; // T-051: invoice pesanan individu A
   readonly lingkaranId: string; // T-075a: lingkaran milik A (dari grup terbit A)
+  readonly undanganId: string; // T-075b: undangan milik A (untuk grup terbit yang A ikuti)
 }
 
 /**
@@ -175,6 +176,7 @@ const BUKAN_ID: MilikA = {
   alamatId: "0190f1a2-0000-7000-8000-00000000a0a3",
   pesananIndividuId: "0190f1a2-0000-7000-8000-00000000a0a4",
   lingkaranId: "0190f1a2-0000-7000-8000-00000000a0a5",
+  undanganId: "0190f1a2-0000-7000-8000-00000000a0a6",
 };
 
 const IDOR: Readonly<Record<string, SpekIdor>> = {
@@ -297,6 +299,19 @@ const IDOR: Readonly<Record<string, SpekIdor>> = {
     minta: (c) => ({ url: `/api/lingkaran/${c.lingkaranId}/keluar`, payload: {} }),
     kontrolA: null,
     kontrolSekali: { urutan: 7, status: 200 },
+  },
+  // T-075b: pemilik tanpa anggota → 409 LINGKARAN_KOSONG (lolos lapis akses, tanpa efek).
+  "POST /api/lingkaran/:id/belanja-lagi": {
+    minta: (c) => ({
+      url: `/api/lingkaran/${c.lingkaranId}/belanja-lagi`,
+      payload: { tujuan: { jenis: "DROP_POINT", dropPointKode: "dp-akses" } },
+    }),
+    kontrolA: 409,
+  },
+  // T-075b: undangan A untuk grup yang A sudah ikuti → 409 UNDANGAN_SUDAH_DITERIMA (lolos lapis akses, tanpa efek).
+  "POST /api/undangan/:id/tolak": {
+    minta: (c) => ({ url: `/api/undangan/${c.undanganId}/tolak`, payload: {} }),
+    kontrolA: 409,
   },
   // T-052a: kontrol A memakai alamat SEKALI PAKAI miliknya (alamat fixture A tetap utuh).
   "DELETE /api/alamat/:id": {
@@ -602,6 +617,13 @@ describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQ
       cacheMs: 0,
     });
     const repoBayar = buatRepoPembayaran(db);
+    // T-075b: layanan grup dengan repo lingkaran ("Belanja Bareng lagi" = jalur buat grup yang sama).
+    const repoLingkaran = buatRepoLingkaran(db);
+    const layananGrup = new LayananGrup({
+      repo: buatRepoGrup(db),
+      katalog,
+      lingkaran: repoLingkaran,
+    });
     app = buatApp({
       logger: false,
       lokasi: LOKASI,
@@ -638,7 +660,7 @@ describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQ
         batasBayarPerAkunPerMenit: 1_000,
       },
       grup: {
-        layanan: new LayananGrup({ repo: buatRepoGrup(db), katalog }),
+        layanan: layananGrup,
         ...auth,
         batas: {
           enumerasiPerAkunPerMenit: 10_000,
@@ -698,9 +720,10 @@ describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQ
       },
       // T-075a: batas lingkaran = angka uji (bukan LB-02).
       lingkaran: {
-        repo: buatRepoLingkaran(db),
+        repo: repoLingkaran,
         batas: { maksAnggota: 50, maksPerAkun: 50, maksUlangPerSlot: 5 },
         originDiizinkan: [],
+        layananGrup,
         ...auth,
       },
       admin: {
@@ -805,8 +828,14 @@ describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQ
        SELECT $1, g.zona_id, g.id FROM grup g WHERE g.kode_link = $2 RETURNING id`,
       [A.akunId, kodeTerbit],
     );
+    const undanganId = await satu(
+      `INSERT INTO undangan_grup (grup_id, akun_id, lingkaran_id)
+       SELECT g.id, $1, $3 FROM grup g WHERE g.kode_link = $2 RETURNING id`,
+      [A.akunId, kodeTerbit, lingkaranId],
+    );
     milikA = {
       lingkaranId,
+      undanganId,
       kodeTerbuka,
       kodeTerbit,
       sj: v("sj"),
@@ -973,6 +1002,7 @@ describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQ
       milikA.alamatId,
       milikA.pesananIndividuId,
       milikA.lingkaranId,
+      milikA.undanganId,
     ];
     for (const url of [
       "/api/alamat",
@@ -987,6 +1017,7 @@ describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQ
       "/api/akun/ringkasan-aturan",
       "/api/lingkaran",
       "/api/lingkaran/tawaran",
+      "/api/undangan",
     ]) {
       const r = await minta(B, "GET", url);
       expect(r.status, url).toBe(200);

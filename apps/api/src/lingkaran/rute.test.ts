@@ -1,4 +1,4 @@
-// Uji unit rute lingkaran T-075a tanpa DB (repo palsu): pemetaan galat → HTTP (LB-U-11), flag, 503, log URL.
+// Uji unit rute lingkaran T-075a/T-075b tanpa DB (repo palsu): pemetaan galat → HTTP (LB-U-11), flag, 503, log URL.
 import {
   GalatLingkaran,
   PESAN_GALAT_LINGKARAN,
@@ -26,6 +26,9 @@ function repoPalsu(o: { aktif?: boolean; galat?: Error } = {}): RepoLingkaran {
     ubahNama: () => Promise.resolve(lempar()),
     persetujuan: () => Promise.resolve(lempar()),
     keluar: () => Promise.resolve(lempar()),
+    belanjaLagi: () => Promise.resolve(lempar()),
+    daftarUndangan: () => Promise.resolve([]),
+    tolakUndangan: () => Promise.resolve(lempar()),
   };
 }
 
@@ -66,6 +69,13 @@ describe("LB-U-11 pemetaan galat lingkaran → HTTP (§7.1)", () => {
     LINGKARAN_PENUH: 409,
     PEMILIK_TIDAK_BISA_GABUNG: 409,
     NAMA_TIDAK_VALID: 422,
+    // T-075b
+    LINGKARAN_KOSONG: 409,
+    LINGKARAN_BEDA_ZONA: 409,
+    TIDAK_ADA_SLOT: 409,
+    BATAS_ULANG_SLOT: 409,
+    UNDANGAN_TIDAK_DITEMUKAN: 404,
+    UNDANGAN_SUDAH_DITERIMA: 409,
   };
 
   it("tabel lengkap untuk setiap kode galat domain", () => {
@@ -133,5 +143,10 @@ describe("log akses", () => {
     expect(samarkanUrlLog("/api/lingkaran/tawaran")).toBe("/api/lingkaran/tawaran");
     expect(samarkanUrlLog("/api/lingkaran")).toBe("/api/lingkaran");
     expect(samarkanUrlLog("/api/grup/ABCDEF/lingkaran")).toBe("/api/grup/[kode]/lingkaran");
+    expect(samarkanUrlLog(`/api/lingkaran/${LINGKARAN}/belanja-lagi`)).toBe(
+      "/api/lingkaran/[id]/belanja-lagi",
+    );
+    expect(samarkanUrlLog(`/api/undangan/${LINGKARAN}/tolak`)).toBe("/api/undangan/[id]/tolak");
+    expect(samarkanUrlLog("/api/undangan")).toBe("/api/undangan");
   });
 });
