@@ -4,7 +4,7 @@
 |---|---|
 | Task | T-081, branch `task/T-081-spec-akun-usaha` (berbasis `main` 52a1ca0) |
 | Penyusun | Workflow Architect (squad Produk & flow, pemilik: Randy) |
-| Versi / status | v0.2, 30 Des 2026, **Draf**, perbaikan putaran 1 atas verdict Reality Checker PERLU PERBAIKAN (B1–B6, O1–O9, §18 Q1/Q3). Menunggu review ulang Reality Checker. Spec ini tidak boleh berstatus Approved sebelum lulus (§18) |
+| Versi / status | v0.3, 30 Des 2026, **Draf**, perbaikan putaran 2 (terakhir): N1, §0 butir 3, silang-periksa T-086. Putaran 1: B1–B6, O1–O9, Q1/Q3. Menunggu review ulang Reality Checker. Spec ini tidak boleh berstatus Approved sebelum lulus (§18) |
 | Implementasi | T-082a–d (pengajuan & verifikasi Mitra), T-083a–c (jalur pesanan Mitra), T-084a–c (Franchise: outlet, dry-run, flag), T-085a–b (jalur pesanan Franchise). Pembagian per PR ada di §16 |
 | Sumber wajib | `CLAUDE.md` (aturan harga, aturan 4 & 6); `project-specs/fase-2.md` §4.C, §4.D, §5, §8 (R-06, R-07, R-08), §9; `keputusan-terbuka.md` F2-12 s.d. F2-24, F2-30, F2-32, F2-34, F2-35; `keputusan.md` #2, #3, #4 (drop point = tingkat Mitra), K-08, K-14, K-15, K-16, K-23, K-27, K-29, K-31, K-36, K-38, K-40, K-42, K-49, P-03, P-05, P-06, P-14, P-16, P-19, P-22, P-28, O-05, CD-06, CD-07, CK-14, H12 |
 | Dibaca | `docs/spec/engine-harga.md` (§1–§5, §7, §8); `docs/spec/T-037-admin-harga.md`; `docs/spec/T-004-model-data.md` (§3.1–§3.3, §3.7, §3.9, §3.15, §6); `docs/spec/T-017-persetujuan-sk.md`; `docs/flow/pembayaran.md` (§3, §4.1, §7, §8, §9, §11); `docs/spec/T-074-lingkaran-belanja.md` (pola spec, `anonimkan_akun`) |
@@ -19,7 +19,7 @@
 
 1. **Satu akun, status usaha terpisah.** Nomor HP tetap satu akun (F2-17). Status usaha disimpan di tabel jangkar baru `akun_usaha` (satu baris per akun). `akun.jenis_pelanggan` tetap menjadi kolom yang dibaca kode lama, dan diselaraskan oleh **constraint trigger** di transaksi yang sama. Tabel jangkar ini juga menjadi **titik kunci** untuk race "dicabut di tengah checkout" (§6.7).
 2. **Jalur pesanan B2B = jalur pesanan individu + `jalur`.** Tidak ada `jenis_pesanan` baru. `invoice.jenis_pesanan` tetap `INDIVIDU`, sehingga picking, status, TTL, webhook, refund K-29/K-49, dan slot CD-06 dipakai tanpa perubahan. Tabel `pesanan_individu` mendapat kolom `jalur` (`KONSUMEN` | `MITRA` | `FRANCHISE`, bawaan `KONSUMEN`). Rute pembeli baru `/api/pesanan-usaha/*` memanggil layanan yang sama dengan parameter jalur dari **server** (dari `akun_usaha`, bukan dari klien).
-3. **Harga hanya dari engine yang sama.** Fungsi domain baru `hargaBarisUsaha(t, levelJalur, qty)` berada di sebelah `jenisHargaBaris` dan memakai `TabelHarga` yang sama. Urutan fallback: FRANCHISE → MITRA_GROSIR → SATUAN (K-27, F2-20). Fallback selalu ke harga yang **lebih tinggi atau sama**, sehingga pagar PG-1/PG-2 tidak bisa dilanggar. **Bawaan bangun (gagal tertutup):** sebuah baris B2B **tidak pernah lebih murah daripada yang bisa didapat konsumen untuk baris yang sama**. Harga level B2B hanya dipakai bila tier grup satuan itu aktif (`bolehGrup`, P-21) atau MOQ grosir terisi dan terpenuhi. Selain itu baris memakai harga satuan. Aturan ini adalah aturan harga/MOQ, jadi keputusan finalnya milik Randy (AU-03, AU-23). Pertahanan berlapis: harga > modal dan urutan level diperiksa ulang di fungsi itu dan di CHECK DB yang sudah ada (`baris_harga_di_atas_modal`).
+3. **Harga hanya dari engine yang sama.** Fungsi domain baru `hargaBarisUsaha(t, levelJalur, qty)` berada di sebelah `jenisHargaBaris` dan memakai `TabelHarga` yang sama. Urutan fallback: FRANCHISE → MITRA_GROSIR → SATUAN (K-27, F2-20). Fallback selalu ke harga yang **lebih tinggi atau sama**, sehingga pagar PG-1/PG-2 tidak bisa dilanggar. **Bawaan bangun (gagal tertutup):** harga level B2B hanya dipakai bila gerbang grosir konsumen terbuka untuk baris itu, yaitu tier grup satuan itu aktif (`bolehGrup`, P-21) atau MOQ grosir terisi dan terpenuhi. Selain itu baris memakai harga satuan. Untuk jalur **MITRA** ini berarti baris tidak pernah lebih murah daripada yang bisa didapat konsumen untuk baris yang sama (K-14: harga Mitra = harga grup). Jalur FRANCHISE memakai gerbang yang sama, tetapi harganya memang boleh lebih murah dari konsumen (pagar P-22 Satuan ≥ Mitra ≥ Franchise). Aturan gerbang adalah aturan harga/MOQ, jadi keputusan finalnya milik Randy (AU-03, AU-23).
 4. **Gagal tertutup di setiap pintu.** Pengajuan tidak tampil bila `mitra.pengajuan_aktif` mati. Jalur Mitra tidak tersedia bila `mitra.min_order_rp` kosong. Jalur Franchise tidak tersedia bila `franchise.aktif` mati **atau** `franchise.min_order_rp` kosong. COD ditolak di jalur B2B di tiga lapis: domain, API, dan trigger DB.
 5. **Verifikasi Mitra cukup satu admin** (`mitra.verifikasi` + TOTP ulang + alasan), tanpa empat mata. Alasannya: selama K-14 berlaku, harga Mitra = harga grup, sehingga persetujuan tidak membuka harga yang lebih murah dari yang bisa didapat pembeli grup, dan tidak ada uang berpindah. Bila F2-15 memutuskan harga Mitra < harga grup, empat mata wajib ditinjau ulang (AU-01).
 6. **Franchise dinyalakan dengan dry-run yang dihitung ulang saat aktivasi.** Lapis DB 0018 sudah menolak *penulisan* sel Franchise yang melanggar pagar. Namun modal yang bergerak (sinkron Gudang, sel campuran PERSEN/RUPIAH) masih bisa membuat sel lama melanggar. Begitu level FRANCHISE aktif, K-42 menahan **kedua** harga, sehingga harga grup konsumen atau bahkan status tayang bisa hilang. Karena itu aktivasi menjalankan ulang dry-run di dalam transaksinya dan menolak bila ada dampak ke konsumen (AU-10).
@@ -159,14 +159,14 @@ Trigger append-only `tolak_ubah_append_only` (pola 0018).
 | Tabel | Perubahan | PR |
 |---|---|---|
 | `pesanan_individu` | `ADD COLUMN jalur text NOT NULL DEFAULT 'KONSUMEN'` + `CHECK IN ('KONSUMEN','MITRA','FRANCHISE')`. `ADD COLUMN min_order_snapshot_rp bigint` (`CHECK (jalur = 'KONSUMEN') = (min_order_snapshot_rp IS NULL)`). Trigger `pesanan_individu_jalur_tetap`: jalur tidak bisa diubah setelah INSERT | T-083b |
-| `pesanan_individu` | Constraint trigger `pesanan_usaha_sah` (INITIALLY DEFERRED, AFTER INSERT): bila `jalur <> 'KONSUMEN'`, maka (a) `invoice.metode_bayar = 'XENDIT'` (F2-18), (b) ada `akun_usaha` milik `akun_id` dengan `status = 'AKTIF'` dan jenis yang cocok (`MITRA`↔`MITRA_GROSIR`, `FRANCHISE`↔`FRANCHISE`), (c) setiap `baris_invoice` BARANG punya `level_harga` ≤ level jalur menurut urutan SATUAN ≥ MITRA_GROSIR ≥ FRANCHISE (mis. jalur MITRA tidak boleh berisi baris FRANCHISE) | T-083b |
+| `pesanan_individu` | Constraint trigger `pesanan_usaha_sah` (INITIALLY DEFERRED, AFTER INSERT): bila `jalur <> 'KONSUMEN'`, maka (a) `invoice.metode_bayar <> 'COD'` (F2-18; `XENDIT`, atau `TEMPO` setelah T-088 aktif), (b) ada `akun_usaha` milik `akun_id` dengan `status = 'AKTIF'` dan jenis yang cocok (`MITRA`↔`MITRA_GROSIR`, `FRANCHISE`↔`FRANCHISE`), (c) **sebaliknya** `invoice.metode_bayar = 'TEMPO'` ⇒ `jalur <> 'KONSUMEN'` (T-086 tempo hanya untuk B2B; trigger BEFORE INSERT invoice milik T-086 tidak bisa melihat `jalur`, karena `pesanan_individu` di-INSERT setelah invoice, jadi pemeriksaan ini wajib di constraint trigger tertunda ini. Selama `TEMPO` belum ada di CHECK `invoice_metode_bayar`, butir ini pasif), (d) setiap `baris_invoice` BARANG punya `level_harga` ≤ level jalur menurut urutan SATUAN ≥ MITRA_GROSIR ≥ FRANCHISE (mis. jalur MITRA tidak boleh berisi baris FRANCHISE) | T-083b |
 | `baris_invoice` | `UK (invoice_id) WHERE jenis = 'BIAYA_ADMIN' AND peserta_id IS NULL AND NOT dibatalkan` (biaya admin B2B satu kali per tagihan; UK lama berbasis `peserta_id` tidak berlaku untuk invoice individu) | T-083b |
 | `dokumen_legal.jenis` | CHECK diperluas + `'SK_MITRA'`; `JENIS_LEGAL` di `packages/shared/src/legal.ts` + slug `syarat-mitra`; `docs/legal/versi.json` + berkas `docs/legal/syarat-mitra.md` (isi dari konsultan, sampai itu `draf: true`) | T-082a |
 | `antrean_tinjauan.jenis` | + `'PENGAJUAN_MITRA'`, `'PAGAR_FRANCHISE'` (`JENIS_TINJAUAN` di `skema/log.ts`) | T-082a / T-084b |
 | `izin`, `peran_izin` | + `mitra.lihat` (owner, admin, operasional_senior, cs), `mitra.verifikasi` (owner, admin), `franchise.kelola` (owner). Konstanta di `IZIN` `akses.ts` | T-082a / T-084a |
 | `outbox.jenis` | + `'HAPUS_BERKAS'` (hapus objek foto setelah anonimisasi/retensi, idempoten per `kunci_objek`) | T-082a |
 | `konfigurasi` | Kunci baru **tanpa baris seed** (tidak ada baris = kosong): `mitra.pengajuan_aktif` (boolean), `mitra.min_order_rp` (Rupiah), `franchise.aktif` (boolean), `franchise.min_order_rp` (Rupiah), `biaya_admin.pesanan_b2b` (Rupiah). Nilai tidak sah (bukan integer, ≤ 0, bukan boolean) = kosong + `log_audit KONFIGURASI_TIDAK_SAH` | T-082a / T-083a / T-084b |
-| `anonimkan_akun(uuid)` | `CREATE OR REPLACE`, dibangun di atas versi 0038 (T-075a). Urutan kunci: advisory `anonimkan_akun` → lingkaran (T-075a) → **advisory `akun-usaha:{akun}`** → `akun_usaha` FOR UPDATE → `pengajuan_mitra`/`outlet_franchise` FOR UPDATE → `akun` UPDATE. Isi: pengajuan hidup → `DITARIK`; PII pengajuan di-NULL-kan (`alamat_usaha_teks`, `patokan`, `lat`, `lng`, `npwp_enc`) dan `nama_usaha` → `'[dihapus]'`, `dianonimkan_pada = now()`; foto → `dihapus_pada` + outbox `HAPUS_BERKAS`; `akun_usaha` AKTIF → `DICABUT` dengan `alasan_cabut = 'AKUN_DIHAPUS'`, `dicabut_oleh = NULL`; outlet AKTIF milik akun → `DICABUT` (alasan sama, `dicabut_oleh = NULL`); **`akun.jenis_pelanggan = 'PERORANGAN'`** di UPDATE akun yang sama dengan `status = 'DIHAPUS'` (tanpa ini `akun_usaha_selaras` menggagalkan commit hapus akun Mitra/Franchise). Tetap `REVOKE EXECUTE … FROM nekat_app` (`FUNGSI_KHUSUS_PEMILIK`) | T-082a1 (+T-084a untuk outlet) |
+| `anonimkan_akun(uuid)` | `CREATE OR REPLACE`, dibangun di atas versi 0038 (T-075a). Urutan kunci: advisory `anonimkan_akun` → lingkaran (T-075a) → **advisory `akun-usaha:{akun}`** → `akun_usaha` FOR UPDATE → `pengajuan_mitra`/`outlet_franchise` FOR UPDATE → `akun` UPDATE. Isi: pengajuan hidup → `DITARIK`; PII pengajuan di-NULL-kan (`alamat_usaha_teks`, `patokan`, `lat`, `lng`, `npwp_enc`) dan `nama_usaha` → `'[dihapus]'`, `dianonimkan_pada = now()`; foto → `dihapus_pada` + outbox `HAPUS_BERKAS`; `akun_usaha` AKTIF → `DICABUT` dengan `alasan_cabut = 'AKUN_DIHAPUS'`, `dicabut_oleh = NULL`; outlet AKTIF milik akun → `DICABUT` (alasan sama, `dicabut_oleh = NULL`); **`akun.jenis_pelanggan = 'PERORANGAN'`** di UPDATE akun yang sama dengan `status = 'DIHAPUS'` (tanpa ini `akun_usaha_selaras` menggagalkan commit hapus akun Mitra/Franchise). Tetap `REVOKE EXECUTE … FROM nekat_app` (`FUNGSI_KHUSUS_PEMILIK`) **Koordinasi T-086/T-088a:** fungsi ini juga di-`CREATE OR REPLACE` oleh T-088a (tempo). PR yang merge **belakangan** wajib membangun di atas versi PR yang merge lebih dulu (dan di atas 0038), bukan di atas versi lama; tes AU-I-08 dan tes anonimisasi tempo keduanya wajib lulus di PR kedua | T-082a1 (+T-084a untuk outlet) |
 
 ### 3.7 Hak DB & view
 
@@ -349,12 +349,15 @@ kandidat(levelJalur):
   FRANCHISE    → [FRANCHISE, MITRA_GROSIR, SATUAN]
   MITRA_GROSIR → [MITRA_GROSIR, SATUAN]
 
-pagarUlang(t):                                   // O1: meniru terapkanPagarLevel, atas hargaTerhitung
+pagarUlang(t):                                   // N1: jaring pengaman cache basi (CWE-602), BUKAN pagar kedua
   untuk setiap pasangan (atas, bawah) dari SATUAN ≥ MITRA_GROSIR ≥ FRANCHISE
-    dengan atas.hargaTerhitung ≠ null ∧ bawah.hargaTerhitung ≠ null      // semua sel TERISI, valid atau tidak
-    ∧ kedua level aktif menurut k.levelAktif                             // pelanggaran dengan level nonaktif
-                                                                          // tidak mengorbankan level aktif (sama dgn engine)
-    bila atas.hargaTerhitung < bawah.hargaTerhitung → ok:false PAGAR_LEVEL_DILANGGAR
+    dengan kedua level aktif menurut k.levelAktif
+    ∧ atas.hargaTerhitung ≠ null ∧ bawah.hargaTerhitung ≠ null
+    ∧ atas.hargaTerhitung < bawah.hargaTerhitung                          // pelanggaran aktif-aktif
+    ∧ (atas.valid ∨ bawah.valid)                                          // sel yang MENGAKU valid ikut melanggar
+    → ok:false PAGAR_LEVEL_DILANGGAR
+  pasangan yang kedua selnya sudah valid=false = penahanan K-42 normal oleh engine → bukan galat;
+  sel itu dilewati di loop kandidat dan baris jatuh ke level berikutnya (akhirnya Hs)
 
 untuk L di kandidat:
   sel = t.sel[L]
@@ -369,8 +372,8 @@ untuk L di kandidat:
 hasil: { level: L terpakai, jenis: 'GROSIR_USAHA' | 'SATUAN', harga, info[] }
 ```
 
-- **Bawaan gerbang konsumen (B2).** Harga level B2B (MITRA_GROSIR atau FRANCHISE) hanya dipakai bila konsumen pun bisa mendapat harga grosir untuk baris yang sama: tier grup satuan itu aktif (`bolehGrup`, P-21) **atau** `moq_grosir` terisi dan `q ≥ moq_grosir` (P-05). Bila tidak, baris memakai harga satuan (gagal tertutup ke harga yang lebih tinggi) dan diberi info. Ini **bukan** keputusan final: AU-03 (MOQ per baris di jalur Mitra) dan AU-23 (apakah `bolehGrup = false` menutup harga B2B) diputuskan Randy. Bila Randy memutuskan lain, yang berubah hanya fungsi `gerbangKonsumen`.
-- **Pagar ulang (O1).** Perbandingan memakai `hargaTerhitung` **semua sel terisi**, tidak hanya sel valid, sama dengan `terapkanPagarLevel` di `hitung.ts`. Pelanggaran yang lolos dari cache (CWE-602) → `ok: false` `PAGAR_LEVEL_DILANGGAR`, bukan fallback diam-diam. Checkout menolak seluruh pesanan dengan 422 `DI_BAWAH_MODAL` dan membuat `antrean_tinjauan` (pola cut-off DITAHAN). Harga ≤ modal yang lolos → `ok: false` `HARGA_DI_BAWAH_MODAL`.
+- **Bawaan gerbang konsumen (B2).** Harga level B2B (MITRA_GROSIR atau FRANCHISE) hanya dipakai bila gerbang grosir konsumen terbuka untuk baris itu: tier grup satuan itu aktif (`bolehGrup`, P-21) **atau** `moq_grosir` terisi dan `q ≥ moq_grosir` (P-05). Bila tidak, baris memakai harga satuan (gagal tertutup ke harga yang lebih tinggi) dan diberi info. Untuk jalur MITRA ini menjamin baris tidak lebih murah dari yang bisa didapat konsumen; untuk FRANCHISE hanya gerbangnya yang sama. Ini **bukan** keputusan final: AU-03 (MOQ per baris di jalur Mitra) dan AU-23 (apakah `bolehGrup = false` menutup harga B2B) diputuskan Randy. Bila Randy memutuskan lain, yang berubah hanya fungsi `gerbangKonsumen`.
+- **Pagar ulang (N1).** `pagarUlang` hanya menolak bila sebuah sel yang ditandai `valid = true` ikut dalam pelanggaran pagar antara dua level **aktif**. Itu hanya mungkin bila `TabelHarga` berasal dari cache/objek basi atau dimanipulasi (CWE-602), karena engine (`terapkanPagarLevel`) selalu menandai kedua sel pelanggaran aktif-aktif sebagai tidak valid. Akibatnya: pesanan ditolak 422 `DI_BAWAH_MODAL` + `antrean_tinjauan` (pola cut-off DITAHAN). Pasangan yang **sudah** `valid = false` di kedua sisi adalah penahanan K-42 biasa: tidak ada galat, sel dilewati, dan baris memakai level berikutnya yang valid (untuk Hg > Hs, SATUAN ikut tidak valid → satuan tidak tayang → `PRODUK_TIDAK_TAYANG`; untuk Hf > Hg, baris jatuh ke Hs). Pelanggaran yang melibatkan level nonaktif tidak pernah menolak (sama dengan engine). Harga ≤ modal pada sel yang mengaku valid → `ok: false` `HARGA_DI_BAWAH_MODAL`.
 - **Franchise valid tetapi Mitra tidak valid** (O1):
   - Sel Mitra **kosong** → Franchise boleh dipakai (pagar hanya terhadap SATUAN, yang diperiksa `pagarUlang`).
   - Sel Mitra **terisi tetapi tidak valid** karena pagar dengan Franchise (Hf > Hg, level aktif) → engine (K-42) sudah membuat kedua sel tidak valid, jadi baris jatuh ke SATUAN.
@@ -446,7 +449,7 @@ Snapshot harga & modal saat terbit (K-15), tagihan tidak pernah naik (P-19), sto
 
 ### 6.2 Mitra dicabut dengan pesanan terbuka
 
-**Urutan bangun (B6).** Pesanan B2B baru bisa ada setelah T-083b (kolom `jalur`). Karena itu A4 (T-082b) dan F-3 (T-084a) **tidak** meng-enqueue job apa pun, dan `dampak-cabut` mengembalikan `0/0`, sampai T-083b. T-083b menambah job dan menyambungkannya ke A4 dan F-3. Refactor yang dibutuhkan dikerjakan di chunk tersendiri **T-083b0** (§16), sebelum T-083b.
+**Urutan bangun (B6).** Pesanan B2B baru bisa ada setelah T-083b (kolom `jalur`). Karena itu A4 (T-082b) dan F-3 (T-084a) **tidak** meng-enqueue job apa pun, dan `dampak-cabut` mengembalikan `0/0`, sampai T-083b. T-083b menambah job dan menyambungkannya ke A4 dan F-3. Refactor yang dibutuhkan dikerjakan di chunk tersendiri **T-083b0** (§16), sebelum T-083b. **T-088a** (tempo E1) memperluas `dampak-cabut` agar juga menghitung tagihan tempo yang masih terbuka (ditampilkan terpisah, tidak dibatalkan job ini).
 
 **Refactor T-083b0.** `kedaluwarsakanIndividu` (`packages/db/src/repo/ttl-tagihan.ts:407`) dipecah menjadi inti berparameter `akhiriTagihanIndividu(tx, { invoiceId, sekarang, tenggangDetik, diperiksa, mode })`:
 
@@ -455,6 +458,7 @@ Snapshot harga & modal saat terbit (K-15), tagihan tidak pernah naik (P-19), sto
 | Gerbang waktu (`kedaluwarsa_pada + tenggang`) | dipakai (`BELUM_WAKTUNYA`) | **dilewati** |
 | Pra-cek Xendit (pembayaran MENUNGGU yang belum diperiksa → `PERLU_ULANG`, job GET status ke Xendit dulu) | dipakai | **dipakai** (sama) |
 | `NOMINAL_TIDAK_COCOK` → `TINJAUAN_NOMINAL` | ya | ya |
+| `metode_bayar = 'COD'` atau `'TEMPO'` (T-086) | `DILEWATI` | `DILEWATI` (tagihan tempo diselesaikan alur piutang T-088, bukan dibatalkan) |
 | Status akhir invoice | `KEDALUWARSA` | `DIBATALKAN` (nilai sudah ada di CHECK `invoice_status`, 0003) |
 | Pembayaran MENUNGGU | → `KEDALUWARSA` | → `KEDALUWARSA` |
 | Reservasi stok, kuota promo, saldo balik (`kembalikanSaldoInvoice`), outbox `BATAL_PEMBAYARAN_XENDIT` | sama | sama |
@@ -705,7 +709,8 @@ Konvensi ID: `AU-U-xx` unit (Vitest), `AU-I-xx` integrasi (PG16 + HTTP), `AU-E-x
 | AU-U-05 | FRANCHISE: Hf valid → Hf; kosong → Hg; Hg kosong → Hs; tiap fallback membawa info | 085a |
 | AU-U-06 | FRANCHISE: Hf tidak valid (pecahan/PPN/P-14) → fallback, bukan galat | 085a |
 | AU-U-07 | Tabel dimanipulasi: sel `valid=true` tetapi harga ≤ modal → `ok:false HARGA_DI_BAWAH_MODAL` (CWE-602) | 083a |
-| AU-U-08 | `pagarUlang` atas `hargaTerhitung` semua sel terisi: Hf > Hg atau Hg > Hs (level aktif) → `ok:false PAGAR_LEVEL_DILANGGAR`; pelanggaran dengan FRANCHISE nonaktif tidak menolak jalur MITRA; Franchise valid + Mitra kosong → Hf; Franchise valid + Mitra terisi tidak valid (pecahan/P-14) → Hs + `FRANCHISE_DITAHAN_MITRA_TIDAK_VALID` | 083a/085a |
+| AU-U-08 | `pagarUlang` (N1): tabel basi dengan sel `valid=true` dalam pelanggaran aktif-aktif (Hf > Hg atau Hg > Hs) → `ok:false PAGAR_LEVEL_DILANGGAR`; pasangan yang engine sudah tandai `valid=false` → bukan galat, fallback; pelanggaran dengan FRANCHISE nonaktif tidak menolak jalur MITRA; Franchise valid + Mitra kosong → Hf; Franchise valid + Mitra terisi tidak valid (pecahan/P-14) → Hs + `FRANCHISE_DITAHAN_MITRA_TIDAK_VALID` | 083a/085a |
+| AU-U-08b | Produk yang sel Mitra- dan Franchise-nya ditahan K-42 oleh engine (Hf > Hg, FRANCHISE aktif, keduanya `valid=false`) di pesanan Mitra dan pesanan Franchise → baris memakai Hs dengan info, `ok:true` | 083a/085a |
 | AU-U-09 | **Properti** (PRNG berbenih, ≥ 2.000 kombinasi modal/isian/level/flag/q): harga hasil selalu > modal, selalu ≤ harga level di atasnya, dan Σ minimum memakai harga yang ditagih | 083a, diperluas 085a |
 | AU-U-10 | `dasarMinimum`: termasuk PPN, sebelum diskon, tanpa biaya admin & ongkir (K-23 pola) | 083a |
 | AU-U-11 | `statusJalurUsaha`: setiap baris tabel §5.1 menghasilkan kode yang benar; min kosong / tidak sah / 0 → tidak tersedia | 083a |
@@ -748,6 +753,7 @@ Konvensi ID: `AU-U-xx` unit (Vitest), `AU-I-xx` integrasi (PG16 + HTTP), `AU-E-x
 | AU-I-26 | Stok habis setelah terbit → baris ke saldo (K-29/K-49) sama dengan individu | 083b |
 | AU-I-27 | Tagihan tidak berubah setelah harga/modal diubah (K-15) | 083b |
 | AU-I-28 | Trigger `pesanan_usaha_sah`: baris FRANCHISE di jalur MITRA ditolak | 083b |
+| AU-I-28b | Pesanan Mitra berisi produk yang ditahan K-42 (fixture FRANCHISE aktif, Hf > Hg setelah modal bergerak) → baris tersimpan dengan `level_harga = 'SATUAN'` dan harga Hs, pesanan sukses 201, tidak ada `antrean_tinjauan` galat pagar (N1) | 083b |
 | AU-I-30 | Cabut dengan tagihan DITERBITKAN → job membatalkan, saldo kembali, Xendit dibatalkan; LUNAS tetap diproses | 083b |
 | AU-I-31 | Cabut ∥ terbit, 50 iterasi berbenih: tanpa deadlock, tanpa pesanan B2B terbit setelah cabut commit | 083b |
 | AU-I-32 | Bayar terlambat setelah batal karena cabut → saldo penuh (pembayaran.md §6.3) | 083b |
@@ -905,4 +911,6 @@ Referensi "T-082a" di bagian lain dokumen ini = gabungan T-082a1–a3 (kolom PR 
 | 2026-12-29 | Spec awal; RC-1..RC-11 dari pembacaan kode `main` 52a1ca0 | v0.1 |
 | 2026-12-29 | Reality Checker: PERLU PERBAIKAN (B1–B6 memblokir, O1–O9 opsional, Q1/Q3) | — |
 | 2026-12-30 | v0.2: RC-1 ditulis ulang sebagai konflik DS-03 vs F2-17 (AU-06, gerbang sebelum Mitra pertama); `hargaBarisUsaha` dengan gerbang konsumen `bolehGrup`/MOQ gagal tertutup + AU-03/AU-23; `anonimkan_akun` mereset `jenis_pelanggan` dan `dicabut_oleh` boleh NULL untuk `AKUN_DIHAPUS`; advisory `akun-usaha:{akun}` + upsert bersyarat; status invoice `DITERBITKAN`; refactor `akhiriTagihanIndividu` di T-083b0, A4/F-3 tanpa enqueue sampai T-083b; O1–O9; RC-12/RC-13 | v0.2 |
+| 2026-12-30 | Reality Checker menutup B1–B6; sisa N1 + silang-periksa T-086 | — |
+| 2026-12-30 | v0.3: `pagarUlang` hanya menolak sel `valid=true` dalam pelanggaran aktif-aktif (K-42 = fallback Hs, AU-U-08b, AU-I-28b); §0 butir 3 "gerbang grosir konsumen terbuka", jaminan tidak lebih murah dari konsumen hanya untuk MITRA; `pesanan_usaha_sah` menegakkan TEMPO ⇒ jalur B2B; `akhiriTagihanIndividu` DILEWATI untuk TEMPO; catatan T-088a `dampak-cabut` & `anonimkan_akun` | v0.3 |
 | — | Review ulang Reality Checker | Menunggu |
