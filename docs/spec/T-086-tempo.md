@@ -4,7 +4,7 @@
 |---|---|
 | Task | T-086, branch `task/T-086-spec-tempo` |
 | Penyusun | Payments & Billing Engineer (squad Build & QA, pemilik: Joseph), bersama Workflow Architect dan Finance Tracker (squad Produk & flow, pemilik: Randy) |
-| Versi / status | v0.2, 30 Des 2026. **Draf**, perbaikan putaran 1 atas verdict Reality Checker "PERLU PERBAIKAN" (log di §17). Menunggu review ulang sebelum T-087 dimulai |
+| Versi / status | v0.3, 30 Des 2026. **Draf**, perbaikan putaran 2 (terakhir) atas verdict Reality Checker (log di §17). Menunggu review ulang sebelum T-087 dimulai |
 | Implementasi | **T-087** (E0: ledger piutang + perbaikan DB lintas modul, flag mati, tanpa efek ke pembeli) · **T-088a** (jalur uang E1, Temuan K-2…K-12, J-22, J-23) · **T-088b** (sisi admin: undangan, limit, hapus buku, tinjauan, panel, tab Gerbang) · **T-088c** (KYC, setelah pendapat hukum). Rincian §13 |
 | Sumber wajib | `CLAUDE.md` aturan 4 & 6; `project-specs/keputusan.md` §2, §9, §17; `project-specs/fase-2.md` §2.2 butir 5, §4.C, §4.E, §5, §9, §10; `keputusan-terbuka.md` bagian "Dari PRD Fase 2 — 28 Des" (F2-18, F2-25 s.d. F2-30, F2-36) |
 | Dibaca | `docs/flow/pembayaran.md` (§3, §4, §6, §8, §9, §12.1), `docs/spec/T-030-webhook-xendit.md`, `docs/spec/T-065-operasi-pembayaran.md`, `docs/spec/T-010-notifikasi-job.md` (tabel job); kode `packages/db/src/repo/{ledger-saldo,operasi-pembayaran,rekonsiliasi-pembayaran,pesanan-individu-siap,outbox-picking,pengiriman,laporan-harian,kpi-cod}.ts`, `packages/domain/src/pengiriman/individu.ts`, `packages/db/src/skema/{invoice,saldo,log}.ts`; migrasi `0002` (`tolak_ubah_append_only`), `0004` (`cek_status_akhir_invoice`), `0007`, `0013` (promo), `0022` (jenis/metode invoice), `0023` (`cek_paket_individu`), `0025` (`jalur_pemilik`), `0029` (`cek_status_akhir_pembayaran`), `0038` (`anonimkan_akun`) |
@@ -117,7 +117,7 @@ Fungsi posting di T-087 **menolak** jenis yang belum aktif (`JENIS_BELUM_AKTIF`)
 Catatan:
 - **Tidak ada jenis "koreksi bebas".** Kesalahan diperbaiki dengan jurnal baru berjenis yang sesuai lewat keputusan empat mata. Jurnal pembalik generik tidak dibangun di E1 (TP-15).
 - Setiap entri `SALDO_PELANGGAN` **wajib** punya pasangan satu-satu di `ledger_saldo` (kolom `kunci_ledger_saldo`) di transaksi yang sama. K `SALDO_PELANGGAN` ↔ kredit saldo (+); D `SALDO_PELANGGAN` ↔ debit saldo (−).
-- Setiap entri K `TAMPUNGAN_TINJAUAN` **wajib** punya baris `antrean_tinjauan` TERBUKA di transaksi yang sama (`entitas_jenis = 'invoice'`, `entitas_id = invoice_id`, `data.kunci_jurnal = jurnal.kunci_idempotensi`). Jenis tinjauan: `DANA_DITAHAN` (akun beku/dihapus, pola F-10/L-02), `TEMPO_PEMBAYARAN_DITAHAN` (setelah hapus buku), `TEMPO_REFUND_DITAHAN` (refund atas piutang dihapus buku). Entri ini tidak punya pasangan `ledger_saldo`, sehingga trigger pasangan saldo tidak memeriksanya (B6).
+- Setiap entri K `TAMPUNGAN_TINJAUAN` **wajib** punya baris `antrean_tinjauan` TERBUKA di transaksi yang sama (`entitas_jenis = 'invoice'`, `entitas_id = invoice_id`, `data.kunci_jurnal = jurnal.kunci_idempotensi`). Jenis tinjauan: `DANA_DITAHAN` (akun beku/dihapus, pola F-10/L-02), `TEMPO_PEMBAYARAN_DITAHAN` (pembayaran setelah hapus buku). `TEMPO_REFUND_DITAHAN` **bukan** tinjauan tampungan: ia tinjauan tanpa uang (refund atas piutang dihapus buku, atau sinyal data tidak konsisten, §6.2) dan tidak pernah punya entri `TAMPUNGAN_TINJAUAN`. Entri ini tidak punya pasangan `ledger_saldo`, sehingga trigger pasangan saldo tidak memeriksanya (B6).
 - `KLIRING_GATEWAY` tidak pernah di-kredit oleh aplikasi di E1. Pencocokan dengan settlement Xendit dilakukan rekonsiliasi (§7).
 
 #### 2.2.1 Validasi sumber oleh fungsi posting (SECURITY DEFINER)
@@ -179,7 +179,7 @@ Indeks & constraint:
 | `invoice_id` | uuid NOT NULL FK `piutang_tempo(invoice_id)` | `TERBIT` membuat baris `piutang_tempo` di fungsi yang sama sebelum jurnal |
 | `akun_id` | uuid NOT NULL | = pembayar invoice |
 | `jenis` | text NOT NULL | CHECK daftar §2.2 |
-| `kunci_idempotensi` | text NOT NULL | UNIQUE `jurnal_piutang_kunci_uk` |
+| `kunci_idempotensi` | text NOT NULL | UNIQUE `jurnal_piutang_kunci_uk`. Tambahan: UNIQUE parsial `jurnal_piutang_satu_per_pembayaran_uk` `(referensi_id) WHERE jenis IN ('BAYAR_GATEWAY','TAMPUNG') AND referensi_jenis = 'PEMBAYARAN'`: satu pembayaran = paling banyak satu jurnal penerimaan, apa pun kuncinya |
 | `referensi_jenis`, `referensi_id` | text, uuid | Lengkap bersama: `INVOICE`, `PEMBAYARAN`, `PERMINTAAN_PELUNASAN`, `BARIS_INVOICE`, `PENGAJUAN_TEMPO`, `PENGAJUAN_TINJAUAN` |
 | `dibuat_oleh_admin_id`, `disetujui_oleh_admin_id` | uuid FK `admin` | Wajib untuk `HAPUS_BUKU`/`LEPAS_TAMPUNGAN`. CHECK `disetujui ≠ dibuat` |
 | `alasan` | text | Wajib (3–500) untuk jenis admin |
@@ -257,7 +257,7 @@ Catatan dokumen yang ditulis T-087:
 - `packages/domain/src/pengiriman/individu.ts`: `keputusanSiapIndividu` menerima `metodeBayar = 'TEMPO'` (`TEMPO`/`LUNAS` → `SIAP`, lainnya `LEWATI`). Konstanta tabel kebenaran `SIAP_DIPROSES` diekspor dan dipakai tes paritas dengan fungsi SQL `invoice_siap_diproses`.
 - `packages/db/src/repo/ledger-piutang.ts`: `postingJurnal(tx, rencana)` (cari kunci → rencana → panggil fungsi DB), `bacaPiutang`, `cariSelisihPiutang` (kueri R1–R11 §7, hanya baca).
 - `packages/db/src/repo/ledger-saldo.ts` (**opsional 8**): titik masuk SAL baru, terpisah dari `kredit()` (yang tetap menolak jenis di luar `JENIS_KREDIT_UMUM`, baris 844):
-  - `kreditRefundTempo(tx, {invoiceId, sumber, jumlahRp})`: `REFUND` dengan kunci asli sumber, hanya untuk invoice `metode_bayar = 'TEMPO'`, hanya bila pemanggil adalah PIU di transaksi yang sama (jurnal `PENGURANGAN` berpasangan dicek trigger tertunda). Pagar: §2.6 + `dikembalikan_rp ≤ dibayar_rp`.
+  - `kreditRefundTempo(tx, {invoiceId, sumber, jumlahRp})`: `REFUND` dengan kunci asli sumber, hanya untuk invoice `metode_bayar = 'TEMPO'`, dipanggil PIU **setelah** jurnal `PENGURANGAN` diposting di transaksi yang sama. Pagar: jurnal berpasangan sudah ada dengan nominal sama + `dikembalikan_rp ≤ dibayar_rp`. **Tidak** memanggil pagar §2.6 lagi (nominalnya sudah termasuk di `R`), lihat akhir §2.6.
   - `kreditKelebihanTempo(tx, {pembayaranId | pengajuanTinjauanId, jumlahRp})`: `KELEBIHAN_TEMPO`, kunci `kelebihan-tempo:{pembayaran_id}`, `dapat_dicairkan_sejak` K-34 (TP-08).
   - `debitPelunasanTempo` (T-088a): `PAKAI_TEMPO`, kunci `debit-tempo:{permintaan_id}`; saldo cukup di dalam kunci `akun_saldo`; akun AKTIF.
   - `kredit()` mengalihkan invoice `metode_bayar = 'TEMPO'` ke galat `TAGIHAN_TEMPO_LEWAT_PIU` (bukan `INVOICE_TIDAK_SESUAI` diam-diam), supaya jalur refund lama yang belum dialihkan langsung terlihat di tes (Temuan K-3; pengalihan jalur di T-088a).
@@ -282,12 +282,39 @@ CREATE VIEW pengembalian_per_baris AS
      WHERE j.jenis = 'PENGURANGAN' AND j.referensi_jenis = 'BARIS_INVOICE'
        AND e.akun_buku = 'PENGURANGAN_PENJUALAN' AND e.arah = 'D'
   ) s GROUP BY referensi_id;
--- pengembalian_per_invoice: pola sama, semua referensi (baris + INVOICE), dikelompokkan per invoice_id.
+-- Σ pengembalian per invoice: semua jenis yang dihitung danaKembaliInvoice (REFUND, REFUND_ONGKIR,
+-- SELISIH_HARGA) yang TIDAK berpasangan, ditambah seluruh R jurnal PENGURANGAN (referensi apa pun).
+CREATE VIEW pengembalian_per_invoice AS
+  SELECT invoice_id, SUM(jumlah_rp) AS jumlah_rp FROM (
+    SELECT l.invoice_id, l.jumlah_rp FROM ledger_saldo l
+     WHERE l.jenis IN ('REFUND', 'REFUND_ONGKIR', 'SELISIH_HARGA') AND l.invoice_id IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM entri_piutang e WHERE e.kunci_ledger_saldo = l.kunci_idempotensi)
+    UNION ALL
+    SELECT j.invoice_id, e.jumlah_rp FROM jurnal_piutang j JOIN entri_piutang e ON e.jurnal_id = j.id
+     WHERE j.jenis = 'PENGURANGAN' AND e.akun_buku = 'PENGURANGAN_PENJUALAN' AND e.arah = 'D'
+  ) s GROUP BY invoice_id;
 ```
 
-- Semua pagar SAL yang sekarang menjumlah `ledger_saldo` REFUND per baris/peserta/invoice membaca view ini, termasuk `wajibAlokasiPertama` (cek "sudah ada pengembalian alokasi" juga melihat jurnal `piutang-kurang:refund:%:ALOKASI:%`).
-- Fungsi posting `PENGURANGAN` memakai view yang sama: Σ per baris (termasuk `R` baru) ≤ `harga_dibayar × qty − potongan`, dan Σ per invoice ≤ `total_rp`.
+**Cara pakai di pagar SAL (substitusi sempit).** Setiap pagar mengganti **hanya** suku "Σ `ledger_saldo` REFUND ber-referensi `BARIS_INVOICE`" dengan view, dan **mempertahankan semua suku lainnya** persis seperti sekarang:
+
+| Pagar (`ledger-saldo.ts`) | Suku yang diganti | Suku yang tetap |
+|---|---|---|
+| `wajibDalamNilaiBaris` | Σ REFUND baris → `pengembalian_per_baris` | nilai baris (`harga_dibayar × qty − potongan`) |
+| `wajibDalamNilaiBarangPeserta` | Σ REFUND baris barang peserta → Σ `pengembalian_per_baris` atas baris itu | Σ `SELISIH_HARGA` ber-referensi `PESERTA_GRUP` + jumlah; himpunan baris BARANG peserta |
+| `wajibDalamDanaPeserta` | suku REFUND baris peserta → view per baris | Σ `SELISIH_HARGA` (`PESERTA_GRUP`), `REFUND_ONGKIR` (peserta dari kunci), REFUND `SLOT_BATAL`/`BIAYA_ADMIN_A8` (referensi peserta) |
+| `wajibAlokasiPertama` | cek keberadaan REFUND `…:ALOKASI:…` | ditambah cek jurnal berkunci `piutang-kurang:refund:{baris}:ALOKASI:%` |
+| `danaKembaliInvoice` (`kembaliLunasRp`) | Σ REFUND/REFUND_ONGKIR/SELISIH_HARGA per invoice → `pengembalian_per_invoice` | `saldoBalikRp` tetap dihitung terpisah |
+
+Untuk invoice XENDIT/COD tidak ada entri piutang, sehingga view menghasilkan angka yang sama persis dengan suku lama. Regresi dijaga TMP-I-17.
+
+- Fungsi posting `PENGURANGAN` memakai view yang sama: Σ per baris (termasuk `R` baru) ≤ nilai baris, dan Σ per invoice (termasuk `R` baru) ≤ `total_rp`.
 - Akibatnya baris tempo yang sudah dikembalikan penuh lewat `STOK_HABIS` ditolak `MELEBIHI_DIBAYAR` bila dicoba lagi lewat `ALOKASI`, keluhan, atau refund saldo langsung (TMP-I-16).
+
+**Refund saldo yang berpasangan (round 2, butir 2).** `kreditRefundTempo` dan pelepasan `KEMBALIKAN_KE_SALDO` dari tampungan **tidak** memanggil pagar §2.6 lagi, karena nominalnya sudah termasuk di `R` jurnal `PENGURANGAN` yang dicek fungsi posting. Menambahkannya lagi akan menghitung dua kali dan menolak refund 100% yang sah. Pagar untuk entri berpasangan adalah:
+1. jurnal `PENGURANGAN` (atau `LEPAS_TAMPUNGAN`) dengan entri K `SALDO_PELANGGAN` ber-`kunci_ledger_saldo` = kunci entri ini **sudah ada** di transaksi yang sama, dengan nominal sama; dan
+2. `piutang_tempo.dikembalikan_rp ≤ dibayar_rp` (CHECK tabel).
+
+Urutan wajib: layanan PIU **memposting jurnal lebih dulu**, lalu memanggil `kreditRefundTempo` di transaksi yang sama. Fungsi SAL membaca entri jurnal itu (syarat 1) dan menolak `PASANGAN_TIDAK_ADA` bila belum ada. Trigger tertunda `entri_piutang_saldo_berpasangan` tetap menjaga arah sebaliknya saat commit. Tes TMP-I-27.
 
 ---
 
@@ -461,15 +488,15 @@ Fase-2 E-4: "Pelunasan sebagian tidak tersedia di E1". Brief T-086 meminta dicak
 
 ### 4.6 Uang yang tidak boleh diterapkan otomatis (putusan T-088b)
 
-Tinjauan dengan uang di `TAMPUNGAN_TINJAUAN` (`DANA_DITAHAN` tempo, `TEMPO_PEMBAYARAN_DITAHAN`, `TEMPO_REFUND_DITAHAN`) dan `NOMINAL_TIDAK_COCOK` atas pembayaran tempo diputus dengan pola T-065: admin A mengajukan, owner B (≠ A) memutus, TOTP ulang, `versiSebelum`. `pengajuan_tinjauan.tindakan` diperluas:
+Tinjauan dengan uang di `TAMPUNGAN_TINJAUAN` (`DANA_DITAHAN` tempo, `TEMPO_PEMBAYARAN_DITAHAN`), tinjauan tanpa uang `TEMPO_REFUND_DITAHAN`, dan `NOMINAL_TIDAK_COCOK` atas pembayaran tempo diputus dengan pola T-065: admin A mengajukan, owner B (≠ A) memutus, TOTP ulang, `versiSebelum`. `pengajuan_tinjauan.tindakan` diperluas:
 
 | Tindakan | Untuk | Efek saat DISETUJUI |
 |---|---|---|
 | `TERAPKAN_KE_PIUTANG` | `NOMINAL_TIDAK_COCOK` atas pembayaran tempo, piutang TERBUKA | pembayaran → `DITERIMA_TEMPO` (cabang trigger K-11 T-088b), `jumlah_diterima_rp = c` dari data tinjauan (hasil GET, bukan isian admin; isian admin hanya konfirmasi yang wajib sama, pola T-065). Jurnal `BAYAR_GATEWAY` dengan D kliring = `c` (opsional 4) |
 | `TERAPKAN_KE_PIUTANG` | Tampungan saat piutang masih TERBUKA (mis. akun beku kini AKTIF) | Jurnal `LEPAS_TAMPUNGAN`: ke piutang ≤ sisa, lebihnya ke saldo |
 | `PEMULIHAN` | Tampungan atas piutang DIHAPUSBUKUKAN | `LEPAS_TAMPUNGAN` → `PEMULIHAN_HAPUS_BUKU` |
-| `KEMBALIKAN_KE_SALDO` | Semua tampungan, akun AKTIF | `LEPAS_TAMPUNGAN` → `SALDO_PELANGGAN` + `ledger_saldo` dengan **kunci asli** sumber (`kelebihan-tempo:{pembayaran_id}` / `refund:{baris}:…`) |
-| `TUTUP_TANPA_UANG` | `TEMPO_REFUND_DITAHAN` atas piutang DIHAPUSBUKUKAN di mana pembeli tidak pernah membayar bagian itu | Tidak ada jurnal (tidak ada uang yang ditampung). Tinjauan SELESAI dengan alasan |
+| `KEMBALIKAN_KE_SALDO` | Semua tampungan, akun AKTIF | `LEPAS_TAMPUNGAN` diposting dulu → `SALDO_PELANGGAN`, lalu `ledger_saldo` dengan **kunci asli** sumber (`kelebihan-tempo:{pembayaran_id}` / `refund:{baris}:…`). Pagar sama dengan refund berpasangan (§2.6 akhir): jurnal pasangan ada + `dikembalikan_rp ≤ dibayar_rp`, tanpa menjumlah ulang §2.6 |
+| `TUTUP_TANPA_UANG` | `TEMPO_REFUND_DITAHAN` (selalu tanpa uang ditampung): refund atas piutang DIHAPUSBUKUKAN, atau sinyal data tidak konsisten setelah diperbaiki lewat task | Tidak ada jurnal. Tinjauan SELESAI dengan alasan. Bila owner menilai pembeli berhak atas uang (mis. sudah membayar sebagian sebelum hapus buku), jalurnya koreksi saldo empat mata yang sudah ada (`KOREKSI_ADMIN`), bukan ledger piutang |
 
 T-065 `TERIMA_NOMINAL`/`KEMBALIKAN_KE_SALDO` lama **menolak** pembayaran `tujuan = 'PIUTANG_TEMPO'` (409 `BUKAN_TAGIHAN_BIASA`, Temuan K-6).
 
@@ -514,7 +541,7 @@ T-087 menambahkan paragraf **"Posisi tempo (T-087/T-088a)"**. Kunci tempo berada
 | Hapus buku disetujui | invoice FOR UPDATE → `pengajuan_hapus_buku` FOR UPDATE → admin (FOR SHARE) → `akun` FOR SHARE → `akun_tempo` FOR UPDATE → `piutang_tempo` |
 | Putus tinjauan tempo (§4.6) | invoice → pembayaran → `antrean_tinjauan` → `pengajuan_tinjauan` → admin → `akun` → `akun_tempo` → `piutang_tempo` → `akun_saldo` |
 | Cabut Mitra/Franchise | jalur cabut yang ada → `akun` FOR SHARE → `akun_tempo` FOR UPDATE |
-| Hapus akun (`anonimkan_akun`) | advisory `anonimkan_akun` → lingkaran → `UPDATE akun` → trigger `akun_dihapus_tanpa_piutang` membaca `piutang_tempo` tanpa kunci baris |
+| Hapus akun (`anonimkan_akun`) | advisory `anonimkan_akun` → lingkaran → `UPDATE akun` → trigger `akun_dihapus_tanpa_piutang` membaca `piutang_tempo` tanpa kunci baris → (T-088a) `akun_tempo` FOR UPDATE: status selain `DICABUT`/`UNDANGAN_BERAKHIR` → `DICABUT` (alasan `AKUN_DIHAPUS`, riwayat). Urutan `akun` → `akun_tempo` sama dengan jalur lain, jadi tanpa siklus |
 
 Aturan tetap:
 1. **Tidak ada transaksi tempo yang meng-UPDATE `akun`.**
@@ -543,14 +570,17 @@ Langkah (layanan PIU, di bawah kunci §5):
 1. kunci := 'piutang-kurang:' || kunciRefundAsli
    jurnal lama ada?  → bandingkan identitas (invoice, referensi, R); sama → SELESAI (duplikat, tanpa hitung ulang)
                                                                      beda → KUNCI_BENTROK
-2. piutang DIHAPUSBUKUKAN? → tidak ada jurnal; tinjauan TEMPO_REFUND_DITAHAN (data: kunci, R) → SELESAI
+2. piutang DIHAPUSBUKUKAN? → tidak ada jurnal; tinjauan TEMPO_REFUND_DITAHAN (data: kunci, R) ditulis DI TRANSAKSI YANG SAMA
+   (tidak ada uang yang berpindah, transaksi pemanggil tetap commit) → SELESAI
 3. O = sisa_rp ; P = dibayar_rp ; D = dikembalikan_rp ; aktif = akun pembayar AKTIF (di bawah akun FOR SHARE)
    kePiutang  = min(R, O)
    kembali    = min(R − kePiutang, P − D)
    ditahan    = R − kePiutang − kembali          // > 0 hanya bila data tidak konsisten
-4. ditahan > 0 → rollback + tinjauan TEMPO_REFUND_DITAHAN + alert (sinyal bug)
+4. ditahan > 0 → transaksi pemanggil ROLLBACK (galat PENGEMBALIAN_TIDAK_KONSISTEN); lalu pemanggil menulis tinjauan
+   TEMPO_REFUND_DITAHAN di TRANSAKSI TERPISAH (idempoten: ON CONFLICT per data.kunci) + alert. Job pemanggil menandai
+   sumber itu 'ditinjau' agar tidak diulang terus (pola GALAT_BERULANG pesanan-individu-siap)
 5. posting PENGURANGAN: D PENGURANGAN_PENJUALAN R ; K PIUTANG kePiutang ;
-   kembali > 0 dan aktif      → K SALDO_PELANGGAN kembali + kreditRefundTempo (jenis & kunci asli)
+   kembali > 0 dan aktif      → K SALDO_PELANGGAN kembali; SETELAH posting: kreditRefundTempo (jenis & kunci asli)
    kembali > 0 dan tidak aktif → K TAMPUNGAN_TINJAUAN kembali + tinjauan DANA_DITAHAN (data.kunci_jurnal)
 ```
 
@@ -793,7 +823,7 @@ ID: `TMP-U-xx` (unit domain), `TMP-I-xx` (integrasi PG16 + HTTP), `TMP-E-xx` (E2
 | TMP-I-14 | **Akun beku (B6):** BAYAR_GATEWAY dengan kelebihan dan PENGURANGAN dengan bagian kembali, akun DIBEKUKAN | Jurnal sah dengan K `TAMPUNGAN_TINJAUAN` + tinjauan `DANA_DITAHAN`; tidak ada `ledger_saldo`; commit lolos semua trigger tertunda |
 | TMP-I-15 | `pembayaran` `PIUTANG_TEMPO` → `LUNAS`/`LUNAS_TERLAMBAT`; `TAGIHAN` → `DITERIMA_TEMPO`; `KEDALUWARSA`/`GAGAL` → `DITERIMA_TEMPO` (tempo) | Ditolak; ditolak; diterima (K-11) |
 | TMP-I-16 | **Refund ganda lintas alasan (B1):** baris tempo dikembalikan penuh lewat PENGURANGAN `STOK_HABIS`, lalu PENGURANGAN `ALOKASI`/keluhan, lalu `kredit()` REFUND langsung untuk baris yang sama | Kedua dan ketiga `MELEBIHI_DIBAYAR` (atau `TAGIHAN_TEMPO_LEWAT_PIU`) |
-| TMP-I-17 | Pagar lama tidak berubah: refund ganda baris XENDIT (tes T-023/T-067 yang ada) | Tetap ditolak; view tidak menghitung dua kali refund berpasangan |
+| TMP-I-17 | **Regresi pagar XENDIT & grup (round 2):** (a) refund ganda baris XENDIT individu; (b) grup: refund baris penuh + `SELISIH_HARGA` peserta melebihi nilai barang; (c) `SLOT_BATAL` + A8 + `REFUND_ONGKIR` peserta melebihi dana peserta; (d) Σ REFUND + REFUND_ONGKIR + SELISIH_HARGA per invoice > `total_rp`. Semua tes T-023/T-067/T-068/T-070 yang ada tetap hijau | (a)–(d) tetap `MELEBIHI_DIBAYAR`; suku `SELISIH_HARGA`/`REFUND_ONGKIR` tetap dihitung |
 | TMP-I-18 | Webhook alur lama menerima PAID atas pembayaran `PIUTANG_TEMPO` (dispatch belum ada) | Rollback, 5xx, tanpa kredit saldo, alert |
 | TMP-I-19 | `invoice.status TEMPO → LUNAS` saat piutang TERBUKA / LUNAS; `TEMPO → DIBATALKAN` | Ditolak / diterima / ditolak (K-10) |
 | TMP-I-20 | Promo: reservasi pada invoice TEMPO; `TEMPO → LUNAS` | INSERT diterima (K-5); `TERPAKAI` setelah LUNAS |
@@ -802,6 +832,8 @@ ID: `TMP-U-xx` (unit domain), `TMP-I-xx` (integrasi PG16 + HTTP), `TMP-E-xx` (E2
 | TMP-I-23 | Trigger `invoice_tempo_b2b`: pembayar `jenis_pelanggan` konsumen | Ditolak |
 | TMP-I-24 | `cariSelisihPiutang` di DB bersih vs proyeksi dimanipulasi (peran pemilik) | Bersih = []; terdeteksi R2 |
 | TMP-I-25 | Pagar CI `cek-flag-tempo` dengan fixture migrasi yang menyalakan flag | Skrip keluar ≠ 0 |
+| TMP-I-27 | **Refund 100% baris tempo sebagian ke saldo (round 2):** baris bernilai N, pembeli sudah membayar sebagian tagihan (P ≥ N − O); PENGURANGAN `STOK_HABIS` = N dengan kePiutang = O′ dan kembali = N − O′ | Diterima: jurnal diposting dulu, lalu `kreditRefundTempo` lolos tanpa menghitung ulang §2.6; `pengembalian_per_baris` = N; refund kedua apa pun atas baris itu `MELEBIHI_DIBAYAR`; memanggil `kreditRefundTempo` sebelum posting → `PASANGAN_TIDAK_ADA` |
+| TMP-I-28 | Dua jurnal `BAYAR_GATEWAY`/`TAMPUNG` untuk pembayaran yang sama dengan kunci berbeda | Ditolak UK parsial `jurnal_piutang_satu_per_pembayaran_uk` |
 | TMP-I-26 | **Race hapus akun:** `anonimkan_akun` ∥ checkout tempo (posting TERBIT di util tes) pada akun sama, 100 putaran | Tidak pernah ada akun DIHAPUS dengan piutang TERBUKA |
 
 ### 12.3 Integrasi E1 (T-088a jalur uang, T-088b admin, T-088c KYC)
@@ -836,6 +868,8 @@ ID: `TMP-U-xx` (unit domain), `TMP-I-xx` (integrasi PG16 + HTTP), `TMP-E-xx` (E2
 | TMP-I-55 | 088a | Laporan harian dengan tagihan tempo terbit hari D, lunas hari D+5 | Terbit tercatat di D, pelunasan di D+5, tidak ganda (K-12) |
 | TMP-I-56 | 088a | KPI COD dengan pesanan tempo | Tidak dihitung (K-7) |
 | TMP-I-57 | 088a | T-065 `TERIMA_NOMINAL` atas pembayaran tempo | 409 `BUKAN_TAGIHAN_BIASA` |
+| TMP-I-58 | 088a | **K-14:** pesanan usaha (`jalur <> 'KONSUMEN'`) dengan `metode_bayar` XENDIT, TEMPO, COD lewat trigger `pesanan_usaha_sah` T-081 | XENDIT & TEMPO diterima saat commit; COD ditolak |
+| TMP-I-59 | 088a | Hapus akun tanpa piutang saat `akun_tempo` AKTIF / DITINJAU_PULIH | Akun DIHAPUS; `akun_tempo` → `DICABUT` (alasan `AKUN_DIHAPUS`) di transaksi yang sama |
 | TMP-I-60 | 088b | Undang tidak layak / sudah diundang | 409 |
 | TMP-I-61 | 088b | Limit: admin sama ajukan & setujui; > maks; batas turun sebelum persetujuan | 409 `EMPAT_MATA` (+ trigger DB); 422; ditolak |
 | TMP-I-62 | 088b | Lunas setelah beku → `DITINJAU_PULIH`; pulihkan owner | Status sesuai |
@@ -868,8 +902,8 @@ ID: `TMP-U-xx` (unit domain), `TMP-I-xx` (integrasi PG16 + HTTP), `TMP-E-xx` (E2
 
 | Task | Isi | Tes | Ketergantungan / gerbang |
 |---|---|---|---|
-| **T-087** — E0 ledger piutang + perbaikan DB lintas modul (Payments & Billing Engineer) | Migrasi §2.3–§2.4 (tabel piutang, penjaga `jalur_pemilik` + INSERT + TRUNCATE, fungsi posting dengan validasi sumber untuk `TERBIT`/`BAYAR_GATEWAY`/`TAMPUNG`/`PENGURANGAN`, tiga+satu trigger tertunda, view §2.6, perluasan CHECK, **K-1, K-4 (fungsi `invoice_siap_diproses` + `cek_paket_individu`), K-5, K-10, K-11 (cabang KEDALUWARSA/GAGAL)**, `tempo.aktif` boolean ketat, `invoice_tempo_b2b` versi `jenis_pelanggan`, `akun_dihapus_tanpa_piutang`); domain `piutang/` + `keputusanSiapIndividu`; repo `ledger-piutang.ts`; SAL `kreditRefundTempo`/`kreditKelebihanTempo` + pagar §2.6 + galat `TAGIHAN_TEMPO_LEWAT_PIU`; repo picking/pengiriman memakai predikat bersama; pagar CI `cek-flag-tempo`; catatan `pembayaran.md` §3.2, §3.5, §8.2 | TMP-U-01…06, TMP-I-01…26 | Spec diterima. Code Reviewer + AI-Generated Code Auditor (SECURITY DEFINER, hak, penjaga). Tanpa keputusan pemilik |
-| **T-088a** — E1 jalur uang (Payments & Billing Engineer + Backend Architect + Frontend Developer) | `akun_tempo` (+ riwayat, penjaga), `permintaan_pelunasan_tempo`, aktifkan `BAYAR_SALDO` (+ `debitPelunasanTempo`), checkout tempo §4.1, rute pelunasan §4.2/§4.4 (tanpa `jumlahRp`), W6 tempo §4.3 (K-9), pengalihan semua jalur refund ke PIU (K-3), `kunciLedgerBatch` (K-2), T-065 menolak tempo (K-6), KPI COD (K-7), J-12 (K-8), laporan harian (K-12), `invoice_tempo_b2b` versi T-081, J-22, J-23, baris T-010, UI pembeli §9.1 | TMP-U-07, TMP-I-30…57, TMP-E-01…05 | T-087, T-083 (T-085 untuk Franchise, boleh menyusul). Flag tetap mati. Evidence Collector, Code Reviewer, Auditor, API Tester |
+| **T-087** — E0 ledger piutang + perbaikan DB lintas modul (Payments & Billing Engineer) | Migrasi §2.3–§2.4 (tabel piutang, penjaga `jalur_pemilik` + INSERT + TRUNCATE, fungsi posting dengan validasi sumber untuk `TERBIT`/`BAYAR_GATEWAY`/`TAMPUNG`/`PENGURANGAN`, tiga+satu trigger tertunda, view §2.6, perluasan CHECK, **K-1, K-4 (fungsi `invoice_siap_diproses` + `cek_paket_individu`), K-5, K-10, K-11 (cabang KEDALUWARSA/GAGAL)**, `tempo.aktif` boolean ketat, `invoice_tempo_b2b` versi `jenis_pelanggan`, `akun_dihapus_tanpa_piutang`); domain `piutang/` + `keputusanSiapIndividu`; repo `ledger-piutang.ts`; SAL `kreditRefundTempo`/`kreditKelebihanTempo` + pagar §2.6 + galat `TAGIHAN_TEMPO_LEWAT_PIU`; repo picking/pengiriman memakai predikat bersama; pagar CI `cek-flag-tempo`; UK parsial satu jurnal per pembayaran; catatan `pembayaran.md` §3.2, §3.5, §8.2 | TMP-U-01…06, TMP-I-01…28 | Spec diterima. Code Reviewer + AI-Generated Code Auditor (SECURITY DEFINER, hak, penjaga). Tanpa keputusan pemilik |
+| **T-088a** — E1 jalur uang (Payments & Billing Engineer + Backend Architect + Frontend Developer) | `akun_tempo` (+ riwayat, penjaga), `permintaan_pelunasan_tempo`, aktifkan `BAYAR_SALDO` (+ `debitPelunasanTempo`), checkout tempo §4.1, rute pelunasan §4.2/§4.4 (tanpa `jumlahRp`), W6 tempo §4.3 (K-9), pengalihan semua jalur refund ke PIU (K-3), `kunciLedgerBatch` (K-2), T-065 menolak tempo (K-6), KPI COD (K-7), J-12 (K-8), laporan harian (K-12), `invoice_tempo_b2b` versi T-081, trigger `pesanan_usaha_sah` T-081 (K-14), `akun_tempo → DICABUT` di `anonimkan_akun`, J-22, J-23, baris T-010, UI pembeli §9.1 | TMP-U-07, TMP-I-30…59, TMP-E-01…05 | T-087, T-083 (T-085 untuk Franchise, boleh menyusul). Flag tetap mati. Evidence Collector, Code Reviewer, Auditor, API Tester |
 | **T-088b** — E1 sisi admin (Backend Architect + Frontend Developer + Payments & Billing Engineer) | Izin §1, undangan & kandidat, limit empat mata, cabut/pulihkan, penagihan, hapus buku (aktifkan `HAPUS_BUKU`), putusan tinjauan §4.6 (aktifkan `LEPAS_TAMPUNGAN`, cabang K-11 `NOMINAL_TIDAK_COCOK → DITERIMA_TEMPO`, `TUTUP_TANPA_UANG`), panel §9.2, tab Gerbang + `atestasi_gerbang_tempo` + trigger aktivasi §10.5, ekspor | TMP-U-08…09, TMP-I-60…69, TMP-E-06…07 | T-088a. Evidence Collector, Code Reviewer, Auditor |
 | **T-088c** — E1 KYC (Backend Architect + Frontend Developer) | Terima undangan, KYC terenkripsi, object storage, tombol tercatat, perjanjian berversi | TMP-I-70…71, TMP-E-08 | T-088b **dan pendapat hukum §10.3** (F2-28). Auditor wajib (PII) |
 
@@ -893,13 +927,14 @@ Aktivasi (bukan task kode): §10.5, setelah T-088c, Reality Checker E1, dan kepu
 | K-10 | `0004:309` `cek_status_akhir_invoice` | Hanya `DITERBITKAN` yang boleh berubah status → `TEMPO → LUNAS` ditolak | T-087 |
 | K-11 | `0029:129` `cek_status_akhir_pembayaran` | `KEDALUWARSA`/`GAGAL`/`NOMINAL_TIDAK_COCOK` → `DITERIMA_TEMPO` ditolak | T-087 (KEDALUWARSA/GAGAL), T-088b (NOMINAL_TIDAK_COCOK) |
 | K-12 | `laporan-harian.ts` | Hitungan berbasis `LUNAS` menggeser pesanan tempo ke tanggal pelunasan | T-088a + catatan untuk Analytics Reporter |
-| K-13 | `ledger-saldo.ts` pagar per baris/peserta/invoice (:671 dst.) | Hanya menjumlah `ledger_saldo` REFUND → baris tempo bisa dikembalikan dua kali lewat alasan berbeda | T-087 (view §2.6) |
+| K-13 | `ledger-saldo.ts` pagar per baris/peserta/invoice (:671 dst.) | Hanya menjumlah `ledger_saldo` REFUND → baris tempo bisa dikembalikan dua kali lewat alasan berbeda | T-087 (view §2.6, substitusi sempit) |
+| K-14 | Trigger tertunda `pesanan_usaha_sah` dari T-081 (belum di `main`) | Mensyaratkan `metode_bayar = 'XENDIT'` untuk `jalur <> 'KONSUMEN'` → setiap pesanan usaha tempo ditolak saat commit. Ganti menjadi `metode_bayar IN ('XENDIT','TEMPO')`; COD tetap ditolak (F2-18) | T-088a (`CREATE OR REPLACE` fungsi trigger, expand) |
 
 ---
 
 ## 15. Asumsi
 
-1. T-081/T-083 menghasilkan jalur B2B sebagai invoice `jenis_pesanan = 'INDIVIDU'` dengan penanda B2B. Bila T-081 memilih jenis pesanan baru, CHECK `invoice_tempo_hanya_individu`, `invoice_tempo_b2b`, dan predikat siap diproses menyesuaikan tanpa mengubah desain piutang. Sampai T-081 ada, T-087 memakai `akun.jenis_pelanggan` (§2.4).
+1. T-081/T-083 menghasilkan jalur B2B sebagai invoice `jenis_pesanan = 'INDIVIDU'` dengan penanda B2B. Bila T-081 memilih jenis pesanan baru, CHECK `invoice_tempo_hanya_individu`, `invoice_tempo_b2b`, dan predikat siap diproses menyesuaikan tanpa mengubah desain piutang. Sampai T-081 ada, T-087 memakai `akun.jenis_pelanggan` (§2.4). Trigger tertunda `pesanan_usaha_sah` milik T-081 wajib menerima `TEMPO` (K-14).
 2. Mitra/Franchise "terverifikasi" punya penanda waktu persetujuan (T-082/T-084).
 3. VA closed amount dan QRIS nominal tetap berlaku untuk pelunasan; nominal capture diambil dari GET (L3-a T-030). Kanal yang menerima nominal beda → NOMINAL_TIDAK_COCOK §4.6.
 4. IDR saja.
@@ -935,6 +970,18 @@ Untuk ditambahkan ke `project-specs/keputusan-terbuka.md` oleh manusia/koordinat
 ---
 
 ## 17. Log perbaikan
+
+### v0.3 (30 Des 2026) — putaran 2 (terakhir)
+
+| Butir | Perbaikan | Bagian |
+|---|---|---|
+| R2-1 | SQL lengkap `pengembalian_per_invoice` (REFUND, REFUND_ONGKIR, SELISIH_HARGA, tanpa baris berpasangan, + R jurnal PENGURANGAN). Aturan substitusi sempit: tiap pagar hanya mengganti suku "REFUND ber-referensi BARIS_INVOICE"; suku SELISIH_HARGA (PESERTA_GRUP), REFUND_ONGKIR (peserta dari kunci), SLOT_BATAL/A8 tetap. Regresi XENDIT & grup TMP-I-17 | §2.6, §12.2 |
+| R2-2 | Pagar refund saldo berpasangan (`kreditRefundTempo`, `KEMBALIKAN_KE_SALDO`): jurnal pasangan sudah ada + `dikembalikan_rp ≤ dibayar_rp`, tanpa menjumlah ulang §2.6; urutan posting dulu lalu SAL (`PASANGAN_TIDAK_ADA` bila terbalik). Tes refund 100% sebagian ke saldo TMP-I-27 | §2.5, §2.6, §4.6, §6.2 |
+| R2-3 | K-14: `pesanan_usaha_sah` T-081 → `metode_bayar IN ('XENDIT','TEMPO')`, COD tetap ditolak; T-088a; TMP-I-58 | §13, §14 |
+| Nit | `TEMPO_REFUND_DITAHAN` konsisten sebagai tinjauan tanpa uang (§2.2, §4.6, §6.2) | §2.2, §4.6 |
+| Nit | §6.2 langkah 2: tinjauan di transaksi yang sama; langkah 4: rollback lalu tinjauan di transaksi terpisah, idempoten | §6.2 |
+| Nit | `akun_tempo` → `DICABUT` di dalam `anonimkan_akun` untuk akun tanpa piutang (T-088a); TMP-I-59 | §5, §13 |
+| Opsional | UK parsial `jurnal_piutang_satu_per_pembayaran_uk`; TMP-I-28 | §2.3.2 |
 
 ### v0.2 (30 Des 2026) — atas verdict Reality Checker "PERLU PERBAIKAN" putaran 1
 
