@@ -180,24 +180,29 @@ describe("T-078b cakupan gudang admin (hook runtime, repo palsu)", () => {
   it("403 cakupan identik dengan 403 tanpa izin; sebelum validasi body & handler; CSRF tetap diperiksa lebih dulu", async () => {
     const l = await siapkan();
     const terbatas = await l.masuk(HP_STAF);
-    // Rute nyata GLOBAL dengan izin yang DIPEGANG operasional_gudang (stok.ubah).
-    const stok = await l.minta(terbatas, "GET", "/api/admin/stok?gudangId=bukan-uuid");
+    // Rute nyata GLOBAL dengan izin yang DIPEGANG operasional_gudang (pengiriman.lihat; stok = GUDANG sejak T-079).
+    const stok = await l.minta(terbatas, "GET", "/api/admin/pengiriman/slot/bukan-uuid");
     expect(stok.statusCode).toBe(403);
     // Pembanding: admin tanpa izin (peran cs_uji) di rute ber-izin.
     const owner = await l.masuk(HP_OWNER);
     l.repo.aturPeran(l.ids["owner"] ?? "", ["cs_uji"]);
-    const tanpaIzin = await l.minta(owner, "GET", "/api/admin/stok?gudangId=bukan-uuid");
+    const tanpaIzin = await l.minta(owner, "GET", "/api/admin/pengiriman/slot/bukan-uuid");
     expect(tanpaIzin.statusCode).toBe(403);
     expect(stok.body).toBe(tanpaIzin.body);
     // Mutasi dengan body tidak sah → 403 (bukan 400): cakupan sebelum validasi.
-    const put = await l.minta(terbatas, "PUT", "/api/admin/stok", { salah: true });
+    const put = await l.minta(
+      terbatas,
+      "POST",
+      "/api/admin/pengiriman/slot/bukan-uuid/picking/unduh",
+      { salah: true },
+    );
     expect(put.statusCode).toBe(403);
     expect(put.body).toBe(tanpaIzin.body);
     // CSRF salah → 403 CSRF (bukan TANPA_IZIN): sesi & CSRF sebelum cakupan.
     const csrf = await l.minta(
       { ...terbatas, "x-csrf-token": "salah" },
-      "PUT",
-      "/api/admin/stok",
+      "POST",
+      "/api/admin/pengiriman/slot/bukan-uuid/picking/unduh",
       {},
     );
     expect(csrf.statusCode).toBe(403);

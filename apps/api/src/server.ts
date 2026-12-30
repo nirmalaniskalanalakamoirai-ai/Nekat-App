@@ -20,6 +20,7 @@ import {
   buatRepoAlamat,
   buatRepoPengaturanAkun,
   buatRepoImporProduk,
+  buatRepoImporStok,
   buatRepoAdminKatalog,
   buatRepoAdminOngkir,
   buatAksiGrupAdmin,
@@ -346,6 +347,8 @@ if (db && konfigAdmin) {
     setelahSimpanHarga: () => katalog?.kosongkanCache(),
     // T-038: impor CSV produk (izin produk.impor + TOTP ulang; kolom harga butuh harga.ubah).
     imporProduk: buatRepoImporProduk(db),
+    // T-079: impor CSV stok per gudang (izin stok.impor + TOTP ulang; mode lokal; kelas cakupan GUDANG).
+    imporStok: buatRepoImporStok(db),
   };
 }
 

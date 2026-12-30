@@ -8,6 +8,7 @@
 //   "Harga & Margin" (T-037, `rute-harga.ts`, izin harga.ubah + TOTP ulang).
 import {
   GalatRepoAdmin,
+  GalatStokDiBawahTerikat,
   type RepoAdminCod,
   type RepoPascaKirim,
   type RepoPenyelesaianCod,
@@ -16,6 +17,7 @@ import {
   type RepoAdminOngkir,
   type RepoAdminHarga,
   type RepoImporProduk,
+  type RepoImporStok,
   type RepoAdminPengiriman,
   type RepoAdminLaporan,
   type RepoAdminPromo,
@@ -66,6 +68,7 @@ import { daftarRuteLaporanAdmin } from "./rute-laporan.js";
 import { daftarRutePromoAdmin, type SatuanDampakBernama } from "./rute-promo.js";
 import { daftarRuteHargaAdmin, type SumberPromoHarga } from "./rute-harga.js";
 import { daftarRuteImporAdmin } from "./rute-impor.js";
+import { daftarRuteImporStokAdmin } from "./rute-impor-stok.js";
 
 declare module "fastify" {
   interface FastifyContextConfig {
@@ -130,6 +133,8 @@ export interface OpsiRuteAdmin {
   readonly imporProduk?: RepoImporProduk | null;
   /** Batas pratinjau + konfirmasi impor per admin per menit (untuk tes). */
   readonly batasImporPerMenit?: number;
+  /** T-079 impor CSV stok per gudang; null/undefined = rute /impor-stok menjawab 503 (mode lokal). */
+  readonly imporStok?: RepoImporStok | null;
   readonly originDiizinkan: readonly string[];
   /** Batas laju (untuk tes). */
   readonly batasMasukPerMenit?: number;
@@ -195,6 +200,15 @@ const GALAT = {
   INTERNAL: { kode: "GALAT_INTERNAL", pesan: "Terjadi kesalahan. Coba lagi." },
   TERLALU_BESAR: { kode: "BODY_TERLALU_BESAR", pesan: "Data yang dikirim terlalu besar." },
   TIDAK_ADA_RUTE: { kode: "RUTE_TIDAK_ADA", pesan: "Alamat API admin tidak dikenal." },
+  // T-079: gudang tidak ada = gudang di luar cakupan (MG-I7, 404 identik).
+  GUDANG_TIDAK_ADA: { kode: "TIDAK_ADA", pesan: "Gudang tidak ditemukan." },
+  /** SAMA PERSIS dengan `GalatRepoAdmin("TIDAK_ADA", …)` dari `aturStok` (SKU/gudang tidak ada). */
+  STOK_TIDAK_ADA: { kode: "TIDAK_ADA", pesan: "SKU atau gudang tidak ditemukan." },
+  DI_BAWAH_TERIKAT: {
+    kode: "STOK_DI_BAWAH_TERIKAT",
+    pesan:
+      "Stok baru di bawah jumlah yang sudah terikat pesanan. Pesanan yang kekurangan stok akan dialokasikan sebagian saat cut-off. Centang konfirmasi untuk tetap menyimpan.",
+  },
 } as const;
 
 const skemaGalat = z.object({
@@ -315,6 +329,8 @@ const skemaStok = z
     /** Nilai stok yang dilihat admin (null = belum ada); beda dengan DB → 409 (kunci optimistik). */
     tersediaSebelum: z.number().int().min(0).max(1_000_000_000_000).nullable(),
     alasan: z.string().trim().min(3).max(500),
+    /** T-079 MG-10: wajib true bila `tersedia` < terikat; tanpa itu → 409 STOK_DI_BAWAH_TERIKAT. */
+    konfirmasiDiBawahTerikat: z.boolean().optional(),
   })
   .strict();
 
@@ -839,17 +855,24 @@ export const ruteAdmin: FastifyPluginCallbackZod<OpsiRuteAdmin> = (r, opsi, sele
     gudang: await wajib(katalog).daftarGudang(alatCakupan.saringan(req)),
   }));
 
+  // T-079 kelas GUDANG (spec T-077 §6.3): gudang di luar cakupan → 404 IDENTIK dengan gudang yang tidak ada
+  // (status + body), diputuskan SEBELUM repo dipanggil (tanpa efek, tanpa log).
   r.get(
     "/stok",
     {
-      config: { izinAdmin: S },
+      config: { izinAdmin: S, cakupanGudang: "GUDANG" },
       schema: { querystring: z.object({ gudangId: uuid, cari: cariQuery, ...halamanQuery }) },
     },
-    async (req) => {
-      const h = await wajib(katalog).daftarStok(req.query);
+    async (req, reply) => {
+      if (!alatCakupan.boleh(req, req.query.gudangId)) {
+        return reply.code(404).send(GALAT.GUDANG_TIDAK_ADA);
+      }
+      const h = await wajib(katalog).daftarStok({ ...req.query, sumber: opsi.sumberInventori });
+      if (!h) return reply.code(404).send(GALAT.GUDANG_TIDAK_ADA);
       return {
         sumber: opsi.sumberInventori,
         dapatDiubah: opsi.sumberInventori === "local",
+        gudang: { kode: h.gudang.kode, nama: h.gudang.nama, aktif: h.gudang.aktif },
         stok: h.isi,
         total: h.total,
         halaman: req.query.halaman,
@@ -857,17 +880,47 @@ export const ruteAdmin: FastifyPluginCallbackZod<OpsiRuteAdmin> = (r, opsi, sele
     },
   );
 
-  r.put("/stok", { config: { izinAdmin: S }, schema: { body: skemaStok } }, async (req, reply) => {
-    if (opsi.sumberInventori !== "local") return reply.code(409).send(GALAT.STOK_HANYA_BACA);
-    const b = req.body;
-    await wajib(katalog).aturStok(
-      b.skuId,
-      b.gudangId,
-      b.tersedia,
-      b.tersediaSebelum,
-      konteks(req, S, b.alasan),
-    );
-    return reply.code(204).send();
+  r.put(
+    "/stok",
+    { config: { izinAdmin: S, cakupanGudang: "GUDANG" }, schema: { body: skemaStok } },
+    async (req, reply) => {
+      if (opsi.sumberInventori !== "local") return reply.code(409).send(GALAT.STOK_HANYA_BACA);
+      const b = req.body;
+      // Body identik dengan galat repo untuk SKU/gudang yang tidak ada (GalatRepoAdmin TIDAK_ADA).
+      if (!alatCakupan.boleh(req, b.gudangId)) return reply.code(404).send(GALAT.STOK_TIDAK_ADA);
+      try {
+        await wajib(katalog).aturStok(
+          b.skuId,
+          b.gudangId,
+          b.tersedia,
+          b.tersediaSebelum,
+          konteks(req, S, b.alasan),
+          { konfirmasiDiBawahTerikat: b.konfirmasiDiBawahTerikat === true },
+        );
+      } catch (err) {
+        if (err instanceof GalatStokDiBawahTerikat) {
+          return reply.code(409).send({ ...GALAT.DI_BAWAH_TERIKAT, terikat: err.terikat });
+        }
+        throw err;
+      }
+      return reply.code(204).send();
+    },
+  );
+
+  // ---------- Impor CSV stok per gudang (T-079, S-16) ----------
+
+  daftarRuteImporStokAdmin(r, {
+    repo: opsi.imporStok ?? null,
+    sumber: opsi.sumberInventori,
+    konteks,
+    adminId: (req) => sesiDari(req).adminId,
+    saringanGudang: (req) => alatCakupan.saringan(req),
+    verifikasiTotp: (req, kode) => {
+      const a = wajib(auth);
+      return a.verifikasiTotpTindakan(sesiDari(req).adminId, kode, a.ipHmac(req.ip));
+    },
+    setelahTerapkan: opsi.setelahSimpanHarga ?? undefined,
+    batasPerMenit: opsi.batasImporPerMenit,
   });
 
   // ---------- Harga & margin (T-037) ----------

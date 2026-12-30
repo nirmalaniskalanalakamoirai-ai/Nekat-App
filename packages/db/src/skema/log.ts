@@ -209,3 +209,30 @@ export const imporProduk = pgTable(
     check("impor_produk_nama_berkas", sql`nama_berkas IS NULL OR char_length(nama_berkas) <= 200`),
   ],
 );
+
+/**
+ * Jejak impor CSV stok per gudang yang DITERAPKAN (T-079, migrasi 0040; pola `impor_produk`). Append-only
+ * (trigger). `ringkasan` = hitungan per aksi & per gudang, tanpa isi baris (rincian di `log_admin` stok_lokasi).
+ */
+export const imporStok = pgTable(
+  "impor_stok",
+  {
+    id: idUuid(),
+    kunci: uuid("kunci").notNull(),
+    hashBerkas: text("hash_berkas").notNull(),
+    namaBerkas: text("nama_berkas"),
+    adminId: uuid("admin_id")
+      .notNull()
+      .references(() => admin.id, { onDelete: "restrict" }),
+    alasan: text("alasan").notNull(),
+    ringkasan: jsonb("ringkasan").notNull(),
+    dibuatPada: ts("dibuat_pada").notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("impor_stok_kunci_uk").on(t.kunci),
+    index("impor_stok_hash_idx").on(t.hashBerkas, t.dibuatPada.desc()),
+    check("impor_stok_hash_format", sql`hash_berkas ~ '^[0-9a-f]{64}$'`),
+    check("impor_stok_alasan_wajib", sql`char_length(btrim(alasan)) BETWEEN 3 AND 500`),
+    check("impor_stok_nama_berkas", sql`nama_berkas IS NULL OR char_length(nama_berkas) <= 200`),
+  ],
+);

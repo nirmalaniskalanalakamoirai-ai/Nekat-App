@@ -305,6 +305,33 @@ describe.skipIf(!URL_ADMIN)("T-066 stok lokal berkurang saat picking (PostgreSQL
     expect(await audit("HITUNG_ULANG_STOK", g.grupId)).toBe(0);
   });
 
+  it("TC-MG-036 (T-079): mode lokal — picking grup gudang A mengurangi stok A saja; stok SKU yang sama di gudang B tetap", async () => {
+    const slot = await fx.buatSlot();
+    const g = await grupTerkunciUji(fx, slot, [{ qty: 2 }, { qty: 4 }]);
+    const gB = String(
+      (
+        await q(
+          `INSERT INTO gudang (kode_konfig, nama, jenis) VALUES ($1, 'Gudang B', 'CABANG') RETURNING id`,
+          [`g-mg036-${String(Date.now())}`],
+        )
+      )[0]?.["id"],
+    );
+    await q(
+      `INSERT INTO stok_lokasi (sku_id, gudang_id, tersedia, data_pada, disinkron_pada) VALUES ($1, $2, 100, now(), now())`,
+      [g.sku, gB],
+    );
+    await aturStok(g.sku, 100);
+    expect((await kirimPicking()).terkirim).toBeGreaterThanOrEqual(1);
+    expect((await fx.statusGrup(g.grupId)).status).toBe("DIPROSES");
+    expect(await tersedia(g.sku)).toBe(94);
+    expect(
+      await fx.angka(
+        `SELECT tersedia::int AS v FROM stok_lokasi WHERE sku_id = $1 AND gudang_id = $2`,
+        [g.sku, gB],
+      ),
+    ).toBe(100);
+  });
+
   it("picking diterima untuk grup/pesanan yang sudah batal → stok tetap + sinyal HITUNG_ULANG_STOK", async () => {
     const slot = await fx.buatSlot();
     const g = await grupTerkunciUji(fx, slot, [{ qty: 3 }]);

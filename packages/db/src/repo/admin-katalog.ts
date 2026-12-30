@@ -6,6 +6,7 @@ import { redaksiUntukLog } from "@nekat/domain";
 import { and, asc, desc, eq, ilike, inArray, lt, notInArray, or, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { Db } from "../koneksi.js";
+import { bacaTerikat, kunciTerikat } from "./stok-terikat.js";
 import {
   admin,
   antreanTinjauan,
@@ -17,6 +18,7 @@ import {
   modalTimpaan,
   kategori,
   logAdmin,
+  logAudit,
   produk,
   satuanJual,
   sku,
@@ -121,6 +123,33 @@ export interface BarisStokAdmin {
   /** NULL = belum ada baris stok (dianggap 0 / belum diisi). */
   readonly tersedia: number | null;
   readonly dataPada: Date | null;
+  /**
+   * T-079 (spec T-077 §6.1 butir 1, T-009 §9): Σ reservasi AKTIF (+ unit teralokasi grup HARGA_TERKUNCI yang belum
+   * dipicking di mode lokal). `bebas = tersedia − terikat` (bisa negatif setelah koreksi di bawah terikat, MG-10).
+   */
+  readonly terikat: number;
+  readonly bebas: number | null;
+}
+
+/** T-079: hasil daftar stok satu gudang (+ identitas gudang untuk label "Nonaktif"). */
+export interface DaftarStokGudang extends Halaman<BarisStokAdmin> {
+  readonly gudang: {
+    readonly id: string;
+    readonly kode: string;
+    readonly nama: string;
+    readonly aktif: boolean;
+  };
+}
+
+/**
+ * T-079 MG-10: `tersedia` baru < terikat tanpa konfirmasi. Rute → 409 `STOK_DI_BAWAH_TERIKAT` + angka `terikat`.
+ * Tidak ada yang ditulis.
+ */
+export class GalatStokDiBawahTerikat extends Error {
+  constructor(readonly terikat: number) {
+    super(`STOK_DI_BAWAH_TERIKAT: terikat ${String(terikat)}`);
+    this.name = "GalatStokDiBawahTerikat";
+  }
 }
 
 export interface BarisLogAdmin {
@@ -188,16 +217,21 @@ export interface RepoAdminKatalog {
   daftarGudang(
     gudangIds?: readonly string[] | null,
   ): Promise<{ id: string; kode: string; nama: string; aktif: boolean; jumlahZonaAktif: number }[]>;
+  /** T-079: null = gudang tidak ada (rute menjawab 404 identik dengan gudang di luar cakupan). */
   daftarStok(q: {
     gudangId: string;
     cari?: string | undefined;
     halaman: number;
     perHalaman: number;
-  }): Promise<Halaman<BarisStokAdmin>>;
-  /** Set stok absolut (mode lokal). Baris belum ada → dibuat. */
+    /** Rumus `terikat` (T-009 §9). Bawaan `local`. */
+    sumber?: "local" | "gudang" | undefined;
+  }): Promise<DaftarStokGudang | null>;
   /**
    * Set stok absolut (mode lokal) dengan kunci optimistik: `tersediaSebelum` = nilai yang dilihat
-   * admin (null = belum ada baris). Beda dengan nilai saat ini → KONFLIK (tidak menimpa).
+   * admin (null = belum ada baris). Beda dengan nilai saat ini → KONFLIK (tidak menimpa). Baris belum ada → dibuat.
+   * T-079 MG-10: `tersedia` < terikat (dibaca di bawah kunci stok) tanpa `konfirmasiDiBawahTerikat` →
+   * `GalatStokDiBawahTerikat`; dengan konfirmasi → tersimpan + `log_audit STOK_DI_BAWAH_TERIKAT` (tanpa uang).
+   * Urutan kunci (ADR-0002 §5): `sku` FOR NO KEY UPDATE → `stok_lokasi` FOR UPDATE (sama dengan impor stok).
    */
   aturStok(
     skuId: string,
@@ -205,6 +239,7 @@ export interface RepoAdminKatalog {
     tersedia: number,
     tersediaSebelum: number | null,
     log: KonteksLog,
+    opsi?: { readonly konfirmasiDiBawahTerikat?: boolean | undefined },
   ): Promise<void>;
   daftarLog(q: {
     entitasJenis?: string | undefined;
@@ -232,7 +267,7 @@ async function terjemahGalat<T>(fn: () => Promise<T>, pesanDuplikat: string): Pr
   try {
     return await fn();
   } catch (err) {
-    if (err instanceof GalatRepoAdmin) throw err;
+    if (err instanceof GalatRepoAdmin || err instanceof GalatStokDiBawahTerikat) throw err;
     const kode = kodePg(err);
     if (kode === "23505") throw new GalatRepoAdmin("DUPLIKAT", pesanDuplikat);
     if (kode === "23503") throw new GalatRepoAdmin("TIDAK_ADA", "Data rujukan tidak ditemukan.");
@@ -664,6 +699,11 @@ export function buatRepoAdminKatalog(db: Db): RepoAdminKatalog {
     },
 
     async daftarStok(q) {
+      const [gd] = await db
+        .select({ id: gudang.id, kode: gudang.kodeKonfig, nama: gudang.nama, aktif: gudang.aktif })
+        .from(gudang)
+        .where(eq(gudang.id, q.gudangId));
+      if (!gd) return null;
       const syarat: SQL | undefined = q.cari
         ? or(
             ilike(produk.nama, POTONG_CARI(q.cari)),
@@ -696,10 +736,28 @@ export function buatRepoAdminKatalog(db: Db): RepoAdminKatalog {
         .orderBy(asc(produk.nama), asc(sku.kodeSku))
         .limit(q.perHalaman)
         .offset((q.halaman - 1) * q.perHalaman);
-      return { isi: isi.map((b) => ({ ...b, gudangId: q.gudangId })), total: jumlah?.n ?? 0 };
+      const terikat = await bacaTerikat(
+        db,
+        [q.gudangId],
+        isi.map((b) => b.skuId),
+        q.sumber ?? "local",
+      );
+      return {
+        gudang: gd,
+        isi: isi.map((b) => {
+          const t = terikat.get(kunciTerikat(q.gudangId, b.skuId)) ?? 0;
+          return {
+            ...b,
+            gudangId: q.gudangId,
+            terikat: t,
+            bebas: b.tersedia === null ? null : b.tersedia - t,
+          };
+        }),
+        total: jumlah?.n ?? 0,
+      };
     },
 
-    async aturStok(skuId, gudangId, tersedia, tersediaSebelum, log) {
+    async aturStok(skuId, gudangId, tersedia, tersediaSebelum, log, opsi = {}) {
       await terjemahGalat(
         () =>
           db.transaction(async (tx) => {
@@ -725,6 +783,33 @@ export function buatRepoAdminKatalog(db: Db): RepoAdminKatalog {
                 "KONFLIK",
                 "Stok sudah diubah orang lain sejak halaman dimuat. Muat ulang lalu coba lagi.",
               );
+            }
+            // MG-10: terikat dibaca DI BAWAH kunci stok_lokasi (checkout menambah reservasi di bawah kunci yang sama).
+            // PUT /stok hanya mode lokal → rumus lokal.
+            const terikat =
+              (await bacaTerikat(tx, [gudangId], [skuId], "local")).get(
+                kunciTerikat(gudangId, skuId),
+              ) ?? 0;
+            const diBawah = tersedia < terikat && tersedia !== lama?.tersedia;
+            if (diBawah && opsi.konfirmasiDiBawahTerikat !== true) {
+              throw new GalatStokDiBawahTerikat(terikat);
+            }
+            if (diBawah) {
+              await tx.insert(logAudit).values({
+                jenis: "STOK_DI_BAWAH_TERIKAT",
+                aktor: "ADMIN",
+                refJenis: "stok_lokasi",
+                refId: `${skuId}:${gudangId}`,
+                data: {
+                  sumber: "PANEL",
+                  adminId: log.adminId,
+                  skuId,
+                  gudangId,
+                  tersediaSebelum: lama?.tersedia ?? null,
+                  tersedia,
+                  terikat,
+                },
+              });
             }
             await tx
               .insert(stokLokasi)

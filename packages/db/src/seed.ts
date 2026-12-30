@@ -111,6 +111,8 @@ export const SEED_IZIN: readonly (readonly [
     false,
   ],
   ["stok.ubah", "Ubah stok", false],
+  // T-079 (migrasi 0040): impor CSV stok per gudang (mode lokal; TOTP + alasan). Juga operasional_gudang.
+  ["stok.impor", "Impor stok per gudang dari CSV (mode lokal; TOTP + alasan; tercatat)", false],
   ["grup.kelola", "Tahan, lepas, batalkan grup", false],
   ["pesanan.kelola", "Kelola pesanan", false],
   ["ongkir.ubah", "Ubah tarif ongkir & armada", false],
@@ -250,10 +252,11 @@ export const SEED_IZIN_CS: readonly string[] = [
 /**
  * T-078b (MG-03 bawaan: `pii.lihat` + `pengiriman.unduh_kontak` dibatasi cakupan; tanpa retur & laporan): peran
  * `operasional_gudang`. Semua rute admin selain DIRI/GUDANG tetap 403 bagi peran ini (cakupan TERBATAS).
- * `stok.impor` menyusul di T-079.
+ * T-079 (migrasi 0040): + `stok.impor` (dibatasi cakupan gudang).
  */
 export const SEED_IZIN_OPERASIONAL_GUDANG: readonly string[] = [
   "stok.ubah",
+  "stok.impor",
   "pengiriman.lihat",
   "pengiriman.ubah_status",
   "pengiriman.serah_kode",

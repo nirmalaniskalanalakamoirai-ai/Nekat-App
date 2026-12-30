@@ -53,7 +53,8 @@ export interface DepRuteImporAdmin {
   readonly buatId?: (() => string) | undefined;
 }
 
-const GALAT = {
+/** Galat bersama rute impor CSV (produk T-038, stok T-079). */
+export const GALAT_IMPOR = {
   BELUM_SIAP: { kode: "IMPOR_BELUM_SIAP", pesan: "Impor produk belum tersedia di server ini." },
   TOTP: {
     kode: "TOTP_TIDAK_VALID",
@@ -83,6 +84,7 @@ const GALAT = {
       "Tidak ada baris valid yang mengubah data. Perbaiki baris bergalat atau periksa isi berkas.",
   },
 } as const;
+const GALAT = GALAT_IMPOR;
 
 function adaKontrol(v: string): boolean {
   for (let i = 0; i < v.length; i++) {
@@ -94,19 +96,20 @@ function adaKontrol(v: string): boolean {
 
 /** base64 standar; panjang maksimal setara batas byte berkas. */
 const MAKS_BASE64 = Math.ceil(BATAS_IMPOR.maksByte / 3) * 4;
-const berkasBase64 = z
+export const berkasBase64 = z
   .string()
   .min(1)
   .max(MAKS_BASE64 + 4)
   .regex(/^[A-Za-z0-9+/]+={0,2}$/);
-const namaBerkas = z
+export const namaBerkas = z
   .string()
   .trim()
   .max(200)
   .refine((v) => !adaKontrol(v), "Memuat karakter kontrol")
   .optional();
 const skemaPratinjau = z.strictObject({ berkasBase64, namaBerkas });
-const skemaTerapkan = z.strictObject({
+/** Field konfirmasi impor bersama (produk T-038, stok T-079). */
+export const fieldTerapkanImpor = {
   berkasBase64,
   namaBerkas,
   hashBerkas: z.string().regex(/^[0-9a-f]{64}$/),
@@ -119,17 +122,19 @@ const skemaTerapkan = z.strictObject({
     .max(500)
     .refine((v) => !adaKontrol(v), "Memuat karakter kontrol"),
   kodeTotp: z.string().regex(/^\d{6}$/),
-});
+};
+const skemaTerapkan = z.strictObject(fieldTerapkanImpor);
 
 /** Batas body JSON: base64 berkas + sedikit ruang field lain. */
-const BATAS_BODY = MAKS_BASE64 + 64 * 1024;
+export const BATAS_BODY_IMPOR = MAKS_BASE64 + 64 * 1024;
+const BATAS_BODY = BATAS_BODY_IMPOR;
 
-function sha256(data: string | Uint8Array): string {
+export function sha256(data: string | Uint8Array): string {
   return createHash("sha256").update(data).digest("hex");
 }
 
 /** Decode base64 KETAT (encode ulang harus sama persis). null = tidak sah. */
-function decodeBase64(s: string): Buffer | null {
+export function decodeBase64(s: string): Buffer | null {
   const b = Buffer.from(s, "base64");
   return b.toString("base64") === s ? b : null;
 }

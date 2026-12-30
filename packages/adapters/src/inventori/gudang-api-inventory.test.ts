@@ -126,6 +126,7 @@ beforeEach(() => {
   mock.permintaan.length = 0;
   mock.picking.clear();
   mock.konfirmasi.clear();
+  mock.lokasiRespons = null;
   mock.ukuranHalamanSku = 1000;
   mock.sku = [
     skuMock("G-MINYAK-1L", { barcode: "8990000000001" }),
@@ -378,6 +379,60 @@ describe("GudangApiInventory — kontrak T-009 §10", () => {
         (await galat(buat().konfirmasiStok({ ...req, kunciIdempotensi: "konfirmasi:lain:v1" })))
           .kode,
       ).toBe("DATA_TIDAK_VALID");
+    });
+  });
+
+  describe("TC-MG-034 (T-079, MG-07): satu instans Gudang, dua lokasi — tes 11 dua gudang", () => {
+    const konf = (lokasiId: string, n: string) => ({
+      grupId: GRUP,
+      skuId: SKU_A,
+      lokasiId,
+      qtyDibutuhkan: 5000,
+      kunciIdempotensi: `konfirmasi:${GRUP}:${n}`,
+    });
+
+    it("konfirmasi per lokasi memakai stok lokasi itu saja (PUSAT vs CABANG-2), satu host", async () => {
+      const inv = buat();
+      expect((await inv.konfirmasiStok(konf(LOKASI_1, "v1"))).qtyTersedia).toBe(30);
+      expect((await inv.konfirmasiStok(konf(LOKASI_2, "v2"))).qtyTersedia).toBe(999);
+      const lokasi = mock.permintaan
+        .filter((p) => p.path === "/v1/stok/konfirmasi")
+        .map((p) => (p.body as { lokasi: string }).lokasi);
+      expect(lokasi).toEqual(["PUSAT", "CABANG-2"]);
+    });
+
+    it("respons konfirmasi untuk lokasi lain DIBUANG (DATA_TIDAK_VALID, lingkup PERMINTAAN), tidak disimpan", async () => {
+      mock.lokasiRespons = "CABANG-2";
+      const e = await galat(buat().konfirmasiStok(konf(LOKASI_1, "v1")));
+      expect([e.kode, e.lingkup]).toEqual(["DATA_TIDAK_VALID", "PERMINTAAN"]);
+      expect(idem.jumlah("konfirmasi")).toBe(0);
+    });
+
+    it("respons picking untuk lokasi lain DIBUANG; respons lokasi sama diterima", async () => {
+      const req: PermintaanPicking = {
+        grupId: GRUP,
+        lokasiId: LOKASI_2,
+        kunciIdempotensi: `picking:${GRUP}:v1`,
+        slotKirim: { tanggal: "2026-11-27", mulai: "09:00", selesai: "12:00" },
+        baris: [
+          {
+            anggotaId: ANGGOTA,
+            skuId: SKU_A,
+            qty: 1,
+            caraKirim: "DROP_POINT",
+            dropPointId: "dp-1",
+          },
+        ],
+      };
+      mock.lokasiRespons = "PUSAT";
+      const e = await galat(buat().kirimPermintaanPicking(req));
+      expect([e.kode, e.lingkup]).toEqual(["DATA_TIDAK_VALID", "PERMINTAAN"]);
+      expect(idem.jumlah("picking")).toBe(0);
+      mock.lokasiRespons = null;
+      mock.picking.clear();
+      const ok = await buat().kirimPermintaanPicking(req);
+      expect(ok.status).toBe("DITERIMA");
+      expect((mock.permintaan.at(-1)?.body as { lokasi: string }).lokasi).toBe("CABANG-2");
     });
   });
 

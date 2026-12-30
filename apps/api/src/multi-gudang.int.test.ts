@@ -405,6 +405,24 @@ describe.skipIf(!URL_ADMIN)("T-078a multi-gudang lewat HTTP (PostgreSQL nyata)",
     await tutupDb(a);
   });
 
+  it("TC-MG-042 (T-079): katalog zona A vs zona B → stok gudang masing-masing; harga identik (MG-I9)", async () => {
+    const tamu = await buatAkun();
+    const a = await kartuB(tamu, "z-a");
+    const b = await kartuB(tamu, "z-b");
+    expect([a.status, b.status]).toEqual([200, 200]);
+    // Produk B hanya berstok di g-b (gudang zona z-b).
+    expect(a.kartu?.tersedia).toBe(false);
+    expect(b.kartu?.tersedia).toBe(true);
+    expect(a.kartu?.satuan.harga).toEqual(b.kartu?.satuan.harga);
+    const da = await minta(tamu, "GET", `/api/katalog/produk/${v("produkB")}?zona=z-a`);
+    const db_ = await minta(tamu, "GET", `/api/katalog/produk/${v("produkB")}?zona=z-b`);
+    expect([da.json["tersedia"], db_.json["tersedia"]]).toEqual([false, true]);
+    const harga = (r: Res) =>
+      (r.json["varian"] as { satuan: { harga: unknown }[] }[])[0]?.satuan[0]?.harga;
+    expect(harga(da)).toEqual(harga(db_));
+    expect(harga(db_)).toEqual(b.kartu?.satuan.harga);
+  });
+
   it("TC-MG-014: berkas config diubah tanpa sinkron → katalog tetap memakai gudang DB; zona config yang belum ada di DB → 503", async () => {
     const tamu = await buatAkun();
     expect((await kartuB(tamu, "z-b")).kartu?.tersedia).toBe(true);
