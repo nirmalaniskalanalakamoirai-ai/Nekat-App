@@ -1,7 +1,10 @@
 // Dokumen legal (T-017): jenis, slug URL, dan teks persetujuan yang tampil di aplikasi.
 // Dipakai API (rute `/api/legal/:jenis`) dan web (H-08, `/legal/syarat`, `/legal/privasi`).
 
-/** Sama dengan `JENIS_DOKUMEN_LEGAL` di skema DB (packages/db/src/skema/akun.ts). */
+/**
+ * Jenis dokumen yang wajib disetujui SEMUA pembeli (gerbang F-23). Subset `JENIS_DOKUMEN_LEGAL` di skema DB
+ * (packages/db/src/skema/akun.ts): `SK_MITRA` (T-082a1) hanya untuk pemohon Mitra dan tidak masuk daftar ini.
+ */
 export const JENIS_LEGAL = ["SYARAT_KETENTUAN", "KEBIJAKAN_PRIVASI"] as const;
 export type JenisLegal = (typeof JENIS_LEGAL)[number];
 

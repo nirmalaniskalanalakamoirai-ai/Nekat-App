@@ -32,6 +32,8 @@ export const akun = pgTable(
     hpTerverifikasiPada: ts("hp_terverifikasi_pada").notNull(),
     hpDigantiPada: ts("hp_diganti_pada"),
     namaPanggilan: text("nama_panggilan"), // [PII]
+    // T-082a1 (0040): diselaraskan constraint trigger `akun_usaha_selaras` saat commit (= jenis `akun_usaha` AKTIF,
+    // selain itu PERORANGAN). Jangan diubah langsung: tulis lewat repo `akun-usaha.ts`.
     jenisPelanggan: text("jenis_pelanggan").notNull().default("PERORANGAN"),
     status: text("status").notNull().default("AKTIF"),
     dibekukanAlasan: text("dibekukan_alasan"),
@@ -295,7 +297,9 @@ export const alamat = pgTable(
   ],
 );
 
-export const JENIS_DOKUMEN_LEGAL = ["SYARAT_KETENTUAN", "KEBIJAKAN_PRIVASI"] as const;
+// T-082a1 (migrasi 0040): + SK_MITRA (S&K Mitra, disetujui hanya oleh pemohon Mitra). Daftar aplikasi `JENIS_LEGAL`
+// (gerbang F-23 SEMUA pembeli) sengaja belum memuatnya; slug & berkas legal ditambahkan T-082a3.
+export const JENIS_DOKUMEN_LEGAL = ["SYARAT_KETENTUAN", "KEBIJAKAN_PRIVASI", "SK_MITRA"] as const;
 
 export const dokumenLegal = pgTable(
   "dokumen_legal",

@@ -5,7 +5,7 @@ import { sql } from "drizzle-orm";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buatDb, jalankanMigrasi, tutupDb, type Db } from "./koneksi.js";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { FOLDER_MIGRASI } from "./koneksi.js";
 import {
@@ -162,12 +162,19 @@ describe.skipIf(!URL_ADMIN)("skema database T-013a (PostgreSQL nyata)", () => {
       await q(
         `INSERT INTO peran_izin (peran_kode, izin_kode) VALUES ('admin', 'grup.batalkan'), ('admin', 'slot.batalkan')`,
       );
-      const isi = readFileSync(join(FOLDER_MIGRASI, "0033_admin_cod_masuk_t072.sql"), "utf8");
-      const pernyataan = isi
-        .split("--> statement-breakpoint")
-        .filter((s) => /"peran_izin"|INSERT INTO "peran"|INSERT INTO "izin"/.test(s));
-      expect(pernyataan.length).toBeGreaterThanOrEqual(6);
-      for (const s of pernyataan) await q(s);
+      // 0033 lalu migrasi peran/izin SESUDAHNYA (mis. 0040 T-082a1 `mitra.*`), urut nomor — sama dengan upgrade
+      // DB lama yang sebenarnya; tanpa itu izin cs yang ditambahkan belakangan tidak ikut terpasang ulang.
+      const PERTAMA = "0033_admin_cod_masuk_t072.sql";
+      const berkas = readdirSync(FOLDER_MIGRASI)
+        .filter((f) => f.endsWith(".sql") && f >= PERTAMA)
+        .sort();
+      expect(berkas[0]).toBe(PERTAMA);
+      const pernyataanDari = (f: string) =>
+        readFileSync(join(FOLDER_MIGRASI, f), "utf8")
+          .split("--> statement-breakpoint")
+          .filter((s) => /"peran_izin"|INSERT INTO "peran"|INSERT INTO "izin"/.test(s));
+      expect(pernyataanDari(PERTAMA).length).toBeGreaterThanOrEqual(6);
+      for (const f of berkas) for (const s of pernyataanDari(f)) await q(s);
       const baris = async (s: string) =>
         (await q(s)).rows.map((r) => Object.values(r as Record<string, string>).join(":"));
       expect(

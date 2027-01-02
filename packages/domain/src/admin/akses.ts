@@ -190,6 +190,14 @@ export const IZIN = {
   DANA_LEPAS_AJUKAN: "dana.lepas_ajukan",
   /** Setujui/tolak pengajuan pelepasan dana admin LAIN. */
   DANA_LEPAS_SETUJUI: "dana.lepas_setujui",
+  // T-082a1 (migrasi 0040, spec T-081 §3.6): akun usaha Mitra. Rute memakainya mulai T-082b.
+  /** Antrean & data pengajuan Mitra tersamar (owner, admin, operasional_senior, cs). */
+  MITRA_LIHAT: "mitra.lihat",
+  /**
+   * Setujui / tolak / minta perbaikan / cabut / izinkan ajukan ulang (TOTP ulang + alasan). Foto & alamat lengkap
+   * pengajuan wajib `mitra.verifikasi` DAN `pii.lihat` (O3), jadi `cs` tidak bisa membukanya.
+   */
+  MITRA_VERIFIKASI: "mitra.verifikasi",
 } as const;
 
 /** true bila admin memegang izin yang diminta (tidak ada wildcard; owner pun lewat tabel izin). */
