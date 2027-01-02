@@ -8,6 +8,9 @@ import { Link, Navigate, useLocation, useParams } from "react-router";
 import { baseUrlLinkGrup } from "../konfig";
 import { linkPersetujuan } from "../legal/tujuan";
 import { linkMasuk } from "../masuk/tujuan";
+import { AjakanGabungLingkaran } from "../lingkaran/AjakanGabung";
+import { KartuSimpanLingkaran } from "../lingkaran/KartuSimpanLingkaran";
+import { STATUS_GRUP_BERHASIL } from "../lingkaran/logika";
 import { AjakanPasang } from "../pwa/AjakanPasang";
 import { rupiah } from "../tagihan/format";
 import { ambilDaftarZona } from "../zona/api";
@@ -414,6 +417,19 @@ function IsiHalamanGrup({ kode }: { kode: string | null }) {
           ) : null}
           <KeranjangSaya k={anggota} />
           <DaftarAnggota a={anggota.anggota} />
+          {/* T-076: Lingkaran Belanja — host menyimpan grup berhasil; anggota menjawab ajakan (spec T-074 §9). */}
+          <KartuSimpanLingkaran
+            kode={anggota.grup.kode}
+            statusGrup={anggota.grup.status}
+            host={anggota.grup.peranSaya === "HOST"}
+            samaranSaya={anggota.anggota.find((a) => a.saya)?.samaran ?? null}
+          />
+          <AjakanGabungLingkaran
+            sumber="HALAMAN_GRUP"
+            aktif={
+              anggota.grup.peranSaya === "ANGGOTA" && STATUS_GRUP_BERHASIL.has(anggota.grup.status)
+            }
+          />
           {bisaAjak && (
             <AjakTetangga
               link={linkUndangan}

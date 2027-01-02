@@ -47,6 +47,18 @@ export async function siapkanKonfigurasiGlobal(): Promise<void> {
      SELECT 'MOTOR', 5000, 1000, 2000, 'ADMIN', now() - interval '1 minute'
       WHERE NOT EXISTS (SELECT 1 FROM tarif_armada WHERE armada_kode = 'MOTOR')`,
   );
+  // T-076: Lingkaran Belanja nyala di DB UJI saja (flag `fitur.lingkaran` + versi minimum Kebijakan Privasi = versi
+  // terbaru yang dimuat `muat-legal --izinkan-draf`). Tidak pernah ke seed/migrasi (keputusan flag milik manusia).
+  await q(
+    `INSERT INTO konfigurasi (kunci, nilai) VALUES ('fitur.lingkaran', 'true'::jsonb)
+     ON CONFLICT (kunci) DO UPDATE SET nilai = 'true'::jsonb`,
+  );
+  await q(
+    `INSERT INTO konfigurasi (kunci, nilai)
+     SELECT 'lingkaran.kebijakan_privasi_versi_min', to_jsonb(versi) FROM dokumen_legal
+      WHERE jenis = 'KEBIJAKAN_PRIVASI' AND berlaku_mulai <= now() ORDER BY berlaku_mulai DESC LIMIT 1
+     ON CONFLICT (kunci) DO NOTHING`,
+  );
   // AL-02 (T-071): ongkir minimum zona diisi 0 (fiktif, tanpa batas bawah); kosong = antar rumah nonaktif.
   await q(`UPDATE zona SET ongkir_minimum_rp = 0 WHERE ongkir_minimum_rp IS NULL`);
 }

@@ -9,6 +9,7 @@
     "test": "playwright test"
   },
   "devDependencies": {
+    "@axe-core/playwright": "4.10.2",
     "@playwright/test": "1.63.0",
     "@types/pg": "8.23.1",
     "pg": "8.23.1",

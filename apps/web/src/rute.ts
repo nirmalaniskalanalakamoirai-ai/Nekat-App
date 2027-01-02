@@ -157,6 +157,28 @@ export const RUTE_PEMBELI: readonly DefinisiRute[] = [
     perluLogin: true,
   },
   { path: "/akun", judul: "Akun", kodeHalaman: "H-13", tataLetak: "navigasi", perluLogin: true },
+  // T-076: Lingkaran Belanja (spec T-074 §9) — Pengaturan → Lingkaran, detail, dan kotak Undangan.
+  {
+    path: "/lingkaran",
+    judul: "Lingkaran Belanja",
+    kodeHalaman: "H-13",
+    tataLetak: "navigasi",
+    perluLogin: true,
+  },
+  {
+    path: "/lingkaran/:id",
+    judul: "Lingkaran Belanja",
+    kodeHalaman: "H-13",
+    tataLetak: "navigasi",
+    perluLogin: true,
+  },
+  {
+    path: "/undangan",
+    judul: "Undangan",
+    kodeHalaman: "H-13",
+    tataLetak: "navigasi",
+    perluLogin: true,
+  },
 ] as const;
 
 /** Awalan rute fokus bayar: navigasi bawah disembunyikan (§3.3). */
