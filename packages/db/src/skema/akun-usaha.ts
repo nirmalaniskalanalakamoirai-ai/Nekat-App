@@ -1,4 +1,4 @@
-// Skema akun usaha Mitra Grosir & Franchise (T-082a1, migrasi 0039; docs/spec/T-081-akun-usaha.md §3.1–§3.4).
+// Skema akun usaha Mitra Grosir & Franchise (T-082a1, migrasi 0040; docs/spec/T-081-akun-usaha.md §3.1–§3.4).
 // Constraint trigger `akun_usaha_selaras`, `anonimkan_akun`, dan CHECK lintas kolom yang panjang ada di migrasi SQL
 // (sumber kebenaran); definisi di sini untuk kueri bertipe. [PII] = alamat, patokan, titik, NPWP terenkripsi.
 import { sql } from "drizzle-orm";

@@ -1,6 +1,6 @@
 // T-082a1: aturan murni status akun usaha (docs/spec/T-081-akun-usaha.md v0.3.1 §3.1, §4.1, §4.6).
 //   - Mesin status `pengajuan_mitra.status` (§4.1): transisi sah per aksi; selain itu ditolak (AU-U-15).
-//   - `jenisPelangganSelaras`: aturan yang sama dengan constraint trigger `akun_usaha_selaras` (migrasi 0039).
+//   - `jenisPelangganSelaras`: aturan yang sama dengan constraint trigger `akun_usaha_selaras` (migrasi 0040).
 // Tanpa angka bisnis.
 
 export const STATUS_PENGAJUAN_MITRA = [
@@ -41,7 +41,9 @@ export const AKSI_PENGAJUAN_MITRA = [
 ] as const;
 export type AksiPengajuanMitra = (typeof AKSI_PENGAJUAN_MITRA)[number];
 
-type Tabel = Readonly<Record<AksiPengajuanMitra, Readonly<Partial<Record<StatusPengajuanMitra, StatusPengajuanMitra>>>>>;
+type Tabel = Readonly<
+  Record<AksiPengajuanMitra, Readonly<Partial<Record<StatusPengajuanMitra, StatusPengajuanMitra>>>>
+>;
 
 /** asal → tujuan per aksi (§4.1). KIRIM tidak punya asal (dicek terpisah). */
 const TRANSISI: Tabel = {
@@ -53,7 +55,7 @@ const TRANSISI: Tabel = {
   MINTA_PERBAIKAN: { AJUAN: "PERLU_PERBAIKAN" },
   CABUT: { DIVERIFIKASI: "DICABUT" },
   IZINKAN_AJUKAN_ULANG: { DICABUT: "DICABUT" },
-  // Sama dengan `anonimkan_akun` (0039): hidup → berhenti; status akhir tetap (PII tetap dianonimkan).
+  // Sama dengan `anonimkan_akun` (0040): hidup → berhenti; status akhir tetap (PII tetap dianonimkan).
   HAPUS_AKUN: {
     AJUAN: "DITARIK",
     PERLU_PERBAIKAN: "DITARIK",
@@ -77,7 +79,9 @@ export function transisiPengajuanMitra(
   aksi: AksiPengajuanMitra,
 ): HasilTransisiPengajuan {
   if (asal === null) {
-    return aksi === "KIRIM" ? { ok: true, tujuan: "AJUAN" } : { ok: false, kode: "TRANSISI_TIDAK_SAH" };
+    return aksi === "KIRIM"
+      ? { ok: true, tujuan: "AJUAN" }
+      : { ok: false, kode: "TRANSISI_TIDAK_SAH" };
   }
   const tujuan = TRANSISI[aksi][asal];
   return tujuan === undefined ? { ok: false, kode: "TRANSISI_TIDAK_SAH" } : { ok: true, tujuan };

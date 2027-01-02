@@ -190,7 +190,7 @@ export const IZIN = {
   DANA_LEPAS_AJUKAN: "dana.lepas_ajukan",
   /** Setujui/tolak pengajuan pelepasan dana admin LAIN. */
   DANA_LEPAS_SETUJUI: "dana.lepas_setujui",
-  // T-082a1 (migrasi 0039, spec T-081 §3.6): akun usaha Mitra. Rute memakainya mulai T-082b.
+  // T-082a1 (migrasi 0040, spec T-081 §3.6): akun usaha Mitra. Rute memakainya mulai T-082b.
   /** Antrean & data pengajuan Mitra tersamar (owner, admin, operasional_senior, cs). */
   MITRA_LIHAT: "mitra.lihat",
   /**

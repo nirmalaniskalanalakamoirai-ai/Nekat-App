@@ -5,15 +5,11 @@
 //   advisory `akun-usaha:{akun}` (KUNCI PERTAMA di transaksinya; `denganKunciAkunUsaha`) → `akun_usaha`
 //   (FOR SHARE untuk P1–P3, FOR UPDATE untuk A2–A5/cabut) → `pengajuan_mitra` / `outlet_franchise` →
 //   upsert bersyarat `akun_usaha` → `akun` UPDATE (`selaraskanJenisPelanggan`).
-// `anonimkan_akun` (SQL, 0039) memakai advisory yang sama SETELAH advisory global + lingkaran. Jalur pesanan usaha
+// `anonimkan_akun` (SQL, 0040) memakai advisory yang sama SETELAH advisory global + lingkaran. Jalur pesanan usaha
 // (T-083b) TIDAK mengambil advisory ini: cukup `akun_usaha` FOR SHARE (`bacaAkunUsaha(tx, id, "SHARE")`).
 // `akun.jenis_pelanggan` dijaga constraint trigger `akun_usaha_selaras` saat commit; primitif di sini menulisnya
 // dalam transaksi yang sama sehingga commit lolos.
-import {
-  jenisPelangganSelaras,
-  type JenisAkunUsaha,
-  type StatusAkunUsaha,
-} from "@nekat/domain";
+import { jenisPelangganSelaras, type JenisAkunUsaha, type StatusAkunUsaha } from "@nekat/domain";
 import { sql } from "drizzle-orm";
 import type { Db } from "../koneksi.js";
 
@@ -181,7 +177,7 @@ export async function bacaFlagPengajuanMitra(
     sql`SELECT jsonb_typeof(nilai) AS t, nilai::text AS v FROM konfigurasi WHERE kunci = ${KUNCI_KONFIG_MITRA.pengajuanAktif}`,
   );
   const b = r.rows[0];
-  if (!b || b.t === null) return { aktif: false, sah: true };
+  if (b?.t == null) return { aktif: false, sah: true };
   if (b.t !== "boolean") return { aktif: false, sah: false };
   return { aktif: b.v === "true", sah: true };
 }

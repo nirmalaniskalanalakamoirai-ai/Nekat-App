@@ -12,7 +12,11 @@ import {
 } from "./status.js";
 
 /** Daftar transisi sah persis menurut diagram §4.1 (asal, aksi, tujuan). */
-const SAH: readonly (readonly [StatusPengajuanMitra | null, AksiPengajuanMitra, StatusPengajuanMitra])[] = [
+const SAH: readonly (readonly [
+  StatusPengajuanMitra | null,
+  AksiPengajuanMitra,
+  StatusPengajuanMitra,
+])[] = [
   [null, "KIRIM", "AJUAN"],
   ["AJUAN", "SETUJUI", "DIVERIFIKASI"],
   ["AJUAN", "MINTA_PERBAIKAN", "PERLU_PERBAIKAN"],
@@ -54,7 +58,9 @@ describe("AU-U-15 mesin status pengajuan Mitra", () => {
         ditolak++;
       }
     }
-    expect(ditolak).toBe((STATUS_PENGAJUAN_MITRA.length + 1) * AKSI_PENGAJUAN_MITRA.length - SAH.length);
+    expect(ditolak).toBe(
+      (STATUS_PENGAJUAN_MITRA.length + 1) * AKSI_PENGAJUAN_MITRA.length - SAH.length,
+    );
   });
 
   it("tidak ada aksi pemohon/admin yang keluar dari status akhir DITOLAK/DITARIK (pengajuan baru = KIRIM)", () => {

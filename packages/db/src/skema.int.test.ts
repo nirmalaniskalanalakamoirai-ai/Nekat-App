@@ -162,7 +162,7 @@ describe.skipIf(!URL_ADMIN)("skema database T-013a (PostgreSQL nyata)", () => {
       await q(
         `INSERT INTO peran_izin (peran_kode, izin_kode) VALUES ('admin', 'grup.batalkan'), ('admin', 'slot.batalkan')`,
       );
-      // 0033 lalu migrasi peran/izin SESUDAHNYA (mis. 0039 T-082a1 `mitra.*`), urut nomor — sama dengan upgrade
+      // 0033 lalu migrasi peran/izin SESUDAHNYA (mis. 0040 T-082a1 `mitra.*`), urut nomor — sama dengan upgrade
       // DB lama yang sebenarnya; tanpa itu izin cs yang ditambahkan belakangan tidak ikut terpasang ulang.
       const PERTAMA = "0033_admin_cod_masuk_t072.sql";
       const berkas = readdirSync(FOLDER_MIGRASI)

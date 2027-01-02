@@ -4,8 +4,8 @@
 -- 0038 (T-075a). Tidak ada kolom lama yang dihapus/diubah tipenya, tidak ada backfill, TIDAK ADA baris `konfigurasi`
 -- (`mitra.pengajuan_aktif` kosong = fitur mati, gagal tertutup). Tanpa angka bisnis (aturan 4).
 --
--- PENOMORAN: 0039 = berikutnya setelah 0038 di `main`; `when` 1799500000000. Branch paralel (T-083b0/T-084a/T-088a)
--- juga memakai 0039–0041: koordinator menomori ulang saat merge TANPA mengubah isi (pagar `periksaJurnalMigrasi`).
+-- PENOMORAN: 0040 = berikutnya setelah 0039 (T-078b) di `main`; `when` 1799500000000. Branch paralel
+-- juga memakai 0040–0041: koordinator menomori ulang saat merge TANPA mengubah isi (pagar `periksaJurnalMigrasi`).
 --
 --   1. `pengajuan_mitra`: satu baris per pengajuan (riwayat). Maksimal satu pengajuan hidup per akun (UK parsial).
 --      PII (alamat, patokan, titik, NPWP terenkripsi) boleh NULL hanya setelah anonimisasi (`dianonimkan_pada`).
@@ -332,6 +332,10 @@ CREATE CONSTRAINT TRIGGER "akun_usaha_selaras" AFTER INSERT OR UPDATE OR DELETE 
 CREATE CONSTRAINT TRIGGER "akun_usaha_selaras" AFTER INSERT OR UPDATE OF jenis_pelanggan ON "akun"
   DEFERRABLE INITIALLY DEFERRED
   FOR EACH ROW EXECUTE FUNCTION akun_usaha_selaras();
+--> statement-breakpoint
+-- Trigger baris DELETE tidak berjalan untuk TRUNCATE (pagar T-056 §2): TRUNCATE akun_usaha ditolak.
+CREATE TRIGGER "akun_usaha_tolak_truncate" BEFORE TRUNCATE ON "akun_usaha"
+  FOR EACH STATEMENT EXECUTE FUNCTION tolak_truncate();
 --> statement-breakpoint
 
 -- 6. Perluasan CHECK lama ------------------------------------------------------------------------------------
