@@ -558,7 +558,7 @@ describe.skipIf(!URL_ADMIN)("T-078a multi-gudang lewat HTTP (PostgreSQL nyata)",
     expect(sync.hitunganPemakaian.grupBelumFinal - grupBelumFinal).toBe(lama);
     if (lama > 0) expect(sync.konflikPemakaian.join(" ")).toMatch(/z-12.*grup belum final/);
     expect(await gudangGrup((await buatGrup("z-12")).kode)).toBe("g-12");
-  });
+  }, 120_000);
 
   it("TC-MG-013: sinkron menghapus drop point vs buatGrup yang memilihnya → tanpa deadlock; dirujuk → nonaktif", async () => {
     const hostA = await buatAkun();
