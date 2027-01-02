@@ -6,6 +6,10 @@
 //   PATCH /api/lingkaran/:id                 { nama: string | null } ganti nama (pemilik)
 //   POST  /api/lingkaran/:id/persetujuan     { setuju, sumber } "Ya" / "Tidak" (WF-2)
 //   POST  /api/lingkaran/:id/keluar          {} anggota keluar / pemilik keluar (WF-4)
+//   POST  /api/lingkaran/:id/belanja-lagi    { tujuan, slotKirimId? } "Belanja Bareng lagi" (WF-3, T-075b) →
+//                                            201 BARU / 200 SUDAH_ADA { hasil, grup: KonteksBelanja, pathLink, undangan }
+//   GET   /api/undangan                      { undangan[] } milik akun sesi (WF-5, T-075b)
+//   POST  /api/undangan/:id/tolak            {} tolak undangan (idempoten; WF-5, T-075b)
 //
 // KEAMANAN: hook autentikasi pembeli T-016 (sesi + CSRF pada mutasi; dihapus 403). Akun DIBEKUKAN: GET & `keluar`
 // saja (H-B03, hak penarikan persetujuan). Mutasi wajib JSON + Origin/Sec-Fetch-Site sah (`asal-mutasi.ts`).
@@ -14,6 +18,7 @@
 // 404 `FITUR_NONAKTIF` di semua rute. Batas laju = ember GR-03 rute grup (dipakai bersama, §7.3).
 // LOG (LB-I-41): baris log memuat `lingkaranId` ATAU `akunId`, tidak pernah keduanya; tanpa nama lingkaran.
 import {
+  GalatGrup,
   GalatLingkaran,
   normalisasiKodeGrup,
   SUMBER_PERSETUJUAN_LINGKARAN,
@@ -28,7 +33,19 @@ import {
   type FastifyPluginCallbackZod,
 } from "fastify-type-provider-zod";
 import { z } from "zod";
-import { buatPembatasGrup, type PembatasGrup } from "../grup/rute.js";
+import { GalatKatalogGrup, type LayananGrup } from "../grup/layanan.js";
+import {
+  buatPembatasGrup,
+  keKonteks,
+  keSlot,
+  keTujuan,
+  pathLink,
+  skemaKonteks,
+  skemaSlot,
+  skemaTujuan,
+  STATUS_GALAT_GRUP,
+  type PembatasGrup,
+} from "../grup/rute.js";
 import { periksaAsalMutasi } from "../pembeli/asal-mutasi.js";
 import {
   hookAutentikasi,
@@ -48,6 +65,11 @@ export interface OpsiRuteLingkaran {
   readonly pembatas?: PembatasGrup;
   /** Jam (satu nilai per permintaan). Bawaan `new Date()`. */
   readonly sekarang?: () => Date;
+  /**
+   * T-075b: layanan grup (dengan repo lingkaran terpasang) untuk "Belanja Bareng lagi"; jalur buat grup yang SAMA
+   * dengan `POST /api/grup`. Kosong → rute belanja-lagi 503.
+   */
+  readonly layananGrup?: LayananGrup | null;
 }
 
 const BATAS_KOSONG: BatasLingkaran = {
@@ -77,6 +99,14 @@ export const GALAT_LINGKARAN = {
   },
   JENIS_KONTEN: { kode: "JENIS_KONTEN", pesan: "Kirim data sebagai JSON." },
   ORIGIN: { kode: "ORIGIN_DITOLAK", pesan: "Permintaan dari situs lain ditolak." },
+  UNDANGAN_TIDAK_DITEMUKAN: {
+    kode: "UNDANGAN_TIDAK_DITEMUKAN",
+    pesan: "Undangan tidak ditemukan.",
+  },
+  KATALOG: {
+    kode: "KATALOG_TIDAK_TERSEDIA",
+    pesan: "Harga & stok sedang dicek. Coba lagi sebentar lagi.",
+  },
   INTERNAL: { kode: "INTERNAL", pesan: "Terjadi kesalahan. Coba lagi nanti." },
 } as const;
 
@@ -98,6 +128,12 @@ export const STATUS_GALAT_LINGKARAN: Record<KodeGalatLingkaran, 403 | 404 | 409 
   LINGKARAN_PENUH: 409,
   PEMILIK_TIDAK_BISA_GABUNG: 409,
   NAMA_TIDAK_VALID: 422,
+  LINGKARAN_KOSONG: 409,
+  LINGKARAN_BEDA_ZONA: 409,
+  TIDAK_ADA_SLOT: 409,
+  BATAS_ULANG_SLOT: 409,
+  UNDANGAN_TIDAK_DITEMUKAN: 404,
+  UNDANGAN_SUDAH_DITERIMA: 409,
 };
 
 /** SQLSTATE batas tunggu kunci / pernyataan / deadlock (jaring pengaman) → 503 + Retry-After. */
@@ -118,6 +154,7 @@ export function kodePg(err: unknown): string | null {
 export function badanGalatLingkaran(g: GalatLingkaran): { kode: string; pesan: string } {
   if (g.kode === "LINGKARAN_TIDAK_DITEMUKAN") return GALAT_LINGKARAN.TIDAK_DITEMUKAN;
   if (g.kode === "GRUP_TIDAK_DITEMUKAN") return GALAT_LINGKARAN.GRUP_TIDAK_DITEMUKAN;
+  if (g.kode === "UNDANGAN_TIDAK_DITEMUKAN") return GALAT_LINGKARAN.UNDANGAN_TIDAK_DITEMUKAN;
   return { kode: g.kode, pesan: g.message };
 }
 
@@ -136,6 +173,11 @@ const skemaBodyPersetujuan = z.strictObject({
   sumber: z.enum(SUMBER_PERSETUJUAN_LINGKARAN),
 });
 const skemaBodyKosong = z.strictObject({});
+/** T-075b: tujuan milik pemilik (skema SAMA dengan `POST /api/grup`); tanpa `slotKirimId` = slot terdekat. */
+const skemaBodyBelanjaLagi = z.strictObject({
+  tujuan: skemaTujuan,
+  slotKirimId: z.uuid().optional(),
+});
 const skemaQueryKosong = z.strictObject({});
 
 // ---- Skema respons (field lain dibuang serializer; tanpa id akun, HP, alamat, keranjang) ----
@@ -192,6 +234,36 @@ const skemaKeluar = z.object({
   lingkaranDihapus: z.boolean(),
 });
 
+const skemaUndanganRingkas = z.object({
+  /** Samaran HANYA untuk yang diundang; beda zona & belum bisa hanya jumlah (§5.3, bawaan sampai LB-13). */
+  diundang: z.array(z.string()),
+  bedaZona: z.number().int().nonnegative(),
+  belumBisa: z.number().int().nonnegative(),
+});
+const skemaBelanjaLagi = z.object({
+  hasil: z.enum(["BARU", "SUDAH_ADA"]),
+  grup: skemaKonteks,
+  pathLink: z.string(),
+  undangan: skemaUndanganRingkas,
+});
+const skemaDaftarUndangan = z.object({
+  undangan: z.array(
+    z.object({
+      id: z.string(),
+      /** null = lingkaran sudah dihapus; undangan tetap bisa dipakai selama grup mengumpulkan. */
+      lingkaran: z.object({ nama: z.string(), samaranPemilik: z.string() }).nullable(),
+      grup: z.object({
+        kode: z.string(),
+        pathLink: z.string(),
+        slot: skemaSlot,
+        jamTutup: z.string(),
+      }),
+      keadaan: z.enum(["BARU", "DITERIMA", "KEDALUWARSA", "BENTROK_SLOT"]),
+    }),
+  ),
+});
+const skemaTolak = z.object({ ditolak: z.literal(true) });
+
 const keRingkas = (r: RingkasanLingkaran) => ({
   id: r.id,
   nama: r.nama,
@@ -201,6 +273,7 @@ const keRingkas = (r: RingkasanLingkaran) => ({
 });
 
 const RUTE_KELUAR = "/api/lingkaran/:id/keluar";
+const RUTE_BELANJA_LAGI = "/api/lingkaran/:id/belanja-lagi";
 const pakaiId = (url: string | undefined) =>
   url?.includes(":id") === true || url?.includes(":kode") === true;
 
@@ -217,6 +290,15 @@ export const ruteLingkaran: FastifyPluginCallbackZod<OpsiRuteLingkaran> = (r, op
       const status = STATUS_GALAT_LINGKARAN[err.kode];
       if (status === 503) void reply.header("retry-after", "5");
       return reply.code(status).send(badanGalatLingkaran(err));
+    }
+    // T-075b: galat T-022a dari inti `buatGrup(tx)` / tujuan / slot diteruskan apa adanya (kode & status sama
+    // dengan `POST /api/grup`).
+    if (err instanceof GalatGrup) {
+      return reply.code(STATUS_GALAT_GRUP[err.kode]).send({ kode: err.kode, pesan: err.message });
+    }
+    if (err instanceof GalatKatalogGrup) {
+      req.log.error({ galat: "GalatKatalogGrup" }, "lingkaran: snapshot katalog gagal");
+      return reply.code(503).header("retry-after", "5").send(GALAT_LINGKARAN.KATALOG);
     }
     const pg = kodePg(err);
     if (pg !== null && KODE_PG_SIBUK.has(pg)) {
@@ -285,6 +367,10 @@ export const ruteLingkaran: FastifyPluginCallbackZod<OpsiRuteLingkaran> = (r, op
       }
       reservasi.set(req, { ka, ki, ta, ti });
     }
+    // T-075b (§7.3): ember buat grup GR-03 DIPAKAI BERSAMA `POST /api/grup`.
+    if (req.method === "POST" && req.routeOptions.url === RUTE_BELANJA_LAGI && !p.buat.ambil(ka)) {
+      return tolak(reply, p.buat.sisaDetik(ka));
+    }
   });
   r.addHook("onResponse", async (req, reply) => {
     const rv = reservasi.get(req);
@@ -309,9 +395,12 @@ export const ruteLingkaran: FastifyPluginCallbackZod<OpsiRuteLingkaran> = (r, op
   });
 
   /** Id dari path; format salah = tidak ada (404 identik). */
-  function idDari(mentah: string): string {
+  function idDari(
+    mentah: string,
+    kode: "LINGKARAN_TIDAK_DITEMUKAN" | "UNDANGAN_TIDAK_DITEMUKAN" = "LINGKARAN_TIDAK_DITEMUKAN",
+  ): string {
     const id = mentah.toLowerCase();
-    if (!POLA_UUID.test(id)) throw new GalatLingkaran("LINGKARAN_TIDAK_DITEMUKAN", "");
+    if (!POLA_UUID.test(id)) throw new GalatLingkaran(kode, "");
     return id;
   }
 
@@ -480,6 +569,110 @@ export const ruteLingkaran: FastifyPluginCallbackZod<OpsiRuteLingkaran> = (r, op
         pemilikDipindah: h.pemilikDipindah,
         lingkaranDihapus: h.lingkaranDihapus,
       };
+    },
+  );
+
+  r.post(
+    RUTE_BELANJA_LAGI,
+    {
+      schema: {
+        params: skemaParamId,
+        body: skemaBodyBelanjaLagi,
+        response: respons(skemaBelanjaLagi, 201),
+      },
+    },
+    async (req, reply) => {
+      const { akunId } = sesiDari(req);
+      const lingkaranId = idDari(req.params.id);
+      const layanan = opsi.layananGrup;
+      if (!layanan?.bisaBelanjaLagi) return reply.code(503).send(GALAT_LINGKARAN.BELUM_SIAP);
+      const h = await layanan.belanjaLagi({
+        akunId,
+        lingkaranId,
+        tujuan: keTujuan(req.body.tujuan),
+        slotKirimId: req.body.slotKirimId?.toLowerCase() ?? null,
+        batas,
+      });
+      const grupId = h.konteks.keadaan.grup.id;
+      // LB-I-41: `lingkaranId` tanpa `akunId`; hitungan saja (tanpa samaran / nama lingkaran).
+      req.log.info(
+        {
+          lingkaran: {
+            hasil: h.hasil === "BARU" ? "BELANJA_LAGI" : "BELANJA_LAGI_SUDAH_ADA",
+            lingkaranId,
+            diundang: h.undangan.diundang.length,
+            bedaZona: h.undangan.bedaZona,
+            belumBisa: h.undangan.belumBisa,
+          },
+        },
+        "lingkaran: belanja lagi",
+      );
+      // G1 (§8): di T-075 WA undangan SELALU "log saja" — tanpa outbox; log terstruktur tanpa id akun / HP.
+      if (h.wa && !h.wa.keputusan.kirim && h.wa.jumlah > 0) {
+        req.log.info(
+          {
+            lingkaran_wa_dilewati: {
+              alasan: h.wa.keputusan.alasan,
+              grupId,
+              jumlah: h.wa.jumlah,
+            },
+          },
+          "lingkaran_wa_dilewati",
+        );
+      }
+      const konteks = keKonteks(h.konteks);
+      return reply.code(h.hasil === "BARU" ? 201 : 200).send({
+        hasil: h.hasil,
+        grup: konteks,
+        pathLink: konteks.grup.pathLink,
+        undangan: {
+          diundang: [...h.undangan.diundang],
+          bedaZona: h.undangan.bedaZona,
+          belumBisa: h.undangan.belumBisa,
+        },
+      });
+    },
+  );
+
+  r.get(
+    "/api/undangan",
+    { schema: { querystring: skemaQueryKosong, response: respons(skemaDaftarUndangan) } },
+    async (req) => {
+      const { akunId, repo } = sesiDari(req);
+      const daftar = await repo.daftarUndangan({ akunId, sekarang: sekarang() });
+      return {
+        undangan: daftar.map((u) => ({
+          id: u.id,
+          lingkaran: u.lingkaran
+            ? { nama: u.lingkaran.nama, samaranPemilik: u.lingkaran.samaranPemilik }
+            : null,
+          grup: {
+            kode: u.grup.kode,
+            pathLink: pathLink(u.grup.kode),
+            slot: keSlot(u.grup.slot),
+            jamTutup: u.grup.jamTutup.toISOString(),
+          },
+          keadaan: u.keadaan,
+        })),
+      };
+    },
+  );
+
+  r.post(
+    "/api/undangan/:id/tolak",
+    { schema: { params: skemaParamId, body: skemaBodyKosong, response: respons(skemaTolak) } },
+    async (req) => {
+      const { akunId, repo } = sesiDari(req);
+      const h = await repo.tolakUndangan({
+        akunId,
+        undanganId: idDari(req.params.id, "UNDANGAN_TIDAK_DITEMUKAN"),
+        sekarang: sekarang(),
+      });
+      req.log.info(
+        { undangan: { hasil: h.berubah ? "DITOLAK" : "TANPA_PERUBAHAN" } },
+        "undangan: tolak",
+      );
+      return { ditolak: true as const };
     },
   );
 

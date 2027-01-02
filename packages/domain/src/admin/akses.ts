@@ -9,9 +9,82 @@
  *   operasional_senior  izin admin + `grup.batalkan` & `slot.batalkan`.
  *   cs                  baca saja (grup, pesanan, COD, pengiriman) + `pii.lihat` (kontak penuh lewat tombol
  *                       tercatat, AG-06); tanpa `pesanan.ekspor`.
+ *   operasional_gudang  T-078b (F2-09, MG-03/MG-04 bawaan): stok + pengiriman + kontak, HANYA di gudang cakupannya
+ *                       (`admin_gudang`). Eksklusif (tidak bisa digabung peran lain); nol gudang = tanpa akses.
  */
-export const PERAN_ADMIN = ["owner", "admin", "operasional_senior", "cs"] as const;
+export const PERAN_ADMIN = [
+  "owner",
+  "admin",
+  "operasional_senior",
+  "cs",
+  "operasional_gudang",
+] as const;
 export type PeranAdmin = (typeof PERAN_ADMIN)[number];
+
+/** T-078b: peran bercakupan gudang (ADR-0002 K4). */
+export const PERAN_OPERASIONAL_GUDANG = "operasional_gudang" satisfies PeranAdmin;
+
+/** Gudang dalam cakupan admin (tanpa PII). */
+export interface GudangCakupan {
+  readonly id: string;
+  readonly kode: string;
+  readonly nama: string;
+}
+
+/**
+ * Cakupan gudang admin (spec T-077 §3.2). `SEMUA` = semua admin selain `operasional_gudang`. `TERBATAS` = hanya
+ * gudang di `admin_gudang`; daftar kosong = tidak ada akses ke rute GUDANG (gagal tertutup).
+ */
+export type CakupanGudang =
+  | { readonly jenis: "SEMUA" }
+  | { readonly jenis: "TERBATAS"; readonly gudang: readonly GudangCakupan[] };
+
+/**
+ * Kelas cakupan rute admin (config rute Fastify `cakupanGudang`). `undefined` diperlakukan sebagai `GLOBAL`.
+ *   DIRI    data sesi sendiri (keluar, profil).
+ *   GLOBAL  data lintas gudang / tanpa dimensi gudang → admin TERBATAS selalu ditolak.
+ *   GUDANG  gudang diturunkan dari sumber daya tidak berubah; di luar cakupan → 404 identik id tak ada.
+ */
+export const KELAS_CAKUPAN_RUTE = ["GLOBAL", "GUDANG", "DIRI"] as const;
+export type KelasCakupanRute = (typeof KELAS_CAKUPAN_RUTE)[number];
+
+export function tentukanCakupan(
+  peran: readonly string[],
+  gudang: readonly GudangCakupan[],
+): CakupanGudang {
+  if (!peran.includes(PERAN_OPERASIONAL_GUDANG)) return { jenis: "SEMUA" };
+  return {
+    jenis: "TERBATAS",
+    gudang: [...gudang].sort((a, b) => (a.kode < b.kode ? -1 : a.kode > b.kode ? 1 : 0)),
+  };
+}
+
+/**
+ * Putusan lapis cakupan di hook preValidation admin (sesudah sesi & CSRF, SEBELUM cek izin):
+ *   LOLOS               lanjut ke cek izin rute.
+ *   TOLAK               403 TANPA_IZIN (body identik dengan tanpa izin).
+ *   TOLAK_TANPA_CAKUPAN 403 TANPA_IZIN + alert `ADMIN_TANPA_CAKUPAN` (TERBATAS dengan nol gudang di rute GUDANG).
+ */
+export function putusanCakupanRute(
+  cakupan: CakupanGudang,
+  kelas: KelasCakupanRute | undefined,
+): "LOLOS" | "TOLAK" | "TOLAK_TANPA_CAKUPAN" {
+  if (cakupan.jenis === "SEMUA") return "LOLOS";
+  const k = kelas ?? "GLOBAL";
+  if (k === "DIRI") return "LOLOS";
+  if (k === "GUDANG") return cakupan.gudang.length > 0 ? "LOLOS" : "TOLAK_TANPA_CAKUPAN";
+  return "TOLAK";
+}
+
+/** true bila gudang boleh disentuh admin (SEMUA → selalu). */
+export function dalamCakupanGudang(cakupan: CakupanGudang, gudangId: string): boolean {
+  return cakupan.jenis === "SEMUA" || cakupan.gudang.some((g) => g.id === gudangId);
+}
+
+/** Id gudang penyaring daftar di repo; null = tanpa saringan (SEMUA). */
+export function saringanGudang(cakupan: CakupanGudang): readonly string[] | null {
+  return cakupan.jenis === "SEMUA" ? null : cakupan.gudang.map((g) => g.id);
+}
 
 export function peranAdminSah(v: string): v is PeranAdmin {
   return (PERAN_ADMIN as readonly string[]).includes(v);

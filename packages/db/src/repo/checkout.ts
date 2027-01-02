@@ -1497,9 +1497,22 @@ export async function kunciDanCekKapasitasSlot(
   if (opsi.kunci !== false) {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`slot-kapasitas:${slotId}`}))`);
   }
-  // Muatan hidup slot: baris BARANG aktif dari tagihan DITERBITKAN/LUNAS — grup di slot (kecuali BATAL/GAGAL)
-  // dan pesanan individu di slot. qty teralokasi (setelah cut-off) bila sudah ada. Berat = snapshot baris
-  // (BS-04); baris lama tanpa snapshot memakai berat satuan saat ini.
+  const terpakai = await muatanSlotGram(tx, slotId);
+  cekKapasitasSlot({
+    kapasitasGram: Number(kapasitas),
+    terpakaiGram: terpakai,
+    tambahanGram,
+  });
+  return berat;
+}
+
+/**
+ * Muatan hidup slot: baris BARANG aktif dari tagihan DITERBITKAN/LUNAS — grup di slot (kecuali BATAL/GAGAL)
+ * dan pesanan individu di slot. qty teralokasi (setelah cut-off) bila sudah ada. Berat = snapshot baris
+ * (BS-04); baris lama tanpa snapshot memakai berat satuan saat ini.
+ * T-075b: dipakai juga pemilihan slot "Belanja Bareng lagi" (tanpa kunci) agar perhitungan "penuh" SAMA.
+ */
+export async function muatanSlotGram(tx: Tx, slotId: string): Promise<number> {
   const t = await tx.execute<{ gram: string }>(sql`
     SELECT COALESCE(sum(x.gram), 0)::text AS gram FROM (
       SELECT COALESCE(b.berat_gram_snapshot, sj.berat_gram)::bigint * COALESCE(b.qty_teralokasi, b.qty) AS gram
@@ -1518,13 +1531,7 @@ export async function kunciDanCekKapasitasSlot(
        WHERE p.slot_kirim_id = ${slotId} AND p.dibatalkan_pada IS NULL
          AND i.status IN ('DITERBITKAN', 'LUNAS') AND b.jenis = 'BARANG' AND NOT b.dibatalkan
     ) x`);
-  const terpakai = Number(t.rows[0]?.gram ?? "0");
-  cekKapasitasSlot({
-    kapasitasGram: Number(kapasitas),
-    terpakaiGram: terpakai,
-    tambahanGram,
-  });
-  return berat;
+  return Number(t.rows[0]?.gram ?? "0");
 }
 
 /** BS-04: berat ≤ 0 / tidak diketahui = "belum diisi" → snapshot NULL (pembaca memakai berat terkini). */

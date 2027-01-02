@@ -8,7 +8,7 @@ import type {
   RepoAuthAdmin,
   SesiAdminAktif,
 } from "@nekat/db";
-import { setelahGagal } from "@nekat/domain";
+import { setelahGagal, tentukanCakupan, type GudangCakupan } from "@nekat/domain";
 import type { KonfigAdmin } from "./konfig.js";
 
 export const KONFIG_UJI: KonfigAdmin = {
@@ -24,6 +24,8 @@ export const KONFIG_UJI: KonfigAdmin = {
 interface AdminPalsu extends AdminUntukMasuk {
   nomorHpE164: string;
   peran: string[];
+  /** T-078b: cakupan `admin_gudang` (hanya berarti untuk operasional_gudang). */
+  gudang: GudangCakupan[];
   kodePemulihan: { hash: Buffer; dipakai: boolean }[];
 }
 
@@ -53,12 +55,23 @@ export const IZIN_PERAN: Record<string, string[]> = {
   // T-038: impor CSV (dengan / tanpa harga.ubah).
   impor_uji: ["produk.impor"],
   impor_harga_uji: ["produk.impor", "harga.ubah", "produk.ubah"],
+  // T-078b: sama dengan seed DB (SEED_IZIN_OPERASIONAL_GUDANG).
+  operasional_gudang: [
+    "stok.ubah",
+    "pengiriman.lihat",
+    "pengiriman.ubah_status",
+    "pengiriman.serah_kode",
+    "pengiriman.unduh_kontak",
+    "pii.lihat",
+  ],
 };
 
 export class RepoAuthPalsu implements RepoAuthAdmin {
   readonly admin = new Map<string, AdminPalsu>();
   readonly sesi = new Map<string, SesiPalsu>();
   readonly audit: { jenis: string; data: Record<string, unknown>; refId: string | null }[] = [];
+  /** T-078b: alert tanpa cakupan per (admin, tanggal ISO UTC) — cukup untuk tes. */
+  readonly alertTanpaCakupan = new Set<string>();
 
   cariUntukMasuk(hp: string) {
     return Promise.resolve([...this.admin.values()].find((a) => a.nomorHpE164 === hp) ?? null);
@@ -158,6 +171,7 @@ export class RepoAuthPalsu implements RepoAuthAdmin {
       kedaluwarsaPada: s.kedaluwarsaPada,
       peran: a.peran,
       izin: [...new Set(a.peran.flatMap((p) => IZIN_PERAN[p] ?? []))].sort(),
+      cakupan: tentukanCakupan(a.peran, a.gudang),
     });
   }
   cabutSesi(idHash: Buffer, sekarang: Date) {
@@ -172,6 +186,12 @@ export class RepoAuthPalsu implements RepoAuthAdmin {
   catatAudit(jenis: string, data: Record<string, unknown>, refId: string | null) {
     this.audit.push({ jenis, data, refId });
     return Promise.resolve();
+  }
+  catatAlertTanpaCakupan(adminId: string, sekarang: Date) {
+    const k = `${adminId}:${sekarang.toISOString().slice(0, 10)}`;
+    const baru = !this.alertTanpaCakupan.has(k);
+    this.alertTanpaCakupan.add(k);
+    return Promise.resolve(baru);
   }
   jumlahAdmin() {
     return Promise.resolve(this.admin.size);
@@ -193,6 +213,7 @@ export class RepoAuthPalsu implements RepoAuthAdmin {
       gagalBeruntun: 0,
       dikunciSampai: null,
       peran: [...d.peran],
+      gudang: [],
       kodePemulihan: d.kodePemulihanHash.map((hash) => ({ hash, dipakai: false })),
     });
     return Promise.resolve();
@@ -200,6 +221,10 @@ export class RepoAuthPalsu implements RepoAuthAdmin {
   /** Ganti peran (untuk tes RBAC). */
   aturPeran(adminId: string, peran: string[]) {
     this.#ubah(adminId, { peran });
+  }
+  /** T-078b: ganti cakupan gudang (untuk tes cakupan). */
+  aturGudang(adminId: string, gudang: GudangCakupan[]) {
+    this.#ubah(adminId, { gudang });
   }
 }
 
