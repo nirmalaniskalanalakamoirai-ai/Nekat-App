@@ -437,6 +437,14 @@ export function daftarRutePengirimanAdmin(r: Router, dep: DepRutePengirimanAdmin
       const butuhTotp =
         req.body.ke === "TIDAK_DIAMBIL" ||
         (req.body.ke === "DITERIMA" && req.body.kodeTotp !== undefined);
+      // T-080a (CB-6, MG-I7): IDOR + cakupan gudang SEBELUM kode TOTP dipakai — paket gudang lain tidak memakan
+      // langkah/jatah TOTP dan tidak menulis log gagal TOTP (pola rute kontak). Repo mengulang di transaksi.
+      if (
+        butuhTotp &&
+        !(await o.paketMilikSlot(req.params.slotId, req.params.paketId, dep.saringanGudang(req)))
+      ) {
+        return reply.code(404).send(GALAT.PAKET_TIDAK_ADA);
+      }
       if (butuhTotp && !(await totpLolos(req, reply, req.body.kodeTotp))) return reply;
       const log = {
         ...dep.konteks(req, IZIN.PENGIRIMAN_UBAH_STATUS, req.body.alasan),

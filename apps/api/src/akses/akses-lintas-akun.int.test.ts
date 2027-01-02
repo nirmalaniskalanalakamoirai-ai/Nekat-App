@@ -1245,6 +1245,8 @@ describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQ
     });
   const b64 = (teks: string) => Buffer.from(teks, "utf8").toString("base64");
   /** Jejak efek admin ops: log admin/audit miliknya + stok kedua gudang. */
+  /** T-080a: slot + paket + daftar antar milik gudang A (`g`), dibuat di TC-MG-018c. */
+  const kirimA = { slot: "", paket: "", daftar: "" };
   const jejakOps = async () =>
     JSON.stringify(
       await q(
@@ -1252,13 +1254,17 @@ describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQ
                 (SELECT count(*) FROM log_audit WHERE ref_id = $1::text AND jenis NOT IN
                    ('LOGIN_ADMIN_BERHASIL', 'ALERT_ADMIN_TANPA_CAKUPAN')) AS log_audit,
                 (SELECT json_agg(json_build_object('g', gudang_id, 't', tersedia) ORDER BY gudang_id)
-                   FROM stok_lokasi WHERE sku_id = $2) AS stok`,
-        [v("admin-ops"), v("sku")],
+                   FROM stok_lokasi WHERE sku_id = $2) AS stok,
+                -- T-080a putaran 1 (CB-6): TOTP tidak boleh tersentuh oleh permintaan di luar cakupan.
+                (SELECT count(*) FROM log_audit WHERE jenis = 'TINDAKAN_TOTP_GAGAL') AS totp_gagal,
+                (SELECT json_build_object('langkah', totp_langkah_terakhir, 'gagal', gagal_beruntun,
+                                          'kunci', dikunci_sampai)
+                   FROM admin WHERE id = $1) AS totp,
+                (SELECT json_build_object('s', status, 'u', diubah_pada) FROM paket WHERE id = $3::uuid)
+                  AS paket`,
+        [v("admin-ops"), v("sku"), kirimA.paket === "" ? null : kirimA.paket],
       ),
     );
-
-  /** T-080a: slot + paket + daftar antar milik gudang A (`g`), dibuat di TC-MG-018c. */
-  const kirimA = { slot: "", paket: "", daftar: "" };
   /** Kontrol positif: admin ops sementara bercakupan A juga (cakupan dimuat ulang tiap permintaan). */
   const denganCakupanA = async (f: () => Promise<void>) => {
     await q(`INSERT INTO admin_gudang (admin_id, gudang_id, dibuat_oleh) VALUES ($1, $2, 'uji')`, [
@@ -1607,6 +1613,22 @@ describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQ
         versiSebelum: "1",
         alasan: "uji lintas gudang",
       });
+      // Putaran 1 (CB-6): status ber-TOTP (TIDAK_DIAMBIL) dengan kode salah → 404 SEBELUM TOTP; tanpa
+      // TINDAKAN_TOTP_GAGAL, langkah/penguncian TOTP & paket tidak berubah (dicek jejakOps).
+      const totp = () => {
+        jamAdmin = new Date(jamAdmin.getTime() + 31_000);
+        return kodeTotp(rahasiaOps, langkahTotp(jamAdmin));
+      };
+      await paketLintasGudang(
+        "status",
+        { ke: "TIDAK_DIAMBIL", versiSebelum: "1", alasan: "uji lintas gudang", kodeTotp: "000000" },
+        () => ({
+          ke: "TIDAK_DIAMBIL",
+          versiSebelum: "1",
+          alasan: "uji lintas gudang",
+          kodeTotp: totp(),
+        }),
+      );
     },
     "POST /api/admin/pengiriman/slot/:slotId/paket/:paketId/verifikasi-titik": async () => {
       await paketLintasGudang("verifikasi-titik", { terverifikasi: true, versiSebelum: "1" });

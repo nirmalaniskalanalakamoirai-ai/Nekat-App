@@ -139,6 +139,88 @@ describe.skipIf(!URL_ADMIN)("T-080a migrasi 0041 isi ulang (PostgreSQL nyata)", 
     }
   }, 120_000);
 
+  it("TC-MG-062 (putaran 1, O3): paket pesanan individu (gudang ≠ gudang zona) & paket berstatus lanjut → terisi gudang pemenuhan; status tidak berubah", async () => {
+    const { db, nama } = await dbBaru("t080a_isi2");
+    try {
+      await migrasiSebelum0041(db);
+      await jalankanSeed(db);
+      const fx = await siapkanFixtureGrupAdmin(db, { cutOff: CUTOFF, awalan: hex() });
+      const gB = String(
+        (
+          await fx.q(
+            `INSERT INTO gudang (kode_konfig, nama, jenis) VALUES ($1, 'Cabang', 'CABANG') RETURNING id`,
+            [`g-b-${hex()}`],
+          )
+        )[0]?.["id"],
+      );
+      const slot = await fx.buatSlot();
+      const g = await fx.buatGrup(slot, [{}, {}]);
+      const [p1, p2] = await paketLama(fx, g.grupId);
+      // Status lanjut lewat transisi sah (trigger status maju 0030).
+      await fx.q(
+        `UPDATE paket SET status = 'SIAP_DIAMBIL', siap_diambil_pada = now() WHERE id = ANY($1::uuid[])`,
+        [[p1, p2]],
+      );
+      await fx.q(`UPDATE paket SET status = 'DITERIMA', diterima_pada = now() WHERE id = $1`, [p2]);
+      // Pesanan individu lama di gudang B (data lama, dibuat dengan trigger dimatikan; superuser uji).
+      const akun = await fx.buatAkun();
+      const k = await db.$client.connect();
+      let paketInd = "";
+      try {
+        await k.query("BEGIN");
+        await k.query("SET LOCAL session_replication_role = replica");
+        const inv = (
+          await k.query<{ id: string }>(
+            `INSERT INTO invoice (nomor, grup_id, jenis_pesanan, metode_bayar, pembayar_akun_id, diterbitkan_pada,
+               ttl_menit, kedaluwarsa_pada, subtotal_barang_rp, ongkir_rp, total_rp, saldo_dipakai_rp, sisa_bayar_rp,
+               status, lunas_pada)
+             VALUES ($1, NULL, 'INDIVIDU', 'XENDIT', $2, now(), 60, now() + interval '1 hour', 1000, 0, 1000, 0, 1000,
+                     'LUNAS', now()) RETURNING id`,
+            [`NKT-UJI-${hex(4)}`, akun],
+          )
+        ).rows[0]?.id;
+        await k.query(
+          `INSERT INTO pesanan_individu (invoice_id, akun_id, kunci_idempotensi, zona_id, gudang_id, slot_kirim_id,
+             cara_kirim, drop_point_id)
+           VALUES ($1, $2, $3, $4, $5, $6, 'DROP_POINT', $7)`,
+          [inv, akun, `kunci-${hex()}`, fx.id["zona"], gB, slot, fx.id["dp"]],
+        );
+        paketInd = String(
+          (
+            await k.query<{ id: string }>(
+              `INSERT INTO paket (invoice_id, slot_kirim_id, nomor, cara_kirim, drop_point_id, status, siap_diambil_pada)
+               VALUES ($1, $2, 1, 'DROP_POINT', $3, 'SIAP_DIAMBIL', now()) RETURNING id`,
+              [inv, slot, fx.id["dp"]],
+            )
+          ).rows[0]?.id,
+        );
+        await k.query("COMMIT");
+      } finally {
+        k.release();
+      }
+      const dInd = await daftarLama(fx, slot, 2, [paketInd]);
+      await jalankanMigrasi(db);
+      expect(
+        await fx.q(
+          `SELECT id, status, gudang_id FROM paket WHERE id = ANY($1::uuid[]) ORDER BY id`,
+          [[p1, p2, paketInd]],
+        ),
+      ).toEqual(
+        [
+          { id: p1, status: "SIAP_DIAMBIL", gudang_id: fx.id["gudang"] },
+          { id: p2, status: "DITERIMA", gudang_id: fx.id["gudang"] },
+          { id: paketInd, status: "SIAP_DIAMBIL", gudang_id: gB },
+        ].sort((a, b) => a.id.localeCompare(b.id)),
+      );
+      // Daftar antar berisi paket individu gudang B → gudang B (bukan gudang zona slot).
+      expect(await fx.q(`SELECT gudang_id FROM daftar_antar WHERE id = $1`, [dInd])).toEqual([
+        { gudang_id: gB },
+      ]);
+    } finally {
+      await hapusDb(db, nama);
+    }
+  }, 120_000);
+
   it("TC-MG-062: daftar antar yang stopnya campur gudang → migrasi gagal keras tanpa perubahan; diperbaiki manusia → lolos", async () => {
     const { db, nama } = await dbBaru("t080a_campur");
     try {

@@ -591,6 +591,10 @@ Branch `task/T-080b-armada-laporan-gudang`.
    - Trigger isi-bila-NULL `daftar_antar` diganti "tolak bila NULL".
    - Isi ulang `daftar_antar` kembali memakai `DISABLE/ENABLE TRIGGER` di transaksi migrasi.
    - Deploy T-080b **sesudah** kode T-080a berjalan (pra-cek §5.1 butir 12).
+   - Catatan dari review T-080a: selama kolom masih NULL-able, paket/daftar antar ber-`gudang_id` NULL tidak
+     terlihat oleh admin TERBATAS (dianggap di luar cakupan) dan tidak masuk J-08 per gudang. Sesudah `VALIDATE`,
+     hapus cabang NULL di `paketDalamCakupan`/`bacaPerGudang` dan jadikan pra-cek `PAKET_DAFTAR_ANTAR_GUDANG_NULL`
+     pagar keras migrasi. Sinkronkan juga FFD (armada per gudang) dengan `bangunDaftarAntar(slot, gudang)`.
 
 ### 7A.2 Data, API, tes
 
