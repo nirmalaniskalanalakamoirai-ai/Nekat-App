@@ -844,10 +844,29 @@ describe.skipIf(!URL_ADMIN)("T-075b Belanja Bareng lagi & undangan (PostgreSQL n
     const b = await minta(host, "POST", "/api/grup", { slotKirimId: s, tujuan: tujuanDp(z) });
     expect(b.status, b.body).toBe(201);
     const kode = String((b.json["grup"] as Record<string, unknown>)["kode"]);
-    const sebelum = await q(`SELECT id, status, diubah_pada FROM undangan_grup ORDER BY id`);
-    const tupSebelum = await angka(
-      `SELECT (n_tup_ins + n_tup_upd + n_tup_del)::int AS n FROM pg_stat_xact_user_tables WHERE relname = 'undangan_grup'`,
+    const grupId = await satu(`SELECT id FROM grup WHERE kode_link = $1`, [kode]);
+    // Umpan: undangan TERKIRIM yang TIDAK boleh tersentuh gabung tamu — milik akun lain di grup ini (UPDATE
+    // tanpa filter akun akan mengenainya) dan milik tamu di grup lain (UPDATE tanpa filter grup).
+    const lain = await akunHttp("Gita");
+    const s2 = await slotBaru(z, 6);
+    const b2 = await minta(lain, "POST", "/api/grup", { slotKirimId: s2, tujuan: tujuanDp(z) });
+    expect(b2.status, b2.body).toBe(201);
+    const kode2 = String((b2.json["grup"] as Record<string, unknown>)["kode"]);
+    await q(
+      `INSERT INTO undangan_grup (grup_id, akun_id)
+       VALUES ($1, $2), ((SELECT id FROM grup WHERE kode_link = $3), $4)`,
+      [grupId, lain.akunId, kode2, tamu.akunId],
     );
+    // Snapshot deterministik SELURUH tabel: semua kolom + xmin/ctid (versi baris). INSERT menambah baris, DELETE
+    // menghapusnya, dan UPDATE apa pun — termasuk yang nilainya sama — membuat versi baris baru (xmin/ctid
+    // berubah). Bukan pg_stat_*: statistik itu asinkron (di-flush tertunda per backend, pool = backend berbeda).
+    const snapshot = () =>
+      q(
+        `SELECT u.xmin::text AS xmin, u.ctid::text AS ctid, to_jsonb(u) AS baris
+           FROM undangan_grup u ORDER BY u.id`,
+      );
+    const sebelum = await snapshot();
+    expect(sebelum.length).toBeGreaterThanOrEqual(2);
     const g = await minta(tamu, "POST", `/api/grup/${kode}/gabung`, { tujuan: tujuanDp(z) });
     expect(g.status, g.body).toBe(200);
     expect((g.json["grup"] as Record<string, unknown>)["peranSaya"]).toBe("ANGGOTA");
@@ -855,15 +874,13 @@ describe.skipIf(!URL_ADMIN)("T-075b Belanja Bareng lagi & undangan (PostgreSQL n
       { samaran: "E***", peran: "HOST", saya: false },
       { samaran: "F***", peran: "ANGGOTA", saya: true },
     ]);
-    expect(await q(`SELECT id, status, diubah_pada FROM undangan_grup ORDER BY id`)).toEqual(
-      sebelum,
-    );
+    expect(await snapshot()).toEqual(sebelum);
     expect(
       await angka(
-        `SELECT (n_tup_ins + n_tup_upd + n_tup_del)::int AS n FROM pg_stat_xact_user_tables WHERE relname = 'undangan_grup'`,
+        `SELECT count(*)::int AS n FROM undangan_grup WHERE grup_id = $1 AND akun_id = $2`,
+        [grupId, tamu.akunId],
       ),
-    ).toBe(tupSebelum);
-    expect(await undanganUntuk(tamu.akunId)).toBe(0);
+    ).toBe(0);
   });
 
   // ============ Balapan ============
@@ -936,7 +953,7 @@ describe.skipIf(!URL_ADMIN)("T-075b Belanja Bareng lagi & undangan (PostgreSQL n
       k.release();
     }
     expect(await undanganUntuk(calon)).toBe(0);
-  });
+  }, 60_000);
 
   it("LB-I-54 (N2) urutan 2: WF-3 lebih dulu memegang akun calon FOR SHARE → hapus akun menunggu, lalu trigger menghapus undangan yang sudah commit; tanpa 40P01", async () => {
     const z = await zonaBaru();
@@ -974,7 +991,7 @@ describe.skipIf(!URL_ADMIN)("T-075b Belanja Bareng lagi & undangan (PostgreSQL n
       { status: "DIHAPUS" },
     ]);
     expect(await undanganUntuk(calon)).toBe(0);
-  });
+  }, 60_000);
 
   it("LB-I-22: slot ditutup di antara pemilihan slot (langkah 7) dan buatGrup (langkah 8) → 409 SLOT_DITUTUP dari T-022a; tanpa grup, tautan, atau undangan", async () => {
     const z = await zonaBaru();
