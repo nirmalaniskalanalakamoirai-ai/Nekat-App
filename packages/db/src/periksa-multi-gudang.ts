@@ -18,7 +18,8 @@ export type AturanMultiGudang =
   | "SLOT_PAKET_CAMPUR_GUDANG"
   | "PAKET_DAFTAR_ANTAR_GUDANG_NULL"
   | "ADMIN_OPERASIONAL_GUDANG_TANPA_CAKUPAN"
-  | "ADMIN_OPERASIONAL_GUDANG_GABUNG_PERAN";
+  | "ADMIN_OPERASIONAL_GUDANG_GABUNG_PERAN"
+  | "ADMIN_GUDANG_YATIM";
 
 export interface TemuanMultiGudang {
   readonly aturan: AturanMultiGudang;
@@ -154,10 +155,22 @@ export async function periksaMultiGudang(db: Db): Promise<HasilPeriksaMultiGudan
                                 WHERE x.admin_id = ap.admin_id AND x.peran_kode <> 'operasional_gudang')`,
           ),
         );
+        // T-079 (audit T-078b): baris `admin_gudang` yatim — admin tidak (lagi) berperan operasional_gudang
+        // (dicegah trigger 0039/0040; data lewat bypass trigger / sebelum 0040). Id = admin_id.
+        temuan.push(
+          await hitung(
+            tx,
+            "ADMIN_GUDANG_YATIM",
+            sql`SELECT DISTINCT ag.admin_id AS id FROM admin_gudang ag
+                 WHERE NOT EXISTS (SELECT 1 FROM admin_peran ap
+                                    WHERE ap.admin_id = ag.admin_id AND ap.peran_kode = 'operasional_gudang')`,
+          ),
+        );
       } else {
         temuan.push(
           lewati("ADMIN_OPERASIONAL_GUDANG_TANPA_CAKUPAN", "tabel admin_gudang belum ada (T-078b)"),
           lewati("ADMIN_OPERASIONAL_GUDANG_GABUNG_PERAN", "tabel admin_gudang belum ada (T-078b)"),
+          lewati("ADMIN_GUDANG_YATIM", "tabel admin_gudang belum ada (T-078b)"),
         );
       }
       return { temuan };

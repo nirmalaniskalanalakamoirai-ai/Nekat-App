@@ -79,8 +79,10 @@ export {
 export {
   buatRepoAdminKatalog,
   GalatRepoAdmin,
+  GalatStokDiBawahTerikat,
   type BarisLogAdmin,
   type BarisStokAdmin,
+  type DaftarStokGudang,
   type CekProdukRepo,
   type DataProduk,
   type DataSku,
@@ -388,6 +390,18 @@ export {
   type RepoImporProduk,
   type RingkasanImpor,
 } from "./repo/impor-produk.js";
+// T-079: impor CSV stok per gudang (S-16) + stok terikat (MG-10).
+export {
+  buatRepoImporStok,
+  GalatImporStok,
+  type DataKonteksImporStok,
+  type HasilTerapkanImporStok,
+  type ImporStokTersimpan,
+  type PerintahTerapkanImporStok,
+  type RepoImporStok,
+  type RingkasanImporStok,
+} from "./repo/impor-stok.js";
+export { bacaTerikat, kunciTerikat } from "./repo/stok-terikat.js";
 // T-041 laporan harian owner (J-16): snapshot per tanggal WIB + outbox WA-30; panel tanpa/dengan nominal.
 export {
   buatRepoAdminLaporan,

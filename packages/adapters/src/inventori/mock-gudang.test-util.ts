@@ -72,7 +72,11 @@ export interface MockGudang {
   /** Picking yang diterima Gudang per Idempotency-Key. */
   readonly picking: Map<string, { hash: string; body: unknown; referensi: string }>;
   readonly konfirmasi: Map<string, { hash: string; hasil: unknown }>;
-  /** qty tersedia untuk konfirmasi per `lokasi|skuId`; bawaan dari `stok`. */
+  /**
+   * T-079 (MG-07): `lokasi` yang ditulis di respons konfirmasi & picking. Bawaan null = gema lokasi permintaan;
+   * diisi = respons "lokasi lain" (uji adapter membuangnya).
+   */
+  lokasiRespons: string | null;
   tutup(): Promise<void>;
 }
 
@@ -90,6 +94,7 @@ export async function mulaiMockGudang(token = "token-mock-gudang-uji"): Promise<
     permintaan: [] as PermintaanTercatat[],
     picking: new Map<string, { hash: string; body: unknown; referensi: string }>(),
     konfirmasi: new Map<string, { hash: string; hasil: unknown }>(),
+    lokasiRespons: null as string | null,
   };
   let nomorPicking = 0;
 
@@ -209,6 +214,7 @@ export async function mulaiMockGudang(token = "token-mock-gudang-uji"): Promise<
       const hasil = {
         qtyTersedia: Math.min(stok?.tersedia ?? 0, Number(o["qtyDibutuhkan"])),
         dataPada: "2026-11-26T05:00:00+07:00",
+        lokasi: keadaan.lokasiRespons ?? o["lokasi"],
       };
       keadaan.konfirmasi.set(kunci, { hash: h, hasil });
       kirim(res, 200, hasil);
@@ -219,12 +225,21 @@ export async function mulaiMockGudang(token = "token-mock-gudang-uji"): Promise<
       const lama = keadaan.picking.get(kunci);
       if (lama) {
         if (lama.hash !== h) kirim(res, 409, { galat: "konflik" });
-        else kirim(res, 200, { status: "DUPLIKAT", referensi: lama.referensi });
+        else
+          kirim(res, 200, {
+            status: "DUPLIKAT",
+            referensi: lama.referensi,
+            lokasi: keadaan.lokasiRespons ?? o["lokasi"],
+          });
         return;
       }
       const referensi = `PK-${String(++nomorPicking).padStart(5, "0")}`;
       keadaan.picking.set(kunci, { hash: h, body, referensi });
-      kirim(res, 201, { status: "DITERIMA", referensi });
+      kirim(res, 201, {
+        status: "DITERIMA",
+        referensi,
+        lokasi: keadaan.lokasiRespons ?? o["lokasi"],
+      });
       return;
     }
     kirim(res, 404, { galat: "tidak ditemukan" });

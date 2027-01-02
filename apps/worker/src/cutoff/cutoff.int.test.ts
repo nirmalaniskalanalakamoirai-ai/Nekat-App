@@ -3,12 +3,13 @@
 // diganti port palsu. Jalan bila DATABASE_URL_TEST diisi.
 // SEMUA ANGKA FIKTIF (bukan harga/margin/modal NEKAT; keputusan #6).
 import { randomBytes } from "node:crypto";
-import { GudangApiInventory } from "@nekat/adapters";
+import { GudangApiInventory, LocalInventory } from "@nekat/adapters";
 import {
   buatPemetaanSumberPg,
   buatPenyimpanIdempotensiPg,
   buatDb,
   buatRepoCutoff,
+  buatRepoInventoriLokal,
   buatRepoOperasiPembayaran,
   buatRepoStatusPesanan,
   cariSelisihSaldo,
@@ -1587,7 +1588,7 @@ describe.skipIf(!URL_ADMIN)("T-023 cut-off grup J-05 (PostgreSQL nyata)", () => 
     expect(await cariSelisihSaldo(db)).toEqual([]);
   });
 
-  it("T-078a S-02 (ujung ke ujung, mode gudang): gudang dinonaktifkan paksa dengan grup bertagihan → cut-off memakai stok nyata Gudang → alokasi penuh, tanpa refund", async () => {
+  it("TC-MG-038 / T-078a S-02 (ujung ke ujung, mode gudang): gudang dinonaktifkan paksa dengan grup bertagihan → cut-off memakai stok nyata Gudang → alokasi penuh, tanpa refund", async () => {
     const mock = await mulaiMockGudang();
     try {
       const slot = await buatSlot();
@@ -1641,6 +1642,61 @@ describe.skipIf(!URL_ADMIN)("T-023 cut-off grup J-05 (PostgreSQL nyata)", () => 
     } finally {
       await q(`UPDATE gudang SET aktif = true WHERE id = $1`, [v("gudang")]);
       await mock.tutup();
+    }
+  });
+
+  it("TC-MG-038 (T-079, ujung ke ujung, mode lokal): gudang dinonaktifkan paksa dengan grup TAGIHAN_TERBIT → cut-off memakai stok nyata gudang itu → alokasi penuh, tanpa refund; picking ke gudang itu", async () => {
+    const slot = await buatSlot();
+    const g = await buatGrup(slot, [{ qty: 2 }, { qty: 1 }, { qty: 1 }]);
+    // Gudang lain yang AKTIF tanpa stok SKU ini: alokasi tidak boleh diambil dari sana (MG-I6).
+    const lain = await satu(
+      `INSERT INTO gudang (kode_konfig, nama, jenis) VALUES ($1, 'Cabang Aktif', 'CABANG') RETURNING id`,
+      [`g-mg038-${hex()}`],
+    );
+    await q(
+      `INSERT INTO stok_lokasi (sku_id, gudang_id, tersedia, data_pada, disinkron_pada) VALUES ($1, $2, 0, now(), now())`,
+      [g.sku, lain],
+    );
+    await q(`UPDATE gudang SET aktif = false WHERE id = $1`, [v("gudang")]);
+    try {
+      expect(await statusGrup(g.grupId)).toBe("TAGIHAN_TERBIT");
+      const inventory = new LocalInventory({
+        repo: buatRepoInventoriLokal(db),
+        idempotensi: buatPenyimpanIdempotensiPg(db),
+      });
+      const ledgerAwal = await ledgerGrup(g.grupId);
+      const hasilUji = await jalankanCutoff(
+        opsi(waktuUji(), {
+          stok: buatPortStokCutoff({
+            inventory,
+            repo,
+            // stok_lokasi.data_pada = jam nyata, jam cut-off uji = 2030: batas umur dilonggarkan khusus tes ini.
+            maksUmurDataMenit: 10_000_000,
+            sumberStok: "local",
+            tidur: () => Promise.resolve(),
+          }),
+        }),
+      );
+      expect(hasilUji.grup.HARGA_TERKUNCI).toBe(1);
+      expect(await statusGrup(g.grupId)).toBe("HARGA_TERKUNCI");
+      const baris = await q(
+        `SELECT b.qty, b.qty_teralokasi FROM baris_invoice b JOIN invoice i ON i.id = b.invoice_id
+          WHERE i.grup_id = $1 AND b.jenis = 'BARANG'`,
+        [g.grupId],
+      );
+      expect(baris.length).toBe(3);
+      for (const b of baris) expect(b["qty_teralokasi"]).toBe(b["qty"]);
+      expect(await ledgerGrup(g.grupId)).toBe(ledgerAwal);
+      const [picking] = await outboxGrup(g.grupId, "PICKING");
+      expect(permintaanPickingSchema.parse(picking?.["payload"]).lokasiId).toBe(v("gudang"));
+      expect(
+        await angka(
+          `SELECT count(*)::int AS v FROM reservasi_stok WHERE sku_id = $1 AND gudang_id <> $2`,
+          [g.sku, v("gudang")],
+        ),
+      ).toBe(0);
+    } finally {
+      await q(`UPDATE gudang SET aktif = true WHERE id = $1`, [v("gudang")]);
     }
   });
 });

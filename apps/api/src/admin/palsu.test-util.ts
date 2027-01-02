@@ -248,7 +248,12 @@ export function repoKatalogPalsu(): RepoAdminKatalog & { panggilan: string[] } {
     buatSatuan: () => catat("buatSatuan", "00000000-0000-7000-8000-000000000003"),
     ubahSatuan: () => catat("ubahSatuan", undefined),
     daftarGudang: () => catat("daftarGudang", []),
-    daftarStok: () => catat("daftarStok", { isi: [], total: 0 }),
+    daftarStok: (q) =>
+      catat("daftarStok", {
+        gudang: { id: q.gudangId, kode: "g-palsu", nama: "Gudang Palsu", aktif: true },
+        isi: [],
+        total: 0,
+      }),
     aturStok: () => catat("aturStok", undefined),
     daftarLog: () => catat("daftarLog", []),
   };

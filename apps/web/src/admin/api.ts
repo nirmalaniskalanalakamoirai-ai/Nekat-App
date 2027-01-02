@@ -102,7 +102,16 @@ async function mintaTeks(
 // ---------- Tipe respons (selaras apps/api/src/admin/rute.ts) ----------
 
 export interface Saya {
-  admin: { id: string; nama: string; peran: string[]; izin: string[] };
+  admin: {
+    id: string;
+    nama: string;
+    peran: string[];
+    izin: string[];
+    /** T-078b: cakupan gudang (TERBATAS = operasional_gudang). */
+    cakupan:
+      | { jenis: "SEMUA" }
+      | { jenis: "TERBATAS"; gudang: { id: string; kode: string; nama: string }[] };
+  };
   csrfToken: string;
   sesiBerakhir: string;
   sumberInventori: "local" | "gudang";
@@ -165,6 +174,9 @@ export interface BarisStok {
   gudangId: string;
   tersedia: number | null;
   dataPada: string | null;
+  /** T-079: Σ reservasi aktif (+ unit grup terkunci belum dipicking); bebas = tersedia − terikat. */
+  terikat: number;
+  bebas: number | null;
 }
 
 export interface BarisLog {
@@ -325,6 +337,7 @@ export const apiAdmin = {
     minta<{
       sumber: "local" | "gudang";
       dapatDiubah: boolean;
+      gudang: { kode: string; nama: string; aktif: boolean };
       stok: BarisStok[];
       total: number;
     }>(
@@ -337,6 +350,7 @@ export const apiAdmin = {
     tersedia: number;
     tersediaSebelum: number | null;
     alasan: string;
+    konfirmasiDiBawahTerikat?: boolean;
   }) => minta<undefined>("PUT", "/stok", data),
 
   ongkir: () =>

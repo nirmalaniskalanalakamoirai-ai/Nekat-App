@@ -295,6 +295,18 @@ describe("LocalInventory", () => {
       });
     });
 
+    it("TC-MG-034 (T-079): dua gudang — konfirmasi gudang 1 & 2 masing-masing dari stok gudangnya", async () => {
+      const { inv } = buat();
+      expect((await inv.konfirmasiStok({ ...req, qtyDibutuhkan: 5000 })).qtyTersedia).toBe(30);
+      const b = await inv.konfirmasiStok({
+        ...req,
+        lokasiId: GUDANG_2,
+        qtyDibutuhkan: 5000,
+        kunciIdempotensi: "konfirmasi:grup-1:v2",
+      });
+      expect(b.qtyTersedia).toBe(999);
+    });
+
     it("(4) dua kali kunci sama → hasil sama walau stok berubah", async () => {
       const stok: BarisStokLokal[] = [
         { skuId: SKU_A, gudangId: GUDANG_1, tersedia: 30, dataPada: T },
