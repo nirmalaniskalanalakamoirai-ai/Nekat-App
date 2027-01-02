@@ -301,6 +301,11 @@ describe.skipIf(!URL_ADMIN)(
         const payload = o[0]?.["payload"] as Record<string, unknown>;
         expect(payload["kunciIdempotensi"]).toBe(kunciPickingIndividu(p.invoiceId));
         expect(payload["grupId"]).toBe(p.invoiceId);
+        // TC-MG-067 (T-080a): lokasi = gudang pemenuhan pesanan (COD & Xendit), bukan gudang zona saat ini.
+        const [pi] = await q(`SELECT gudang_id FROM pesanan_individu WHERE invoice_id = $1`, [
+          p.invoiceId,
+        ]);
+        expect(payload["lokasiId"]).toBe(pi?.["gudang_id"]);
         // Tanpa PII: tidak ada alamat/nama/HP di payload.
         expect(JSON.stringify(payload)).not.toContain(ALAMAT_UJI.alamatTeks);
       }
@@ -380,7 +385,9 @@ describe.skipIf(!URL_ADMIN)(
         (await jalankanDaftarAntar({ repo, alert, sekarang: () => SETELAH })).dibuat,
       ).toBeGreaterThan(0);
       // Idempoten: himpunan paket sama → tanpa versi baru.
-      expect((await repo.bangunDaftarAntar(slot, SETELAH)) === null).toBe(true);
+      expect((await repo.bangunDaftarAntar(slot, fx.id["gudang"] ?? "", SETELAH)) === null).toBe(
+        true,
+      );
 
       const d = await admin.detailSlot(slot);
       expect(d?.paket.map((p) => p.jenis).sort()).toEqual(["GRUP", "GRUP", "INDIVIDU", "INDIVIDU"]);
@@ -402,11 +409,21 @@ describe.skipIf(!URL_ADMIN)(
       expect(stop.find((s) => s.kode === cod.nomor)?.bayarTunaiRp).toBe(25_000);
 
       const logAdmin = { adminId, izinKode: "pengiriman.lihat", ipHmac: null, alasan: null };
-      const tanpa = await admin.unduhDaftarAntar(slot, { kontak: false, format: "csv" }, logAdmin);
+      const tanpa = await admin.unduhDaftarAntar(
+        slot,
+        fx.id["gudang"] ?? null,
+        { kontak: false, format: "csv" },
+        logAdmin,
+      );
       const bCod = tanpa.baris.find((b) => b.kodePaket === cod.nomor);
       expect(bCod).toMatchObject({ bayarTunaiRp: 25_000, penerima: null, hp: null, alamat: null });
       expect(JSON.stringify(tanpa)).not.toContain(ALAMAT_UJI.alamatTeks);
-      const dengan = await admin.unduhDaftarAntar(slot, { kontak: true, format: "csv" }, logAdmin);
+      const dengan = await admin.unduhDaftarAntar(
+        slot,
+        fx.id["gudang"] ?? null,
+        { kontak: true, format: "csv" },
+        logAdmin,
+      );
       expect(dengan.baris.find((b) => b.kodePaket === cod.nomor)).toMatchObject({
         bayarTunaiRp: 25_000,
         penerima: "Budi",

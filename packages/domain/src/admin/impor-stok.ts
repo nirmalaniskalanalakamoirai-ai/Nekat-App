@@ -4,7 +4,8 @@
 //   kontrol) memakai `bacaBerkasCsv` T-038 yang sama, tidak disalin.
 // - Kolom: `sku_sumber` (mode lokal = `sku.kode_sku`), `kode_gudang`, `tersedia` (bulat ≥ 0, satuan dasar), opsional
 //   `tersedia_sebelum` (kunci optimistik per baris; baris stok yang belum ada dibandingkan sebagai 0).
-// - `kode_gudang` kosong: gudang aktif + nonaktif-berjalan = 1 → gudang itu; > 1 → `KODE_GUDANG_WAJIB`.
+// - `kode_gudang` kosong: gudang aktif + nonaktif-berjalan DALAM CAKUPAN = 1 → gudang itu; lainnya →
+//   `KODE_GUDANG_WAJIB` (gudang di luar cakupan tidak dihitung, CWE-203).
 //   Gudang tak dikenal dan gudang di luar cakupan admin → galat IDENTIK `GUDANG_TIDAK_DIKENAL` (MG-I7, tanpa
 //   membocorkan keberadaan gudang lain). Gudang nonaktif tetap boleh disebut eksplisit (koreksi stok tercatat).
 // - Pasangan (sku, gudang) ganda → `BARIS_GANDA` pada semua kemunculan.
@@ -228,7 +229,9 @@ type HasilGudang = { ok: true; g: GudangImporStok } | { ok: false; galat: GalatB
 function tentukanGudang(kode: string | null, k: KonteksRencanaImporStok): HasilGudang {
   const boleh = (g: GudangImporStok) => k.cakupan === null || k.cakupan.includes(g.id);
   if (kode === null) {
-    const calon = k.gudang.filter((g) => g.aktif || g.berjalan);
+    // Carry-over review T-079 (CWE-203): hanya gudang DALAM CAKUPAN yang dihitung, sehingga hasil admin TERBATAS
+    // tidak membocorkan jumlah gudang di luar cakupannya.
+    const calon = k.gudang.filter((g) => (g.aktif || g.berjalan) && boleh(g));
     const [satu, ...lain] = calon;
     if (satu === undefined || lain.length > 0) {
       return {
@@ -240,7 +243,7 @@ function tentukanGudang(kode: string | null, k: KonteksRencanaImporStok): HasilG
         },
       };
     }
-    return boleh(satu) ? { ok: true, g: satu } : { ok: false, galat: GALAT_GUDANG_TIDAK_DIKENAL };
+    return { ok: true, g: satu };
   }
   const cari = kode.toLowerCase();
   const g = k.gudang.find((x) => x.kode.toLowerCase() === cari);

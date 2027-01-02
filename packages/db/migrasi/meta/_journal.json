@@ -288,6 +288,13 @@
       "when": 1799300000000,
       "tag": "0040_stok_gudang_t079",
       "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1799400000000,
+      "tag": "0041_paket_gudang_t080a",
+      "breakpoints": true
     }
   ]
 }

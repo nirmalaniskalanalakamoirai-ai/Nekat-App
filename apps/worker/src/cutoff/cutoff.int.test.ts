@@ -141,6 +141,8 @@ describe.skipIf(!URL_ADMIN)("T-023 cut-off grup J-05 (PostgreSQL nyata)", () => 
     spek: readonly SpekAnggota[],
     tagihan = true,
     barangAda?: Barang,
+    /** T-080a: gudang pemenuhan grup (bawaan gudang zona fixture). */
+    gudangId = v("gudang"),
   ): Promise<{ grupId: string; anggota: Anggota[] } & Barang> {
     const barang: Barang = barangAda
       ? { sku: barangAda.sku, sj: barangAda.sj }
@@ -150,7 +152,7 @@ describe.skipIf(!URL_ADMIN)("T-023 cut-off grup J-05 (PostgreSQL nyata)", () => 
     const grupId = await satu(
       `INSERT INTO grup (kode_link, host_akun_id, zona_id, slot_kirim_id, gudang_id)
        VALUES ($1, $2, $3, $4, $5) RETURNING id`,
-      [kodeLink(), akun[0], v("zona"), slotId, v("gudang")],
+      [kodeLink(), akun[0], v("zona"), slotId, gudangId],
     );
     const anggota: Anggota[] = [];
     for (const [i, s] of spek.entries()) {
@@ -225,7 +227,7 @@ describe.skipIf(!URL_ADMIN)("T-023 cut-off grup J-05 (PostgreSQL nyata)", () => 
       }
       await q(
         `INSERT INTO reservasi_stok (baris_invoice_id, sku_id, gudang_id, qty_satuan_dasar) VALUES ($1, $2, $3, $4)`,
-        [barisId, barang.sku, v("gudang"), qty],
+        [barisId, barang.sku, gudangId, qty],
       );
       a.invoiceId = invoiceId;
       a.barisId = barisId;
@@ -1698,5 +1700,52 @@ describe.skipIf(!URL_ADMIN)("T-023 cut-off grup J-05 (PostgreSQL nyata)", () => 
     } finally {
       await q(`UPDATE gudang SET aktif = true WHERE id = $1`, [v("gudang")]);
     }
+  });
+
+  it("TC-MG-066 / TC-MG-067 (T-080a): satu slot, grup gudang A & B — galat/timeout lokasi A → grup A diulang, grup B HARGA_TERKUNCI di putaran yang sama; picking B memuat lokasi B", async () => {
+    const slot = await buatSlot();
+    const gB = await satu(
+      `INSERT INTO gudang (kode_konfig, nama, jenis) VALUES ($1, 'Cabang B', 'CABANG') RETURNING id`,
+      [`g-mg066-${hex()}`],
+    );
+    const A = await buatGrup(slot, [{}, {}, {}]);
+    const barangB = await buatBarang();
+    await q(
+      `INSERT INTO stok_lokasi (sku_id, gudang_id, tersedia, data_pada, disinkron_pada) VALUES ($1, $2, 1000000, now(), now())`,
+      [barangB.sku, gB],
+    );
+    const B = await buatGrup(slot, [{}, {}, {}], true, barangB, gB);
+    const sekarang = waktuUji();
+    const lokasi: string[] = [];
+    await jalankanCutoff(
+      opsi(sekarang, {
+        stok: buatPortStokCutoff({
+          inventory: {
+            konfirmasiStok: (r) => {
+              lokasi.push(r.lokasiId);
+              if (r.lokasiId === v("gudang")) {
+                return Promise.reject(new InventoryError("SUMBER_TIDAK_TERJANGKAU", "timeout A"));
+              }
+              return Promise.resolve({
+                grupId: r.grupId,
+                skuId: r.skuId,
+                qtyTersedia: 1000,
+                dataPada: sekarang.toISOString(),
+              });
+            },
+          },
+          repo,
+          maksUmurDataMenit: 15,
+          sumberStok: "gudang",
+          tidur: () => Promise.resolve(),
+        }),
+      }),
+    );
+    expect(new Set(lokasi)).toEqual(new Set([v("gudang"), gB]));
+    expect(await statusGrup(A.grupId)).toBe("TAGIHAN_TERBIT");
+    expect(await statusGrup(B.grupId)).toBe("HARGA_TERKUNCI");
+    const [picking] = await outboxGrup(B.grupId, "PICKING");
+    expect(permintaanPickingSchema.parse(picking?.["payload"]).lokasiId).toBe(gB);
+    expect(await outboxGrup(A.grupId, "PICKING")).toEqual([]);
   });
 });

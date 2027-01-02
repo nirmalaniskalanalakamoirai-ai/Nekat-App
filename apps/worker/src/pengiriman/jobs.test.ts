@@ -29,6 +29,8 @@ describe("jalankanDaftarAntar (J-08)", () => {
         Promise.resolve([
           {
             slotId: "s-tunggu",
+            gudangId: "g-a",
+            kodeGudang: "g-a",
             statusSlot: "DITUTUP",
             mulaiSlot: MULAI,
             menitSiapPicking: null,
@@ -36,6 +38,8 @@ describe("jalankanDaftarAntar (J-08)", () => {
           },
           {
             slotId: "s-galat",
+            gudangId: "g-a",
+            kodeGudang: "g-a",
             statusSlot: "DITUTUP",
             mulaiSlot: MULAI,
             menitSiapPicking: null,
@@ -43,6 +47,8 @@ describe("jalankanDaftarAntar (J-08)", () => {
           },
           {
             slotId: "s-ok",
+            gudangId: "g-a",
+            kodeGudang: "g-a",
             statusSlot: "DITUTUP",
             mulaiSlot: MULAI,
             menitSiapPicking: null,
@@ -50,6 +56,8 @@ describe("jalankanDaftarAntar (J-08)", () => {
           },
           {
             slotId: "s-sama",
+            gudangId: "g-a",
+            kodeGudang: "g-a",
             statusSlot: "DITUTUP",
             mulaiSlot: MULAI,
             menitSiapPicking: null,
@@ -80,7 +88,7 @@ describe("jalankanDaftarAntar (J-08)", () => {
         refJenis: "slot",
         ref: "s-ok",
         jendela: "v3",
-        data: { versi: 3, paket: 5 },
+        data: { versi: 3, paket: 5, gudang: "g-a" },
       },
     ]);
     expect(catat.map((c) => c.kode)).toEqual(["DAFTAR_ANTAR_GALAT", "DAFTAR_ANTAR_DIBUAT"]);
@@ -101,6 +109,8 @@ describe("jalankanAlertPicking (J-06 tambahan)", () => {
             galatTerakhir: "DITOLAK",
             mulaiSlot: MULAI,
             menitSiapPicking: null,
+            slotId: "s-1",
+            kodeGudang: "g-a",
           },
           {
             grupId: "g-tunggu",
@@ -110,6 +120,8 @@ describe("jalankanAlertPicking (J-06 tambahan)", () => {
             galatTerakhir: null,
             mulaiSlot: MULAI,
             menitSiapPicking: null,
+            slotId: "s-1",
+            kodeGudang: "g-a",
           },
           {
             grupId: "g-telat",
@@ -119,6 +131,8 @@ describe("jalankanAlertPicking (J-06 tambahan)", () => {
             galatTerakhir: "DIBATASI",
             mulaiSlot: MULAI,
             menitSiapPicking: 120,
+            slotId: "s-1",
+            kodeGudang: "g-a",
           },
         ]),
     });
@@ -156,6 +170,8 @@ describe("alert picking pesanan individu (T-052c)", () => {
               galatTerakhir: "DITOLAK",
               mulaiSlot: MULAI,
               menitSiapPicking: null,
+              slotId: "s-1",
+              kodeGudang: "g-a",
             },
           ]),
       }),

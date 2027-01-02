@@ -60,6 +60,7 @@ export {
   type StatusLokasiDb,
 } from "./sinkron-lokasi.js";
 export {
+  adaPelanggaranMultiGudang,
   periksaMultiGudang,
   teksTemuanMultiGudang,
   MAKS_ID_TEMUAN,
@@ -107,11 +108,13 @@ export { buatRepoOutboxPicking, type OpsiRepoOutboxPicking } from "./repo/outbox
 export {
   buatRepoAdminPengiriman,
   buatRepoPengirimanWorker,
+  type BagianGudangSlot,
   type BarisPickingAdmin,
   type BarisUnduhAntar,
   type DaftarAntarAdmin,
   type DetailPengirimanSlot,
   type FilterSlotPengiriman,
+  type GudangPengiriman,
   type HasilSerahKode,
   type HasilUbahStatusPaket,
   type OpsiRepoAdminPengiriman,
@@ -120,6 +123,7 @@ export {
   type PickingGrupAdmin,
   type RepoAdminPengiriman,
   type RepoPengirimanWorker,
+  type SaringanGudangPengiriman,
   type SlotCalonDaftarAntar,
   type SlotPengirimanAdmin,
   type StopAdmin,

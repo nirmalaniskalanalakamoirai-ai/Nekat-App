@@ -137,7 +137,8 @@ export function HalamanStok() {
         </table>
       )}
       {stok.data && <Paginasi halaman={halaman} total={stok.data.total} onGanti={setHalaman} />}
-      {stok.data?.dapatDiubah && <ImporStok />}
+      {/* Carry-over T-079: impor stok hanya untuk pemegang izin stok.impor (server tetap menegakkan). */}
+      {stok.data?.dapatImpor === true && <ImporStok />}
     </section>
   );
 }

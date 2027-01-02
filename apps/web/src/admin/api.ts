@@ -337,6 +337,8 @@ export const apiAdmin = {
     minta<{
       sumber: "local" | "gudang";
       dapatDiubah: boolean;
+      /** Carry-over T-079: pemegang `stok.impor` (opsional untuk server lama → dianggap tidak). */
+      dapatImpor?: boolean;
       gudang: { kode: string; nama: string; aktif: boolean };
       stok: BarisStok[];
       total: number;
@@ -719,9 +721,24 @@ export interface SlotPengirimanWeb {
   pickingPerStatus: Record<string, number>;
   paketPerStatus: Record<string, number>;
   versiDaftarAntar: number | null;
+  /** T-080a: rincian per gudang pemenuhan yang terlihat (opsional untuk server lama). */
+  perGudang?: {
+    gudang: GudangPengirimanWeb;
+    paketPerStatus: Record<string, number>;
+    versiDaftarAntar: number | null;
+  }[];
+}
+
+export interface GudangPengirimanWeb {
+  id: string;
+  kode: string;
+  nama: string;
 }
 
 export interface BarisPickingWeb {
+  /** T-080a: baris per (gudang, SKU) — tidak pernah dijumlah lintas gudang. */
+  gudangId?: string;
+  kodeGudang?: string;
   skuId: string;
   kodeSku: string;
   nama: string;
@@ -772,6 +789,10 @@ export interface PaketWeb {
 
 export interface DetailPengirimanWeb {
   slot: SlotPengirimanWeb;
+  /** T-080a: gudang pemenuhan di slot yang terlihat (pemilih bila > 1). Opsional untuk server lama. */
+  gudang?: GudangPengirimanWeb[];
+  /** Bagian gudang yang ditampilkan; null = semua gudang terlihat. */
+  gudangDipilih?: GudangPengirimanWeb | null;
   picking: {
     jenis: JenisPesananPengiriman;
     grupId: string | null;
@@ -830,25 +851,41 @@ export interface BarisAntarCetak {
 export const apiPengiriman = {
   slot: (f: { dariTanggal?: string; halaman: number }) =>
     minta<{ total: number; slot: SlotPengirimanWeb[] }>("GET", `/pengiriman/slot${qs(f)}`),
-  detail: (id: string) => minta<DetailPengirimanWeb>("GET", `/pengiriman/slot/${id}`),
-  unduhPicking: (id: string) =>
-    mintaTeks(`/pengiriman/slot/${id}/picking/unduh`, { format: "csv" }),
-  cetakPicking: (id: string) =>
+  /** T-080a: `gudangId` = bagian satu gudang pemenuhan. */
+  detail: (id: string, gudangId?: string | null) =>
+    minta<DetailPengirimanWeb>(
+      "GET",
+      `/pengiriman/slot/${id}${gudangId ? `?gudangId=${encodeURIComponent(gudangId)}` : ""}`,
+    ),
+  /** T-080a: slot > 1 gudang wajib `gudangId` (server 422 GUDANG_WAJIB). */
+  unduhPicking: (id: string, gudangId?: string | null) =>
+    mintaTeks(`/pengiriman/slot/${id}/picking/unduh`, {
+      format: "csv",
+      ...(gudangId ? { gudangId } : {}),
+    }),
+  cetakPicking: (id: string, gudangId?: string | null) =>
     minta<{ daftarPicking: BarisPickingWeb[] }>("POST", `/pengiriman/slot/${id}/picking/unduh`, {
       format: "cetak",
+      ...(gudangId ? { gudangId } : {}),
     }),
   /** `kodeTotp` wajib bila `kontak` (TOTP ulang, PK-07); tanpa kontak tidak dikirim. */
-  unduhAntar: (id: string, kontak: boolean, kodeTotp?: string) =>
+  unduhAntar: (id: string, kontak: boolean, kodeTotp?: string, gudangId?: string | null) =>
     mintaTeks(`/pengiriman/slot/${id}/antar/unduh`, {
       format: "csv",
       kontak,
       ...(kontak && kodeTotp ? { kodeTotp } : {}),
+      ...(gudangId ? { gudangId } : {}),
     }),
-  cetakAntar: (id: string, kontak: boolean, kodeTotp?: string) =>
+  cetakAntar: (id: string, kontak: boolean, kodeTotp?: string, gudangId?: string | null) =>
     minta<{ versi: number; kontak: boolean; baris: BarisAntarCetak[] }>(
       "POST",
       `/pengiriman/slot/${id}/antar/unduh`,
-      { format: "cetak", kontak, ...(kontak && kodeTotp ? { kodeTotp } : {}) },
+      {
+        format: "cetak",
+        kontak,
+        ...(kontak && kodeTotp ? { kodeTotp } : {}),
+        ...(gudangId ? { gudangId } : {}),
+      },
     ),
   ubahStatus: (
     slotId: string,

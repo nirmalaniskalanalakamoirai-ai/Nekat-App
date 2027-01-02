@@ -51,7 +51,11 @@ export function terikatDariGalat(e: unknown): number | null {
  * Menu panel untuk admin TERBATAS (`operasional_gudang`): hanya menu yang rutenya berkelas GUDANG/DIRI (stok &
  * impor stok di gudang cakupannya). Menu lain akan dijawab 403 oleh server, jadi tidak ditampilkan.
  */
-export const MENU_CAKUPAN_GUDANG: ReadonlySet<string> = new Set(["/admin/stok"]);
+// T-080a: panel picking & antar juga berkelas GUDANG (disaring ke gudang cakupan di server).
+export const MENU_CAKUPAN_GUDANG: ReadonlySet<string> = new Set([
+  "/admin/stok",
+  "/admin/pengiriman",
+]);
 
 export function menuTerlihat(
   cakupan: Saya["admin"]["cakupan"],

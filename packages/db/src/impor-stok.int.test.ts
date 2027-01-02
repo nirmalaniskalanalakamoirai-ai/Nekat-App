@@ -20,6 +20,7 @@ import {
   siapkanFixtureGrupAdmin,
   type FixtureGrupAdmin,
 } from "./repo/fixture-grup-admin.test-util.js";
+import { grupTerkunciUji, terimaSemuaPicking } from "./repo/fixture-pengiriman.test-util.js";
 import { buatRepoImporStok, GalatImporStok, type RepoImporStok } from "./repo/impor-stok.js";
 import { jalankanSeed } from "./seed.js";
 
@@ -236,5 +237,81 @@ describe.skipIf(!URL_ADMIN)("T-079 stok per gudang (PostgreSQL nyata)", () => {
       expect(ok, String(e)).toBe(true);
     }
     expect(galat.length).toBeLessThan(32);
+  }, 120_000);
+
+  it("carry-over T-079: rencana kedua di luar baris yang dikunci → PRATINJAU_BERUBAH, tidak ada yang ditulis", async () => {
+    const g = await fx.buatGrup(await fx.buatSlot(), [{ qty: 1 }]);
+    const k = await kodeSku(g.sku);
+    const satu = urai(`sku_sumber,kode_gudang,tersedia\n${k},${kodeA},777\n`);
+    const dua = urai(`sku_sumber,kode_gudang,tersedia\n${k},${kodeA},777\n${k},${kodeB},778\n`);
+    let panggilan = 0;
+    const sebelumA = await stok(g.sku, gA);
+    await expect(
+      repo.terapkan({
+        kunci: randomUUID(),
+        hashBerkas: "b".repeat(64),
+        namaBerkas: null,
+        skuSumber: [k],
+        konfirmasiDiBawahTerikat: true,
+        // Pembacaan pertama (penentu kunci) hanya 1 baris; pembacaan kedua (keputusan) 2 baris.
+        rencanakan: (d) =>
+          rencanakanImporStok(panggilan++ === 0 ? satu : dua, { ...d, cakupan: null }),
+        log: log(),
+      }),
+    ).rejects.toMatchObject({ kode: "PRATINJAU_BERUBAH" });
+    expect(await stok(g.sku, gA)).toBe(sebelumA);
+    expect(await stok(g.sku, gB)).toBeUndefined();
+  });
+
+  it("carry-over T-079: impor stok × picking lokal (INSERT paket + stok keluar) × pola kunci checkout bersilangan ×8 → tanpa deadlock, stok tidak negatif", async () => {
+    const galat: unknown[] = [];
+    for (let putaran = 0; putaran < 8; putaran++) {
+      const slot = await fx.buatSlot();
+      const g = await grupTerkunciUji(fx, slot, [{ qty: 2 }, { qty: 1 }]);
+      const k = await kodeSku(g.sku);
+      await fx.q(
+        `INSERT INTO stok_lokasi (sku_id, gudang_id, tersedia, data_pada, disinkron_pada) VALUES ($1, $2, 50, now(), now())
+         ON CONFLICT DO NOTHING`,
+        [g.sku, gB],
+      );
+      const n = 500 + putaran;
+      const tugas = [
+        // Impor: sku FOR NO KEY UPDATE → stok_lokasi (gA, gB) FOR UPDATE.
+        terapkan(
+          `sku_sumber,kode_gudang,tersedia\n${k},${kodeB},${String(n)}\n${k},${kodeA},${String(n)}\n`,
+          { konfirmasi: true },
+        ),
+        // Picking diterima (mode lokal): grup FOR UPDATE → stok_lokasi gA FOR UPDATE → paket → stok keluar.
+        terimaSemuaPicking(db),
+        // Pola kunci checkout (tanpa kunci sku): stok_lokasi FOR UPDATE urut (gudang_id, sku_id).
+        (async () => {
+          const kl = await db.$client.connect();
+          try {
+            await kl.query("BEGIN");
+            await kl.query("SET LOCAL lock_timeout = '20s'");
+            await kl.query(
+              `SELECT tersedia FROM stok_lokasi WHERE sku_id = $1 ORDER BY gudang_id, sku_id FOR UPDATE`,
+              [g.sku],
+            );
+            await kl.query(`UPDATE stok_lokasi SET diubah_pada = now() WHERE sku_id = $1`, [g.sku]);
+            await kl.query("COMMIT");
+          } catch (e) {
+            await kl.query("ROLLBACK");
+            throw e;
+          } finally {
+            kl.release();
+          }
+        })(),
+      ];
+      for (const r of await Promise.allSettled(tugas)) {
+        if (r.status === "rejected") galat.push(r.reason);
+      }
+      expect(
+        await fx.q(`SELECT count(*)::int AS n FROM paket WHERE grup_id = $1`, [g.grupId]),
+      ).toEqual([{ n: 2 }]);
+    }
+    for (const e of galat) expect((e as { code?: string }).code, String(e)).not.toBe("40P01");
+    expect(galat).toEqual([]);
+    expect(await fx.angka(`SELECT count(*)::int AS v FROM stok_lokasi WHERE tersedia < 0`)).toBe(0);
   }, 120_000);
 });

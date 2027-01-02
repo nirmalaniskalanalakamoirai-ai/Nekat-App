@@ -138,7 +138,7 @@ describe.skipIf(!URL_ADMIN)("panel picking & antar T-040 (PostgreSQL nyata)", ()
     grupA = (await grupTerkunciUji(fx, slotA, [{}, {}, {}], { antarRumah: [0] })).grupId;
     await grupTerkunciUji(fx, slotB, [{}, {}, {}]);
     await terimaSemuaPicking(db);
-    await buatRepoPengirimanWorker(db).bangunDaftarAntar(slotA, new Date());
+    await buatRepoPengirimanWorker(db).bangunDaftarAntar(slotA, fx.id["gudang"] ?? "", new Date());
     app = buatApp({
       logger: false,
       admin: {

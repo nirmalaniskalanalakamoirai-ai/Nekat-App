@@ -53,14 +53,15 @@ describe("TC-MG-041 panel stok per gudang", () => {
     expect(bolehTerapkanStok({ ...p, perluKonfirmasi: false }, false)).toBe(true);
   });
 
-  it("menu: operasional_gudang hanya melihat Stok & Gudang (bila punya cakupan); admin SEMUA per izin", () => {
+  it("menu: operasional_gudang hanya melihat Stok & Gudang + Picking & antar (bila punya cakupan); admin SEMUA per izin", () => {
     const izin = new Set(["stok.ubah", "pengiriman.lihat", "stok.impor"]);
     const terbatas = { jenis: "TERBATAS" as const, gudang: [{ id: "a", kode: "g-a", nama: "A" }] };
     const stok = { ke: "/admin/stok", izin: "stok.ubah" };
     const kirim = { ke: "/admin/pengiriman", izin: "pengiriman.lihat" };
     const log = { ke: "/admin/log", izin: null };
     expect(menuTerlihat(terbatas, stok, izin)).toBe(true);
-    expect(menuTerlihat(terbatas, kirim, izin)).toBe(false);
+    // T-080a: picking & antar kelas GUDANG → terlihat bagi admin gudang.
+    expect(menuTerlihat(terbatas, kirim, izin)).toBe(true);
     expect(menuTerlihat(terbatas, log, izin)).toBe(false);
     expect(menuTerlihat({ jenis: "TERBATAS", gudang: [] }, stok, izin)).toBe(false);
     expect(menuTerlihat({ jenis: "SEMUA" }, kirim, izin)).toBe(true);

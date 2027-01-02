@@ -180,31 +180,23 @@ describe("T-078b cakupan gudang admin (hook runtime, repo palsu)", () => {
   it("403 cakupan identik dengan 403 tanpa izin; sebelum validasi body & handler; CSRF tetap diperiksa lebih dulu", async () => {
     const l = await siapkan();
     const terbatas = await l.masuk(HP_STAF);
-    // Rute nyata GLOBAL dengan izin yang DIPEGANG operasional_gudang (pengiriman.lihat; stok = GUDANG sejak T-079).
-    const stok = await l.minta(terbatas, "GET", "/api/admin/pengiriman/slot/bukan-uuid");
+    // Rute nyata GLOBAL dengan izin yang DIPEGANG operasional_gudang: kontak peserta grup (pii.lihat; stok = GUDANG
+    // sejak T-079, picking & antar = GUDANG sejak T-080a).
+    const urlKontak = "/api/admin/grup/bukan-uuid/peserta/bukan-uuid/kontak";
+    const stok = await l.minta(terbatas, "POST", urlKontak, {});
     expect(stok.statusCode).toBe(403);
     // Pembanding: admin tanpa izin (peran cs_uji) di rute ber-izin.
     const owner = await l.masuk(HP_OWNER);
     l.repo.aturPeran(l.ids["owner"] ?? "", ["cs_uji"]);
-    const tanpaIzin = await l.minta(owner, "GET", "/api/admin/pengiriman/slot/bukan-uuid");
+    const tanpaIzin = await l.minta(owner, "POST", urlKontak, {});
     expect(tanpaIzin.statusCode).toBe(403);
     expect(stok.body).toBe(tanpaIzin.body);
     // Mutasi dengan body tidak sah → 403 (bukan 400): cakupan sebelum validasi.
-    const put = await l.minta(
-      terbatas,
-      "POST",
-      "/api/admin/pengiriman/slot/bukan-uuid/picking/unduh",
-      { salah: true },
-    );
+    const put = await l.minta(terbatas, "POST", urlKontak, { salah: true });
     expect(put.statusCode).toBe(403);
     expect(put.body).toBe(tanpaIzin.body);
     // CSRF salah → 403 CSRF (bukan TANPA_IZIN): sesi & CSRF sebelum cakupan.
-    const csrf = await l.minta(
-      { ...terbatas, "x-csrf-token": "salah" },
-      "POST",
-      "/api/admin/pengiriman/slot/bukan-uuid/picking/unduh",
-      {},
-    );
+    const csrf = await l.minta({ ...terbatas, "x-csrf-token": "salah" }, "POST", urlKontak, {});
     expect(csrf.statusCode).toBe(403);
     expect(csrf.json<{ kode: string }>().kode).toBe("CSRF_TIDAK_VALID");
     // Tanpa sesi → 401.

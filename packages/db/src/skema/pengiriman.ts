@@ -21,7 +21,7 @@ import { admin } from "./akun.js";
 import { bytea, dalam, idUuid, kolomAudit, kolomDibuat, ts } from "./_umum.js";
 import { grup, pesertaGrup } from "./grup.js";
 import { invoice } from "./invoice.js";
-import { dropPoint, slotKirim } from "./lokasi.js";
+import { dropPoint, gudang, slotKirim } from "./lokasi.js";
 import { armada } from "./ongkir-promo-cod.js";
 
 export const STATUS_PAKET_DB = [
@@ -48,6 +48,8 @@ export const paket = pgTable(
     nomor: smallint("nomor").notNull(),
     caraKirim: text("cara_kirim").notNull(),
     dropPointId: uuid("drop_point_id").references(() => dropPoint.id, { onDelete: "restrict" }),
+    // T-080a (0041, MG-I1/MG-I3): gudang pemenuhan (= grup/pesanan), tetap; NULL hanya sampai T-080b.
+    gudangId: uuid("gudang_id").references(() => gudang.id, { onDelete: "restrict" }),
     status: text("status").notNull().default("DIKEMAS"),
     antarGagal: boolean("antar_gagal").notNull().default(false),
     beratGram: bigint("berat_gram", { mode: "number" }).notNull().default(0),
@@ -83,6 +85,7 @@ export const paket = pgTable(
       .on(t.invoiceId)
       .where(sql`invoice_id IS NOT NULL`),
     index("paket_slot_status_idx").on(t.slotKirimId, t.status),
+    index("paket_gudang_slot_status_idx").on(t.gudangId, t.slotKirimId, t.status),
   ],
 );
 
@@ -94,6 +97,8 @@ export const daftarAntar = pgTable(
       .notNull()
       .references(() => slotKirim.id, { onDelete: "restrict" }),
     versi: integer("versi").notNull(),
+    // T-080a (0041, K5): daftar antar per (slot × gudang); versi tetap berurutan per slot. NULL hanya sampai T-080b.
+    gudangId: uuid("gudang_id").references(() => gudang.id, { onDelete: "restrict" }),
     sumber: text("sumber").notNull(),
     adminId: uuid("admin_id").references(() => admin.id, { onDelete: "restrict" }),
     ringkasan: jsonb("ringkasan").notNull(),
@@ -102,6 +107,7 @@ export const daftarAntar = pgTable(
   (t) => [
     check("daftar_antar_versi", sql`versi > 0`),
     uniqueIndex("daftar_antar_slot_versi_uk").on(t.slotKirimId, t.versi),
+    index("daftar_antar_slot_gudang_versi_idx").on(t.slotKirimId, t.gudangId, t.versi.desc()),
   ],
 );
 

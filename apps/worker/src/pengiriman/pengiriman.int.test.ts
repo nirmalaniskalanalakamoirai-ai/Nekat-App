@@ -497,12 +497,18 @@ describe.skipIf(!URL_ADMIN)("T-040 picking & daftar antar (PostgreSQL nyata)", (
     expect(isi).not.toContain(ALAMAT_UJI.alamatTeks);
 
     // Unduh tanpa kontak: tanpa nama/HP/alamat. Dengan kontak: alamat hanya untuk antar rumah. Tercatat.
-    const tanpa = await admin.unduhDaftarAntar(slot, { kontak: false, format: "csv" }, log(""));
+    const tanpa = await admin.unduhDaftarAntar(
+      slot,
+      fx.id["gudang"] ?? null,
+      { kontak: false, format: "csv" },
+      log(""),
+    );
     expect(
       tanpa.baris.every((r) => r.penerima === null && r.hp === null && r.alamat === null),
     ).toBe(true);
     const dengan = await admin.unduhDaftarAntar(
       slot,
+      fx.id["gudang"] ?? null,
       { kontak: true, format: "csv" },
       { ...log(""), izinKode: "pii.lihat" },
     );

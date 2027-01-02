@@ -112,14 +112,23 @@ describe("TC-MG-030 impor stok: rencana", () => {
     expect(luar.baris[0]?.galat).toEqual(tak.baris[0]?.galat);
     expect(kode(luar, 0)).toEqual(["GUDANG_TIDAK_DIKENAL"]);
     expect(luar.baris[0]?.terikat).toBeNull();
-    // Kode kosong dengan satu-satunya gudang di luar cakupan → juga tidak dikenal.
+    // Kode kosong: hanya gudang DALAM cakupan dihitung (CWE-203) — gudang luar cakupan tidak mengubah hasil.
     const satu = konteks({
       gudang: [{ id: GB, kode: "g-b", aktif: true, berjalan: false }],
       cakupan: [GA],
     });
-    expect(kode(rencanakanImporStok(baca("sku_sumber,tersedia\nsku-1,1\n"), satu), 0)).toEqual([
-      "GUDANG_TIDAK_DIKENAL",
-    ]);
+    const nol = konteks({ gudang: [], cakupan: [GA] });
+    const kosong = baca("sku_sumber,tersedia\nsku-1,1\n");
+    expect(kode(rencanakanImporStok(kosong, satu), 0)).toEqual(["KODE_GUDANG_WAJIB"]);
+    expect(rencanakanImporStok(kosong, satu).baris[0]?.galat).toEqual(
+      rencanakanImporStok(kosong, nol).baris[0]?.galat,
+    );
+    // TERBATAS dengan satu gudang cakupan di antara banyak gudang → gudang cakupan itu.
+    const banyak = konteks({ cakupan: [GB] });
+    expect(rencanakanImporStok(kosong, banyak).baris[0]).toMatchObject({
+      gudangId: GB,
+      aksi: "UBAH",
+    });
   });
 
   it("gudang nonaktif boleh disebut eksplisit; kode tidak peka huruf besar", () => {

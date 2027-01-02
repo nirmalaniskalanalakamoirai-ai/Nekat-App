@@ -66,13 +66,23 @@ export function peringatanSlot(d: DetailPengirimanWeb): string[] {
   return p;
 }
 
-/** Nama berkas unduhan; `kontak` ditandai jelas agar tidak tertukar dengan versi tanpa kontak. */
+/** Nama berkas unduhan; `kontak` ditandai jelas agar tidak tertukar dengan versi tanpa kontak. T-080a: + gudang. */
 export function namaBerkas(
   jenis: "picking" | "daftar-antar",
   tanggal: string,
   kontak = false,
+  kodeGudang?: string | null,
 ): string {
-  return `${jenis}-${tanggal}${kontak ? "-BERISI-KONTAK" : ""}.csv`;
+  const g = kodeGudang ? `-${kodeGudang.replace(/[^A-Za-z0-9_-]/g, "_")}` : "";
+  return `${jenis}-${tanggal}${g}${kontak ? "-BERISI-KONTAK" : ""}.csv`;
+}
+
+/**
+ * T-080a: unduh/cetak picking & daftar antar hanya per gudang. Slot > 1 gudang terlihat tanpa gudang dipilih →
+ * tombol dikunci (server menjawab 422 GUDANG_WAJIB).
+ */
+export function bolehUnduhPerGudang(d: DetailPengirimanWeb): boolean {
+  return (d.gudang?.length ?? 0) <= 1 || (d.gudangDipilih ?? null) !== null;
 }
 
 /**

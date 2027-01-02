@@ -14,8 +14,13 @@ import {
 export const BATAS_PUTARAN_PENGIRIMAN = 50;
 
 export type PeristiwaPengiriman =
-  | { readonly kode: "DAFTAR_ANTAR_DIBUAT"; readonly slotId: string; readonly versi: number }
-  | { readonly kode: "DAFTAR_ANTAR_GALAT"; readonly slotId: string }
+  | {
+      readonly kode: "DAFTAR_ANTAR_DIBUAT";
+      readonly slotId: string;
+      readonly kodeGudang: string;
+      readonly versi: number;
+    }
+  | { readonly kode: "DAFTAR_ANTAR_GALAT"; readonly slotId: string; readonly kodeGudang: string }
   | {
       readonly kode: "ALERT_PICKING_BELUM_TERKIRIM";
       /** `grup` (picking grup) atau `invoice` (pesanan individu, T-052c). */
@@ -51,22 +56,28 @@ export async function jalankanDaftarAntar(
     });
     if (!siap) continue;
     try {
-      const h = await o.repo.bangunDaftarAntar(s.slotId, sekarang);
+      const h = await o.repo.bangunDaftarAntar(s.slotId, s.gudangId, sekarang);
       if (!h) continue;
       dibuat++;
-      o.catat?.({ kode: "DAFTAR_ANTAR_DIBUAT", slotId: s.slotId, versi: h.versi });
-      // Notifikasi admin "daftar antar siap" (T-010 J-08): hanya id slot & versi, tanpa PII.
+      o.catat?.({
+        kode: "DAFTAR_ANTAR_DIBUAT",
+        slotId: s.slotId,
+        kodeGudang: s.kodeGudang,
+        versi: h.versi,
+      });
+      // Notifikasi admin "daftar antar siap" (T-010 J-08) per (slot, gudang) — T-080a S-19. Versi unik per slot,
+      // jadi jendela `v{versi}` tidak bertabrakan antar gudang. Hanya id slot, kode gudang & versi, tanpa PII.
       await o.alert({
         kode: "DAFTAR_ANTAR_SIAP",
         refJenis: "slot",
         ref: s.slotId,
         jendela: `v${String(h.versi)}`,
-        data: { versi: h.versi, paket: h.paket },
+        data: { versi: h.versi, paket: h.paket, gudang: s.kodeGudang },
       });
     } catch {
-      // Slot lain tetap diproses; putaran berikutnya mencoba lagi (idempoten per himpunan paket).
+      // (Slot, gudang) lain tetap diproses; putaran berikutnya mencoba lagi (idempoten per himpunan paket).
       galat++;
-      o.catat?.({ kode: "DAFTAR_ANTAR_GALAT", slotId: s.slotId });
+      o.catat?.({ kode: "DAFTAR_ANTAR_GALAT", slotId: s.slotId, kodeGudang: s.kodeGudang });
     }
   }
   return { dibuat, galat };
@@ -89,7 +100,8 @@ export async function jalankanAlertPicking(
     ) {
       continue;
     }
-    // Sekali per grup / pesanan individu per jam WIB (T-010 §4.3).
+    // Sekali per grup / pesanan individu per jam WIB (T-010 §4.3). T-080a (S-19): satu permintaan picking = satu
+    // gudang pemenuhan, jadi alert tidak pernah mencampur gudang; data memuat slot & kode gudang.
     const refJenis = c.invoiceId ? "invoice" : "grup";
     const ref = c.invoiceId ?? c.grupId ?? c.outboxId;
     const baru = await o.alert({
@@ -97,7 +109,12 @@ export async function jalankanAlertPicking(
       refJenis,
       ref,
       jendela: jamWibAlert(sekarang),
-      data: { status: c.statusOutbox, galat: c.galatTerakhir },
+      data: {
+        status: c.statusOutbox,
+        galat: c.galatTerakhir,
+        slotId: c.slotId,
+        gudang: c.kodeGudang,
+      },
     });
     if (baru) alertBaru++;
     o.catat?.({

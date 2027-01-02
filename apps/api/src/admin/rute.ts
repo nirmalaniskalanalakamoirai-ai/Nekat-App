@@ -872,6 +872,10 @@ export const ruteAdmin: FastifyPluginCallbackZod<OpsiRuteAdmin> = (r, opsi, sele
       return {
         sumber: opsi.sumberInventori,
         dapatDiubah: opsi.sumberInventori === "local",
+        // Carry-over review T-079: UI impor stok hanya untuk pemegang `stok.impor` (rute impor tetap menegakkan).
+        dapatImpor:
+          opsi.sumberInventori === "local" &&
+          punyaIzin(new Set(sesiDari(req).izin), IZIN.STOK_IMPOR),
         gudang: { kode: h.gudang.kode, nama: h.gudang.nama, aktif: h.gudang.aktif },
         stok: h.isi,
         total: h.total,
@@ -998,6 +1002,7 @@ export const ruteAdmin: FastifyPluginCallbackZod<OpsiRuteAdmin> = (r, opsi, sele
     repo: opsi.pengiriman ?? null,
     konteks,
     izinSesi: (req) => new Set(sesiDari(req).izin),
+    saringanGudang: (req) => alatCakupan.saringan(req),
     verifikasiTotp: (req, kode) => {
       const a = wajib(auth);
       return a.verifikasiTotpTindakan(sesiDari(req).adminId, kode, a.ipHmac(req.ip));

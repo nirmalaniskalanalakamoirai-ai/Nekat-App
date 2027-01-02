@@ -233,6 +233,15 @@ export function buatRepoImporStok(db: Db): RepoImporStok {
         const awal = p.rencanakan(await muatKonteksDengan(tx, p.skuSumber));
         await kunciBaris(tx, awal);
         const rencana = p.rencanakan(await muatKonteksDengan(tx, p.skuSumber));
+        // Carry-over review T-079: rencana kedua WAJIB ⊆ baris yang sudah dikunci. Bila konteks berubah di antara
+        // dua pembacaan (mis. SKU/gudang baru cocok), baris di luar kunci tidak boleh ditulis → ulangi pratinjau.
+        const terkunci = new Set(awal.perubahan.map((x) => `${x.gudangId}:${x.skuId}`));
+        if (rencana.perubahan.some((x) => !terkunci.has(`${x.gudangId}:${x.skuId}`))) {
+          throw new GalatImporStok(
+            "PRATINJAU_BERUBAH",
+            "Data stok berubah saat diterapkan. Ulangi pratinjau lalu terapkan lagi.",
+          );
+        }
         if (rencana.ringkas.galat > 0) {
           throw new GalatImporStok(
             "ADA_BARIS_GALAT",
