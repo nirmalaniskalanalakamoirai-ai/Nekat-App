@@ -197,6 +197,8 @@ export {
   debitPelunasanSaldo,
   kembalikanSaldoInvoice,
   kredit,
+  kreditKelebihanTempo,
+  kreditRefundTempo,
   kunciLedgerBatch,
   KUNCI_KONFIG_KOREKSI_MAKS,
   PANJANG_ALASAN_KOREKSI_MAKS,
@@ -210,8 +212,20 @@ export {
   type MasukanDebitCheckout,
   type MasukanKredit,
   type RepoSaldo,
+  type SumberRefundTempo,
   type Tx,
 } from "./repo/ledger-saldo.js";
+// T-087: ledger piutang tempo (E0, tanpa rute/job). Tulis hanya lewat fungsi DB `posting_jurnal_piutang`.
+export {
+  bacaPiutang,
+  cariSelisihPiutang,
+  petakanGalatPiutang,
+  postingJurnal,
+  type HasilPosting,
+  type PiutangTempo,
+  type RencanaJurnal,
+  type SelisihPiutang,
+} from "./repo/ledger-piutang.js";
 // T-017: dokumen legal (manifes docs/legal/versi.json → dokumen_legal) & persetujuan S&K/Kebijakan
 // Privasi. `sudahSetujuSk` = gerbang F-23 yang sama untuk grup (pengganti salinan di PR #43).
 export {

@@ -59,11 +59,14 @@ export const STATUS_INVOICE = [
   "KEDALUWARSA",
   "DIBATALKAN",
   "DIGANTI",
+  // T-087 (T-086 §2.4, migrasi 0040): tagihan tempo terbit langsung TEMPO; → LUNAS hanya saat piutang LUNAS.
+  "TEMPO",
 ] as const;
 
 /** K-57 (T-051, migrasi 0022): jenis pesanan & cara pelunasan invoice. */
 export const JENIS_PESANAN = ["GRUP", "INDIVIDU"] as const;
-export const METODE_BAYAR_INVOICE = ["XENDIT", "COD"] as const;
+/** TEMPO (T-087): bayar belakangan B2B, hanya pesanan individu; piutangnya di ledger piutang (0040). */
+export const METODE_BAYAR_INVOICE = ["XENDIT", "COD", "TEMPO"] as const;
 
 /**
  * Tagihan grup (T-004 §3.9) atau pesanan individu "Beli sendiri" (F-27, T-051). `grup_id` NULL tepat untuk
@@ -384,7 +387,12 @@ export const STATUS_PEMBAYARAN = [
   "GAGAL",
   "NOMINAL_TIDAK_COCOK",
   "LUNAS_TERLAMBAT",
+  // T-087 (0040): pelunasan piutang tempo diterima (di luar `pembayaran_satu_hidup_uk`); hanya tujuan PIUTANG_TEMPO.
+  "DITERIMA_TEMPO",
 ] as const;
+
+/** T-087: tujuan pembayaran. PIUTANG_TEMPO ⇔ invoice `metode_bayar = 'TEMPO'` (trigger 0040), tidak bisa diubah. */
+export const TUJUAN_PEMBAYARAN = ["TAGIHAN", "PIUTANG_TEMPO"] as const;
 
 /** Kode gagal permanen `buatPembayaran` (§4.2, FP-25). Kode saja, tanpa pesan bebas dari gateway. */
 export const ALASAN_GAGAL_PEMBAYARAN = [
@@ -415,6 +423,9 @@ export const pembayaran = pgTable(
     // GET status mengembalikan instruksi yang sama tanpa memanggil Xendit lagi. Tidak pernah dicatat di log.
     instruksi: jsonb("instruksi"),
     alasanGagal: text("alasan_gagal"),
+    // T-087 (0040): tujuan & nominal capture dari GET (wajib untuk DITERIMA_TEMPO).
+    tujuan: text("tujuan").notNull().default("TAGIHAN"),
+    jumlahDiterimaRp: rupiah("jumlah_diterima_rp"),
     ...kolomAudit,
   },
   (t) => [
@@ -423,8 +434,9 @@ export const pembayaran = pgTable(
     check("pembayaran_jumlah_positif", sql`jumlah_rp > 0`),
     check(
       "pembayaran_lunas_lengkap",
-      sql`status NOT IN ('LUNAS', 'LUNAS_TERLAMBAT') OR paid_at_gateway IS NOT NULL`,
+      sql`status NOT IN ('LUNAS', 'LUNAS_TERLAMBAT', 'DITERIMA_TEMPO') OR paid_at_gateway IS NOT NULL`,
     ),
+    check("pembayaran_tujuan", dalam("tujuan", TUJUAN_PEMBAYARAN)),
     check(
       "pembayaran_instruksi_butuh_ref",
       sql`instruksi IS NULL OR (xendit_ref IS NOT NULL AND jsonb_typeof(instruksi) = 'object')`,

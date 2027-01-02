@@ -15,9 +15,11 @@ export const JENIS_KREDIT = [
   "BAYAR_TERLAMBAT",
   "SALDO_BALIK",
   "PENCAIRAN_BATAL",
+  // T-087 (T-086 §2.4): kelebihan bayar pelunasan tempo → saldo (titik masuk SAL khusus, bukan kredit()).
+  "KELEBIHAN_TEMPO",
 ] as const;
-/** Jenis debit (−). */
-export const JENIS_DEBIT = ["PAKAI_CHECKOUT", "PENCAIRAN"] as const;
+/** Jenis debit (−). `PAKAI_TEMPO` = saldo untuk melunasi piutang tempo (pembuat entrinya T-088a). */
+export const JENIS_DEBIT = ["PAKAI_CHECKOUT", "PENCAIRAN", "PAKAI_TEMPO"] as const;
 export const JENIS_LEDGER = [...JENIS_KREDIT, ...JENIS_DEBIT, "KOREKSI_ADMIN"] as const;
 
 export type JenisLedger = (typeof JENIS_LEDGER)[number];
@@ -128,7 +130,11 @@ export class GalatSaldo extends Error {
       | "MELEBIHI_DIBAYAR"
       | "SUMBER_TIDAK_SESUAI"
       | "KOREKSI_TIDAK_SAH"
-      | "BUKAN_TRANSAKSI",
+      | "BUKAN_TRANSAKSI"
+      // T-087 (K-3): refund/kredit atas tagihan tempo wajib lewat modul piutang, bukan kredit().
+      | "TAGIHAN_TEMPO_LEWAT_PIU"
+      // T-087 (§2.6 akhir): entri saldo berpasangan ditulis sebelum jurnal piutang pasangannya.
+      | "PASANGAN_TIDAK_ADA",
     pesan: string,
   ) {
     // Pesan tidak memuat nilai masukan mentah (bisa dari pengguna); id internal boleh.
@@ -334,6 +340,8 @@ export const LABEL_JENIS_LEDGER: Readonly<Record<JenisLedger, string>> = {
   PENCAIRAN_BATAL: "Pencairan dibatalkan",
   PAKAI_CHECKOUT: "Dipakai untuk bayar tagihan",
   PENCAIRAN: "Pencairan",
+  KELEBIHAN_TEMPO: "Kelebihan bayar tagihan tempo",
+  PAKAI_TEMPO: "Dipakai untuk melunasi tagihan tempo",
   KOREKSI_ADMIN: "Koreksi oleh admin",
 };
 

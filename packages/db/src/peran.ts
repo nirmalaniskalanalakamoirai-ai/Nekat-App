@@ -48,6 +48,17 @@ export const FUNGSI_KHUSUS_PEMILIK = [
   "public.lingkaran_akun_dihapus()",
 ] as const;
 
+/**
+ * T-087 (T-086 §2.3.4, B3): tabel yang bagi nekat_app HANYA boleh dibaca. Penulisan satu-satunya lewat fungsi
+ * SECURITY DEFINER `posting_jurnal_piutang` (milik migrator). DML dicabut lagi setelah GRANT massal (juga pada
+ * setiap jalan ulang). Trigger `jaga_tulis_piutang` tetap menolak walau hak ini terlanjur diberikan.
+ */
+export const TABEL_KHUSUS_BACA_APP = [
+  "public.piutang_tempo",
+  "public.jurnal_piutang",
+  "public.entri_piutang",
+] as const;
+
 const POLA_NAMA = /^[a-z_][a-z0-9_]{0,62}$/;
 
 function nama(n: string, label: string): string {
@@ -187,6 +198,15 @@ BEGIN
   FOREACH f IN ARRAY ARRAY[${FUNGSI_KHUSUS_PEMILIK.map(lit).join(", ")}] LOOP
     IF to_regprocedure(f) IS NOT NULL THEN
       EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM %I', f, ${lit(peranApp)});
+    END IF;
+  END LOOP;
+END $$`,
+    `DO $$
+DECLARE t text;
+BEGIN
+  FOREACH t IN ARRAY ARRAY[${TABEL_KHUSUS_BACA_APP.map(lit).join(", ")}] LOOP
+    IF to_regclass(t) IS NOT NULL THEN
+      EXECUTE format('REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE %s FROM %I', t, ${lit(peranApp)});
     END IF;
   END LOOP;
 END $$`,

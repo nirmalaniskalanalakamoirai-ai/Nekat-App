@@ -295,8 +295,11 @@ export function buatRepoPesananIndividuSiap(db: Db): RepoPesananIndividuSiap {
       // picking, paket, atau tinjauan PICKING_GAGAL (status apa pun) tidak disapu lagi.
       const calon = await db.execute<{ id: string }>(sql`
         SELECT i.id FROM invoice i
-         WHERE i.jenis_pesanan = 'INDIVIDU' AND i.metode_bayar = 'XENDIT' AND i.status = 'LUNAS'
-           AND i.lunas_pada >= ${dari}
+         WHERE i.jenis_pesanan = 'INDIVIDU' AND invoice_siap_diproses(i.metode_bayar, i.status)
+           -- Xendit LUNAS (jendela lunas_pada) dan, T-087 (K-4), tagihan tempo TEMPO/LUNAS (jendela terbit).
+           -- COD disalurkan outbox COD_DITERBITKAN, bukan sapuan ini.
+           AND ((i.metode_bayar = 'XENDIT' AND i.status = 'LUNAS' AND i.lunas_pada >= ${dari})
+                OR (i.metode_bayar = 'TEMPO' AND i.diterbitkan_pada >= ${dari}))
            -- T-063 IND-08: pesanan yang slotnya batal (dana sudah kembali) tidak dipicking.
            AND NOT EXISTS (SELECT 1 FROM pesanan_individu pi WHERE pi.invoice_id = i.id
                             AND pi.dibatalkan_pada IS NOT NULL)
@@ -305,7 +308,7 @@ export function buatRepoPesananIndividuSiap(db: Db): RepoPesananIndividuSiap {
            AND NOT EXISTS (SELECT 1 FROM antrean_tinjauan t
                             WHERE t.jenis = 'PICKING_GAGAL' AND t.entitas_jenis = 'invoice'
                               AND t.entitas_id = i.id)
-         ORDER BY i.lunas_pada, i.id
+         ORDER BY COALESCE(i.lunas_pada, i.diterbitkan_pada), i.id
          LIMIT ${batas}`);
       const h = kosong();
       for (const c of calon.rows) {
@@ -354,8 +357,7 @@ export function buatRepoPesananIndividuSiap(db: Db): RepoPesananIndividuSiap {
       const calon = await db.execute<{ id: string; invoice_id: string }>(sql`
         SELECT o.id, o.invoice_id FROM outbox o JOIN invoice i ON i.id = o.invoice_id
          WHERE o.jenis = 'PICKING' AND o.status = 'MENUNGGU'
-           AND (NOT ((i.metode_bayar = 'COD' AND i.status IN ('DITERBITKAN', 'LUNAS'))
-                     OR (i.metode_bayar = 'XENDIT' AND i.status = 'LUNAS'))
+           AND (NOT invoice_siap_diproses(i.metode_bayar, i.status)
                 OR EXISTS (SELECT 1 FROM pesanan_individu pi WHERE pi.invoice_id = i.id
                             AND pi.dibatalkan_pada IS NOT NULL))
          ORDER BY o.id

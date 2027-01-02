@@ -41,8 +41,9 @@ export const JENIS_KREDIT_SALDO = [
   "BAYAR_TERLAMBAT",
   "SALDO_BALIK",
   "PENCAIRAN_BATAL",
+  "KELEBIHAN_TEMPO", // T-087 (migrasi 0040)
 ] as const;
-export const JENIS_DEBIT_SALDO = ["PAKAI_CHECKOUT", "PENCAIRAN"] as const;
+export const JENIS_DEBIT_SALDO = ["PAKAI_CHECKOUT", "PENCAIRAN", "PAKAI_TEMPO"] as const;
 export const JENIS_LEDGER_SALDO = [
   ...JENIS_KREDIT_SALDO,
   ...JENIS_DEBIT_SALDO,

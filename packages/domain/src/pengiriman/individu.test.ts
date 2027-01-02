@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   bayarTunaiDaftarAntar,
+  invoiceSiapDiproses,
+  SIAP_DIPROSES,
   keputusanSiapIndividu,
   kirimSetelahPickingIndividu,
   kunciPickingIndividu,
@@ -118,5 +120,39 @@ describe("T-052c pesanan individu → picking", () => {
     expect(teksBayarTunai(125_000)).toBe("Bayar tunai Rp125.000");
     expect(teksBayarTunai(1_250_500)).toBe("Bayar tunai Rp1.250.500");
     expect(teksBayarTunai(500)).toBe("Bayar tunai Rp500");
+  });
+});
+
+describe("TMP-U-06 (T-087) keputusanSiapIndividu × tabel SIAP_DIPROSES", () => {
+  const METODE = ["COD", "XENDIT", "TEMPO", "LAIN"] as const;
+  const STATUS = ["DITERBITKAN", "LUNAS", "KEDALUWARSA", "DIBATALKAN", "DIGANTI", "TEMPO"] as const;
+
+  it("setiap metode × status: SIAP ⇔ tabel; XENDIT DITERBITKAN = TUNGGU; selain itu LEWATI", () => {
+    expect(SIAP_DIPROSES).toEqual({
+      COD: ["DITERBITKAN", "LUNAS"],
+      XENDIT: ["LUNAS"],
+      TEMPO: ["TEMPO", "LUNAS"],
+    });
+    for (const m of METODE) {
+      for (const s of STATUS) {
+        const k = keputusanSiapIndividu({
+          jenisPesanan: "INDIVIDU",
+          metodeBayar: m,
+          statusInvoice: s,
+        });
+        const siap = invoiceSiapDiproses(m, s);
+        expect(k === "SIAP").toBe(siap);
+        if (!siap) expect(k).toBe(m === "XENDIT" && s === "DITERBITKAN" ? "TUNGGU" : "LEWATI");
+        expect(
+          keputusanSiapIndividu({
+            jenisPesanan: "INDIVIDU",
+            metodeBayar: m,
+            statusInvoice: s,
+            dibatalkan: true,
+          }),
+        ).toBe("LEWATI");
+      }
+    }
+    expect(invoiceSiapDiproses("toString", "LUNAS")).toBe(false);
   });
 });

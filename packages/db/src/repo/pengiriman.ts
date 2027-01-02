@@ -362,9 +362,11 @@ export interface RepoPengirimanWorker {
 
 const MULAI_SLOT = sql`((s.tanggal + s.mulai) AT TIME ZONE 'Asia/Jakarta')`;
 
-/** T-052c: invoice individu masih boleh diproses (COD DITERBITKAN/LUNAS, Xendit LUNAS). Alias invoice `i`. */
-const INVOICE_INDIVIDU_SIAP = sql`(((i.metode_bayar = 'COD' AND i.status IN ('DITERBITKAN', 'LUNAS'))
-  OR (i.metode_bayar = 'XENDIT' AND i.status = 'LUNAS'))
+/**
+ * T-052c: invoice individu masih boleh diproses (COD DITERBITKAN/LUNAS, Xendit LUNAS; T-087: Tempo TEMPO/LUNAS).
+ * Satu predikat SQL `invoice_siap_diproses` (K-4, migrasi 0040). Alias invoice `i`. Diekspor untuk tes paritas.
+ */
+export const INVOICE_INDIVIDU_SIAP = sql`(invoice_siap_diproses(i.metode_bayar, i.status)
   AND NOT EXISTS (SELECT 1 FROM pesanan_individu pi_b WHERE pi_b.invoice_id = i.id AND pi_b.dibatalkan_pada IS NOT NULL))`;
 
 /**
