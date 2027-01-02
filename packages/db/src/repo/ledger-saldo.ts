@@ -31,6 +31,7 @@ import {
   identitasKredit,
   kunciDebitCheckout,
   kunciDebitPelunasan,
+  kunciKelebihanTempo,
   kunciKoreksi,
   kunciSaldoBalik,
   labelJenisLedger,
@@ -179,6 +180,8 @@ interface InvoiceTerkunci {
   readonly pembayarAkunId: string;
   readonly totalRp: Rupiah;
   readonly saldoDipakaiRp: Rupiah;
+  /** T-087: TEMPO → refund/kredit wajib lewat modul piutang. */
+  readonly metodeBayar: string;
 }
 
 async function kunciInvoice(tx: Tx, invoiceId: string): Promise<InvoiceTerkunci> {
@@ -190,6 +193,7 @@ async function kunciInvoice(tx: Tx, invoiceId: string): Promise<InvoiceTerkunci>
       pembayarAkunId: invoice.pembayarAkunId,
       totalRp: invoice.totalRp,
       saldoDipakaiRp: invoice.saldoDipakaiRp,
+      metodeBayar: invoice.metodeBayar,
     })
     .from(invoice)
     .where(eq(invoice.id, invoiceId))
@@ -356,14 +360,18 @@ async function sisipkan(tx: Tx, e: EntriBaru): Promise<{ id: number; duplikat: b
   return { id: lama.id, duplikat: true };
 }
 
-/** Σ dana yang sudah kembali dari satu invoice (di bawah kunci invoice). */
+/**
+ * Σ dana yang sudah kembali dari satu invoice (di bawah kunci invoice). T-087 (§2.6, B1): suku REFUND/REFUND_ONGKIR/
+ * SELISIH_HARGA dibaca dari view `pengembalian_per_invoice` (refund saldo tak berpasangan + R jurnal PENGURANGAN);
+ * untuk invoice XENDIT/COD hasilnya identik dengan jumlah ledger lama. SALDO_BALIK tetap dihitung terpisah.
+ */
 async function danaKembaliInvoice(
   tx: Tx,
   invoiceId: string,
 ): Promise<{ kembaliLunasRp: number; saldoBalikRp: number }> {
   const [r] = await tx
     .select({
-      kembaliLunasRp: sql<string>`COALESCE(SUM(${ledgerSaldo.jumlahRp}) FILTER (WHERE ${ledgerSaldo.jenis} IN ('REFUND', 'REFUND_ONGKIR', 'SELISIH_HARGA')), 0)`,
+      kembaliLunasRp: sql<string>`COALESCE((SELECT v.jumlah_rp FROM pengembalian_per_invoice v WHERE v.invoice_id = ${invoiceId}), 0)`,
       saldoBalikRp: sql<string>`COALESCE(SUM(${ledgerSaldo.jumlahRp}) FILTER (WHERE ${ledgerSaldo.jenis} = 'SALDO_BALIK'), 0)`,
     })
     .from(ledgerSaldo)
@@ -670,9 +678,7 @@ async function ikatSumber(tx: Tx, s: SumberKredit): Promise<SumberTerikat> {
  */
 async function wajibDalamNilaiBaris(tx: Tx, barisId: string, jumlah: number): Promise<void> {
   const r = await tx.execute<{ lolos: boolean | null }>(sql`
-    SELECT (COALESCE((SELECT SUM(l.jumlah_rp) FROM ledger_saldo l
-                       WHERE l.jenis = 'REFUND' AND l.referensi_jenis = 'BARIS_INVOICE'
-                         AND l.referensi_id = b.id), 0)
+    SELECT (COALESCE((SELECT v.jumlah_rp FROM pengembalian_per_baris v WHERE v.baris_id = b.id), 0)
             + ${jumlah}::bigint)
            <= (COALESCE(b.harga_dibayar_rp, 0)::numeric * b.qty - b.potongan_baris_rp) AS lolos
       FROM baris_invoice b WHERE b.id = ${barisId}`);
@@ -687,7 +693,11 @@ async function wajibAlokasiPertama(tx: Tx, barisId: string, kunci: string): Prom
     SELECT EXISTS (SELECT 1 FROM ledger_saldo l
                     WHERE l.jenis = 'REFUND' AND l.referensi_jenis = 'BARIS_INVOICE'
                       AND l.referensi_id = ${barisId} AND l.kunci_idempotensi LIKE 'refund:%:ALOKASI:%'
-                      AND l.kunci_idempotensi <> ${kunci}) AS ada`);
+                      AND l.kunci_idempotensi <> ${kunci})
+           -- T-087 (§2.6): juga ALOKASI yang sudah menjadi jurnal PENGURANGAN tempo.
+           OR EXISTS (SELECT 1 FROM jurnal_piutang j
+                       WHERE j.kunci_idempotensi LIKE ${`piutang-kurang:refund:${barisId}:ALOKASI:%`}
+                         AND j.kunci_idempotensi <> ${`piutang-kurang:${kunci}`}) AS ada`);
   if (r.rows[0]?.ada === true) {
     throw new GalatSaldo("MELEBIHI_DIBAYAR", "Refund alokasi baris sudah ada (cut-off lain)");
   }
@@ -744,13 +754,14 @@ async function wajibDalamNilaiBarangPeserta(
     barang AS (
       SELECT b.id, COALESCE(b.harga_dibayar_rp, 0)::numeric * b.qty - b.potongan_baris_rp AS nilai
         FROM baris_invoice b, p
-       WHERE b.invoice_id = ${invoiceId} AND b.peserta_id = p.id AND b.jenis = 'BARANG'
+       -- T-087: IS NOT DISTINCT FROM agar baris pesanan individu (peserta NULL) tidak pernah "tidak ditemukan";
+       -- untuk baris individu himpunannya = semua baris BARANG invoice itu.
+       WHERE b.invoice_id = ${invoiceId} AND b.peserta_id IS NOT DISTINCT FROM p.id AND b.jenis = 'BARANG'
          -- K-29: baris yang dirujuk refund tetap dihitung walau sudah ditandai dibatalkan.
          AND (NOT b.dibatalkan OR b.id = ${"barisId" in ref ? ref.barisId : null}::uuid))
     SELECT EXISTS (SELECT 1 FROM barang) AS ada_barang,
-           (COALESCE((SELECT SUM(l.jumlah_rp) FROM ledger_saldo l
-                       WHERE l.jenis = 'REFUND' AND l.referensi_jenis = 'BARIS_INVOICE'
-                         AND l.referensi_id IN (SELECT id FROM barang)), 0)
+           (COALESCE((SELECT SUM(v.jumlah_rp) FROM pengembalian_per_baris v
+                       WHERE v.baris_id IN (SELECT id FROM barang)), 0)
             + COALESCE((SELECT SUM(l.jumlah_rp) FROM ledger_saldo l, p
                          WHERE l.jenis = 'SELISIH_HARGA' AND l.referensi_jenis = 'PESERTA_GRUP'
                            AND l.referensi_id = p.id AND l.invoice_id = ${invoiceId}), 0)
@@ -810,11 +821,15 @@ async function wajibDalamDanaPeserta(
       SELECT b.id, b.nilai_rp FROM baris_invoice b
        WHERE b.invoice_id = ${invoiceId} AND b.peserta_id = ${pesertaId}::uuid)
     SELECT EXISTS (SELECT 1 FROM baris) AS ada,
-           (COALESCE((SELECT SUM(l.jumlah_rp) FROM ledger_saldo l
+           -- T-087 (§2.6): suku baris peserta dari view per baris; suku lain tetap dari ledger (entri
+           -- ber-referensi baris tidak pernah sekaligus PESERTA_GRUP/ongkir, jadi pemisahan ini tepat).
+           (COALESCE((SELECT SUM(v.jumlah_rp) FROM pengembalian_per_baris v
+                       WHERE v.baris_id IN (SELECT id FROM baris)), 0)::numeric
+            + COALESCE((SELECT SUM(l.jumlah_rp) FROM ledger_saldo l
                        WHERE l.invoice_id = ${invoiceId}
                          AND l.jenis IN ('REFUND', 'REFUND_ONGKIR', 'SELISIH_HARGA')
-                         AND ((l.referensi_jenis = 'BARIS_INVOICE' AND l.referensi_id IN (SELECT id FROM baris))
-                              OR (l.referensi_jenis = 'PESERTA_GRUP' AND l.referensi_id = ${pesertaId}::uuid)
+                         AND l.referensi_jenis IS DISTINCT FROM 'BARIS_INVOICE'
+                         AND ((l.referensi_jenis = 'PESERTA_GRUP' AND l.referensi_id = ${pesertaId}::uuid)
                               -- T-070: REFUND_ONGKIR ber-referensi INVOICE; pesertanya ada di kunci (§8.2).
                               OR (l.jenis = 'REFUND_ONGKIR' AND l.kunci_idempotensi
                                     = 'refund_ongkir:' || ${invoiceId}::uuid::text || ':' || ${pesertaId}::uuid::text))),
@@ -849,6 +864,13 @@ export async function kredit(tx: Tx, m: MasukanKredit): Promise<HasilKredit> {
 
   const terikat = await ikatSumber(tx, m.sumber);
   const inv = await kunciInvoice(tx, terikat.invoiceId);
+  if (inv.metodeBayar === "TEMPO") {
+    // T-087 (K-3): jalur refund lama yang belum dialihkan ke modul piutang langsung terlihat (T-088a mengalihkan).
+    throw new GalatSaldo(
+      "TAGIHAN_TEMPO_LEWAT_PIU",
+      "Kredit atas tagihan tempo wajib lewat ledger piutang",
+    );
+  }
   if (inv.pembayarAkunId !== akunId) {
     throw new GalatSaldo("AKUN_TIDAK_SESUAI", "Kredit hanya ke akun pembayar invoice sumber dana");
   }
@@ -945,6 +967,175 @@ export async function kredit(tx: Tx, m: MasukanKredit): Promise<HasilKredit> {
     saldoSesudahRp: sesudah,
     duplikat: hasil.duplikat,
   };
+}
+
+// ---- Titik masuk SAL khusus tempo (T-087, T-086 §2.5 opsional 8, §2.6 akhir) ----
+
+/** Sumber refund yang boleh menjadi pasangan jurnal PENGURANGAN (padanan `SumberPengurangan` domain). */
+export type SumberRefundTempo = Extract<
+  SumberKredit,
+  { jenis: "REFUND" } | { jenis: "REFUND_ONGKIR" }
+>;
+
+/**
+ * Cari entri K SALDO_PELANGGAN jurnal piutang berkunci `kunciJurnal` yang berpasangan dengan `kunciLedger`.
+ * null = pasangan belum diposting (urutan wajib: posting jurnal DULU, lalu SAL, di transaksi yang sama).
+ */
+async function entriPasanganPiutang(
+  tx: Tx,
+  kunciJurnal: string,
+  jenisJurnal: string,
+  kunciLedger: string,
+): Promise<{ invoiceId: string; akunId: string; jumlahRp: number } | null> {
+  const r = await tx.execute<{ invoice_id: string; akun_id: string; jumlah_rp: string }>(sql`
+    SELECT e.invoice_id, e.akun_id, e.jumlah_rp::text AS jumlah_rp
+      FROM jurnal_piutang j JOIN entri_piutang e ON e.jurnal_id = j.id
+     WHERE j.kunci_idempotensi = ${kunciJurnal} AND j.jenis = ${jenisJurnal}
+       AND e.akun_buku = 'SALDO_PELANGGAN' AND e.arah = 'K' AND e.kunci_ledger_saldo = ${kunciLedger}`);
+  const b = r.rows[0];
+  return b ? { invoiceId: b.invoice_id, akunId: b.akun_id, jumlahRp: Number(b.jumlah_rp) } : null;
+}
+
+/** Tulis entri kredit berpasangan (isi sudah diverifikasi terhadap jurnal). Akun tidak AKTIF → DitolakAkun. */
+async function kreditBerpasangan(tx: Tx, isi: IsiEntri, kunci: string): Promise<HasilKredit> {
+  const terkunci = await kunciAkunSaldo(tx, isi.akunId);
+  const lama = await cariEntri(tx, kunci);
+  if (lama) {
+    wajibSama(lama, isi);
+    return {
+      ok: true,
+      idEntri: lama.id,
+      jumlahRp: keRupiah(isi.jumlahRp),
+      saldoSesudahRp: keRupiah(lama.saldoSesudahRp),
+      duplikat: true,
+    };
+  }
+  const tolak = tolakBilaTidakAktif(terkunci.status);
+  if (tolak) return tolak;
+  const sesudah = saldoSesudah(terkunci.saldoRp, isi.jumlahRp);
+  const hasil = await sisipkan(tx, { ...isi, kunciIdempotensi: kunci, saldoSesudahRp: sesudah });
+  return {
+    ok: true,
+    idEntri: hasil.id,
+    jumlahRp: keRupiah(isi.jumlahRp),
+    saldoSesudahRp: sesudah,
+    duplikat: hasil.duplikat,
+  };
+}
+
+/**
+ * SAL.kreditRefundTempo: bagian refund atas tagihan tempo yang kembali ke saldo (§6.2 langkah 5). Jenis & kunci
+ * ASLI sumber (`refund:{baris}:STOK_HABIS`, …), hanya untuk invoice `metode_bayar = 'TEMPO'`, dipanggil modul
+ * piutang SETELAH jurnal PENGURANGAN (`piutang-kurang:{kunci}`) diposting di transaksi yang sama.
+ * Pagar (§2.6 akhir): jurnal pasangan dengan entri K SALDO_PELANGGAN berkunci sama & nominal sama SUDAH ada
+ * (`PASANGAN_TIDAK_ADA` bila belum) + CHECK `dikembalikan_rp ≤ dibayar_rp`. Pagar §2.6 TIDAK dihitung ulang:
+ * nominal ini sudah termasuk di R jurnal (menghitungnya lagi akan menolak refund 100% yang sah).
+ */
+export async function kreditRefundTempo(
+  tx: Tx,
+  m: {
+    readonly invoiceId: string;
+    readonly sumber: SumberRefundTempo;
+    readonly jumlahRp: number;
+    readonly dapatDicairkanSejak?: Date | null;
+  },
+): Promise<HasilKredit> {
+  wajibTransaksi(tx);
+  const jumlah = nominalPositif(m.jumlahRp);
+  const jenisSumber: string = m.sumber.jenis; // data bisa dari luar TypeScript
+  if (jenisSumber !== "REFUND" && jenisSumber !== "REFUND_ONGKIR") {
+    throw new GalatSaldo("ID_TIDAK_VALID", "Sumber refund tempo tidak dikenal");
+  }
+  const id = identitasKredit(m.sumber);
+  const terikat = await ikatSumber(tx, m.sumber);
+  const inv = await kunciInvoice(tx, uuidKanonik(m.invoiceId));
+  if (terikat.invoiceId !== inv.id || inv.metodeBayar !== "TEMPO") {
+    throw new GalatSaldo(
+      "INVOICE_TIDAK_SESUAI",
+      "Refund tempo hanya untuk tagihan tempo sumbernya",
+    );
+  }
+  const pasangan = await entriPasanganPiutang(
+    tx,
+    `piutang-kurang:${id.kunciIdempotensi}`,
+    "PENGURANGAN",
+    id.kunciIdempotensi,
+  );
+  if (pasangan?.invoiceId !== inv.id || pasangan.akunId !== inv.pembayarAkunId) {
+    throw new GalatSaldo("PASANGAN_TIDAK_ADA", "Jurnal pengurangan pasangan belum diposting");
+  }
+  if (pasangan.jumlahRp !== jumlah) {
+    throw new GalatSaldo("KUNCI_BENTROK", "Nominal refund berbeda dengan entri jurnal pasangan");
+  }
+  return kreditBerpasangan(
+    tx,
+    {
+      akunId: inv.pembayarAkunId,
+      jumlahRp: jumlah,
+      jenis: id.jenis,
+      referensiJenis: id.referensiJenis,
+      referensiId: id.referensiId,
+      invoiceId: inv.id,
+      dapatDicairkanSejak: m.dapatDicairkanSejak ?? null,
+    },
+    id.kunciIdempotensi,
+  );
+}
+
+/**
+ * SAL.kreditKelebihanTempo: kelebihan bayar pelunasan tempo → saldo (`KELEBIHAN_TEMPO`, kunci
+ * `kelebihan-tempo:{pembayaran_id}`, §4.3). Dipanggil SETELAH jurnal BAYAR_GATEWAY (`piutang-bayar:{pembayaran_id}`)
+ * dengan entri K SALDO_PELANGGAN berkunci & bernominal sama. `dapatDicairkanSejak` = masa tahan K-34 (TP-08).
+ * Varian pelepasan tampungan (`pengajuanTinjauanId`) ditambahkan T-088b.
+ */
+export async function kreditKelebihanTempo(
+  tx: Tx,
+  m: {
+    readonly pembayaranId: string;
+    readonly jumlahRp: number;
+    readonly dapatDicairkanSejak?: Date | null;
+  },
+): Promise<HasilKredit> {
+  wajibTransaksi(tx);
+  const jumlah = nominalPositif(m.jumlahRp);
+  const pembayaranId = uuidKanonik(m.pembayaranId);
+  const kunci = kunciKelebihanTempo(pembayaranId);
+  const [p] = await tx
+    .select({ invoiceId: pembayaran.invoiceId, tujuan: pembayaran.tujuan })
+    .from(pembayaran)
+    .where(eq(pembayaran.id, pembayaranId));
+  if (p?.tujuan !== "PIUTANG_TEMPO") {
+    throw new GalatSaldo("SUMBER_TIDAK_SESUAI", "Pembayaran bukan pelunasan tagihan tempo");
+  }
+  const inv = await kunciInvoice(tx, p.invoiceId);
+  if (inv.metodeBayar !== "TEMPO") {
+    throw new GalatSaldo("INVOICE_TIDAK_SESUAI", "Kelebihan tempo hanya untuk tagihan tempo");
+  }
+  const pasangan = await entriPasanganPiutang(
+    tx,
+    `piutang-bayar:${pembayaranId}`,
+    "BAYAR_GATEWAY",
+    kunci,
+  );
+  if (pasangan?.invoiceId !== inv.id || pasangan.akunId !== inv.pembayarAkunId) {
+    throw new GalatSaldo("PASANGAN_TIDAK_ADA", "Jurnal pelunasan pasangan belum diposting");
+  }
+  if (pasangan.jumlahRp !== jumlah) {
+    throw new GalatSaldo("KUNCI_BENTROK", "Nominal kelebihan berbeda dengan entri jurnal pasangan");
+  }
+  return kreditBerpasangan(
+    tx,
+    {
+      akunId: inv.pembayarAkunId,
+      jumlahRp: jumlah,
+      jenis: "KELEBIHAN_TEMPO",
+      referensiJenis: "PEMBAYARAN",
+      referensiId: pembayaranId,
+      invoiceId: inv.id,
+      dapatDicairkanSejak: m.dapatDicairkanSejak ?? null,
+    },
+    kunci,
+  );
 }
 
 // ---- Saldo balik ----

@@ -35,8 +35,25 @@ export type KeputusanSiapIndividu =
 /**
  * Kapan pesanan individu boleh diproses (picking + paket). pembayaran.md §10.2.5: COD boleh begitu terbit
  * (DITERBITKAN, dibayar tunai saat diantar); Xendit hanya setelah LUNAS. COD LUNAS (tunai sudah dikonfirmasi)
- * tetap SIAP agar penandaan picking yang tertinggal tidak menghilangkan paket.
+ * tetap SIAP agar penandaan picking yang tertinggal tidak menghilangkan paket. TEMPO/LUNAS (T-087) → SIAP.
  */
+/**
+ * Tabel kebenaran SATU predikat "invoice siap diproses" (T-087, Temuan K-4): metode → status yang boleh masuk
+ * picking/paket. Fungsi SQL `invoice_siap_diproses(metode, status)` (migrasi 0040) wajib identik; dijaga tes
+ * paritas TMP-I-21. TEMPO (T-086): tagihan tempo diproses seperti pesanan lunas sejak terbit.
+ */
+export const SIAP_DIPROSES: Readonly<Record<"COD" | "XENDIT" | "TEMPO", readonly string[]>> = {
+  COD: ["DITERBITKAN", "LUNAS"],
+  XENDIT: ["LUNAS"],
+  TEMPO: ["TEMPO", "LUNAS"],
+};
+
+/** Predikat murni padanan `invoice_siap_diproses` SQL (tanpa penanda batal pesanan). */
+export function invoiceSiapDiproses(metodeBayar: string, statusInvoice: string): boolean {
+  if (metodeBayar !== "COD" && metodeBayar !== "XENDIT" && metodeBayar !== "TEMPO") return false;
+  return SIAP_DIPROSES[metodeBayar].includes(statusInvoice);
+}
+
 export function keputusanSiapIndividu(o: {
   readonly jenisPesanan: string;
   readonly metodeBayar: string;
@@ -51,6 +68,10 @@ export function keputusanSiapIndividu(o: {
   if (o.metodeBayar === "XENDIT") {
     if (o.statusInvoice === "LUNAS") return "SIAP";
     return o.statusInvoice === "DITERBITKAN" ? "TUNGGU" : "LEWATI";
+  }
+  if (o.metodeBayar === "TEMPO") {
+    // T-087 (K-4): tagihan tempo terbit langsung berstatus TEMPO dan diproses seperti pesanan lunas.
+    return invoiceSiapDiproses("TEMPO", o.statusInvoice) ? "SIAP" : "LEWATI";
   }
   return "LEWATI";
 }

@@ -76,6 +76,12 @@ export const JENIS_TINJAUAN = [
   "RETUR_STOK",
   // T-062 (PK-11): kode ambil drop point salah berulang → paket dikunci sementara.
   "KODE_AMBIL_TERKUNCI",
+  // T-087 (T-086 §2.4, §4.6, §7): tempo — lewat jatuh tempo, pembayaran setelah hapus buku (uang ditampung),
+  // refund atas piutang dihapus buku / data tidak konsisten (tanpa uang), selisih rekonsiliasi piutang.
+  "TEMPO_LEWAT",
+  "TEMPO_PEMBAYARAN_DITAHAN",
+  "TEMPO_REFUND_DITAHAN",
+  "REKON_PIUTANG",
 ] as const;
 export const STATUS_TINJAUAN = ["TERBUKA", "SELESAI", "DIABAIKAN"] as const;
 

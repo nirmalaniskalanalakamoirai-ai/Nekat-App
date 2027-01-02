@@ -68,6 +68,10 @@ jobs:
       - name: Typecheck
         run: pnpm typecheck
 
+      # T-087 (T-086 §10.5): tempo tidak boleh dinyalakan migrasi/seed/config/kode non-tes.
+      - name: Cek flag tempo
+        run: node scripts/cek-flag-tempo.js
+
       - name: Unit & integrasi test
         run: pnpm test
         env:
