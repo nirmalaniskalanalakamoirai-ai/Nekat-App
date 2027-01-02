@@ -76,6 +76,8 @@ export const JENIS_TINJAUAN = [
   "RETUR_STOK",
   // T-062 (PK-11): kode ambil drop point salah berulang → paket dikunci sementara.
   "KODE_AMBIL_TERKUNCI",
+  // T-082a1 (spec T-081 §3.6): pengajuan Mitra menunggu verifikasi admin (entitas = pengajuan_mitra).
+  "PENGAJUAN_MITRA",
 ] as const;
 export const STATUS_TINJAUAN = ["TERBUKA", "SELESAI", "DIABAIKAN"] as const;
 

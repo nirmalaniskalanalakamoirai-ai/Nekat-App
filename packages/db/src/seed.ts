@@ -211,6 +211,18 @@ export const SEED_IZIN: readonly (readonly [
     "Setujui/tolak pengajuan pelepasan dana ditahan admin lain (four-eyes, TOTP)",
     true,
   ],
+  // T-082a1 (migrasi 0039, spec T-081 §3.6): akun usaha Mitra. Foto & alamat lengkap pengajuan butuh
+  // `mitra.verifikasi` + `pii.lihat` (O3). operasional_senior ⊇ admin (AG-01, T-072).
+  [
+    "mitra.lihat",
+    "Lihat antrean & data pengajuan Mitra (tersamar; foto & alamat lengkap butuh mitra.verifikasi + pii.lihat)",
+    false,
+  ],
+  [
+    "mitra.verifikasi",
+    "Setujui / tolak / minta perbaikan / cabut Mitra (alasan wajib, TOTP, tercatat)",
+    false,
+  ],
   ["admin.kelola", "Kelola admin", true],
   ["admin.reset_totp", "Reset TOTP admin lain", true],
   ["laporan.keuangan", "Lihat laporan keuangan", true],
@@ -243,6 +255,8 @@ export const SEED_IZIN_CS: readonly string[] = [
   "cod.lihat",
   "pengiriman.lihat",
   "pii.lihat",
+  // T-082a1: antrean Mitra tersamar (tanpa aksi, tanpa foto/alamat lengkap).
+  "mitra.lihat",
 ];
 
 /** Pasangan peran → izin hasil seed (dipakai seed & tes). */

@@ -241,6 +241,19 @@ export {
 export { buatRepoGrup, KUNCI_KONFIG_GRUP, type OpsiRepoGrup } from "./repo/grup.js";
 // T-075a: Lingkaran Belanja (simpan, persetujuan, keluar, bacaan). Port `RepoLingkaran` di @nekat/domain.
 export { buatRepoLingkaran, type OpsiRepoLingkaran } from "./repo/lingkaran.js";
+export {
+  bacaAkunUsaha,
+  bacaFlagPengajuanMitra,
+  cabutAkunUsaha,
+  denganKunciAkunUsaha,
+  KUNCI_KONFIG_MITRA,
+  kunciAkunUsaha,
+  selaraskanJenisPelanggan,
+  teksKunciAkunUsaha,
+  upsertAkunUsahaAktif,
+  type BarisAkunUsaha,
+  type MasukanAktifkanAkunUsaha,
+} from "./repo/akun-usaha.js";
 // T-031: armada & tarif ongkir (panel admin, versi append-only) + data pratinjau ongkir pembeli.
 export {
   buatRepoAdminOngkir,

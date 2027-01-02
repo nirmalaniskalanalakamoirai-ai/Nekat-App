@@ -31,6 +31,9 @@ export const JENIS_OUTBOX = [
   "BATAL_PEMBAYARAN_XENDIT",
   "CEK_PEMBAYARAN",
   "COD_DITERBITKAN",
+  // T-082a1 (spec T-081 §3.6): hapus objek foto pengajuan Mitra dari penyimpanan setelah anonimisasi/retensi,
+  // idempoten per `kunci_objek` (`hapus-berkas:{kunci_objek}`, payload hanya `{ kunciObjek }`).
+  "HAPUS_BERKAS",
 ] as const;
 export const STATUS_OUTBOX = ["MENUNGGU", "TERKIRIM", "GAGAL", "KEDALUWARSA"] as const;
 /** Alasan baris WA tidak dikirim (T-010 §3.3 langkah 6; migrasi 0015 T-035). */
