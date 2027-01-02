@@ -24,7 +24,7 @@ export type KelasRute =
   /** Sesi pembeli + id/kode milik akun tertentu: akun lain → 404 IDENTIK dengan id yang tidak ada. */
   | {
       readonly jenis: "PEMBELI_ID";
-      readonly sumber: "TAGIHAN" | "PESANAN" | "GRUP" | "ALAMAT" | "LINGKARAN";
+      readonly sumber: "TAGIHAN" | "PESANAN" | "GRUP" | "ALAMAT" | "LINGKARAN" | "UNDANGAN";
     }
   /** Kode grup = kapabilitas link undangan (T-024): non-anggota boleh melihat ringkasan / bergabung. */
   | { readonly jenis: "PEMBELI_KAPABILITAS"; readonly alasan: string }
@@ -96,6 +96,8 @@ export const INVENTARIS_RUTE: Readonly<Record<string, KelasRute>> = {
   // T-075a Lingkaran Belanja: daftar & tawaran selalu milik akun sesi (tanpa id akun lain).
   "GET /api/lingkaran": { jenis: "PEMBELI" },
   "GET /api/lingkaran/tawaran": { jenis: "PEMBELI" },
+  // T-075b: kotak undangan selalu milik akun sesi.
+  "GET /api/undangan": { jenis: "PEMBELI" },
 
   // ---- Pembeli ber-id (anti-IDOR) ----
   "POST /api/tagihan/:id/bayar": { jenis: "PEMBELI_ID", sumber: "TAGIHAN" },
@@ -126,6 +128,9 @@ export const INVENTARIS_RUTE: Readonly<Record<string, KelasRute>> = {
   "PATCH /api/lingkaran/:id": { jenis: "PEMBELI_ID", sumber: "LINGKARAN" },
   "POST /api/lingkaran/:id/persetujuan": { jenis: "PEMBELI_ID", sumber: "LINGKARAN" },
   "POST /api/lingkaran/:id/keluar": { jenis: "PEMBELI_ID", sumber: "LINGKARAN" },
+  // T-075b: "Belanja Bareng lagi" (pemilik) & tolak undangan (`WHERE id AND akun_id = sesi`).
+  "POST /api/lingkaran/:id/belanja-lagi": { jenis: "PEMBELI_ID", sumber: "LINGKARAN" },
+  "POST /api/undangan/:id/tolak": { jenis: "PEMBELI_ID", sumber: "UNDANGAN" },
   "GET /api/grup/:kode": {
     jenis: "PEMBELI_KAPABILITAS",
     alasan: "link undangan: non-anggota hanya melihat ringkasan tanpa data peserta (K-32, API-G03)",

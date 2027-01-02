@@ -989,7 +989,9 @@ describe.skipIf(!URL_ADMIN)("T-075a Lingkaran Belanja (PostgreSQL nyata)", () =>
       alasanTidakBisa: "BUKAN_PEMILIK",
     });
     const dp = await minta(host, "GET", `/api/lingkaran/${lid}`);
-    expect(dp.json["alasanTidakBisa"]).toBe("BELUM_TERSEDIA");
+    // T-075b: "Belanja Bareng lagi" tersedia untuk pemilik AKTIF dengan ≥ 1 anggota & env terisi.
+    expect(dp.json["bisaBelanjaLagi"]).toBe(true);
+    expect(dp.json["alasanTidakBisa"]).toBeUndefined();
     const daftar = await minta(host, "GET", "/api/lingkaran");
     expect(daftar.json["dimiliki"]).toEqual([
       {
