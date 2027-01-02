@@ -7,11 +7,16 @@
 //   - AU-I-08 (a)(b)(c): `anonimkan_akun` untuk pengajuan AJUAN, Mitra AKTIF, Franchise AKTIF; lingkaran tetap
 //     benar (regresi T-075a); SECURITY DEFINER + search_path dipertahankan; role app tetap tanpa EXECUTE.
 //   - CHECK & FK komposit (§3.1–§3.4), upsert bersyarat (B4), urutan kunci advisory `akun-usaha:{akun}` (§3.8).
+//   - Review T-082a1: O1 alasan cabut netral saat hapus akun, O4 rujukan AKTIF sah, O5 DO block prasyarat, O6
+//     kedua pemenang balapan A1 ∥ hapus + write-skew REPEATABLE READ.
 // Jalan bila DATABASE_URL_TEST diisi. SEMUA DATA FIKTIF.
 import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { sql } from "drizzle-orm";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { buatDb, tutupDb, type Db } from "./koneksi.js";
+import { buatDb, FOLDER_MIGRASI, tutupDb, type Db } from "./koneksi.js";
 import {
   bacaFlagPengajuanMitra,
   cabutAkunUsaha,
@@ -232,6 +237,27 @@ describe.skipIf(!URL_ADMIN)(
     });
 
     describe("AU-I-09 trigger akun_usaha_selaras (role app)", () => {
+      it("O5: DO block prasyarat migrasi lolos pada data bersih dan gagal bila ada akun bukan PERORANGAN tanpa akun_usaha", async () => {
+        // Tes PERTAMA di berkas: belum ada akun usaha sah, jadi kondisi sama dengan DB sebelum migrasi 0040.
+        const isi = readFileSync(join(FOLDER_MIGRASI, "0040_akun_usaha_t082a1.sql"), "utf8");
+        const blok = isi.split("--> statement-breakpoint").find((x) => x.includes("DO $$"));
+        expect(blok).toBeDefined();
+        await akun();
+        await q(app, blok ?? "");
+        const g = await gagal(
+          tx(app, [
+            [
+              `INSERT INTO akun (nomor_hp_e164, hp_hmac, hp_hmac_kunci_versi, hp_terverifikasi_pada, jenis_pelanggan)
+                 VALUES ($1, $2, 1, now(), 'MITRA_GROSIR')`,
+              [`+62813993${String(++nomor).padStart(5, "0")}`, randomBytes(16)],
+            ],
+            [blok ?? ""],
+          ]),
+        );
+        expect(g.code).toBe("23514");
+        expect(g.teks).toMatch(/T-082a1: 1 akun ber-jenis_pelanggan bukan PERORANGAN/);
+      });
+
       it("UPDATE jenis_pelanggan saja (SQL manual) → gagal commit 23514 akun_usaha_selaras, untuk MITRA_GROSIR dan FRANCHISE", async () => {
         const a = await akun();
         for (const jenis of ["MITRA_GROSIR", "FRANCHISE"]) {
@@ -301,6 +327,87 @@ describe.skipIf(!URL_ADMIN)(
         expect(g2.code).toBe("23514");
       });
 
+      it("O4: akun_usaha AKTIF wajib merujuk pengajuan DIVERIFIKASI / outlet AKTIF; mengubah rujukan sendirian → gagal commit; cabut lengkap → lolos", async () => {
+        // (i) Pengajuan masih AJUAN.
+        const a = await akun();
+        const pa = await pengajuan(a, "AJUAN");
+        const g1 = await gagal(
+          tx(app, [
+            [`UPDATE akun SET jenis_pelanggan = 'MITRA_GROSIR' WHERE id = $1`, [a]],
+            [
+              `INSERT INTO akun_usaha (akun_id, jenis, status, pengajuan_mitra_id, aktif_sejak)
+                 VALUES ($1, 'MITRA_GROSIR', 'AKTIF', $2, now())`,
+              [a, pa],
+            ],
+          ]),
+        );
+        expect(g1.code).toBe("23514");
+        expect(g1.teks).toMatch(/tanpa pengajuan DIVERIFIKASI/);
+        // (ii) Mitra AKTIF: pengajuan dicabut tanpa mencabut akun_usaha.
+        const { a: m, p } = await mitraAktif();
+        const g2 = await gagal(
+          tx(app, [[`UPDATE pengajuan_mitra SET status = 'DICABUT' WHERE id = $1`, [p]]]),
+        );
+        expect(g2.teks).toMatch(/tanpa pengajuan DIVERIFIKASI/);
+        // (iii) Franchise AKTIF: outlet dicabut / dipindah akun tanpa mencabut akun_usaha.
+        const f = await akun();
+        const o = await outlet(f);
+        expect(await aktifkan(f, { jenis: "FRANCHISE", outletFranchiseId: o })).toBe("OK");
+        const g3 = await gagal(
+          tx(app, [
+            [
+              `UPDATE outlet_franchise SET status = 'DICABUT', dicabut_pada = now(), dicabut_oleh = $2,
+                      alasan_cabut = 'Uji cabut outlet' WHERE id = $1`,
+              [o, adminId],
+            ],
+          ]),
+        );
+        expect(g3.teks).toMatch(/tanpa outlet AKTIF/);
+        // (iv) Cabut lengkap (A4): akun_usaha + pengajuan + akun di satu transaksi → lolos.
+        await tx(app, [
+          [
+            `UPDATE akun_usaha SET status = 'DICABUT', dicabut_pada = now(), dicabut_oleh = $2,
+                    alasan_cabut = 'Uji cabut lengkap' WHERE akun_id = $1`,
+            [m, adminId],
+          ],
+          [`UPDATE pengajuan_mitra SET status = 'DICABUT' WHERE id = $1`, [p]],
+          [`UPDATE akun SET jenis_pelanggan = 'PERORANGAN' WHERE id = $1`, [m]],
+        ]);
+        expect(await jenisPelanggan(m)).toBe("PERORANGAN");
+      });
+
+      it("O6 write-skew: REPEATABLE READ akun→MITRA_GROSIR ∥ REPEATABLE READ akun_usaha→AKTIF, commit dua urutan → keduanya ditolak", async () => {
+        for (const duluan of ["akun", "usaha"] as const) {
+          const a = await akun();
+          const p = await pengajuan(a, "DIVERIFIKASI");
+          const k1 = await app.$client.connect();
+          const k2 = await app.$client.connect();
+          try {
+            await k1.query("BEGIN ISOLATION LEVEL REPEATABLE READ");
+            await k2.query("BEGIN ISOLATION LEVEL REPEATABLE READ");
+            await k1.query(`UPDATE akun SET jenis_pelanggan = 'MITRA_GROSIR' WHERE id = $1`, [a]);
+            await k2.query(
+              `INSERT INTO akun_usaha (akun_id, jenis, status, pengajuan_mitra_id, aktif_sejak)
+                 VALUES ($1, 'MITRA_GROSIR', 'AKTIF', $2, now())`,
+              [a, p],
+            );
+            const urutan = duluan === "akun" ? [k1, k2] : [k2, k1];
+            for (const k of urutan) {
+              const g = await gagal(k.query("COMMIT"));
+              expect(g.code).toBe("23514");
+              expect(g.teks).toMatch(/akun_usaha_selaras/);
+            }
+          } finally {
+            await k1.query("ROLLBACK").catch(() => undefined);
+            await k2.query("ROLLBACK").catch(() => undefined);
+            k1.release();
+            k2.release();
+          }
+          expect(await jenisPelanggan(a)).toBe("PERORANGAN");
+          expect(await q(app, `SELECT 1 FROM akun_usaha WHERE akun_id = $1`, [a])).toEqual([]);
+        }
+      });
+
       it("percobaan melewati trigger sebagai role app ditolak: DISABLE TRIGGER, DROP TRIGGER, session_replication_role, ganti fungsi", async () => {
         for (const s of [
           `ALTER TABLE akun DISABLE TRIGGER akun_usaha_selaras`,
@@ -323,6 +430,8 @@ describe.skipIf(!URL_ADMIN)(
         ).toEqual([
           { t: "akun", e: "O", d: true, i: true },
           { t: "akun_usaha", e: "O", d: true, i: true },
+          { t: "outlet_franchise", e: "O", d: true, i: true },
+          { t: "pengajuan_mitra", e: "O", d: true, i: true },
         ]);
       });
 
@@ -627,6 +736,18 @@ describe.skipIf(!URL_ADMIN)(
     describe("AU-I-08 anonimkan_akun (pemilik fungsi = migrator)", () => {
       const anonimkan = (a: string) => q(mig, `SELECT anonimkan_akun($1)`, [a]);
 
+      /** Kode grup 6 karakter dari abjad kode_link (tanpa 0/1/I/O), unik per pemanggilan. */
+      const kodeLink = () => {
+        const abjad = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+        let n = ++nomor * 7919 + 54321;
+        let k = "";
+        for (let i = 0; i < 6; i++) {
+          k += abjad[n % 32] ?? "A";
+          n = Math.floor(n / 32);
+        }
+        return k;
+      };
+
       async function lingkaranMilik(pemilik: string, anggota: string) {
         const slot = await satu(
           app,
@@ -638,7 +759,7 @@ describe.skipIf(!URL_ADMIN)(
           app,
           `INSERT INTO grup (kode_link, host_akun_id, zona_id, slot_kirim_id, gudang_id, status, tagihan_diterbitkan_pada)
          VALUES ($1, $2, $3, $4, $5, 'HARGA_TERKUNCI', now()) RETURNING id`,
-          [`AU${String(nomor).padStart(4, "2")}`.slice(0, 6), pemilik, zona, slot, gudang],
+          [kodeLink(), pemilik, zona, slot, gudang],
         );
         const l = await satu(
           app,
@@ -838,16 +959,28 @@ describe.skipIf(!URL_ADMIN)(
         expect(await jenisPelanggan(a)).toBe("PERORANGAN");
       });
 
-      it("aktifkan Mitra (jalur repo A1) ∥ anonimkan_akun, 25 putaran: tanpa 40P01; hapus menang → AKUN_TIDAK_AKTIF; aktifkan menang → hapus mencabut & commit", async () => {
+      it("aktifkan Mitra (jalur repo A1) ∥ anonimkan_akun, 25 putaran: tanpa 40P01; hapus menang → AKUN_TIDAK_AKTIF; aktifkan menang → hapus mencabut & commit; KEDUA hasil terjadi", async () => {
         let menangHapus = 0;
         let menangAktif = 0;
+        const tunda = <T>(ms: number, f: () => Promise<T>) =>
+          new Promise<T>((ok, tolak) => setTimeout(() => void f().then(ok, tolak), ms));
         for (let i = 0; i < 25; i++) {
           const a = await akun(`Balap ${String(i)}`);
           const p = await pengajuan(a, "DIVERIFIKASI");
-          const [r1, r2] = await Promise.allSettled([
-            aktifkan(a, { jenis: "MITRA_GROSIR", pengajuanMitraId: p }),
-            anonimkan(a),
-          ]);
+          // Giliran berselang: putaran genap aktifkan dimulai dulu, ganjil hapus akun dulu; jeda 0–4 ms (balapan
+          // nyata) dan 50 ms tiap putaran ke-5 (memastikan kedua pemenang muncul, O6).
+          const jeda = i % 5 === 4 ? 50 : i % 5;
+          const [r1, r2] = await Promise.allSettled(
+            i % 2 === 0
+              ? [
+                  aktifkan(a, { jenis: "MITRA_GROSIR", pengajuanMitraId: p }),
+                  tunda(jeda, () => anonimkan(a)),
+                ]
+              : [
+                  tunda(jeda, () => aktifkan(a, { jenis: "MITRA_GROSIR", pengajuanMitraId: p })),
+                  anonimkan(a),
+                ],
+          );
           expect(r2.status).toBe("fulfilled");
           if (r1.status === "rejected") {
             expect(galatPg(r1.reason).teks).toMatch(/AKUN_TIDAK_AKTIF/);
@@ -865,6 +998,67 @@ describe.skipIf(!URL_ADMIN)(
           ).toEqual([{ status: "DIHAPUS", jenis_pelanggan: "PERORANGAN" }]);
         }
         expect(menangHapus + menangAktif).toBe(25);
+        expect(menangHapus).toBeGreaterThanOrEqual(1);
+        expect(menangAktif).toBeGreaterThanOrEqual(1);
+      });
+
+      it("O1 (CWE-359): baris akun_usaha & outlet yang SUDAH DICABUT admin → alasan_cabut diganti penanda netral AKUN_DIHAPUS; jejak admin tetap", async () => {
+        const rahasia = "Alasan admin berisi data pribadi fiktif: Bu Sari, Jl. Mawar 7";
+        // Mitra dicabut admin (jalur A4) lalu hapus akun.
+        const { a: m } = await mitraAktif("Mitra Dicabut");
+        await denganKunciAkunUsaha(app, m, async (t) => {
+          expect(
+            await cabutAkunUsaha(t, {
+              akunId: m,
+              dicabutOleh: adminId,
+              alasan: rahasia,
+              sekarang: new Date(),
+            }),
+          ).toBe("OK");
+          await t.execute(
+            sql`UPDATE pengajuan_mitra SET status = 'DICABUT' WHERE akun_id = ${m} AND status = 'DIVERIFIKASI'`,
+          );
+          await selaraskanJenisPelanggan(t, m, { wajibAkunAktif: false });
+        });
+        // Franchise: outlet dicabut admin (jalur F-3) lalu hapus akun.
+        const f = await akun("Franchise Dicabut");
+        const o = await outlet(f);
+        expect(await aktifkan(f, { jenis: "FRANCHISE", outletFranchiseId: o })).toBe("OK");
+        await tx(app, [
+          [
+            `UPDATE akun_usaha SET status = 'DICABUT', dicabut_pada = now(), dicabut_oleh = $2, alasan_cabut = $3
+               WHERE akun_id = $1`,
+            [f, adminId, rahasia],
+          ],
+          [
+            `UPDATE outlet_franchise SET status = 'DICABUT', dicabut_pada = now(), dicabut_oleh = $2, alasan_cabut = $3
+               WHERE id = $1`,
+            [o, adminId, rahasia],
+          ],
+          [`UPDATE akun SET jenis_pelanggan = 'PERORANGAN' WHERE id = $1`, [f]],
+        ]);
+        await anonimkan(m);
+        await anonimkan(f);
+        expect(
+          await q(
+            app,
+            `SELECT akun_id AS id, alasan_cabut, dicabut_oleh FROM akun_usaha WHERE akun_id = ANY($1)
+             UNION ALL SELECT id, alasan_cabut, dicabut_oleh FROM outlet_franchise WHERE id = $2 ORDER BY 1`,
+            [[m, f], o],
+          ),
+        ).toEqual(
+          [m, f, o]
+            .sort()
+            .map((id) => ({ id, alasan_cabut: "AKUN_DIHAPUS", dicabut_oleh: adminId })),
+        );
+        expect(
+          await q(
+            app,
+            `SELECT count(*)::int AS n FROM akun_usaha WHERE alasan_cabut = $1
+             UNION ALL SELECT count(*)::int FROM outlet_franchise WHERE alasan_cabut = $1`,
+            [rahasia],
+          ),
+        ).toEqual([{ n: 0 }, { n: 0 }]);
       });
     });
   },

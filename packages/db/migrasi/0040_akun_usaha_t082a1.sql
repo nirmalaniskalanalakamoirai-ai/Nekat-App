@@ -1,5 +1,5 @@
 -- T-082a1 Akun usaha: skema & anonimisasi (docs/spec/T-081-akun-usaha.md v0.3.1 §3.1–§3.4, §3.6, §3.8, §16).
--- EXPAND-ONLY: 4 tabel baru, 1 fungsi + 2 constraint trigger baru, CHECK lama diperluas (pola DROP … ADD … NOT VALID
+-- EXPAND-ONLY: 4 tabel baru, 1 fungsi + 4 constraint trigger baru, CHECK lama diperluas (pola DROP … ADD … NOT VALID
 -- lalu VALIDATE, sama dengan `outbox_jenis` 0022), 2 izin baru, dan `CREATE OR REPLACE anonimkan_akun` di atas versi
 -- 0038 (T-075a). Tidak ada kolom lama yang dihapus/diubah tipenya, tidak ada backfill, TIDAK ADA baris `konfigurasi`
 -- (`mitra.pengajuan_aktif` kosong = fitur mati, gagal tertutup). Tanpa angka bisnis (aturan 4).
@@ -20,6 +20,9 @@
 --      jenis `akun_usaha` AKTIF, selain itu 'PERORANGAN'. Pembacaan biasa tanpa kunci; ketepatan terhadap tulisan
 --      bersamaan dijamin advisory `akun-usaha:{akun}` di semua jalur tulis (§3.8). DELETE ikut diperiksa (spec
 --      hanya INSERT/UPDATE): tanpa itu menghapus baris AKTIF meninggalkan akun ber-harga B2B tanpa jangkar.
+--      Pertahanan berlapis (O4): baris AKTIF wajib merujuk pengajuan DIVERIFIKASI / outlet AKTIF milik akun itu
+--      (trigger yang sama juga pada UPDATE status/akun_id `pengajuan_mitra` & `outlet_franchise`).
+--   0. DO block prasyarat (O5): migrasi gagal bila sudah ada akun ber-jenis_pelanggan bukan PERORANGAN.
 --   6. CHECK diperluas: `dokumen_legal.jenis` + 'SK_MITRA', `antrean_tinjauan.jenis` + 'PENGAJUAN_MITRA',
 --      `outbox.jenis` + 'HAPUS_BERKAS'. `JENIS_LEGAL` aplikasi (gerbang F-23 pembeli) TIDAK diubah di sini (T-082a3).
 --   7. Izin `mitra.lihat` (owner, admin, operasional_senior, cs) dan `mitra.verifikasi` (owner, admin,
@@ -27,6 +30,21 @@
 --   8. `anonimkan_akun`: isi 0038 dipertahankan persis; langkah (b) ditambahkan SETELAH kunci lingkaran dan
 --      SEBELUM UPDATE akun; UPDATE akun ikut mereset `jenis_pelanggan = 'PERORANGAN'`.
 -- Semua fungsi baru: `SET search_path = pg_catalog, public, pg_temp` (CWE-426, T-056).
+
+-- 0. Prasyarat data (O5): sebelum tabel jangkar ada, tidak boleh ada akun ber-jenis usaha (tanpa akun_usaha, trigger
+--    selaras akan menolak setiap UPDATE berikutnya pada akun itu). Gagal = migrasi berhenti; bereskan data dulu.
+DO $$
+DECLARE
+  n bigint;
+BEGIN
+  SELECT count(*) INTO n FROM akun WHERE jenis_pelanggan <> 'PERORANGAN';
+  IF n > 0 THEN
+    RAISE EXCEPTION 'T-082a1: % akun ber-jenis_pelanggan bukan PERORANGAN tanpa baris akun_usaha; bereskan sebelum migrasi', n
+      USING ERRCODE = 'check_violation';
+  END IF;
+END
+$$;
+--> statement-breakpoint
 
 -- 1. pengajuan_mitra -----------------------------------------------------------------------------------------
 CREATE TABLE "pengajuan_mitra" (
@@ -299,6 +317,7 @@ DECLARE
   a uuid;
   jp text;
   harap text;
+  u record;
 BEGIN
   IF TG_TABLE_NAME = 'akun' THEN
     ids := ARRAY[NEW.id];
@@ -310,14 +329,26 @@ BEGIN
     ids := ARRAY[NEW.akun_id];
   END IF;
   FOREACH a IN ARRAY ids LOOP
+    CONTINUE WHEN a IS NULL;
     SELECT ak.jenis_pelanggan INTO jp FROM public.akun ak WHERE ak.id = a;
     CONTINUE WHEN NOT FOUND;
-    harap := NULL;
-    SELECT CASE WHEN au.status = 'AKTIF' THEN au.jenis ELSE 'PERORANGAN' END INTO harap
+    SELECT au.jenis, au.status, au.pengajuan_mitra_id, au.outlet_franchise_id INTO u
       FROM public.akun_usaha au WHERE au.akun_id = a;
-    harap := COALESCE(harap, 'PERORANGAN');
+    harap := CASE WHEN FOUND AND u.status = 'AKTIF' THEN u.jenis ELSE 'PERORANGAN' END;
     IF jp IS DISTINCT FROM harap THEN
       RAISE EXCEPTION 'akun_usaha_selaras: akun.jenis_pelanggan (%) tidak sesuai status akun_usaha (%)', jp, harap
+        USING ERRCODE = 'check_violation', CONSTRAINT = 'akun_usaha_selaras';
+    END IF;
+    -- O4 (pertahanan berlapis): status usaha AKTIF hanya dengan rujukan yang masih sah — pengajuan DIVERIFIKASI
+    -- (Mitra) atau outlet AKTIF milik akun itu (Franchise).
+    IF harap = 'MITRA_GROSIR' AND NOT EXISTS (
+         SELECT 1 FROM public.pengajuan_mitra p WHERE p.id = u.pengajuan_mitra_id AND p.status = 'DIVERIFIKASI') THEN
+      RAISE EXCEPTION 'akun_usaha_selaras: akun_usaha AKTIF MITRA_GROSIR tanpa pengajuan DIVERIFIKASI'
+        USING ERRCODE = 'check_violation', CONSTRAINT = 'akun_usaha_selaras';
+    ELSIF harap = 'FRANCHISE' AND NOT EXISTS (
+         SELECT 1 FROM public.outlet_franchise o
+          WHERE o.id = u.outlet_franchise_id AND o.status = 'AKTIF' AND o.akun_id = a) THEN
+      RAISE EXCEPTION 'akun_usaha_selaras: akun_usaha AKTIF FRANCHISE tanpa outlet AKTIF'
         USING ERRCODE = 'check_violation', CONSTRAINT = 'akun_usaha_selaras';
     END IF;
   END LOOP;
@@ -330,6 +361,15 @@ CREATE CONSTRAINT TRIGGER "akun_usaha_selaras" AFTER INSERT OR UPDATE OR DELETE 
   FOR EACH ROW EXECUTE FUNCTION akun_usaha_selaras();
 --> statement-breakpoint
 CREATE CONSTRAINT TRIGGER "akun_usaha_selaras" AFTER INSERT OR UPDATE OF jenis_pelanggan ON "akun"
+  DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW EXECUTE FUNCTION akun_usaha_selaras();
+--> statement-breakpoint
+-- O4: pengajuan/outlet rujukan yang berubah status (mis. DIVERIFIKASI → DICABUT tanpa mencabut akun_usaha) ikut dicek.
+CREATE CONSTRAINT TRIGGER "akun_usaha_selaras" AFTER UPDATE OF status, akun_id ON "pengajuan_mitra"
+  DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW EXECUTE FUNCTION akun_usaha_selaras();
+--> statement-breakpoint
+CREATE CONSTRAINT TRIGGER "akun_usaha_selaras" AFTER UPDATE OF status, akun_id ON "outlet_franchise"
   DEFERRABLE INITIALLY DEFERRED
   FOR EACH ROW EXECUTE FUNCTION akun_usaha_selaras();
 --> statement-breakpoint
@@ -388,7 +428,8 @@ INSERT INTO "peran_izin" ("peran_kode", "izin_kode")
 --    (b) Pengajuan AJUAN/PERLU_PERBAIKAN → DITARIK; DIVERIFIKASI → DICABUT (mesin status §4.1: status usaha
 --        dicabut); PII semua pengajuan akun di-NULL-kan, `nama_usaha` → '[dihapus]'. Foto belum dihapus → outbox
 --        HAPUS_BERKAS (idempoten per kunci objek) + `dihapus_pada`. `akun_usaha`/outlet AKTIF → DICABUT dengan
---        `alasan_cabut = 'AKUN_DIHAPUS'`, `dicabut_oleh` NULL. UPDATE akun ikut `jenis_pelanggan = 'PERORANGAN'`
+--        `alasan_cabut = 'AKUN_DIHAPUS'`, `dicabut_oleh` NULL. Baris yang SUDAH DICABUT admin: `alasan_cabut` → 'AKUN_DIHAPUS'
+--        (O1, CWE-359; teks alasan admin bisa memuat data pribadi). UPDATE akun ikut `jenis_pelanggan = 'PERORANGAN'`
 --        (tanpa ini `akun_usaha_selaras` menggagalkan commit hapus akun Mitra/Franchise).
 CREATE OR REPLACE FUNCTION anonimkan_akun(p_akun_id uuid) RETURNS void
 LANGUAGE plpgsql
@@ -412,6 +453,12 @@ BEGIN
   UPDATE outlet_franchise SET status = 'DICABUT', dicabut_pada = now(), dicabut_oleh = NULL,
                               alasan_cabut = 'AKUN_DIHAPUS', versi = versi + 1
    WHERE akun_id = p_akun_id AND status = 'AKTIF';
+  -- O1 (CWE-359): alasan cabut admin yang sudah ada (teks bebas, bisa memuat data pribadi) diganti penanda netral.
+  --    `dicabut_oleh`/`dicabut_pada` tetap (jejak admin).
+  UPDATE akun_usaha SET alasan_cabut = 'AKUN_DIHAPUS', versi = versi + 1
+   WHERE akun_id = p_akun_id AND status = 'DICABUT' AND alasan_cabut <> 'AKUN_DIHAPUS';
+  UPDATE outlet_franchise SET alasan_cabut = 'AKUN_DIHAPUS', versi = versi + 1
+   WHERE akun_id = p_akun_id AND status = 'DICABUT' AND alasan_cabut <> 'AKUN_DIHAPUS';
   UPDATE pengajuan_mitra
      SET status = CASE WHEN status = 'DIVERIFIKASI' THEN 'DICABUT'
                        WHEN status IN ('AJUAN', 'PERLU_PERBAIKAN') THEN 'DITARIK'
