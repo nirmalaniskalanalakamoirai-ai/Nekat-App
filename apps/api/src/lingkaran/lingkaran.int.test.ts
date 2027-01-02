@@ -1232,7 +1232,7 @@ describe.skipIf(!URL_ADMIN)("T-075a Lingkaran Belanja (PostgreSQL nyata)", () =>
       ).toBe(0);
     }
     expect(await referensiDihapus()).toBe(0);
-  });
+  }, 60_000);
 
   it("LB-I-34: trigger gagal (simulasi) → hapus akun ikut rollback; status akun tetap", async () => {
     const p = await akunDb("Pemilik");
@@ -1283,7 +1283,7 @@ describe.skipIf(!URL_ADMIN)("T-075a Lingkaran Belanja (PostgreSQL nyata)", () =>
       { pemilik_akun_id: w2 },
     ]);
     expect(await referensiDihapus()).toBe(0);
-  });
+  }, 60_000);
 
   it("LB-I-36 (H-B14) urutan 2: pemilik keluar lebih dulu memegang akun pewaris FOR SHARE; anonimkan_akun(pewaris) menunggu lalu trigger menghapus lingkaran (tanpa kandidat lain); tanpa 40P01", async () => {
     const p = await akunDb("Pemilik");
@@ -1311,7 +1311,7 @@ describe.skipIf(!URL_ADMIN)("T-075a Lingkaran Belanja (PostgreSQL nyata)", () =>
     }
     expect(await angka(`SELECT count(*)::int AS n FROM lingkaran WHERE id = $1`, [lid])).toBe(0);
     expect(await referensiDihapus()).toBe(0);
-  });
+  }, 60_000);
 
   it("LB-I-37: pemilik baru dihapus saat lingkaran M sedang dipindahkan kepadanya → anonimkan_akun menunggu, lalu trigger memindahkan M ke anggota AKTIF berikutnya; tanpa deadlock", async () => {
     const p = await akunDb("Pemilik");
@@ -1344,7 +1344,7 @@ describe.skipIf(!URL_ADMIN)("T-075a Lingkaran Belanja (PostgreSQL nyata)", () =>
       await q(`SELECT jenis, aktor FROM log_audit WHERE ref_id = $1 ORDER BY id`, [lid]),
     ).toEqual([{ jenis: "LINGKARAN_PEMILIK_PINDAH", aktor: "PENGGUNA" }]);
     expect(await referensiDihapus()).toBe(0);
-  });
+  }, 60_000);
 
   /** Jalankan dua aksi paralel dengan jeda acak kecil (penghalang longgar); kumpulkan SQLSTATE galat pg. */
   async function paralel(aksi: (() => Promise<unknown>)[], kodePg: string[]): Promise<void> {
@@ -1581,7 +1581,7 @@ describe.skipIf(!URL_ADMIN)("T-075a Lingkaran Belanja (PostgreSQL nyata)", () =>
       `SELECT data::text AS d, aktor FROM log_audit WHERE ref_jenis = 'lingkaran'`,
     );
     for (const r of au) for (const a of akun) expect(String(r["d"])).not.toContain(a);
-  });
+  }, 60_000);
 
   it("LB-I-43: respons rute lingkaran tidak memuat id akun, nomor HP, alamat, atau isi keranjang", () => {
     expect(responsLingkaran.length).toBeGreaterThan(50);

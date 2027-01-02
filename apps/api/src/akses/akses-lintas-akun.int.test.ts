@@ -66,7 +66,7 @@ import {
 } from "@nekat/domain";
 import type { KonfigLokasi } from "@nekat/shared";
 import { randomBytes, randomUUID } from "node:crypto";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it as itVitest } from "vitest";
 import { buatAdminBaru } from "../admin/buat-admin.js";
 import { COOKIE_PRA, COOKIE_SESI } from "../admin/http-util.js";
 import { buatRahasiaTotp, kodeTotp, langkahTotp } from "../admin/kripto.js";
@@ -327,6 +327,25 @@ const IDOR: Readonly<Record<string, SpekIdor>> = {
   },
 };
 
+/**
+ * `it` berkas ini = `it` vitest + afterEach yang MENUNGGU badan tes sebelumnya benar-benar selesai. Vitest tidak
+ * membatalkan badan tes yang melewati batas waktu: tanpa penantian ini permintaan HTTP sisanya tetap berjalan dan
+ * efeknya (log_admin, stok) bocor ke tes berikutnya (T-090: TC-MG-018c habis waktu 5 dtk → TC-MG-018 melihat
+ * log_admin 2 → 4). Tes berat (banyak skenario HTTP berurutan) tetap WAJIB memberi batas waktu eksplisit.
+ */
+let badanTesTerakhir: Promise<unknown> = Promise.resolve();
+const it = (nama: string, badan: () => unknown, batasMs?: number): void => {
+  itVitest(
+    nama,
+    () => {
+      const hasil = badan();
+      badanTesTerakhir = Promise.resolve(hasil);
+      return hasil;
+    },
+    batasMs,
+  );
+};
+
 describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQL nyata)", () => {
   let db: Db;
   const namaDb = `nekat_uji_akses_${randomBytes(4).toString("hex")}`;
@@ -339,6 +358,10 @@ describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQ
   const q = async (s: string, p: unknown[] = []) =>
     (await db.$client.query<Record<string, unknown>>(s, p)).rows;
   const satu = async (s: string, p: unknown[] = []) => String((await q(s, p))[0]?.["id"]);
+
+  afterEach(async () => {
+    await badanTesTerakhir.catch(() => undefined);
+  }, 60_000);
 
   let A: SesiPembeli;
   let B: SesiPembeli;
@@ -1398,7 +1421,7 @@ describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQ
         throw new Error(`${kunci}: ${(e as Error).message}`, { cause: e });
       }
     }
-  });
+  }, 60_000);
 
   it("TC-MG-018 (M10): setiap rute GLOBAL → TERBATAS yang memegang SEMUA izin 403 identik dengan tanpa izin, tanpa efek; admin SEMUA tidak terdampak", async () => {
     const global = rute(
@@ -1475,7 +1498,7 @@ describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQ
       jenis: "TERBATAS",
       gudang: [{ id: v("g2"), kode: "g-akses-2", nama: "Gudang Uji Akses 2" }],
     });
-  });
+  }, 60_000);
 
   it("T-078b IDOR lintas gudang: pesanan, picking, pengiriman, kontak milik gudang A oleh admin gudang B → 403 identik, tanpa efek/log (MG-03: izin dipegang, tetap dibatasi)", async () => {
     const [grup] = await q(`SELECT id FROM grup WHERE kode_link = $1`, [milikA.kodeTerbit]);
@@ -1529,7 +1552,7 @@ describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQ
     }
     expect(gagal).toEqual([]);
     expect(await jejakOps()).toBe(sebelum);
-  });
+  }, 60_000);
 
   it("TC-MG-019: TERBATAS nol cakupan → GET /gudang 403 TANPA_IZIN + alert sekali per hari; cakupan dipulihkan → langsung berlaku", async () => {
     const alert = async () =>
@@ -1554,7 +1577,7 @@ describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQ
       );
     }
     expect((await mintaJson(adminOps, "GET", "/api/admin/gudang")).statusCode).toBe(200);
-  });
+  }, 60_000);
 
   it("TC-G12-20: semua rute admin bersesi tanpa sesi → 401; dengan cookie pembeli → 401", async () => {
     const admin = rute((k) => k.jenis === "ADMIN_SESI" || k.jenis === "ADMIN_IZIN");
