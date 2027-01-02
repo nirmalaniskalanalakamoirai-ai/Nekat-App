@@ -12,6 +12,7 @@ import {
   normalPath,
   RUTE_OPSIONAL,
   RUTE_ROOT,
+  selisihCakupan,
   uraiPohonRute,
   type RuteTerdaftar,
 } from "./inventaris-rute.test-util.js";
@@ -41,7 +42,11 @@ async function rakitDanDaftar(opsi: OpsiApp = {}) {
   const daftar: RuteTerdaftar[] = [];
   // Rute plugin didaftarkan saat `ready()` → tertangkap hook ini. Rute root dicek lewat printRoutes.
   app.addHook("onRoute", (o) => {
-    const cfg = (o.config ?? {}) as { izinAdmin?: string; publikAdmin?: boolean };
+    const cfg = (o.config ?? {}) as {
+      izinAdmin?: string;
+      publikAdmin?: boolean;
+      cakupanGudang?: string;
+    };
     for (const method of ([] as string[]).concat(o.method)) {
       daftar.push({
         kunci: `${method} ${o.url}`,
@@ -49,6 +54,7 @@ async function rakitDanDaftar(opsi: OpsiApp = {}) {
         url: o.url,
         izinAdmin: cfg.izinAdmin,
         publikAdmin: cfg.publikAdmin === true,
+        cakupanGudang: cfg.cakupanGudang,
       });
     }
   });
@@ -116,8 +122,67 @@ describe.each(RAKITAN)(
       }
       expect(salah).toEqual([]);
     });
+
+    it("TC-MG-020 (T-078b): kelas cakupan inventaris = config.cakupanGudang runtime setiap rute terdaftar", async () => {
+      const { daftar } = await rakitDanDaftar(opsi);
+      expect(selisihCakupan(daftar, INVENTARIS_RUTE)).toEqual([]);
+      // Setiap rute admin bersesi diklasifikasi eksplisit.
+      for (const r of daftar.filter(
+        (x) => x.url.startsWith("/api/admin/") && x.method !== "HEAD",
+      )) {
+        const k = INVENTARIS_RUTE[r.kunci];
+        if (k?.jenis === "ADMIN_SESI" || k?.jenis === "ADMIN_IZIN") {
+          expect(["GLOBAL", "GUDANG", "DIRI"], r.kunci).toContain(k.cakupan);
+        }
+      }
+    });
   },
 );
+
+describe("TC-MG-020 (T-078b) pembanding cakupan inventaris vs config runtime", () => {
+  const rute = (kunci: string, cakupanGudang?: string) => {
+    const [method = "", url = ""] = kunci.split(" ");
+    return { kunci, method, url, izinAdmin: undefined, publikAdmin: false, cakupanGudang };
+  };
+  const inv = {
+    "GET /api/admin/a": { jenis: "ADMIN_IZIN", izin: "x.y", cakupan: "GUDANG" },
+    "GET /api/admin/b": { jenis: "ADMIN_IZIN", izin: "x.y", cakupan: "GLOBAL" },
+    "GET /api/admin/saya": { jenis: "ADMIN_SESI", alasan: "profil", cakupan: "DIRI" },
+    "GET /api/zona": { jenis: "PUBLIK", alasan: "publik uji" },
+  } as const;
+
+  it("cocok → kosong; undefined = GLOBAL", () => {
+    expect(
+      selisihCakupan(
+        [
+          rute("GET /api/admin/a", "GUDANG"),
+          rute("GET /api/admin/b"),
+          rute("GET /api/admin/saya", "DIRI"),
+          rute("GET /api/zona"),
+        ],
+        inv,
+      ),
+    ).toEqual([]);
+  });
+
+  it("inventaris ≠ config runtime → gagal (dua arah)", () => {
+    expect(selisihCakupan([rute("GET /api/admin/a")], inv)).toEqual([
+      "GET /api/admin/a: cakupan config=GLOBAL inventaris=GUDANG",
+    ]);
+    expect(selisihCakupan([rute("GET /api/admin/b", "GUDANG")], inv)).toEqual([
+      "GET /api/admin/b: cakupan config=GUDANG inventaris=GLOBAL",
+    ]);
+    expect(selisihCakupan([rute("GET /api/admin/saya")], inv)).toHaveLength(1);
+  });
+
+  it("rute admin tanpa entri inventaris → gagal; nilai config tidak sah → gagal; rute publik bercakupan → gagal", () => {
+    expect(selisihCakupan([rute("GET /api/admin/baru")], inv)).toEqual([
+      "GET /api/admin/baru: rute admin tanpa entri inventaris (kelas cakupan wajib)",
+    ]);
+    expect(selisihCakupan([rute("GET /api/admin/a", "SEMUA")], inv)[0]).toMatch(/tidak sah/);
+    expect(selisihCakupan([rute("GET /api/zona", "GUDANG")], inv)[0]).toMatch(/PUBLIK/);
+  });
+});
 
 describe("T-044 API-G12 inventaris rute (M10)", () => {
   it("T-057: RUTE_OPSIONAL hanya memuat rute yang ada di inventaris; rute DEV_TOKEN selalu opsional", () => {

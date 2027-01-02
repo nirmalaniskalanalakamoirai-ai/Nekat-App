@@ -67,9 +67,13 @@ export function samarkanUrlLog(url: string): string {
   // `/api/grup/saya` (T-027) bukan kode: dibiarkan agar log tetap bisa dibaca.
   // T-075a: id lingkaran juga disamarkan (`/api/lingkaran/[id]`; `tawaran` bukan id) agar baris log akses yang
   // memuat id lingkaran tidak pernah ada.
-  return tanpaQuery
-    .replace(/^\/+api\/+grup\/+(?!saya(?:\/|$))[^/?]+/i, "/api/grup/[kode]")
-    .replace(/^\/+api\/+lingkaran\/+(?!tawaran(?:\/|$))[^/?]+/i, "/api/lingkaran/[id]");
+  return (
+    tanpaQuery
+      .replace(/^\/+api\/+grup\/+(?!saya(?:\/|$))[^/?]+/i, "/api/grup/[kode]")
+      .replace(/^\/+api\/+lingkaran\/+(?!tawaran(?:\/|$))[^/?]+/i, "/api/lingkaran/[id]")
+      // T-075b: id undangan juga disamarkan.
+      .replace(/^\/+api\/+undangan\/+[^/?]+/i, "/api/undangan/[id]")
+  );
 }
 
 /** Serializer `req` log akses: seperti bawaan Fastify, dengan URL disamarkan. */

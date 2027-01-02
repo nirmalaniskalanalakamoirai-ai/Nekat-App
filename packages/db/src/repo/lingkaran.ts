@@ -1,19 +1,43 @@
-// Repositori Lingkaran Belanja (T-075a, port `RepoLingkaran`; docs/spec/T-074-lingkaran-belanja.md v0.3).
-// WF-1 simpan, WF-2 jawab tawaran / keluar, WF-4 pemilik keluar, bacaan GET.
+// Repositori Lingkaran Belanja (T-075a/T-075b, port `RepoLingkaran`; docs/spec/T-074-lingkaran-belanja.md v0.3).
+// WF-1 simpan, WF-2 jawab tawaran / keluar, WF-4 pemilik keluar, bacaan GET (T-075a); WF-3 "Belanja Bareng lagi",
+// WF-5 daftar/tolak undangan (T-075b; terima = gabung T-022a, kait di repo/grup.ts).
 //
 // Urutan kunci (pembayaran.md §3.5 butir 5, posisi lingkaran T-075a):
 //   - `lingkaran` SELALU kunci pertama di transaksi yang menyentuhnya (WF-2, WF-4; `anonimkan_akun` sesudah
 //     advisory global `anonimkan_akun`). WF-1 belum punya lingkaran: `grup` FOR UPDATE → … → insert lingkaran.
 //   - Sesudah lingkaran: advisory `lingkaran-akun:{akun sesi}` (menserialkan hitungan Σ dimiliki + SETUJU per akun
 //     agar `LINGKARAN_MAKS_PER_AKUN` tepat) → `akun` sesi FOR SHARE → baris `anggota_lingkaran`/`undangan_grup`.
+//   - WF-3 (T-075b): `lingkaran` FOR UPDATE → [idempotensi, syarat, slot: baca tanpa kunci] → inti `buatGrupDalamTx`
+//     T-022a (slot_kirim FOR SHARE → advisory akun × slot → grup/peserta → akun host FOR SHARE) → `grup_lingkaran` →
+//     `akun` calon penerima FOR SHARE dalam SATU pernyataan urut id → baca ulang status & keanggotaan →
+//     `undangan_grup` (daun, hanya baris milik grup baru).
+//   - WF-5 tolak: hanya `undangan_grup` FOR UPDATE (baris milik sesi); grup/slot/peserta dibaca tanpa kunci.
 //   - WF-4 (pewaris): TIDAK ada kunci baris `anggota_lingkaran` sebelum `akun` kandidat FOR SHARE; status & baris
 //     anggota dibaca ULANG setelah kunci didapat (LB-I-36). Prosedur sama dengan `lingkaran_pindah_pemilik` (SQL,
 //     dipakai trigger hapus akun).
 // Batas (`LINGKARAN_MAKS_*`) dihitung di DB di bawah kunci, bukan di limiter memori (RC-5).
 // Privasi: tidak ada id akun di hasil; `log_audit` tanpa id akun (LB-03); tanpa nama lingkaran di log.
-import { randomInt } from "node:crypto";
+import { randomBytes, randomInt } from "node:crypto";
 import {
   acakUrutan,
+  batasGabung,
+  galatGrup,
+  golongkanAnggota,
+  grupUlangIdempoten,
+  keadaanUndangan,
+  keputusanWaUndangan,
+  pilihSlotBelanjaLagi,
+  ringkasUndangan,
+  slotPenuh,
+  STATUS_GRUP_AKHIR,
+  STATUS_PENGUMPULAN,
+  kandidatSlotSah,
+  slotLolosWaktu,
+  zonaAcuan,
+  type GolonganAnggotaUndangan,
+  type KandidatSlotBelanjaLagi,
+  type RiwayatZona,
+  type UndanganSaya,
   batasSimpanSetuju,
   cekBatasAnggota,
   cekBatasPerAkun,
@@ -33,6 +57,7 @@ import {
   type BatasLingkaran,
   type DaftarLingkaranSaya,
   type DetailLingkaran,
+  type HasilBelanjaLagiRepo,
   type HasilKeluarLingkaran,
   type HasilPersetujuanLingkaran,
   type HasilSimpanLingkaran,
@@ -43,7 +68,15 @@ import {
 import { sql, type SQL } from "drizzle-orm";
 import type { Db } from "../koneksi.js";
 import { STATUS_PESERTA_NONAKTIF } from "../skema/index.js";
-import { statusPersetujuanAkun } from "./persetujuan-legal.js";
+import { muatanSlotGram } from "./checkout.js";
+import {
+  bacaKonfigurasi,
+  buatGrupDalamTx,
+  keadaanAnggotaDalamTx,
+  punyaGrupDiSlot,
+  selesaikanTujuan,
+} from "./grup.js";
+import { statusPersetujuanAkun, sudahSetujuSk } from "./persetujuan-legal.js";
 
 type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 type Pembaca = Db | Tx;
@@ -54,6 +87,18 @@ const daftarSql = (nilai: readonly string[]) =>
 const GRUP_BERHASIL = daftarSql(STATUS_GRUP_BERHASIL);
 const PESERTA_TANPA_TAWARAN = daftarSql(STATUS_PESERTA_TANPA_TAWARAN);
 const PESERTA_NONAKTIF = daftarSql(STATUS_PESERTA_NONAKTIF);
+const GRUP_AKHIR = daftarSql(STATUS_GRUP_AKHIR);
+const GRUP_PENGUMPULAN = daftarSql(STATUS_PENGUMPULAN);
+
+/** Batas teknis jumlah undangan yang dibaca `GET /api/undangan` (terbaru dulu; bukan angka bisnis). */
+export const MAKS_UNDANGAN_DIBACA = 50;
+
+/** Daftar uuid untuk `IN (...)` (parameter terikat, bukan teks mentah). Pemanggil menjamin tidak kosong. */
+const daftarId = (ids: readonly string[]) =>
+  sql.join(
+    ids.map((i) => sql`${i}::uuid`),
+    sql`, `,
+  );
 
 async function baris<T>(tx: Pembaca, q: SQL): Promise<T[]> {
   return (await tx.execute(q)).rows as T[];
@@ -321,10 +366,19 @@ export interface OpsiRepoLingkaran {
    */
   readonly penghalang?: {
     readonly pewarisTerkunci?: (akunIdKandidat: string) => Promise<void>;
+    /** T-075b LB-I-22: WF-3 sesudah slot dipilih (langkah 7), sebelum `buatGrup` (langkah 8). */
+    readonly slotDipilih?: (slotKirimId: string) => Promise<void>;
+    /** T-075b LB-I-54: WF-3 sesudah calon penerima dibaca, sebelum akun mereka dikunci FOR SHARE (langkah 10). */
+    readonly calonTerbaca?: (akunIdCalon: readonly string[]) => Promise<void>;
+    /** T-075b LB-I-54 urutan 2: WF-3 sesudah akun calon dikunci FOR SHARE, sebelum dibaca ulang. */
+    readonly calonTerkunci?: (akunIdCalon: readonly string[]) => Promise<void>;
   };
+  /** Sumber byte acak kode grup (bawaan CSPRNG; sama dengan `OpsiRepoGrup.acak`). */
+  readonly acak?: (n: number) => Uint8Array;
 }
 
 export function buatRepoLingkaran(db: Db, opsi: OpsiRepoLingkaran = {}): RepoLingkaran {
+  const acak = opsi.acak ?? ((n: number) => randomBytes(n));
   async function simpanSekali(m: Parameters<RepoLingkaran["simpan"]>[0]) {
     return db.transaction(async (tx): Promise<HasilSimpanLingkaran> => {
       // 2. grup FOR UPDATE via kode; pemanggil host hidup.
@@ -432,7 +486,7 @@ export function buatRepoLingkaran(db: Db, opsi: OpsiRepoLingkaran = {}): RepoLin
         sql`SELECT ak.nama_panggilan FROM anggota_lingkaran a JOIN akun ak ON ak.id = a.akun_id
              WHERE a.lingkaran_id = ${lingkaranId} AND a.status = 'SETUJU'`,
       );
-      let alasan: AlasanTidakBisaBelanjaLagi = "BELUM_TERSEDIA";
+      let alasan: AlasanTidakBisaBelanjaLagi | null = null;
       if (a.akses !== "PEMILIK") alasan = "BUKAN_PEMILIK";
       else {
         const [ak] = await baris<{ status: string }>(
@@ -454,8 +508,8 @@ export function buatRepoLingkaran(db: Db, opsi: OpsiRepoLingkaran = {}): RepoLin
           (n) => randomInt(n),
         ),
         jumlahAnggota: r.jumlahAnggota,
-        // "Belanja Bareng lagi" dibangun T-075b: selalu false di T-075a.
-        bisaBelanjaLagi: false,
+        // T-075b: petunjuk tampilan saja; slot, zona, dan S&K diperiksa ulang di dalam kunci saat menekan.
+        bisaBelanjaLagi: alasan === null,
         alasanTidakBisa: alasan,
       };
     },
@@ -571,5 +625,433 @@ export function buatRepoLingkaran(db: Db, opsi: OpsiRepoLingkaran = {}): RepoLin
         return { keluar: true, pemilikDipindah: false, lingkaranDihapus: false };
       });
     },
+
+    belanjaLagi(m) {
+      return db.transaction((tx) => belanjaLagiDalamTx(tx, m, acak, opsi.penghalang));
+    },
+
+    async daftarUndangan(m): Promise<readonly UndanganSaya[]> {
+      const konfig = await bacaKonfigurasi(db);
+      const daftar = await baris<BarisUndangan>(
+        db,
+        sql`${pilihUndangan(m.akunId)}
+             WHERE u.akun_id = ${m.akunId} AND u.status IN ('TERKIRIM', 'DITERIMA')
+             ORDER BY u.dibuat_pada DESC, u.id DESC LIMIT ${MAKS_UNDANGAN_DIBACA}`,
+      );
+      return daftar.flatMap((b): UndanganSaya[] => {
+        const keadaan = keadaanUndangan(keUndanganUntukKeadaan(b), m.sekarang, konfig);
+        if (keadaan === null) return [];
+        const cutOff = new Date(b.cut_off_pada);
+        return [
+          {
+            id: b.id,
+            lingkaran:
+              b.lingkaran_id === null
+                ? null
+                : {
+                    nama: namaLingkaranTampil(b.nama_lingkaran, b.nama_pemilik),
+                    samaranPemilik: namaSamaran(b.nama_pemilik),
+                  },
+            grup: {
+              kode: b.kode,
+              slot: {
+                id: b.slot_id,
+                tanggal: b.tanggal,
+                mulai: b.mulai,
+                selesai: b.selesai,
+                cutOffPada: cutOff,
+                status: b.status_slot,
+              },
+              jamTutup: batasGabung(cutOff, konfig),
+            },
+            keadaan,
+          },
+        ];
+      });
+    },
+
+    async tolakUndangan(m) {
+      const konfig = await bacaKonfigurasi(db);
+      return db.transaction(async (tx) => {
+        // Kunci DAUN: hanya baris undangan milik sesi (M10: id tidak pernah jadi pengaman sendirian).
+        const [b] = await baris<BarisUndangan>(
+          tx,
+          sql`${pilihUndangan(m.akunId)}
+               WHERE u.id = ${m.undanganId} AND u.akun_id = ${m.akunId} FOR UPDATE OF u`,
+        );
+        if (!b) throw galatLingkaran("UNDANGAN_TIDAK_DITEMUKAN");
+        const keadaan = keadaanUndangan(keUndanganUntukKeadaan(b), m.sekarang, konfig);
+        if (keadaan === "DITERIMA") throw galatLingkaran("UNDANGAN_SUDAH_DITERIMA");
+        // DITOLAK / DIBATALKAN (null) atau kedaluwarsa → 200 tanpa perubahan (idempoten).
+        if (keadaan === null || keadaan === "KEDALUWARSA") return { berubah: false };
+        await tx.execute(
+          sql`UPDATE undangan_grup SET status = 'DITOLAK', diputus_pada = ${m.sekarang}
+               WHERE id = ${b.id} AND status = 'TERKIRIM'`,
+        );
+        return { berubah: true };
+      });
+    },
   };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// T-075b: undangan (WF-5) & "Belanja Bareng lagi" (WF-3)
+// ---------------------------------------------------------------------------------------------------------------
+
+interface BarisUndangan {
+  id: string;
+  status: string;
+  lingkaran_id: string | null;
+  nama_lingkaran: string | null;
+  nama_pemilik: string | null;
+  kode: string;
+  status_grup: string;
+  tagihan_terbit: boolean;
+  slot_id: string;
+  tanggal: string;
+  mulai: string;
+  selesai: string;
+  cut_off_pada: Date;
+  status_slot: string;
+  sudah_peserta: boolean;
+  bentrok: boolean;
+}
+
+/** SELECT undangan + grup + slot + lingkaran (nama tampilan dihitung saat baca) dari sudut pandang akun sesi. */
+const pilihUndangan = (akunId: string) => sql`
+  SELECT u.id, u.status, u.lingkaran_id, l.nama AS nama_lingkaran, pk.nama_panggilan AS nama_pemilik,
+         g.kode_link AS kode, g.status AS status_grup, (g.tagihan_diterbitkan_pada IS NOT NULL) AS tagihan_terbit,
+         s.id AS slot_id, s.tanggal::text AS tanggal, s.mulai::text AS mulai, s.selesai::text AS selesai,
+         s.cut_off_pada, s.status AS status_slot,
+         EXISTS (SELECT 1 FROM peserta_grup p
+                  WHERE p.grup_id = g.id AND p.akun_id = ${akunId} AND p.status NOT IN (${PESERTA_NONAKTIF})
+                ) AS sudah_peserta,
+         EXISTS (SELECT 1 FROM peserta_grup p JOIN grup g2 ON g2.id = p.grup_id
+                  WHERE p.akun_id = ${akunId} AND g2.slot_kirim_id = g.slot_kirim_id AND g2.id <> g.id
+                    AND p.status NOT IN (${PESERTA_NONAKTIF}) AND g2.status NOT IN (${GRUP_AKHIR})
+                ) AS bentrok
+    FROM undangan_grup u
+    JOIN grup g ON g.id = u.grup_id
+    JOIN slot_kirim s ON s.id = g.slot_kirim_id
+    LEFT JOIN lingkaran l ON l.id = u.lingkaran_id
+    LEFT JOIN akun pk ON pk.id = l.pemilik_akun_id`;
+
+const keUndanganUntukKeadaan = (b: BarisUndangan) => ({
+  status: b.status,
+  grupStatus: b.status_grup,
+  tagihanTerbit: b.tagihan_terbit,
+  cutOffPada: new Date(b.cut_off_pada),
+  sudahPeserta: b.sudah_peserta,
+  punyaGrupLainDiSlot: b.bentrok,
+});
+
+/** Satu transaksi WF-3 (§6.3). Langkah bernomor = tabel §6.3. */
+async function belanjaLagiDalamTx(
+  tx: Tx,
+  m: Parameters<RepoLingkaran["belanjaLagi"]>[0],
+  acak: (n: number) => Uint8Array,
+  penghalang: OpsiRepoLingkaran["penghalang"],
+): Promise<HasilBelanjaLagiRepo> {
+  // 2. Pra-cek akses TANPA kunci (audit O3): akun luar / anggota tidak pernah mengambil `lingkaran` FOR UPDATE
+  //    (tidak bisa menahan pemilik atau hapus akun). Lalu `lingkaran` FOR UPDATE (kunci pertama) + cek ULANG di bawah
+  //    kunci (pemilik bisa berpindah di antaranya). Tidak berhak → 404 identik; anggota/calon → 403 BUKAN_PEMILIK.
+  const pra = await aksesLingkaran(tx, m.akunId, m.lingkaranId, false);
+  if (!pra) throw galatLingkaran("LINGKARAN_TIDAK_DITEMUKAN");
+  if (pra.akses !== "PEMILIK") throw galatLingkaran("BUKAN_PEMILIK");
+  const a = await aksesLingkaran(tx, m.akunId, m.lingkaranId, true);
+  if (!a) throw galatLingkaran("LINGKARAN_TIDAK_DITEMUKAN");
+  if (a.akses !== "PEMILIK") throw galatLingkaran("BUKAN_PEMILIK");
+  const L = m.lingkaranId;
+  const [lz] = await baris<{ zona_id: string }>(
+    tx,
+    sql`SELECT zona_id FROM lingkaran WHERE id = ${L}`,
+  );
+  const zonaLingkaran = lz?.zona_id ?? "";
+
+  // 3. Idempotensi SEBELUM pemilihan slot, tanpa memandang `slotKirimId` (H-B08).
+  const ulang = await baris<{
+    grup_id: string;
+    status: string;
+    tagihan_terbit: boolean;
+    host: string | null;
+  }>(
+    tx,
+    sql`SELECT g.id AS grup_id, g.status, (g.tagihan_diterbitkan_pada IS NOT NULL) AS tagihan_terbit,
+               (SELECT p.akun_id FROM peserta_grup p
+                 WHERE p.grup_id = g.id AND p.peran = 'HOST' AND p.status NOT IN (${PESERTA_NONAKTIF})
+                 ORDER BY p.id LIMIT 1) AS host
+          FROM grup_lingkaran gl JOIN grup g ON g.id = gl.grup_id
+         WHERE gl.lingkaran_id = ${L} AND gl.asal = 'ULANG' AND g.status IN (${GRUP_PENGUMPULAN})`,
+  );
+  const ada = grupUlangIdempoten(
+    ulang.map((u) => ({
+      grupId: u.grup_id,
+      status: u.status,
+      tagihanTerbit: u.tagihan_terbit,
+      hostHidupAkunId: u.host,
+    })),
+    m.akunId,
+  );
+  if (ada !== null) {
+    const diundang = await baris<{ nama_panggilan: string | null }>(
+      tx,
+      sql`SELECT ak.nama_panggilan FROM undangan_grup u JOIN akun ak ON ak.id = u.akun_id
+           WHERE u.grup_id = ${ada}`,
+    );
+    const [jejak] = await baris<{ data: { bedaZona?: unknown; belumBisa?: unknown } | null }>(
+      tx,
+      sql`SELECT data FROM log_audit
+           WHERE jenis = 'LINGKARAN_BELANJA_LAGI' AND ref_jenis = 'grup' AND ref_id = ${ada}
+           ORDER BY id DESC LIMIT 1`,
+    );
+    const hitung = (v: unknown) => (typeof v === "number" && Number.isSafeInteger(v) ? v : 0);
+    return {
+      hasil: "SUDAH_ADA",
+      keadaan: await keadaanAnggotaDalamTx(tx, ada, m.akunId),
+      undangan: {
+        diundang: acakUrutan(
+          diundang.map((d) => namaSamaran(d.nama_panggilan)),
+          (n) => randomInt(n),
+        ),
+        bedaZona: hitung(jejak?.data?.bedaZona),
+        belumBisa: hitung(jejak?.data?.belumBisa),
+      },
+      wa: null,
+    };
+  }
+
+  // 4. Pemilik AKTIF + F-23 (tanpa kunci baru di sini; `buatGrup` mengunci akun FOR SHARE & memeriksa ulang).
+  const [pemilik] = await baris<{ status: string }>(
+    tx,
+    sql`SELECT status FROM akun WHERE id = ${m.akunId}`,
+  );
+  if (pemilik?.status !== "AKTIF") throw galatLingkaran("AKUN_DIBEKUKAN");
+  if (!(await sudahSetujuSk(tx, m.akunId, m.sekarang))) throw galatLingkaran("BELUM_SETUJU_SK");
+
+  // 5. ≥ 1 anggota SETUJU.
+  if ((await jumlahSetuju(tx, L)) === 0) throw galatLingkaran("LINGKARAN_KOSONG");
+
+  // 6. Zona tujuan pemilik = zona lingkaran (LB-06).
+  const tujuan = await selesaikanTujuan(tx, m.akunId, m.tujuan);
+  if (tujuan.zonaId === null) throw galatGrup("LUAR_ZONA");
+  if (tujuan.zonaId !== zonaLingkaran) throw galatLingkaran("LINGKARAN_BEDA_ZONA");
+
+  // 7. Slot (dibaca tanpa kunci; `buatGrup` memeriksa ulang di bawah slot_kirim FOR SHARE). Env kosong → 503.
+  if (m.batas.maksUlangPerSlot === null) throw galatLingkaran("LINGKARAN_BELUM_SIAP");
+  const slotMentah = await baris<{
+    id: string;
+    zona_id: string;
+    status: string;
+    cut_off_pada: Date;
+    kapasitas: string | null;
+  }>(
+    tx,
+    m.slotKirimId === null
+      ? sql`SELECT id, zona_id, status, cut_off_pada, kapasitas_gram::text AS kapasitas FROM slot_kirim
+             WHERE zona_id = ${zonaLingkaran} AND status = 'DIBUKA' AND cut_off_pada > ${m.sekarang}
+             ORDER BY cut_off_pada, id`
+      : sql`SELECT id, zona_id, status, cut_off_pada, kapasitas_gram::text AS kapasitas FROM slot_kirim
+             WHERE id = ${m.slotKirimId} AND zona_id = ${zonaLingkaran}`,
+  );
+  // Lazy (urut cut_off_pada, id = urutan `pilihSlotBelanjaLagi`): syarat murah dulu, kueri kapasitas / batas ULANG /
+  // U-03 hanya untuk slot yang masih mungkin; berhenti di kandidat sah pertama.
+  const opsiSlot = {
+    sekarang: m.sekarang,
+    konfig: m.konfig,
+    maksUlangPerSlot: m.batas.maksUlangPerSlot,
+  };
+  const kandidatDari = async (s: (typeof slotMentah)[number]): Promise<KandidatSlotBelanjaLagi> => {
+    const [u] = await baris<{ n: number }>(
+      tx,
+      sql`SELECT count(*)::int AS n FROM grup_lingkaran gl JOIN grup g ON g.id = gl.grup_id
+           WHERE gl.lingkaran_id = ${L} AND gl.asal = 'ULANG' AND g.slot_kirim_id = ${s.id}`,
+    );
+    return {
+      slot: { id: s.id, zonaId: s.zona_id, status: s.status, cutOffPada: new Date(s.cut_off_pada) },
+      penuh: s.kapasitas !== null && slotPenuh(Number(s.kapasitas), await muatanSlotGram(tx, s.id)),
+      pemilikPunyaGrup: await punyaGrupDiSlot(tx, m.akunId, s.id),
+      jumlahUlang: u?.n ?? 0,
+    };
+  };
+  let slotId: string | null = null;
+  if (m.slotKirimId !== null) {
+    const s = slotMentah[0];
+    slotId = pilihSlotBelanjaLagi(s ? [await kandidatDari(s)] : [], {
+      ...opsiSlot,
+      slotKirimId: m.slotKirimId,
+    });
+  } else {
+    for (const s of slotMentah) {
+      const dasar = {
+        id: s.id,
+        zonaId: s.zona_id,
+        status: s.status,
+        cutOffPada: new Date(s.cut_off_pada),
+      };
+      if (!slotLolosWaktu(dasar, m.sekarang, m.konfig)) continue;
+      const k = await kandidatDari(s);
+      if (kandidatSlotSah(k, opsiSlot)) {
+        slotId = k.slot.id;
+        break;
+      }
+    }
+    if (slotId === null) throw galatLingkaran("TIDAK_ADA_SLOT");
+  }
+  await penghalang?.slotDipilih?.(slotId);
+
+  // 8. Inti buat grup T-022a di transaksi yang sama (galat T-022a diteruskan; rollback penuh).
+  const keadaan = await buatGrupDalamTx(
+    tx,
+    {
+      akunId: m.akunId,
+      slotKirimId: slotId,
+      tujuan: m.tujuan,
+      sekarang: m.sekarang,
+      konfig: m.konfig,
+    },
+    acak,
+  );
+  const G = keadaan.grup.id;
+
+  // 9. Tautan ULANG.
+  await tx.execute(
+    sql`INSERT INTO grup_lingkaran (grup_id, lingkaran_id, asal) VALUES (${G}, ${L}, 'ULANG')`,
+  );
+
+  // 10. Calon penerima (dibaca tanpa kunci) → akun calon FOR SHARE (satu pernyataan, urut id) → baca ulang.
+  const anggota = await baris<{ akun_id: string; status: string; nama_panggilan: string | null }>(
+    tx,
+    sql`SELECT a.akun_id, ak.status, ak.nama_panggilan FROM anggota_lingkaran a JOIN akun ak ON ak.id = a.akun_id
+         WHERE a.lingkaran_id = ${L} AND a.status = 'SETUJU' ORDER BY a.akun_id`,
+  );
+  const zonaAkun = await zonaAcuanAnggota(
+    tx,
+    anggota.map((x) => x.akun_id),
+  );
+  // U-03 anggota dalam SATU kueri (aturan sama dengan `punyaGrupDiSlot`: peserta hidup, grup belum final).
+  const sibuk = new Set(
+    anggota.length === 0
+      ? []
+      : (
+          await baris<{ akun_id: string }>(
+            tx,
+            sql`SELECT DISTINCT p.akun_id FROM peserta_grup p JOIN grup g ON g.id = p.grup_id
+                 WHERE p.akun_id IN (${daftarId(anggota.map((x) => x.akun_id))})
+                   AND g.slot_kirim_id = ${slotId}
+                   AND p.status NOT IN (${PESERTA_NONAKTIF}) AND g.status NOT IN (${GRUP_AKHIR})`,
+          )
+        ).map((r) => r.akun_id),
+  );
+  const golongan = new Map<string, GolonganAnggotaUndangan>();
+  for (const x of anggota) {
+    golongan.set(
+      x.akun_id,
+      golongkanAnggota({
+        akunAktif: x.status === "AKTIF",
+        zonaAcuan: zonaAkun.get(x.akun_id) ?? null,
+        zonaGrup: keadaan.grup.zonaId,
+        punyaGrupDiSlot: sibuk.has(x.akun_id),
+      }),
+    );
+  }
+  const calon = anggota.filter((x) => golongan.get(x.akun_id) === "DIUNDANG").map((x) => x.akun_id);
+  await penghalang?.calonTerbaca?.(calon);
+  const nama = new Map(anggota.map((x) => [x.akun_id, x.nama_panggilan]));
+  if (calon.length > 0) {
+    // N2: tanpa kunci ini undangan yang belum commit tidak terlihat oleh DELETE trigger hapus akun calon.
+    await tx.execute(
+      sql`SELECT id FROM akun WHERE id IN (${daftarId(calon)}) ORDER BY id FOR SHARE`,
+    );
+    await penghalang?.calonTerkunci?.(calon);
+    const ulangBaca = await baris<{
+      id: string;
+      status: string;
+      anggota: boolean;
+      nama: string | null;
+    }>(
+      tx,
+      sql`SELECT ak.id, ak.status, ak.nama_panggilan AS nama, EXISTS (
+                 SELECT 1 FROM anggota_lingkaran a
+                  WHERE a.lingkaran_id = ${L} AND a.akun_id = ak.id AND a.status = 'SETUJU') AS anggota
+            FROM akun ak WHERE ak.id IN (${daftarId(calon)})`,
+    );
+    const sah = new Map(ulangBaca.map((r) => [r.id, r]));
+    for (const id of calon) {
+      const r = sah.get(id);
+      if (!r?.anggota)
+        golongan.delete(id); // keluar / dihapus di antara baca & kunci: tidak dihitung
+      else if (r.status !== "AKTIF") golongan.set(id, "BELUM_BISA");
+      else nama.set(id, r.nama);
+    }
+  }
+  const penerima = calon.filter((id) => golongan.get(id) === "DIUNDANG");
+  let ditulis = 0;
+  if (penerima.length > 0) {
+    const hasilInsert = await baris<{ akun_id: string }>(
+      tx,
+      sql`INSERT INTO undangan_grup (grup_id, akun_id, lingkaran_id)
+          SELECT ${G}::uuid, x, ${L}::uuid FROM unnest(ARRAY[${daftarId(penerima)}]) AS x
+          ON CONFLICT (grup_id, akun_id) DO NOTHING RETURNING akun_id`,
+    );
+    ditulis = hasilInsert.length;
+  }
+  const ringkas = ringkasUndangan(
+    [...golongan.entries()].map(([id, g]) => ({
+      golongan: g,
+      samaran: namaSamaran(nama.get(id) ?? null),
+    })),
+  );
+
+  // 11. WA gerbang G1 (§8): di T-075 selalu "log saja" (tanpa outbox; pemanggil mencatat log terstruktur).
+  const keputusan = keputusanWaUndangan(
+    await nilaiKonfig(tx, KUNCI_KONFIG_LINGKARAN.templateUndanganDisetujui),
+  );
+
+  // 12. Audit (hitungan saja, tanpa id akun).
+  await tx.execute(
+    sql`INSERT INTO log_audit (jenis, aktor, ref_jenis, ref_id, data)
+        VALUES ('LINGKARAN_BELANJA_LAGI', 'PENGGUNA', 'grup', ${G}, ${JSON.stringify({
+          lingkaranId: L,
+          diundang: ringkas.diundang.length,
+          bedaZona: ringkas.bedaZona,
+          belumBisa: ringkas.belumBisa,
+        })}::jsonb)`,
+  );
+  return {
+    hasil: "BARU",
+    keadaan,
+    undangan: { ...ringkas, diundang: acakUrutan(ringkas.diundang, (n) => randomInt(n)) },
+    wa: { keputusan, jumlah: ditulis },
+  };
+}
+
+/** Zona acuan per akun (LB-05): keikutsertaan grup / pesanan individu terbaru (seri → id terbesar). */
+async function zonaAcuanAnggota(
+  tx: Tx,
+  akunIds: readonly string[],
+): Promise<ReadonlyMap<string, string | null>> {
+  const hasil = new Map<string, string | null>();
+  if (akunIds.length === 0) return hasil;
+  const riwayat = await baris<{ akun_id: string; zona_id: string; waktu: Date; id: string }>(
+    tx,
+    sql`SELECT * FROM (
+          SELECT DISTINCT ON (p.akun_id) p.akun_id, g.zona_id, p.bergabung_pada AS waktu, p.id::text AS id
+            FROM peserta_grup p JOIN grup g ON g.id = p.grup_id
+           WHERE p.akun_id IN (${daftarId(akunIds)})
+           ORDER BY p.akun_id, p.bergabung_pada DESC, p.id DESC) pg
+        UNION ALL
+        SELECT * FROM (
+          SELECT DISTINCT ON (pi.akun_id) pi.akun_id, pi.zona_id, pi.dibuat_pada AS waktu, pi.invoice_id::text AS id
+            FROM pesanan_individu pi
+           WHERE pi.akun_id IN (${daftarId(akunIds)})
+           ORDER BY pi.akun_id, pi.dibuat_pada DESC, pi.invoice_id DESC) pi`,
+  );
+  const per = new Map<string, RiwayatZona[]>();
+  for (const r of riwayat) {
+    const d = per.get(r.akun_id) ?? [];
+    d.push({ zonaId: r.zona_id, waktu: new Date(r.waktu), id: r.id });
+    per.set(r.akun_id, d);
+  }
+  for (const id of akunIds) hasil.set(id, zonaAcuan(per.get(id) ?? []));
+  return hasil;
 }

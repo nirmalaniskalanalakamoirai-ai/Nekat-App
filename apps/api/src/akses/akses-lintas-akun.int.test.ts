@@ -9,6 +9,10 @@
 //     SEMUA izin kecuali izin rute itu → 403 TANPA_IZIN; ADMIN_SESI: admin tanpa izin apa pun tetap lolos.
 // Tabel permintaan per rute di bawah WAJIB mencakup setiap rute PEMBELI_ID di inventaris (dicek), jadi rute
 // ber-id baru tanpa skenario lintas akun membuat tes gagal.
+// T-078b (ADR-0002 K4, MG-I7): admin TERBATAS (`operasional_gudang`, cakupan gudang B): setiap rute GLOBAL → 403
+// IDENTIK dengan tanpa izin walau SEMUA izin dipegang (TC-MG-018); IDOR lintas gudang untuk stok, pesanan,
+// picking, pengiriman, kontak → 403 tanpa efek & tanpa log; setiap rute GUDANG WAJIB punya skenario lintas gudang
+// di `LINTAS_GUDANG` (dicek), mis. GET /gudang hanya gudang cakupan (TC-MG-019).
 // Jalan bila DATABASE_URL_TEST diisi. SEMUA DATA FIKTIF (harga/modal/tarif = angka uji, bukan angka NEKAT).
 import { GatewayPalsu, LogGateway } from "@nekat/adapters";
 import {
@@ -45,6 +49,7 @@ import {
   buatRepoSaldo,
   buatRepoMintaBatalAnggota,
   buatRepoStatusPesanan,
+  gantiPeranAdmin,
   hashIsiLegal,
   jalankanMigrasi,
   jalankanSeed,
@@ -152,6 +157,7 @@ interface MilikA {
   readonly alamatId: string;
   readonly pesananIndividuId: string; // T-051: invoice pesanan individu A
   readonly lingkaranId: string; // T-075a: lingkaran milik A (dari grup terbit A)
+  readonly undanganId: string; // T-075b: undangan milik A (untuk grup terbit yang A ikuti)
 }
 
 /**
@@ -175,6 +181,7 @@ const BUKAN_ID: MilikA = {
   alamatId: "0190f1a2-0000-7000-8000-00000000a0a3",
   pesananIndividuId: "0190f1a2-0000-7000-8000-00000000a0a4",
   lingkaranId: "0190f1a2-0000-7000-8000-00000000a0a5",
+  undanganId: "0190f1a2-0000-7000-8000-00000000a0a6",
 };
 
 const IDOR: Readonly<Record<string, SpekIdor>> = {
@@ -298,6 +305,19 @@ const IDOR: Readonly<Record<string, SpekIdor>> = {
     kontrolA: null,
     kontrolSekali: { urutan: 7, status: 200 },
   },
+  // T-075b: pemilik tanpa anggota → 409 LINGKARAN_KOSONG (lolos lapis akses, tanpa efek).
+  "POST /api/lingkaran/:id/belanja-lagi": {
+    minta: (c) => ({
+      url: `/api/lingkaran/${c.lingkaranId}/belanja-lagi`,
+      payload: { tujuan: { jenis: "DROP_POINT", dropPointKode: "dp-akses" } },
+    }),
+    kontrolA: 409,
+  },
+  // T-075b: undangan A untuk grup yang A sudah ikuti → 409 UNDANGAN_SUDAH_DITERIMA (lolos lapis akses, tanpa efek).
+  "POST /api/undangan/:id/tolak": {
+    minta: (c) => ({ url: `/api/undangan/${c.undanganId}/tolak`, payload: {} }),
+    kontrolA: 409,
+  },
   // T-052a: kontrol A memakai alamat SEKALI PAKAI miliknya (alamat fixture A tetap utuh).
   "DELETE /api/alamat/:id": {
     minta: (c) => ({ url: `/api/alamat/${c.alamatId}` }),
@@ -326,6 +346,10 @@ describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQ
   const rahasiaOwner = buatRahasiaTotp();
   const rahasiaRbac = buatRahasiaTotp();
   let adminRbac: Record<string, string> = {};
+  // T-078b: admin operasional_gudang (cakupan gudang B saja) + owner (SEMUA).
+  const rahasiaOps = buatRahasiaTotp();
+  let adminOps: Record<string, string> = {};
+  let adminOwner: Record<string, string> = {};
 
   // ---------- Pembantu HTTP ----------
 
@@ -579,6 +603,37 @@ describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQ
       );
       id[`admin-${peran}`] = dibuat.id;
     }
+    // T-078b: gudang B (tanpa zona aktif) + admin operasional_gudang bercakupan gudang B lewat jalur CLI.
+    id["g2"] = await satu(
+      `INSERT INTO gudang (kode_konfig, nama, jenis) VALUES ('g-akses-2', 'Gudang Uji Akses 2', 'CABANG') RETURNING id`,
+    );
+    await q(
+      `INSERT INTO stok_lokasi (sku_id, gudang_id, tersedia, data_pada, disinkron_pada)
+       VALUES ($1, $2, 50000, now(), now())`,
+      [sku, v("g2")],
+    );
+    id["sku"] = sku;
+    id["admin-ops"] = (
+      await buatAdminBaru(
+        repoAuth,
+        KONFIG_UJI,
+        {
+          nama: "Uji Ops Gudang",
+          nomorHpE164: "+6281300004403",
+          peran: "admin",
+          kataSandi: SANDI,
+          rahasiaTotp: rahasiaOps,
+          kodeKonfirmasi: kodeTotp(rahasiaOps, langkahTotp(jamAdmin)),
+        },
+        { sekarang: jamAdmin, scrypt: SCRYPT_UJI },
+      )
+    ).id;
+    await gantiPeranAdmin(db, {
+      adminId: v("admin-ops"),
+      peran: ["operasional_gudang"],
+      oleh: "uji",
+      gudang: ["g-akses-2"],
+    });
     await q(`INSERT INTO peran (kode, nama) VALUES ('uji_rbac', 'Uji RBAC')`);
     await q(`DELETE FROM admin_peran WHERE admin_id = $1`, [v("admin-admin")]);
     await q(`INSERT INTO admin_peran (admin_id, peran_kode) VALUES ($1, 'uji_rbac')`, [
@@ -602,6 +657,13 @@ describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQ
       cacheMs: 0,
     });
     const repoBayar = buatRepoPembayaran(db);
+    // T-075b: layanan grup dengan repo lingkaran ("Belanja Bareng lagi" = jalur buat grup yang sama).
+    const repoLingkaran = buatRepoLingkaran(db);
+    const layananGrup = new LayananGrup({
+      repo: buatRepoGrup(db),
+      katalog,
+      lingkaran: repoLingkaran,
+    });
     app = buatApp({
       logger: false,
       lokasi: LOKASI,
@@ -638,7 +700,7 @@ describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQ
         batasBayarPerAkunPerMenit: 1_000,
       },
       grup: {
-        layanan: new LayananGrup({ repo: buatRepoGrup(db), katalog }),
+        layanan: layananGrup,
         ...auth,
         batas: {
           enumerasiPerAkunPerMenit: 10_000,
@@ -698,9 +760,10 @@ describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQ
       },
       // T-075a: batas lingkaran = angka uji (bukan LB-02).
       lingkaran: {
-        repo: buatRepoLingkaran(db),
+        repo: repoLingkaran,
         batas: { maksAnggota: 50, maksPerAkun: 50, maksUlangPerSlot: 5 },
         originDiizinkan: [],
+        layananGrup,
         ...auth,
       },
       admin: {
@@ -805,8 +868,14 @@ describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQ
        SELECT $1, g.zona_id, g.id FROM grup g WHERE g.kode_link = $2 RETURNING id`,
       [A.akunId, kodeTerbit],
     );
+    const undanganId = await satu(
+      `INSERT INTO undangan_grup (grup_id, akun_id, lingkaran_id)
+       SELECT g.id, $1, $3 FROM grup g WHERE g.kode_link = $2 RETURNING id`,
+      [A.akunId, kodeTerbit, lingkaranId],
+    );
     milikA = {
       lingkaranId,
+      undanganId,
       kodeTerbuka,
       kodeTerbit,
       sj: v("sj"),
@@ -825,6 +894,8 @@ describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQ
     ).toBe(200);
 
     adminRbac = await masukAdmin("+6281300004402", rahasiaRbac);
+    adminOps = await masukAdmin("+6281300004403", rahasiaOps);
+    adminOwner = await masukAdmin("+6281300004401", rahasiaOwner);
   }, 120_000);
 
   afterAll(async () => {
@@ -973,6 +1044,7 @@ describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQ
       milikA.alamatId,
       milikA.pesananIndividuId,
       milikA.lingkaranId,
+      milikA.undanganId,
     ];
     for (const url of [
       "/api/alamat",
@@ -987,6 +1059,7 @@ describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQ
       "/api/akun/ringkasan-aturan",
       "/api/lingkaran",
       "/api/lingkaran/tawaran",
+      "/api/undangan",
     ]) {
       const r = await minta(B, "GET", url);
       expect(r.status, url).toBe(200);
@@ -1122,6 +1195,255 @@ describe.skipIf(!URL_UJI)("T-044 API-G12 akses lintas akun semua rute (PostgreSQ
     );
     expect(pb?.["alamat_id"]).toBeNull();
     expect(await jejakA()).toBe(sebelum);
+  });
+
+  // ---------- T-078b cakupan gudang (MG-I7) ----------
+
+  const BODI_TANPA_IZIN = JSON.stringify({
+    kode: "TANPA_IZIN",
+    pesan: "Peranmu tidak punya akses ke menu ini.",
+  });
+  const mintaJson = (
+    h: Record<string, string>,
+    method: Method,
+    url: string,
+    payload?: Record<string, unknown>,
+  ) =>
+    app.inject({
+      method,
+      url,
+      headers: { ...h, ...(method === "GET" ? {} : { "content-type": "application/json" }) },
+      ...(method === "GET" ? {} : { payload: payload ?? {} }),
+    });
+  /** Jejak efek admin ops: log admin/audit miliknya + stok kedua gudang. */
+  const jejakOps = async () =>
+    JSON.stringify(
+      await q(
+        `SELECT (SELECT count(*) FROM log_admin WHERE admin_id = $1) AS log_admin,
+                (SELECT count(*) FROM log_audit WHERE ref_id = $1::text AND jenis NOT IN
+                   ('LOGIN_ADMIN_BERHASIL', 'ALERT_ADMIN_TANPA_CAKUPAN')) AS log_audit,
+                (SELECT json_agg(json_build_object('g', gudang_id, 't', tersedia) ORDER BY gudang_id)
+                   FROM stok_lokasi WHERE sku_id = $2) AS stok`,
+        [v("admin-ops"), v("sku")],
+      ),
+    );
+
+  /**
+   * Skenario lintas gudang WAJIB untuk setiap rute kelas GUDANG (TC-MG-018c memastikan tabel ini = daftar rute
+   * GUDANG di inventaris). Rute yang dipindah ke GUDANG tanpa skenario di sini → tes gagal.
+   */
+  const LINTAS_GUDANG: Readonly<Record<string, () => Promise<void>>> = {
+    // TC-MG-019: hanya gudang cakupan (+ aktif, jumlahZonaAktif); admin SEMUA melihat semua.
+    "GET /api/admin/gudang": async () => {
+      const t = await mintaJson(adminOps, "GET", "/api/admin/gudang");
+      expect(t.statusCode).toBe(200);
+      expect(t.json<{ gudang: unknown[] }>().gudang).toEqual([
+        {
+          id: v("g2"),
+          kode: "g-akses-2",
+          nama: "Gudang Uji Akses 2",
+          aktif: true,
+          jumlahZonaAktif: 0,
+        },
+      ]);
+      const o = await mintaJson(adminOwner, "GET", "/api/admin/gudang");
+      const semua = o.json<{ gudang: { kode: string; jumlahZonaAktif: number }[] }>().gudang;
+      expect(semua.map((g) => g.kode).sort()).toEqual(["g-akses", "g-akses-2"]);
+      expect(semua.find((g) => g.kode === "g-akses")?.jumlahZonaAktif).toBe(1);
+      expect(t.body).not.toContain(v("g"));
+    },
+  };
+
+  it("TC-MG-018c: tabel skenario lintas gudang mencakup SETIAP rute GUDANG di inventaris; semua skenario lulus", async () => {
+    const gudang = Object.entries(INVENTARIS_RUTE)
+      .filter(
+        ([, k]) => (k.jenis === "ADMIN_IZIN" || k.jenis === "ADMIN_SESI") && k.cakupan === "GUDANG",
+      )
+      .map(([kunci]) => kunci)
+      .sort();
+    expect(gudang.length).toBeGreaterThan(0);
+    expect(Object.keys(LINTAS_GUDANG).sort()).toEqual(gudang);
+    for (const [kunci, skenario] of Object.entries(LINTAS_GUDANG)) {
+      try {
+        await skenario();
+      } catch (e) {
+        throw new Error(`${kunci}: ${(e as Error).message}`, { cause: e });
+      }
+    }
+  });
+
+  it("TC-MG-018 (M10): setiap rute GLOBAL → TERBATAS yang memegang SEMUA izin 403 identik dengan tanpa izin, tanpa efek; admin SEMUA tidak terdampak", async () => {
+    const global = rute(
+      (k) => (k.jenis === "ADMIN_IZIN" || k.jenis === "ADMIN_SESI") && k.cakupan === "GLOBAL",
+    );
+    expect(global.length).toBeGreaterThan(70);
+    // Pembanding: admin tanpa izin di rute ber-izin.
+    await q(`DELETE FROM peran_izin WHERE peran_kode = 'uji_rbac'`);
+    const pembanding = await mintaAdmin(adminRbac, "GET", "/api/admin/stok");
+    expect(pembanding.statusCode).toBe(403);
+    expect(pembanding.body).toBe(BODI_TANPA_IZIN);
+    const sebelum = await jejakOps();
+    const gagal: string[] = [];
+    try {
+      // operasional_gudang sementara memegang SEMUA izin (DB uji ini saja).
+      await q(`INSERT INTO peran_izin (peran_kode, izin_kode)
+               SELECT 'operasional_gudang', kode FROM izin ON CONFLICT DO NOTHING`);
+      for (const r of global) {
+        const res = await mintaAdmin(adminOps, r.method, isiParam(r.path));
+        if (res.statusCode !== 403 || res.body !== pembanding.body) {
+          gagal.push(`${r.kunci} TERBATAS → ${String(res.statusCode)} ${res.body.slice(0, 80)}`);
+        }
+      }
+    } finally {
+      await q(`DELETE FROM peran_izin WHERE peran_kode = 'operasional_gudang'
+                 AND izin_kode NOT IN ('stok.ubah', 'pengiriman.lihat', 'pengiriman.ubah_status',
+                                       'pengiriman.serah_kode', 'pengiriman.unduh_kontak', 'pii.lihat')`);
+    }
+    expect(gagal).toEqual([]);
+    expect(await jejakOps()).toBe(sebelum);
+    // Admin SEMUA (owner) di rute GET yang sama: status PERSIS (id acak → 404, parameter wajib kosong → 400,
+    // repo tak dirangkai di app uji ini → 503); tidak pernah 403.
+    const STATUS_SEMUA: Readonly<Record<string, number>> = {
+      "GET /api/admin/cod/akun/:id": 404,
+      "GET /api/admin/cod/ambang": 200,
+      "GET /api/admin/cod/pesanan/:id": 404,
+      "GET /api/admin/cod/pesanan": 200,
+      "GET /api/admin/cod/retur": 200,
+      "GET /api/admin/cod": 200,
+      "GET /api/admin/grup-opsi": 200,
+      "GET /api/admin/grup/:id": 404,
+      "GET /api/admin/grup": 200,
+      "GET /api/admin/harga/produk/:id": 404,
+      "GET /api/admin/harga": 200,
+      "GET /api/admin/impor-produk/template": 200,
+      "GET /api/admin/kategori": 200,
+      "GET /api/admin/laporan/:tanggal": 400,
+      "GET /api/admin/laporan": 200,
+      "GET /api/admin/log": 200,
+      "GET /api/admin/ongkir": 200,
+      "GET /api/admin/pengiriman/slot/:id": 404,
+      "GET /api/admin/pengiriman/slot": 200,
+      "GET /api/admin/pesanan": 200,
+      "GET /api/admin/produk/:id": 404,
+      "GET /api/admin/produk": 200,
+      "GET /api/admin/promo": 200,
+      "GET /api/admin/slot": 200,
+      "GET /api/admin/stok": 400,
+      "GET /api/admin/tinjauan/:id/operasi": 503,
+      "GET /api/admin/tinjauan": 200,
+    };
+    const getGlobal = global.filter((x) => x.method === "GET");
+    expect(getGlobal.map((r) => r.kunci).sort()).toEqual(Object.keys(STATUS_SEMUA).sort());
+    const statusSemua: Record<string, number> = {};
+    for (const r of getGlobal) {
+      statusSemua[r.kunci] = (await mintaAdmin(adminOwner, r.method, isiParam(r.path))).statusCode;
+    }
+    expect(statusSemua).toEqual(STATUS_SEMUA);
+    // MG-12: /log GLOBAL → operasional_gudang 403.
+    expect((await mintaAdmin(adminOps, "GET", "/api/admin/log")).statusCode).toBe(403);
+    // DIRI tetap lolos: /saya memuat cakupan TERBATAS.
+    const saya = await mintaAdmin(adminOps, "GET", "/api/admin/saya");
+    expect(saya.statusCode).toBe(200);
+    expect(saya.json<{ admin: { cakupan: unknown } }>().admin.cakupan).toEqual({
+      jenis: "TERBATAS",
+      gudang: [{ id: v("g2"), kode: "g-akses-2", nama: "Gudang Uji Akses 2" }],
+    });
+  });
+
+  it("T-078b IDOR lintas gudang: stok, pesanan, picking, pengiriman, kontak milik gudang A oleh admin gudang B → 403 identik, tanpa efek/log (MG-03: izin dipegang, tetap dibatasi)", async () => {
+    const [grup] = await q(`SELECT id FROM grup WHERE kode_link = $1`, [milikA.kodeTerbit]);
+    const grupId = String(grup?.["id"]);
+    const [pk] = await q(`SELECT id, slot_kirim_id FROM paket LIMIT 1`);
+    const paketId = pk ? String(pk["id"]) : randomUUID();
+    const slotPaket = pk ? String(pk["slot_kirim_id"]) : v("slotTerbit");
+    const skenario: [string, Method, string, Record<string, unknown>?][] = [
+      ["stok gudang A", "GET", `/api/admin/stok?gudangId=${v("g")}`],
+      [
+        "stok gudang B (cakupan, rute masih GLOBAL s.d. T-079)",
+        "GET",
+        `/api/admin/stok?gudangId=${v("g2")}`,
+      ],
+      [
+        "ubah stok gudang A",
+        "PUT",
+        "/api/admin/stok",
+        {
+          skuId: v("sku"),
+          gudangId: v("g"),
+          tersedia: 1,
+          tersediaSebelum: 100000,
+          alasan: "uji idor",
+        },
+      ],
+      ["pesanan", "GET", "/api/admin/pesanan"],
+      ["ekspor pesanan", "POST", "/api/admin/pesanan/ekspor", {}],
+      ["pengiriman slot gudang A", "GET", `/api/admin/pengiriman/slot/${v("slotTerbit")}`],
+      [
+        "picking gudang A",
+        "POST",
+        `/api/admin/pengiriman/slot/${v("slotTerbit")}/picking/unduh`,
+        {},
+      ],
+      [
+        "daftar antar berkontak gudang A",
+        "POST",
+        `/api/admin/pengiriman/slot/${v("slotTerbit")}/antar/unduh`,
+        { kontak: true, alasan: "uji idor", kode: "000000" },
+      ],
+      [
+        "status paket gudang A",
+        "POST",
+        `/api/admin/pengiriman/slot/${slotPaket}/paket/${paketId}/status`,
+        { status: "DIKIRIM", alasan: "uji idor" },
+      ],
+      [
+        "kontak paket gudang A",
+        "POST",
+        `/api/admin/pengiriman/slot/${slotPaket}/paket/${paketId}/kontak`,
+        { alasan: "uji idor", kode: "000000" },
+      ],
+      [
+        "kontak peserta grup gudang A",
+        "POST",
+        `/api/admin/grup/${grupId}/peserta/${milikA.pesertaId}/kontak`,
+        { alasan: "uji idor", kode: "000000" },
+      ],
+    ];
+    const sebelum = await jejakOps();
+    const gagal: string[] = [];
+    for (const [label, method, url, payload] of skenario) {
+      const res = await mintaJson(adminOps, method, url, payload);
+      if (res.statusCode !== 403 || res.body !== BODI_TANPA_IZIN) {
+        gagal.push(`${label} → ${String(res.statusCode)} ${res.body.slice(0, 80)}`);
+      }
+    }
+    expect(gagal).toEqual([]);
+    expect(await jejakOps()).toBe(sebelum);
+  });
+
+  it("TC-MG-019: TERBATAS nol cakupan → GET /gudang 403 TANPA_IZIN + alert sekali per hari; cakupan dipulihkan → langsung berlaku", async () => {
+    const alert = async () =>
+      (
+        await q(
+          `SELECT count(*)::int AS n FROM log_audit WHERE jenis = 'ALERT_ADMIN_TANPA_CAKUPAN' AND ref_id = $1`,
+          [v("admin-ops")],
+        )
+      )[0]?.["n"];
+    await q(`DELETE FROM admin_gudang WHERE admin_id = $1`, [v("admin-ops")]);
+    try {
+      for (let i = 0; i < 2; i++) {
+        const r = await mintaJson(adminOps, "GET", "/api/admin/gudang");
+        expect(r.statusCode).toBe(403);
+        expect(r.body).toBe(BODI_TANPA_IZIN);
+      }
+      expect(await alert()).toBe(1);
+    } finally {
+      await q(
+        `INSERT INTO admin_gudang (admin_id, gudang_id, dibuat_oleh) VALUES ($1, $2, 'uji')`,
+        [v("admin-ops"), v("g2")],
+      );
+    }
+    expect((await mintaJson(adminOps, "GET", "/api/admin/gudang")).statusCode).toBe(200);
   });
 
   it("TC-G12-20: semua rute admin bersesi tanpa sesi → 401; dengan cookie pembeli → 401", async () => {

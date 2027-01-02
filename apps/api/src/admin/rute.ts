@@ -24,18 +24,22 @@ import {
 } from "@nekat/db";
 import {
   cekProduk,
+  dalamCakupanGudang,
   IZIN,
+  putusanCakupanRute,
+  saringanGudang,
   JENIS_SATUAN_JUAL_ADMIN,
   KONFIGURASI_HARGA_BAWAAN,
   kategoriTerlarangAdmin,
   PESAN_GALAT_PRODUK,
   punyaIzin,
   tentukanIsiSatuan,
+  type KelasCakupanRute,
   type KonfigurasiHarga,
   type TinjauanKategoriProduk,
 } from "@nekat/domain";
 import type { NamaSumberInventory } from "@nekat/shared";
-import type { FastifyReply, FastifyRequest } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import {
   hasZodFastifySchemaValidationErrors,
   type FastifyPluginCallbackZod,
@@ -69,6 +73,13 @@ declare module "fastify" {
     izinAdmin?: string;
     /** Rute masuk: tanpa sesi penuh. */
     publikAdmin?: boolean;
+    /**
+     * T-078b (ADR-0002 K4, spec T-077 §3.2): kelas cakupan gudang. `undefined` = `GLOBAL` → admin TERBATAS
+     * (`operasional_gudang`) selalu 403 TANPA_IZIN di preValidation, apa pun izinnya. `GUDANG`: handler WAJIB
+     * memakai `alatCakupan` (saring daftar / 404 identik untuk gudang di luar cakupan). `DIRI`: data sesi sendiri.
+     * Kelas tiap rute dicocokkan dengan `INVENTARIS_RUTE` (khusus tes) lewat hook onRoute.
+     */
+    cakupanGudang?: KelasCakupanRute;
   }
   interface FastifyRequest {
     adminSesi: (SesiAdminAktif & { token: string }) | null;
@@ -125,6 +136,19 @@ export interface OpsiRuteAdmin {
   readonly batasUmumPerMenit?: number;
   /** Batas laju masuk GLOBAL per menit (semua IP), 0 = mati. Bawaan 600 (ADMIN_MASUK_GLOBAL_PER_MENIT). */
   readonly batasMasukGlobalPerMenit?: number;
+  /**
+   * HANYA TES (TC-MG-029): daftarkan rute tambahan di dalam lingkup plugin admin (hook sesi/CSRF/cakupan/izin
+   * berlaku). Tidak pernah diisi server.ts; rute di sini tidak masuk inventaris produksi.
+   */
+  readonly ruteUji?: ((r: FastifyInstance, alat: AlatCakupanGudang) => void) | undefined;
+}
+
+/** T-078b: alat cakupan untuk handler rute kelas GUDANG (dipanggil setelah preValidation). */
+export interface AlatCakupanGudang {
+  /** Saringan id gudang untuk repo daftar; null = SEMUA. */
+  saringan(req: FastifyRequest): readonly string[] | null;
+  /** false → handler WAJIB menjawab 404 identik dengan id yang tidak ada. */
+  boleh(req: FastifyRequest, gudangId: string): boolean;
 }
 
 const GALAT = {
@@ -316,6 +340,11 @@ function tanpaUndefined<T extends Record<string, unknown>>(
 
 export const ruteAdmin: FastifyPluginCallbackZod<OpsiRuteAdmin> = (r, opsi, selesai) => {
   const { auth, katalog } = opsi;
+  // Audit O4: kait rute khusus tes tidak boleh hidup di production.
+  if (opsi.ruteUji !== undefined && process.env["NODE_ENV"] === "production") {
+    selesai(new Error("ruteUji hanya untuk tes; tidak boleh diisi saat NODE_ENV=production"));
+    return;
+  }
   const batasMasuk = new BatasLaju({ maks: opsi.batasMasukPerMenit ?? 10, jendelaMs: 60_000 });
   const batasUmum = new BatasLaju({ maks: opsi.batasUmumPerMenit ?? 300, jendelaMs: 60_000 });
   const batasMasukGlobal = new BatasLaju({
@@ -419,6 +448,24 @@ export const ruteAdmin: FastifyPluginCallbackZod<OpsiRuteAdmin> = (r, opsi, sele
         return reply.code(403).send(GALAT.CSRF);
       }
     }
+    // T-078b lapis cakupan (B3): sesudah sesi & CSRF, SEBELUM izin rute/validasi body/handler. Rute tanpa kelas =
+    // GLOBAL → admin TERBATAS 403 dengan body IDENTIK tanpa izin (tidak membocorkan apakah izinnya ada).
+    const putusan = putusanCakupanRute(s.cakupan, req.routeOptions.config.cakupanGudang);
+    if (putusan !== "LOLOS") {
+      if (putusan === "TOLAK_TANPA_CAKUPAN") {
+        try {
+          if (await auth.catatTanpaCakupan(s.adminId)) {
+            req.log.error(
+              { adminId: s.adminId, alert: "ADMIN_TANPA_CAKUPAN" },
+              "admin operasional_gudang tanpa cakupan gudang",
+            );
+          }
+        } catch (err) {
+          req.log.error({ err, adminId: s.adminId }, "admin: gagal mencatat alert tanpa cakupan");
+        }
+      }
+      return reply.code(403).send(GALAT.TANPA_IZIN);
+    }
     const izin = req.routeOptions.config.izinAdmin;
     if (izin !== undefined && !punyaIzin(new Set(s.izin), izin)) {
       return reply.code(403).send(GALAT.TANPA_IZIN);
@@ -431,6 +478,10 @@ export const ruteAdmin: FastifyPluginCallbackZod<OpsiRuteAdmin> = (r, opsi, sele
     if (!req.adminSesi) throw new Error("adminSesi kosong setelah preValidation");
     return req.adminSesi;
   }
+  const alatCakupan: AlatCakupanGudang = {
+    saringan: (req) => saringanGudang(sesiDari(req).cakupan),
+    boleh: (req, gudangId) => dalamCakupanGudang(sesiDari(req).cakupan, gudangId),
+  };
   function wajib<T>(v: T | null): T {
     if (v === null) throw new Error("dependensi admin kosong setelah preValidation");
     return v;
@@ -523,16 +574,23 @@ export const ruteAdmin: FastifyPluginCallbackZod<OpsiRuteAdmin> = (r, opsi, sele
     },
   );
 
-  r.post("/keluar", { schema: { response: { 204: z.null() } } }, async (req, reply) => {
-    const s = sesiDari(req);
-    await wajib(auth).keluar(s.token, s.adminId);
-    void reply.header("set-cookie", hapusCookie(COOKIE_SESI));
-    return reply.code(204).send(null);
-  });
+  r.post(
+    "/keluar",
+    { config: { cakupanGudang: "DIRI" }, schema: { response: { 204: z.null() } } },
+    async (req, reply) => {
+      const s = sesiDari(req);
+      await wajib(auth).keluar(s.token, s.adminId);
+      void reply.header("set-cookie", hapusCookie(COOKIE_SESI));
+      return reply.code(204).send(null);
+    },
+  );
+
+  const skemaGudangCakupan = z.object({ id: z.string(), kode: z.string(), nama: z.string() });
 
   r.get(
     "/saya",
     {
+      config: { cakupanGudang: "DIRI" },
       schema: {
         response: {
           200: z.object({
@@ -541,6 +599,11 @@ export const ruteAdmin: FastifyPluginCallbackZod<OpsiRuteAdmin> = (r, opsi, sele
               nama: z.string(),
               peran: z.array(z.string()),
               izin: z.array(z.string()),
+              // T-078b: cakupan gudang (SEMUA | TERBATAS + gudang cakupan, tanpa PII).
+              cakupan: z.discriminatedUnion("jenis", [
+                z.object({ jenis: z.literal("SEMUA") }),
+                z.object({ jenis: z.literal("TERBATAS"), gudang: z.array(skemaGudangCakupan) }),
+              ]),
             }),
             csrfToken: z.string(),
             sesiBerakhir: z.string(),
@@ -552,7 +615,16 @@ export const ruteAdmin: FastifyPluginCallbackZod<OpsiRuteAdmin> = (r, opsi, sele
     (req) => {
       const s = sesiDari(req);
       return {
-        admin: { id: s.adminId, nama: s.nama, peran: [...s.peran], izin: [...s.izin] },
+        admin: {
+          id: s.adminId,
+          nama: s.nama,
+          peran: [...s.peran],
+          izin: [...s.izin],
+          cakupan:
+            s.cakupan.jenis === "SEMUA"
+              ? { jenis: "SEMUA" as const }
+              : { jenis: "TERBATAS" as const, gudang: s.cakupan.gudang.map((g) => ({ ...g })) },
+        },
         csrfToken: wajib(auth).csrf(s.token),
         sesiBerakhir: s.kedaluwarsaPada.toISOString(),
         sumberInventori: opsi.sumberInventori,
@@ -762,8 +834,9 @@ export const ruteAdmin: FastifyPluginCallbackZod<OpsiRuteAdmin> = (r, opsi, sele
 
   const S = IZIN.STOK_UBAH;
 
-  r.get("/gudang", { config: { izinAdmin: S } }, async () => ({
-    gudang: await wajib(katalog).daftarGudang(),
+  // T-078b kelas GUDANG: admin TERBATAS hanya melihat gudang cakupannya (+ aktif, jumlah zona aktif).
+  r.get("/gudang", { config: { izinAdmin: S, cakupanGudang: "GUDANG" } }, async (req) => ({
+    gudang: await wajib(katalog).daftarGudang(alatCakupan.saringan(req)),
   }));
 
   r.get(
@@ -982,6 +1055,8 @@ export const ruteAdmin: FastifyPluginCallbackZod<OpsiRuteAdmin> = (r, opsi, sele
       };
     },
   );
+
+  opsi.ruteUji?.(r, alatCakupan);
 
   selesai();
 };

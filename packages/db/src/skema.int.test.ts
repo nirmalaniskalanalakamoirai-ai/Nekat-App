@@ -13,6 +13,7 @@ import {
   KATA_TERLARANG,
   pasanganPeranIzinSeed,
   SEED_IZIN_CS,
+  SEED_IZIN_OPERASIONAL_GUDANG,
   SEED_KATEGORI,
 } from "./seed.js";
 import { JENIS_TINJAUAN } from "./skema/log.js";
@@ -104,13 +105,14 @@ describe.skipIf(!URL_ADMIN)("skema database T-013a (PostgreSQL nyata)", () => {
       );
     });
 
-    it("T-072 AG-01: 4 peran; batalkan grup/slot hanya owner + operasional_senior; cs baca saja + pii.lihat; seed = DB", async () => {
+    it("T-072 AG-01 + T-078b: 5 peran; batalkan grup/slot hanya owner + operasional_senior; cs baca saja + pii.lihat; seed = DB", async () => {
       await jalankanSeed(db);
       const baris = async (s: string) =>
         (await q(s)).rows.map((r) => Object.values(r as Record<string, string>).join(":"));
       expect(await baris("SELECT kode FROM peran ORDER BY kode")).toEqual([
         "admin",
         "cs",
+        "operasional_gudang",
         "operasional_senior",
         "owner",
       ]);
@@ -128,6 +130,17 @@ describe.skipIf(!URL_ADMIN)("skema database T-013a (PostgreSQL nyata)", () => {
       expect(
         await baris(`SELECT izin_kode FROM peran_izin WHERE peran_kode = 'cs' ORDER BY 1`),
       ).toEqual([...SEED_IZIN_CS].sort());
+      // T-078b: operasional_gudang = stok + pengiriman + kontak (MG-03); tanpa retur, laporan, COD, grup, pesanan.
+      expect(
+        await baris(
+          `SELECT izin_kode FROM peran_izin WHERE peran_kode = 'operasional_gudang' ORDER BY 1`,
+        ),
+      ).toEqual([...SEED_IZIN_OPERASIONAL_GUDANG].sort());
+      expect(
+        await baris(`SELECT izin_kode FROM peran_izin WHERE peran_kode = 'operasional_gudang'
+                      AND (izin_kode LIKE 'laporan.%' OR izin_kode LIKE 'cod.%' OR izin_kode LIKE 'grup.%'
+                           OR izin_kode LIKE 'pesanan.%' OR izin_kode = 'pengiriman.retur')`),
+      ).toEqual([]);
       // operasional_senior ⊇ admin; admin tidak punya izin khusus owner.
       expect(
         await baris(`SELECT izin_kode FROM peran_izin a WHERE peran_kode = 'admin'
