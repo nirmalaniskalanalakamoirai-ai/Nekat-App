@@ -259,6 +259,7 @@ describe.skipIf(!URL_ADMIN)("ganti peran admin T-072 (PostgreSQL nyata)", () => 
           "pengiriman.ubah_status",
           "pengiriman.unduh_kontak",
           "pii.lihat",
+          "stok.impor",
           "stok.ubah",
         ].sort(),
       );
@@ -469,6 +470,70 @@ describe.skipIf(!URL_ADMIN)("ganti peran admin T-072 (PostgreSQL nyata)", () => 
       expect(t["ADMIN_OPERASIONAL_GUDANG_TANPA_CAKUPAN"]?.ids).toEqual([kosong]);
       expect(t["ADMIN_OPERASIONAL_GUDANG_GABUNG_PERAN"]?.ids).toEqual([kosong]);
       await f.q(`DELETE FROM admin_peran WHERE admin_id = $1`, [kosong]);
+    });
+
+    it("T-079 audit: lepas peran operasional_gudang di REPEATABLE READ ditolak; READ COMMITTED → cakupan terhapus di bawah advisory admin-peran", async () => {
+      const x = await f.satu(
+        "INSERT INTO admin (nama, nomor_hp_e164) VALUES ('Ops Lepas', '+6281300007217') RETURNING id",
+      );
+      await f.q(
+        `INSERT INTO admin_peran (admin_id, peran_kode) VALUES ($1, 'operasional_gudang')`,
+        [x],
+      );
+      await f.q(
+        `INSERT INTO admin_gudang (admin_id, gudang_id, dibuat_oleh) VALUES ($1, $2, 'uji')`,
+        [x, gudangLain],
+      );
+      const k = await f.db.$client.connect();
+      try {
+        await k.query("BEGIN ISOLATION LEVEL REPEATABLE READ");
+        await expect(
+          k.query(`DELETE FROM admin_peran WHERE admin_id = $1`, [x]),
+        ).rejects.toMatchObject({ code: "23514" });
+        await k.query("ROLLBACK");
+        // Advisory dipegang transaksi lain → lepas peran menunggu (diserialkan dengan ganti cakupan).
+        const kunci = await f.db.$client.connect();
+        try {
+          await kunci.query("BEGIN");
+          await kunci.query(`SELECT pg_advisory_xact_lock(hashtext('admin-peran'))`);
+          await k.query("BEGIN");
+          await k.query("SET LOCAL lock_timeout = '300ms'");
+          await expect(
+            k.query(`DELETE FROM admin_peran WHERE admin_id = $1`, [x]),
+          ).rejects.toMatchObject({ code: "55P03" });
+          await k.query("ROLLBACK");
+          await kunci.query("COMMIT");
+        } finally {
+          kunci.release();
+        }
+        await k.query(`DELETE FROM admin_peran WHERE admin_id = $1`, [x]);
+      } finally {
+        k.release();
+      }
+      expect(await f.q(`SELECT 1 FROM admin_gudang WHERE admin_id = $1`, [x])).toEqual([]);
+    });
+
+    it("T-079 pra-cek: baris admin_gudang yatim (admin tanpa peran operasional_gudang) dilaporkan", async () => {
+      const temuan = async () =>
+        (await periksaMultiGudang(f.db)).temuan.find((t) => t.aturan === "ADMIN_GUDANG_YATIM");
+      expect((await temuan())?.jumlah).toBe(0);
+      const y = await f.satu(
+        "INSERT INTO admin (nama, nomor_hp_e164) VALUES ('Ops Yatim', '+6281300007218') RETURNING id",
+      );
+      const k = await f.db.$client.connect();
+      try {
+        await k.query("BEGIN");
+        await k.query("SET LOCAL session_replication_role = replica");
+        await k.query(
+          `INSERT INTO admin_gudang (admin_id, gudang_id, dibuat_oleh) VALUES ($1, $2, 'uji')`,
+          [y, gudangLain],
+        );
+        await k.query("COMMIT");
+      } finally {
+        k.release();
+      }
+      expect((await temuan())?.ids).toEqual([y]);
+      await f.q(`DELETE FROM admin_gudang WHERE admin_id = $1`, [y]);
     });
   });
 });

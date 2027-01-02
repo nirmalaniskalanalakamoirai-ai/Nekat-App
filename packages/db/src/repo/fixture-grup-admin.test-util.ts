@@ -42,6 +42,8 @@ export interface FixtureGrupAdmin {
   buatGrup(
     slotId: string,
     spek: readonly SpekAnggotaUji[],
+    /** T-080a: gudang pemenuhan grup (bawaan gudang fixture); stok uji dibuat di gudang itu. */
+    o?: { readonly gudangId?: string },
   ): Promise<{ grupId: string; anggota: AnggotaUji[]; sku: string; sj: string }>;
   /** TAGIHAN_TERBIT → DITAHAN + tinjauan GRUP_DITAHAN (seperti `terapkanDitahan` cut-off). */
   jadikanDitahan(grupId: string, alasan?: string): Promise<void>;
@@ -106,7 +108,7 @@ export async function siapkanFixtureGrupAdmin(
     `INSERT INTO produk (kategori_id, nama) SELECT id, 'Gula Pasir' FROM kategori WHERE kode = 'gula' RETURNING id`,
   );
 
-  async function buatBarang() {
+  async function buatBarang(gudangId = v("gudang")) {
     const sku = await satu(
       `INSERT INTO sku (produk_id, kode_sku, satuan_dasar) VALUES ($1, $2, 'pcs') RETURNING id`,
       [v("produk"), `GA-${hex()}`],
@@ -117,7 +119,7 @@ export async function siapkanFixtureGrupAdmin(
     );
     await q(
       `INSERT INTO stok_lokasi (sku_id, gudang_id, tersedia, data_pada, disinkron_pada) VALUES ($1, $2, 1000000, now(), now())`,
-      [sku, v("gudang")],
+      [sku, gudangId],
     );
     return { sku, sj };
   }
@@ -142,8 +144,9 @@ export async function siapkanFixtureGrupAdmin(
         ],
       );
     },
-    async buatGrup(slotId, spek) {
-      const barang = await buatBarang();
+    async buatGrup(slotId, spek, og = {}) {
+      const gudangGrup = og.gudangId ?? v("gudang");
+      const barang = await buatBarang(gudangGrup);
       const akun: string[] = [];
       for (const s of spek) akun.push(s.akunId ?? (await buatAkun()));
       const zonaSlot = String(
@@ -152,7 +155,7 @@ export async function siapkanFixtureGrupAdmin(
       const grupId = await satu(
         `INSERT INTO grup (kode_link, host_akun_id, zona_id, slot_kirim_id, gudang_id)
          VALUES ($1, $2, $3, $4, $5) RETURNING id`,
-        [kodeLink(), akun[0], zonaSlot, slotId, v("gudang")],
+        [kodeLink(), akun[0], zonaSlot, slotId, gudangGrup],
       );
       const anggota: AnggotaUji[] = [];
       for (const [i, s] of spek.entries()) {
@@ -223,7 +226,7 @@ export async function siapkanFixtureGrupAdmin(
         }
         await q(
           `INSERT INTO reservasi_stok (baris_invoice_id, sku_id, gudang_id, qty_satuan_dasar) VALUES ($1, $2, $3, $4)`,
-          [barisId, barang.sku, v("gudang"), qty],
+          [barisId, barang.sku, gudangGrup, qty],
         );
         a.invoiceId = invoiceId;
         a.barisId = barisId;

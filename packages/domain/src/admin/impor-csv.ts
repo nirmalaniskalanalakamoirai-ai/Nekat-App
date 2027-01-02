@@ -94,40 +94,55 @@ export interface GalatBerkasImpor {
 }
 
 /** Galat satu baris data. `kolom` null = galat baris secara umum. Pesan tanpa nominal. */
-export interface GalatBarisImpor {
-  readonly kolom: KolomImpor | null;
+export interface GalatBarisCsv<K extends string> {
+  readonly kolom: K | null;
   readonly kode: string;
   readonly pesan: string;
 }
+export type GalatBarisImpor = GalatBarisCsv<KolomImpor>;
 
 // ---------------------------------------------------------------------------------------------------
 // Pembaca berkas (RFC 4180)
 // ---------------------------------------------------------------------------------------------------
 
-export interface BarisMentahImpor {
+export interface BarisMentahCsv<K extends string> {
   /** Nomor baris fisik awal rekaman di berkas (1 = baris judul). */
   readonly nomor: number;
   /** Nilai sel per kolom (sudah di-trim). Kolom yang tidak ada di judul = tidak ada. */
-  readonly sel: Readonly<Partial<Record<KolomImpor, string>>>;
+  readonly sel: Readonly<Partial<Record<K, string>>>;
   /** Galat struktural/keamanan (jumlah kolom, formula, kontrol, panjang). */
-  readonly galat: readonly GalatBarisImpor[];
+  readonly galat: readonly GalatBarisCsv<K>[];
 }
+export type BarisMentahImpor = BarisMentahCsv<KolomImpor>;
 
-export type HasilBacaBerkas =
+export type HasilBacaBerkasCsv<K extends string> =
   | {
       readonly ok: true;
       readonly pemisah: "," | ";";
       readonly adaBom: boolean;
-      readonly kolom: readonly KolomImpor[];
-      readonly baris: readonly BarisMentahImpor[];
+      readonly kolom: readonly K[];
+      readonly baris: readonly BarisMentahCsv<K>[];
     }
   | { readonly ok: false; readonly galat: readonly GalatBerkasImpor[] };
+export type HasilBacaBerkas = HasilBacaBerkasCsv<KolomImpor>;
+
+/**
+ * Spesifikasi kolom satu jenis impor CSV. Pembacaan aman (batas berkas, UTF-8, kutip, formula, kontrol) SAMA untuk
+ * semua jenis impor (T-038 §2.1; T-079 impor stok memakai fungsi ini, tidak menyalin).
+ */
+export interface SpekBerkasCsv<K extends string> {
+  readonly kolom: readonly K[];
+  /** Kolom yang WAJIB ada di baris judul. */
+  readonly kolomWajib: readonly K[];
+  /** Kolom angka: angka negatif polos dilaporkan sebagai galat angka (bukan `SEL_FORMULA`). */
+  readonly kolomAngka: ReadonlySet<K>;
+}
 
 function galatBerkas(
   kode: KodeGalatBerkas,
   pesan: string,
   baris: number | null = null,
-): { ok: false; galat: GalatBerkasImpor[] } {
+): { readonly ok: false; readonly galat: GalatBerkasImpor[] } {
   return { ok: false, galat: [{ kode, pesan, baris }] };
 }
 
@@ -294,6 +309,13 @@ const KOLOM_ANGKA: ReadonlySet<KolomImpor> = new Set<KolomImpor>([
   "harga_franchise",
 ]);
 
+/** Spesifikasi berkas impor produk (T-038). */
+export const SPEK_BERKAS_IMPOR_PRODUK: SpekBerkasCsv<KolomImpor> = {
+  kolom: KOLOM_IMPOR,
+  kolomWajib: KOLOM_WAJIB_JUDUL,
+  kolomAngka: KOLOM_ANGKA,
+};
+
 /**
  * Karakter kontrol C0/DEL, pemisah baris/paragraf Unicode (U+2028/U+2029), dan karakter kontrol arah teks
  * (bidi: U+061C, U+200E/F, U+202A–U+202E, U+2066–U+2069) — bisa memalsukan tampilan nama di panel/katalog.
@@ -316,10 +338,18 @@ function normalisasiJudul(j: string): string {
 }
 
 /**
- * Baca berkas CSV impor dari byte mentah. Galat berkas (fatal) vs galat baris (dilaporkan per baris).
+ * Baca berkas CSV impor produk dari byte mentah. Galat berkas (fatal) vs galat baris (dilaporkan per baris).
  * Baris kosong (semua sel kosong) dilewati.
  */
 export function bacaBerkasImpor(bytes: Uint8Array): HasilBacaBerkas {
+  return bacaBerkasCsv(bytes, SPEK_BERKAS_IMPOR_PRODUK);
+}
+
+/** Pembaca aman bersama untuk semua jenis impor CSV (produk T-038, stok T-079). */
+export function bacaBerkasCsv<K extends string>(
+  bytes: Uint8Array,
+  spek: SpekBerkasCsv<K>,
+): HasilBacaBerkasCsv<K> {
   if (bytes.length === 0) return galatBerkas("BERKAS_KOSONG", "Berkas kosong.");
   if (bytes.length > BATAS_IMPOR.maksByte) {
     return galatBerkas(
@@ -358,9 +388,9 @@ export function bacaBerkasImpor(bytes: Uint8Array): HasilBacaBerkas {
 
   // Judul
   const galatJudul: GalatBerkasImpor[] = [];
-  const kolom: (KolomImpor | null)[] = [];
+  const kolom: (K | null)[] = [];
   const dilihat = new Set<string>();
-  const dikenal: readonly string[] = KOLOM_IMPOR;
+  const dikenal: readonly string[] = spek.kolom;
   for (const mentah of judul.sel) {
     const j = normalisasiJudul(mentah);
     if (j === "") {
@@ -380,9 +410,9 @@ export function bacaBerkasImpor(bytes: Uint8Array): HasilBacaBerkas {
       galatJudul.push({ kode: "JUDUL_GANDA", pesan: `Kolom "${j}" muncul dua kali.`, baris: 1 });
     }
     dilihat.add(j);
-    kolom.push(j as KolomImpor);
+    kolom.push(j as K);
   }
-  for (const w of KOLOM_WAJIB_JUDUL) {
+  for (const w of spek.kolomWajib) {
     if (!dilihat.has(w)) {
       galatJudul.push({
         kode: "JUDUL_WAJIB_KOSONG",
@@ -404,10 +434,10 @@ export function bacaBerkasImpor(bytes: Uint8Array): HasilBacaBerkas {
     );
   }
 
-  const kolomSah = kolom.filter((k): k is KolomImpor => k !== null);
-  const baris: BarisMentahImpor[] = isiData.map((r) => {
-    const galat: GalatBarisImpor[] = [];
-    const sel: Partial<Record<KolomImpor, string>> = {};
+  const kolomSah = kolom.filter((k): k is K => k !== null);
+  const baris: BarisMentahCsv<K>[] = isiData.map((r) => {
+    const galat: GalatBarisCsv<K>[] = [];
+    const sel: Partial<Record<K, string>> = {};
     if (r.sel.length !== judul.sel.length) {
       // Sel berlebih yang kosong di akhir ditoleransi (ekspor spreadsheet), selain itu galat.
       const lebihIsi = r.sel.slice(judul.sel.length).some((s) => s.trim() !== "");
@@ -440,7 +470,7 @@ export function bacaBerkasImpor(bytes: Uint8Array): HasilBacaBerkas {
         });
         return;
       }
-      if (selBerformula(mentah) && !(KOLOM_ANGKA.has(k) && NEGATIF_POLOS.test(mentah.trim()))) {
+      if (selBerformula(mentah) && !(spek.kolomAngka.has(k) && NEGATIF_POLOS.test(mentah.trim()))) {
         galat.push({
           kolom: k,
           kode: "SEL_FORMULA",

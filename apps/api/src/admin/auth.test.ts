@@ -482,6 +482,8 @@ describe("mode stok & batas laju & belum dikonfigurasi", () => {
     });
     expect(lihat.json<{ dapatDiubah: boolean; sumber: string }>()).toMatchObject({
       dapatDiubah: false,
+      // Carry-over T-079: impor stok hanya mode lokal.
+      dapatImpor: false,
       sumber: "gudang",
     });
     const ubah = await l.app.inject({

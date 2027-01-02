@@ -166,10 +166,13 @@ export const INVENTARIS_RUTE: Readonly<Record<string, KelasRute>> = {
   "PATCH /api/admin/sku/:id": izin("produk.ubah"),
   "POST /api/admin/sku/:id/satuan": izin("produk.ubah"),
   "PATCH /api/admin/satuan/:id": izin("produk.ubah"),
-  // T-078b: daftar gudang disaring cakupan. Stok tetap GLOBAL sampai T-079 (spec §6.3).
+  // T-078b: daftar gudang disaring cakupan. T-079 (spec §6.3): stok & impor stok kelas GUDANG.
   "GET /api/admin/gudang": izinGudang("stok.ubah"),
-  "GET /api/admin/stok": izin("stok.ubah"),
-  "PUT /api/admin/stok": izin("stok.ubah"),
+  "GET /api/admin/stok": izinGudang("stok.ubah"),
+  "PUT /api/admin/stok": izinGudang("stok.ubah"),
+  "GET /api/admin/impor-stok/template": izinGudang("stok.impor"),
+  "POST /api/admin/impor-stok/pratinjau": izinGudang("stok.impor"),
+  "POST /api/admin/impor-stok/terapkan": izinGudang("stok.impor"),
   "GET /api/admin/harga": izin("harga.ubah"),
   "GET /api/admin/harga/produk/:id": izin("harga.ubah"),
   "POST /api/admin/harga/produk/:id/pratinjau": izin("harga.ubah"),
@@ -207,17 +210,19 @@ export const INVENTARIS_RUTE: Readonly<Record<string, KelasRute>> = {
   "POST /api/admin/tinjauan/:id/lepas-dana/putuskan": izin("dana.lepas_setujui"),
   "GET /api/admin/pesanan": izin("pesanan.lihat"),
   "POST /api/admin/pesanan/ekspor": izin("pesanan.ekspor"),
-  "GET /api/admin/pengiriman/slot": izin("pengiriman.lihat"),
-  "GET /api/admin/pengiriman/slot/:id": izin("pengiriman.lihat"),
-  "POST /api/admin/pengiriman/slot/:id/picking/unduh": izin("pengiriman.lihat"),
-  "POST /api/admin/pengiriman/slot/:id/antar/unduh": izin("pengiriman.lihat"),
-  "POST /api/admin/pengiriman/slot/:slotId/paket/:paketId/status": izin("pengiriman.ubah_status"),
+  // T-080a (spec T-077 §7.3): semua rute picking & antar berkelas GUDANG (404 identik di luar cakupan).
+  "GET /api/admin/pengiriman/slot": izinGudang("pengiriman.lihat"),
+  "GET /api/admin/pengiriman/slot/:id": izinGudang("pengiriman.lihat"),
+  "POST /api/admin/pengiriman/slot/:id/picking/unduh": izinGudang("pengiriman.lihat"),
+  "POST /api/admin/pengiriman/slot/:id/antar/unduh": izinGudang("pengiriman.lihat"),
+  "POST /api/admin/pengiriman/slot/:slotId/paket/:paketId/status":
+    izinGudang("pengiriman.ubah_status"),
   // T-071 AL-02: verifikasi titik antar oleh kurir (kotak centang, tercatat).
   "POST /api/admin/pengiriman/slot/:slotId/paket/:paketId/verifikasi-titik":
-    izin("pengiriman.ubah_status"),
-  "POST /api/admin/pengiriman/slot/:slotId/paket/:paketId/kontak": izin("pii.lihat"),
+    izinGudang("pengiriman.ubah_status"),
+  "POST /api/admin/pengiriman/slot/:slotId/paket/:paketId/kontak": izinGudang("pii.lihat"),
   "POST /api/admin/pengiriman/slot/:slotId/paket/:paketId/serah-kode":
-    izin("pengiriman.serah_kode"),
+    izinGudang("pengiriman.serah_kode"),
   // T-038 impor CSV produk (kolom harga/produk juga diperiksa per baris: harga.ubah / produk.ubah, IC-08).
   "GET /api/admin/impor-produk/template": izin("produk.impor"),
   "POST /api/admin/impor-produk/pratinjau": izin("produk.impor"),

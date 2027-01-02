@@ -1,5 +1,7 @@
 # Progress
 
+**Update 2 Jan 2027 WIB:** T-080a (paket & daftar antar per gudang, migrasi 0041) dikerjakan di branch `task/T-080a-paket-per-gudang` (di atas T-079 #108 + main): kolom `paket.gudang_id`/`daftar_antar.gudang_id` (NULL sampai T-080b) + isi ulang di bawah append-only, trigger jendela deploy & MG-I3, J-08 per (slot × gudang), panel/unduhan/aksi paket berkelas GUDANG (404 identik), pra-cek diperluas, carry-over review T-079. **Butuh keputusan:** tidak ada baru. **Berikutnya:** T-080b (armada per gudang, NOT NULL).
+
 **Update 29 Des WIB (malam):**
 - Manusia: #100–#104 di-merge (T-073, T-077, T-074, T-078a, T-075a; migrasi 0037 multi-gudang, 0038 lingkaran).
 - PR baru: **#105 T-075b** Lingkaran Belanja Bareng lagi & undangan (tanpa migrasi) dan **#106 T-078b** peran `operasional_gudang` & cakupan rute admin (migrasi 0039). Reviewer + Auditor LULUS. Keduanya tidak saling konflik.

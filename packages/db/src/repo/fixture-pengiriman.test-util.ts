@@ -36,9 +36,9 @@ export async function grupTerkunciUji(
   fx: FixtureGrupAdmin,
   slotId: string,
   spek: readonly SpekAnggotaUji[],
-  o: { readonly antarRumah?: readonly number[] } = {},
+  o: { readonly antarRumah?: readonly number[]; readonly gudangId?: string } = {},
 ): Promise<GrupTerkunciUji> {
-  const g = await fx.buatGrup(slotId, spek);
+  const g = await fx.buatGrup(slotId, spek, o.gudangId ? { gudangId: o.gudangId } : {});
   for (const i of o.antarRumah ?? []) {
     const a = g.anggota[i];
     if (!a) continue;
@@ -96,7 +96,7 @@ export async function grupTerkunciUji(
   const kunci = kunciPickingCutoff(g.grupId);
   const payload = permintaanPickingSchema.parse({
     grupId: g.grupId,
-    lokasiId: fx.id["gudang"],
+    lokasiId: o.gudangId ?? fx.id["gudang"],
     kunciIdempotensi: kunci,
     slotKirim: { tanggal: slot?.["tanggal"], mulai: slot?.["mulai"], selesai: slot?.["selesai"] },
     baris: baris.map((b) => ({

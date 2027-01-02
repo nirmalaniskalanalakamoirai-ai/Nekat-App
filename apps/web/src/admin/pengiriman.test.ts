@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { GalatAdmin, type DetailPengirimanWeb } from "./api";
 import {
   bisaSerahKode,
+  bolehUnduhPerGudang,
   formatBerat,
   keteranganKodeAmbil,
   kodeAmbilSah,
@@ -181,5 +182,20 @@ describe("T-062 kode ambil drop point di panel", () => {
     expect(pesanSerahKode(kunci)).toContain("10.15 WIB");
     expect(pesanSerahKode(new GalatAdmin(422, "DITOLAK", "Sudah dipakai."))).toBe("Sudah dipakai.");
     expect(pesanSerahKode(new Error("x"))).toBe("Gagal menyerahkan paket.");
+  });
+});
+
+describe("T-080a panel per gudang", () => {
+  it("unduhan dikunci bila slot > 1 gudang tanpa gudang dipilih; nama berkas memuat kode gudang", () => {
+    const g1 = { id: "a", kode: "g-a", nama: "A" };
+    const g2 = { id: "b", kode: "g-b", nama: "B" };
+    expect(bolehUnduhPerGudang(DETAIL)).toBe(true);
+    expect(bolehUnduhPerGudang({ ...DETAIL, gudang: [g1], gudangDipilih: g1 })).toBe(true);
+    expect(bolehUnduhPerGudang({ ...DETAIL, gudang: [g1, g2], gudangDipilih: null })).toBe(false);
+    expect(bolehUnduhPerGudang({ ...DETAIL, gudang: [g1, g2], gudangDipilih: g2 })).toBe(true);
+    expect(namaBerkas("picking", "2030-01-02", false, "g-a")).toBe("picking-2030-01-02-g-a.csv");
+    expect(namaBerkas("daftar-antar", "2030-01-02", true, "g/x")).toBe(
+      "daftar-antar-2030-01-02-g_x-BERISI-KONTAK.csv",
+    );
   });
 });

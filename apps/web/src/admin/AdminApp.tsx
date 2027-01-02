@@ -22,6 +22,7 @@ import { DaftarProduk, FormProduk } from "./Produk";
 import { HalamanPromo } from "./Promo";
 import { HalamanSlot } from "./Slot";
 import { HalamanStok } from "./Stok";
+import { menuTerlihat } from "./stok";
 import { HalamanTinjauan } from "./Tinjauan";
 import "./admin.css";
 
@@ -149,7 +150,8 @@ export function AdminApp() {
         </div>
         <nav aria-label="Menu admin">
           <ul className="adm-menu">
-            {MENU.filter((m) => boleh(m.izin)).map((m) => (
+            {/* T-079: admin operasional_gudang hanya melihat menu berkelas GUDANG (stok gudangnya). */}
+            {MENU.filter((m) => menuTerlihat(s.admin.cakupan, m, izin)).map((m) => (
               <li key={m.ke}>
                 <NavLink
                   to={m.ke}
@@ -193,7 +195,16 @@ export function AdminApp() {
         </header>
         <main id="isi-admin" className="adm-isi" tabIndex={-1}>
           <Routes>
-            <Route index element={<Navigate to="/admin/produk" replace />} />
+            {/* Halaman awal = menu pertama yang terlihat (operasional_gudang → Stok & Gudang). */}
+            <Route
+              index
+              element={
+                <Navigate
+                  to={MENU.find((m) => menuTerlihat(s.admin.cakupan, m, izin))?.ke ?? "/admin/log"}
+                  replace
+                />
+              }
+            />
             <Route
               path="produk"
               element={

@@ -108,7 +108,10 @@ describe.skipIf(!URL_ADMIN)(
       status?: "DITERBITKAN" | "LUNAS";
       terbit?: Date;
       lunasPada?: Date;
+      /** T-080a: gudang pemenuhan pesanan (bawaan = gudang zona fixture). */
+      gudangId?: string;
     }): Promise<PesananUji> {
+      const gudang = o.gudangId ?? fx.id["gudang"];
       const qty = o.qty ?? 2;
       const harga = 10_000;
       const ongkir = 5_000;
@@ -134,7 +137,7 @@ describe.skipIf(!URL_ADMIN)(
       );
       await q(
         `INSERT INTO stok_lokasi (sku_id, gudang_id, tersedia, data_pada, disinkron_pada) VALUES ($1, $2, 1000000, now(), now())`,
-        [sku, fx.id["gudang"]],
+        [sku, gudang],
       );
       const terbit = o.terbit ?? new Date(CUTOFF.getTime() - 3_600_000);
       const cod = o.metode === "COD";
@@ -179,7 +182,7 @@ describe.skipIf(!URL_ADMIN)(
           akunId,
           `kunci-uji-${hex()}`,
           fx.id["zona"],
-          fx.id["gudang"],
+          gudang,
           o.slotId,
           o.caraKirim,
           alamatId,
@@ -204,7 +207,7 @@ describe.skipIf(!URL_ADMIN)(
       );
       await q(
         `INSERT INTO reservasi_stok (baris_invoice_id, sku_id, gudang_id, qty_satuan_dasar) VALUES ($1, $2, $3, $4)`,
-        [baris, sku, fx.id["gudang"], qty * 3],
+        [baris, sku, gudang, qty * 3],
       );
       if (cod) {
         await q(
@@ -273,6 +276,44 @@ describe.skipIf(!URL_ADMIN)(
       await sqlAdmin(`DROP DATABASE IF EXISTS ${namaDb} WITH (FORCE)`);
     });
 
+    it("TC-MG-067 (T-080a): pesanan individu COD & Xendit di gudang ≠ gudang zona → picking lokasi = gudang pesanan; paket.gudang_id = gudang pesanan", async () => {
+      const gB = String(
+        (
+          await q(
+            `INSERT INTO gudang (kode_konfig, nama, jenis) VALUES ($1, 'Cabang B', 'CABANG') RETURNING id`,
+            [`g-b-${hex(2)}`],
+          )
+        )[0]?.["id"],
+      );
+      const [z] = await q(`SELECT gudang_id FROM zona WHERE id = $1`, [fx.id["zona"]]);
+      expect(z?.["gudang_id"]).not.toBe(gB);
+      const slot = await fx.buatSlot();
+      const cod = await pesananIndividu({
+        slotId: slot,
+        metode: "COD",
+        caraKirim: "ANTAR_RUMAH",
+        gudangId: gB,
+      });
+      const xen = await pesananIndividu({
+        slotId: slot,
+        metode: "XENDIT",
+        caraKirim: "DROP_POINT",
+        qty: 1,
+        gudangId: gB,
+      });
+      await siap();
+      for (const p of [cod, xen]) {
+        const o = await pickingInvoice(p.invoiceId);
+        expect((o[0]?.["payload"] as Record<string, unknown>)["lokasiId"]).toBe(gB);
+      }
+      await kirimPicking();
+      for (const p of [cod, xen]) {
+        expect(await q(`SELECT gudang_id FROM paket WHERE invoice_id = $1`, [p.invoiceId])).toEqual(
+          [{ gudang_id: gB }],
+        );
+      }
+    });
+
     it("COD terbit & Xendit lunas → satu picking per invoice (konsumen paralel), Xendit belum bayar menunggu", async () => {
       const slot = await fx.buatSlot();
       const cod = await pesananIndividu({ slotId: slot, metode: "COD", caraKirim: "ANTAR_RUMAH" });
@@ -301,6 +342,11 @@ describe.skipIf(!URL_ADMIN)(
         const payload = o[0]?.["payload"] as Record<string, unknown>;
         expect(payload["kunciIdempotensi"]).toBe(kunciPickingIndividu(p.invoiceId));
         expect(payload["grupId"]).toBe(p.invoiceId);
+        // TC-MG-067 (T-080a): lokasi = gudang pemenuhan pesanan (COD & Xendit), bukan gudang zona saat ini.
+        const [pi] = await q(`SELECT gudang_id FROM pesanan_individu WHERE invoice_id = $1`, [
+          p.invoiceId,
+        ]);
+        expect(payload["lokasiId"]).toBe(pi?.["gudang_id"]);
         // Tanpa PII: tidak ada alamat/nama/HP di payload.
         expect(JSON.stringify(payload)).not.toContain(ALAMAT_UJI.alamatTeks);
       }
@@ -380,7 +426,9 @@ describe.skipIf(!URL_ADMIN)(
         (await jalankanDaftarAntar({ repo, alert, sekarang: () => SETELAH })).dibuat,
       ).toBeGreaterThan(0);
       // Idempoten: himpunan paket sama → tanpa versi baru.
-      expect((await repo.bangunDaftarAntar(slot, SETELAH)) === null).toBe(true);
+      expect((await repo.bangunDaftarAntar(slot, fx.id["gudang"] ?? "", SETELAH)) === null).toBe(
+        true,
+      );
 
       const d = await admin.detailSlot(slot);
       expect(d?.paket.map((p) => p.jenis).sort()).toEqual(["GRUP", "GRUP", "INDIVIDU", "INDIVIDU"]);
@@ -402,11 +450,21 @@ describe.skipIf(!URL_ADMIN)(
       expect(stop.find((s) => s.kode === cod.nomor)?.bayarTunaiRp).toBe(25_000);
 
       const logAdmin = { adminId, izinKode: "pengiriman.lihat", ipHmac: null, alasan: null };
-      const tanpa = await admin.unduhDaftarAntar(slot, { kontak: false, format: "csv" }, logAdmin);
+      const tanpa = await admin.unduhDaftarAntar(
+        slot,
+        fx.id["gudang"] ?? null,
+        { kontak: false, format: "csv" },
+        logAdmin,
+      );
       const bCod = tanpa.baris.find((b) => b.kodePaket === cod.nomor);
       expect(bCod).toMatchObject({ bayarTunaiRp: 25_000, penerima: null, hp: null, alamat: null });
       expect(JSON.stringify(tanpa)).not.toContain(ALAMAT_UJI.alamatTeks);
-      const dengan = await admin.unduhDaftarAntar(slot, { kontak: true, format: "csv" }, logAdmin);
+      const dengan = await admin.unduhDaftarAntar(
+        slot,
+        fx.id["gudang"] ?? null,
+        { kontak: true, format: "csv" },
+        logAdmin,
+      );
       expect(dengan.baris.find((b) => b.kodePaket === cod.nomor)).toMatchObject({
         bayarTunaiRp: 25_000,
         penerima: "Budi",

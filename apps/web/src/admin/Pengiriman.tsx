@@ -20,6 +20,7 @@ import { KontakPenuh } from "./KontakPenuh";
 import { Paginasi } from "./Paginasi";
 import {
   bisaSerahKode,
+  bolehUnduhPerGudang,
   formatBerat,
   kodeAmbilSah,
   keteranganKodeAmbil,
@@ -127,9 +128,11 @@ type Cetak =
 
 export function DetailPengiriman() {
   const { id = "" } = useParams();
+  // T-080a: bagian per gudang pemenuhan (null = semua gudang yang terlihat).
+  const [gudangId, setGudangId] = useState<string | null>(null);
   const q = useQuery({
-    queryKey: ["admin", "pengiriman", "detail", id],
-    queryFn: () => apiPengiriman.detail(id),
+    queryKey: ["admin", "pengiriman", "detail", id, gudangId],
+    queryFn: () => apiPengiriman.detail(id, gudangId),
   });
   const [cetak, setCetak] = useState<Cetak | null>(null);
 
@@ -170,6 +173,30 @@ export function DetailPengiriman() {
           <h1 id="judul-kirim-slot">Slot {jadwalSlot(d.slot)}</h1>
           <span className="chip">{d.slot.zona.nama}</span>
         </div>
+        {(d.gudang?.length ?? 0) > 1 && (
+          <label className="adm-field">
+            Gudang
+            <select
+              value={gudangId ?? ""}
+              onChange={(e) => {
+                setGudangId(e.target.value === "" ? null : e.target.value);
+              }}
+            >
+              <option value="">Semua gudang (lihat saja)</option>
+              {d.gudang?.map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.nama} ({g.kode})
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {!bolehUnduhPerGudang(d) && (
+          <p className="adm-peringatan" role="status">
+            Slot ini dilayani lebih dari satu gudang. Pilih gudang untuk melihat daftar antar dan
+            mengunduh daftar picking / daftar antar per gudang.
+          </p>
+        )}
         {peringatanSlot(d).map((p) => (
           <p key={p} className="adm-peringatan" role="status">
             {p}
@@ -186,13 +213,13 @@ export function DetailPengiriman() {
 
 function BagianPicking({ d, onCetak }: { d: DetailPengirimanWeb; onCetak: (c: Cetak) => void }) {
   const unduh = useMutation({
-    mutationFn: () => apiPengiriman.unduhPicking(d.slot.id),
+    mutationFn: () => apiPengiriman.unduhPicking(d.slot.id, d.gudangDipilih?.id),
     onSuccess: ({ isi }) => {
-      unduhCsv(isi, namaBerkas("picking", d.slot.tanggal));
+      unduhCsv(isi, namaBerkas("picking", d.slot.tanggal, false, d.gudangDipilih?.kode));
     },
   });
   const cetak = useMutation({
-    mutationFn: () => apiPengiriman.cetakPicking(d.slot.id),
+    mutationFn: () => apiPengiriman.cetakPicking(d.slot.id, d.gudangDipilih?.id),
     onSuccess: (r) => {
       onCetak({ jenis: "picking", baris: r.daftarPicking });
     },
@@ -206,7 +233,7 @@ function BagianPicking({ d, onCetak }: { d: DetailPengirimanWeb; onCetak: (c: Ce
           <button
             type="button"
             className="btn btn--secondary"
-            disabled={unduh.isPending || d.daftarPicking.length === 0}
+            disabled={unduh.isPending || d.daftarPicking.length === 0 || !bolehUnduhPerGudang(d)}
             onClick={() => {
               unduh.mutate();
             }}
@@ -216,7 +243,7 @@ function BagianPicking({ d, onCetak }: { d: DetailPengirimanWeb; onCetak: (c: Ce
           <button
             type="button"
             className="btn btn--secondary"
-            disabled={cetak.isPending || d.daftarPicking.length === 0}
+            disabled={cetak.isPending || d.daftarPicking.length === 0 || !bolehUnduhPerGudang(d)}
             onClick={() => {
               cetak.mutate();
             }}
@@ -282,9 +309,12 @@ function BagianPicking({ d, onCetak }: { d: DetailPengirimanWeb; onCetak: (c: Ce
           </thead>
           <tbody>
             {d.daftarPicking.map((b) => (
-              <tr key={b.skuId}>
+              <tr key={`${b.gudangId ?? ""}:${b.skuId}`}>
                 <td data-label="Barang">
                   {b.nama} <span className="adm-kode">{b.kodeSku}</span>
+                  {(d.gudang?.length ?? 0) > 1 && b.kodeGudang && (
+                    <span className="chip">{b.kodeGudang}</span>
+                  )}
                 </td>
                 <td data-label="Total">
                   {b.qty} {b.satuanDasar}
@@ -309,14 +339,16 @@ function BagianAntar({ d, onCetak }: { d: DetailPengirimanWeb; onCetak: (c: Ceta
   const [kodeTotp, setKodeTotp] = useState("");
   const kodeSah = /^\d{6}$/.test(kodeTotp);
   const unduh = useMutation({
-    mutationFn: (k: boolean) => apiPengiriman.unduhAntar(d.slot.id, k, kodeTotp),
+    mutationFn: (k: boolean) =>
+      apiPengiriman.unduhAntar(d.slot.id, k, kodeTotp, d.gudangDipilih?.id),
     onSuccess: ({ isi }, k) => {
       setKodeTotp("");
-      unduhCsv(isi, namaBerkas("daftar-antar", d.slot.tanggal, k));
+      unduhCsv(isi, namaBerkas("daftar-antar", d.slot.tanggal, k, d.gudangDipilih?.kode));
     },
   });
   const cetak = useMutation({
-    mutationFn: (k: boolean) => apiPengiriman.cetakAntar(d.slot.id, k, kodeTotp),
+    mutationFn: (k: boolean) =>
+      apiPengiriman.cetakAntar(d.slot.id, k, kodeTotp, d.gudangDipilih?.id),
     onSuccess: (r) => {
       setKodeTotp("");
       onCetak({ jenis: "antar", kontak: r.kontak, versi: r.versi, baris: r.baris });

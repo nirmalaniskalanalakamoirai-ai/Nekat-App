@@ -17,8 +17,11 @@ export type AturanMultiGudang =
   | "DAFTAR_ANTAR_CAMPUR_GUDANG"
   | "SLOT_PAKET_CAMPUR_GUDANG"
   | "PAKET_DAFTAR_ANTAR_GUDANG_NULL"
+  | "PAKET_GUDANG_PEMENUHAN"
+  | "DAFTAR_ANTAR_STOP_GUDANG"
   | "ADMIN_OPERASIONAL_GUDANG_TANPA_CAKUPAN"
-  | "ADMIN_OPERASIONAL_GUDANG_GABUNG_PERAN";
+  | "ADMIN_OPERASIONAL_GUDANG_GABUNG_PERAN"
+  | "ADMIN_GUDANG_YATIM";
 
 export interface TemuanMultiGudang {
   readonly aturan: AturanMultiGudang;
@@ -27,6 +30,16 @@ export interface TemuanMultiGudang {
   readonly ids: readonly string[];
   /** Diisi bila aturan dilewati (tabel/kolom belum ada); jumlah = 0. */
   readonly dilewati?: string;
+  /**
+   * T-080a: temuan informatif — dilaporkan (hitungan + id) tetapi BUKAN pelanggaran dan tidak membuat exit code ≠ 0.
+   * Contoh: slot yang paketnya berasal dari > 1 gudang, sah sejak daftar antar per (slot × gudang).
+   */
+  readonly info?: true;
+}
+
+/** Temuan yang menggagalkan pra-cek (exit code ≠ 0): bukan info, jumlah > 0. */
+export function adaPelanggaranMultiGudang(h: HasilPeriksaMultiGudang): boolean {
+  return h.temuan.some((t) => t.info !== true && t.jumlah > 0);
 }
 
 export interface HasilPeriksaMultiGudang {
@@ -104,18 +117,23 @@ export async function periksaMultiGudang(db: Db): Promise<HasilPeriksaMultiGudan
                GROUP BY s.daftar_antar_id HAVING count(DISTINCT ${gudangPaket}) > 1`,
         ),
       );
-      // Slot yang paketnya berasal dari > 1 gudang pemenuhan (sebelum T-080a, daftar antar & panel per slot akan
-      // mencampur muatan; ADR-0002 §4.2).
-      temuan.push(
-        await hitung(
-          tx,
-          "SLOT_PAKET_CAMPUR_GUDANG",
-          sql`SELECT pk.slot_kirim_id AS id FROM paket pk
-               GROUP BY pk.slot_kirim_id HAVING count(DISTINCT ${gudangPaket}) > 1`,
-        ),
+      const bergudang =
+        (await ada(tx, "paket", "gudang_id")) && (await ada(tx, "daftar_antar", "gudang_id"));
+      // Slot yang paketnya berasal dari > 1 gudang pemenuhan. Sebelum T-080a = pelanggaran (daftar antar & panel
+      // per slot mencampur muatan; ADR-0002 §4.2). Sejak T-080a (kolom ada) = INFO: J-08 menyusun daftar antar
+      // per (slot × gudang), operator cukup tahu slot mana yang terpecah.
+      const slotCampur = await hitung(
+        tx,
+        "SLOT_PAKET_CAMPUR_GUDANG",
+        bergudang
+          ? sql`SELECT pk.slot_kirim_id AS id FROM paket pk WHERE pk.gudang_id IS NOT NULL
+                 GROUP BY pk.slot_kirim_id HAVING count(DISTINCT pk.gudang_id) > 1`
+          : sql`SELECT pk.slot_kirim_id AS id FROM paket pk
+                 GROUP BY pk.slot_kirim_id HAVING count(DISTINCT ${gudangPaket}) > 1`,
       );
+      temuan.push(bergudang ? { ...slotCampur, info: true } : slotCampur);
       // T-080a: kolom gudang_id paket/daftar antar belum ada sebelum T-080a.
-      if ((await ada(tx, "paket", "gudang_id")) && (await ada(tx, "daftar_antar", "gudang_id"))) {
+      if (bergudang) {
         temuan.push(
           await hitung(
             tx,
@@ -124,12 +142,33 @@ export async function periksaMultiGudang(db: Db): Promise<HasilPeriksaMultiGudan
                 UNION ALL SELECT id FROM daftar_antar WHERE gudang_id IS NULL`,
           ),
         );
+        // MG-I3: gudang paket ≠ gudang pemenuhan grup/pesanan (dicegah trigger 0041; data lewat bypass).
+        temuan.push(
+          await hitung(
+            tx,
+            "PAKET_GUDANG_PEMENUHAN",
+            sql`SELECT pk.id FROM paket pk
+                 WHERE pk.gudang_id IS NOT NULL AND pk.gudang_id IS DISTINCT FROM ${gudangPaket}`,
+          ),
+        );
+        // MG-I3: stop daftar antar yang gudang paketnya ≠ gudang daftar antar. Id = daftar_antar_id.
+        temuan.push(
+          await hitung(
+            tx,
+            "DAFTAR_ANTAR_STOP_GUDANG",
+            sql`SELECT DISTINCT s.daftar_antar_id AS id FROM daftar_antar_stop s
+                  JOIN paket pk ON pk.id = s.paket_id JOIN daftar_antar d ON d.id = s.daftar_antar_id
+                 WHERE pk.gudang_id IS DISTINCT FROM d.gudang_id`,
+          ),
+        );
       } else {
         temuan.push(
           lewati(
             "PAKET_DAFTAR_ANTAR_GUDANG_NULL",
             "kolom gudang_id paket/daftar_antar belum ada (T-080a)",
           ),
+          lewati("PAKET_GUDANG_PEMENUHAN", "kolom gudang_id paket belum ada (T-080a)"),
+          lewati("DAFTAR_ANTAR_STOP_GUDANG", "kolom gudang_id daftar_antar belum ada (T-080a)"),
         );
       }
       // T-078b: admin operasional_gudang tanpa cakupan (MG-04: nol gudang = tanpa akses, dilaporkan).
@@ -154,10 +193,22 @@ export async function periksaMultiGudang(db: Db): Promise<HasilPeriksaMultiGudan
                                 WHERE x.admin_id = ap.admin_id AND x.peran_kode <> 'operasional_gudang')`,
           ),
         );
+        // T-079 (audit T-078b): baris `admin_gudang` yatim — admin tidak (lagi) berperan operasional_gudang
+        // (dicegah trigger 0039/0040; data lewat bypass trigger / sebelum 0040). Id = admin_id.
+        temuan.push(
+          await hitung(
+            tx,
+            "ADMIN_GUDANG_YATIM",
+            sql`SELECT DISTINCT ag.admin_id AS id FROM admin_gudang ag
+                 WHERE NOT EXISTS (SELECT 1 FROM admin_peran ap
+                                    WHERE ap.admin_id = ag.admin_id AND ap.peran_kode = 'operasional_gudang')`,
+          ),
+        );
       } else {
         temuan.push(
           lewati("ADMIN_OPERASIONAL_GUDANG_TANPA_CAKUPAN", "tabel admin_gudang belum ada (T-078b)"),
           lewati("ADMIN_OPERASIONAL_GUDANG_GABUNG_PERAN", "tabel admin_gudang belum ada (T-078b)"),
+          lewati("ADMIN_GUDANG_YATIM", "tabel admin_gudang belum ada (T-078b)"),
         );
       }
       return { temuan };
@@ -170,11 +221,14 @@ export async function periksaMultiGudang(db: Db): Promise<HasilPeriksaMultiGudan
 export function teksTemuanMultiGudang(h: HasilPeriksaMultiGudang): string[] {
   const baris = h.temuan.map((t) => {
     if (t.dilewati !== undefined) return `DILEWATI ${t.aturan}: ${t.dilewati}`;
+    if (t.info === true) {
+      return `INFO ${t.aturan}: ${String(t.jumlah)}${t.ids.length > 0 ? ` — ${t.ids.join(", ")}` : ""}`;
+    }
     if (t.jumlah === 0) return `OK ${t.aturan}: 0`;
     const sisa = t.jumlah > t.ids.length ? ` (+${String(t.jumlah - t.ids.length)} lainnya)` : "";
     return `TEMUAN ${t.aturan}: ${String(t.jumlah)} — ${t.ids.join(", ")}${sisa}`;
   });
-  const total = h.temuan.reduce((n, t) => n + t.jumlah, 0);
+  const total = h.temuan.reduce((n, t) => n + (t.info === true ? 0 : t.jumlah), 0);
   baris.push(
     total === 0
       ? "Pra-cek multi-gudang: bersih."

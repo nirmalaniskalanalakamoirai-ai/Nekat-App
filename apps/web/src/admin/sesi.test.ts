@@ -7,7 +7,13 @@ import { akhiriSesi, KUNCI_SAYA, mulaiSesi } from "./sesi";
 import { isiBebas, jenisTerpilih, jenisTersedia } from "./satuan";
 
 const SAYA: Saya = {
-  admin: { id: "a1", nama: "Admin Uji", peran: ["owner"], izin: ["produk.ubah"] },
+  admin: {
+    id: "a1",
+    nama: "Admin Uji",
+    peran: ["owner"],
+    izin: ["produk.ubah"],
+    cakupan: { jenis: "SEMUA" },
+  },
   csrfToken: "csrf-uji",
   sesiBerakhir: "2026-11-27T10:00:00Z",
   sumberInventori: "local",

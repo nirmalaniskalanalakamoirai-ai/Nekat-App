@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { bacaKonfigLokasi, type KonfigLokasi } from "@nekat/shared";
+import type { PoolClient } from "pg";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
@@ -15,7 +16,11 @@ import {
   tutupDb,
   type Db,
 } from "./koneksi.js";
-import { periksaMultiGudang, teksTemuanMultiGudang } from "./periksa-multi-gudang.js";
+import {
+  adaPelanggaranMultiGudang,
+  periksaMultiGudang,
+  teksTemuanMultiGudang,
+} from "./periksa-multi-gudang.js";
 import {
   siapkanFixtureGrupAdmin,
   type FixtureGrupAdmin,
@@ -658,10 +663,9 @@ describe.skipIf(!URL_ADMIN)("T-078a reservasi, pra-cek, sinkron vs picking (fixt
   it("TC-MG-028: periksa-multi-gudang — data bersih → 0; tiap aturan dilanggar → hitungan benar; tidak menulis apa pun", async () => {
     const bersih = await periksaMultiGudang(db);
     expect(bersih.temuan.filter((t) => t.jumlah > 0)).toEqual([]);
-    // T-078b: tabel admin_gudang sudah ada → aturan admin tidak lagi dilewati.
-    expect(bersih.temuan.filter((t) => t.dilewati !== undefined).map((t) => t.aturan)).toEqual([
-      "PAKET_DAFTAR_ANTAR_GUDANG_NULL",
-    ]);
+    // T-078b: tabel admin_gudang sudah ada; T-080a: kolom gudang paket/daftar antar ada → tidak ada yang dilewati.
+    expect(bersih.temuan.filter((t) => t.dilewati !== undefined).map((t) => t.aturan)).toEqual([]);
+    expect(adaPelanggaranMultiGudang(bersih)).toBe(false);
     expect(teksTemuanMultiGudang(bersih).at(-1)).toBe("Pra-cek multi-gudang: bersih.");
 
     // Buat pelanggaran dengan trigger dimatikan (session_replication_role = replica, hanya superuser uji).
@@ -723,27 +727,38 @@ describe.skipIf(!URL_ADMIN)("T-078a reservasi, pra-cek, sinkron vs picking (fixt
     expect((await periksaMultiGudang(db)).temuan.every((t) => t.jumlah === 0)).toBe(true);
   });
 
-  it("TC-MG-028: slot & daftar antar yang paketnya campur gudang terdeteksi", async () => {
+  it("TC-MG-028 (+T-080a): slot campur gudang = INFO; daftar antar campur, paket ≠ gudang pemenuhan, stop ≠ gudang daftar → pelanggaran", async () => {
     const slot = await fx.buatSlot();
     const g = await grupTerkunciUji(fx, slot, [{}, {}]);
     expect(await terimaSemuaPicking(db)).toBeGreaterThan(0);
     const paket = await fx.q(`SELECT id FROM paket WHERE grup_id = $1 ORDER BY id`, [g.grupId]);
     expect(paket.length).toBe(2);
-    // Grup kedua di slot yang sama, gudang lain (fixture langsung, trigger dimatikan sesaat untuk data uji).
     const lain = String(
       (await fx.q(`SELECT id FROM gudang WHERE kode_konfig = $1`, [`g-lain-${awalan}`]))[0]?.["id"],
     );
     const g2 = await grupTerkunciUji(fx, slot, [{}]);
     await terimaSemuaPicking(db);
-    const k = await db.$client.connect();
-    try {
-      await k.query("BEGIN");
-      await k.query("SET LOCAL session_replication_role = replica");
+    // Data uji dengan trigger dimatikan sesaat (session_replication_role = replica, superuser uji).
+    const replika = async (f: (k: PoolClient) => Promise<void>) => {
+      const k = await db.$client.connect();
+      try {
+        await k.query("BEGIN");
+        await k.query("SET LOCAL session_replication_role = replica");
+        await f(k);
+        await k.query("COMMIT");
+      } finally {
+        k.release();
+      }
+    };
+    // Fase 1: grup kedua pindah gudang tetapi paketnya tidak → paket ≠ gudang pemenuhan; daftar antar (gudang fx)
+    // memuat paket dua gudang pemenuhan.
+    await replika(async (k) => {
       await k.query(`UPDATE grup SET gudang_id = $1 WHERE id = $2`, [lain, g2.grupId]);
       const da = (
         await k.query<{ id: string }>(
-          `INSERT INTO daftar_antar (slot_kirim_id, versi, sumber, ringkasan) VALUES ($1, 99, 'SISTEM', '{}') RETURNING id`,
-          [slot],
+          `INSERT INTO daftar_antar (slot_kirim_id, gudang_id, versi, sumber, ringkasan)
+           VALUES ($1, $2, 99, 'SISTEM', '{}') RETURNING id`,
+          [slot, fx.id["gudang"]],
         )
       ).rows[0]?.id;
       await k.query(
@@ -751,24 +766,36 @@ describe.skipIf(!URL_ADMIN)("T-078a reservasi, pra-cek, sinkron vs picking (fixt
          SELECT $1, id, row_number() OVER (ORDER BY id), 'ARMADA_KOSONG' FROM paket WHERE slot_kirim_id = $2`,
         [da, slot],
       );
-      await k.query("COMMIT");
-    } finally {
-      k.release();
-    }
-    const h = await periksaMultiGudang(db);
-    const per = Object.fromEntries(h.temuan.map((t) => [t.aturan, t]));
-    expect(per["SLOT_PAKET_CAMPUR_GUDANG"]?.ids).toEqual([slot]);
-    expect(per["DAFTAR_ANTAR_CAMPUR_GUDANG"]?.jumlah).toBe(1);
-    // Kembalikan agar tes berikut bersih.
-    const k2 = await db.$client.connect();
-    try {
-      await k2.query("BEGIN");
-      await k2.query("SET LOCAL session_replication_role = replica");
-      await k2.query(`UPDATE grup SET gudang_id = $1 WHERE id = $2`, [fx.id["gudang"], g2.grupId]);
-      await k2.query("COMMIT");
-    } finally {
-      k2.release();
-    }
+    });
+    const per1 = Object.fromEntries(
+      (await periksaMultiGudang(db)).temuan.map((t) => [t.aturan, t]),
+    );
+    const paketG2 = (await fx.q(`SELECT id FROM paket WHERE grup_id = $1`, [g2.grupId]))[0]?.["id"];
+    expect(per1["PAKET_GUDANG_PEMENUHAN"]?.ids).toEqual([paketG2]);
+    expect(per1["DAFTAR_ANTAR_CAMPUR_GUDANG"]?.jumlah).toBe(1);
+    expect(per1["DAFTAR_ANTAR_STOP_GUDANG"]?.jumlah).toBe(0);
+    expect(per1["SLOT_PAKET_CAMPUR_GUDANG"]).toMatchObject({ jumlah: 0, info: true });
+    // Fase 2: paket ikut gudang grupnya (data sah dua gudang di satu slot) → slot campur hanya INFO; stop di
+    // daftar antar gudang fx yang paketnya gudang lain → pelanggaran MG-I3.
+    await replika(async (k) => {
+      await k.query(`UPDATE paket SET gudang_id = $1 WHERE grup_id = $2`, [lain, g2.grupId]);
+    });
+    const h2 = await periksaMultiGudang(db);
+    const per2 = Object.fromEntries(h2.temuan.map((t) => [t.aturan, t]));
+    expect(per2["SLOT_PAKET_CAMPUR_GUDANG"]).toMatchObject({ ids: [slot], info: true });
+    expect(per2["PAKET_GUDANG_PEMENUHAN"]?.jumlah).toBe(0);
+    expect(per2["DAFTAR_ANTAR_STOP_GUDANG"]?.jumlah).toBe(1);
+    expect(teksTemuanMultiGudang(h2).join("\n")).toMatch(/INFO SLOT_PAKET_CAMPUR_GUDANG: 1/);
+    expect(adaPelanggaranMultiGudang(h2)).toBe(true);
+    // Kembalikan agar tes berikut bersih; slot campur saja (INFO) tidak menggagalkan pra-cek.
+    await replika(async (k) => {
+      await k.query(`UPDATE grup SET gudang_id = $1 WHERE id = $2`, [fx.id["gudang"], g2.grupId]);
+      await k.query(`UPDATE paket SET gudang_id = $1 WHERE grup_id = $2`, [
+        fx.id["gudang"],
+        g2.grupId,
+      ]);
+    });
+    expect(adaPelanggaranMultiGudang(await periksaMultiGudang(db))).toBe(false);
   });
 
   it("TC-MG-025 (deterministik): selama kunci sinkron (zona → drop point → gudang FOR NO KEY UPDATE) dipegang, picking diterima (INSERT paket) & transaksi pola cut-off selesai tanpa menunggu", async () => {

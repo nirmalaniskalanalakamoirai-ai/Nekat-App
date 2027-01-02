@@ -349,8 +349,14 @@ describe.skipIf(!URL_ADMIN)("panel admin (PostgreSQL nyata)", () => {
       url: `/api/admin/stok?gudangId=${id["gudang"] ?? ""}&cari=BRS-UJI`,
       headers: h(),
     });
-    const isi = r.json<{ stok: { tersedia: number | null }[]; dapatDiubah: boolean }>();
+    const isi = r.json<{
+      stok: { tersedia: number | null }[];
+      dapatDiubah: boolean;
+      dapatImpor: boolean;
+    }>();
     expect(isi.dapatDiubah).toBe(true);
+    // Carry-over T-079: owner memegang stok.impor → UI impor tampil.
+    expect(isi.dapatImpor).toBe(true);
     expect(isi.stok[0]?.tersedia).toBe(35);
 
     // Kunci optimistik: nilai "sebelum" basi → 409, stok tidak tertimpa, tanpa baris log.

@@ -1,7 +1,7 @@
 // Tes integrasi T-040 panel "Picking & antar" terhadap PostgreSQL NYATA lewat HTTP (login kata sandi + TOTP,
 // izin dari seed + migrasi 0017): IDOR paket lintas slot, kontak/alamat hanya untuk pii.lihat dan setiap
 // unduhan tercatat, status kirim maju + WA + log. SEMUA DATA FIKTIF.
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import {
   buatDb,
   buatRepoAdminKatalog,
@@ -138,7 +138,7 @@ describe.skipIf(!URL_ADMIN)("panel picking & antar T-040 (PostgreSQL nyata)", ()
     grupA = (await grupTerkunciUji(fx, slotA, [{}, {}, {}], { antarRumah: [0] })).grupId;
     await grupTerkunciUji(fx, slotB, [{}, {}, {}]);
     await terimaSemuaPicking(db);
-    await buatRepoPengirimanWorker(db).bangunDaftarAntar(slotA, new Date());
+    await buatRepoPengirimanWorker(db).bangunDaftarAntar(slotA, fx.id["gudang"] ?? "", new Date());
     app = buatApp({
       logger: false,
       admin: {
@@ -580,5 +580,72 @@ describe.skipIf(!URL_ADMIN)("panel picking & antar T-040 (PostgreSQL nyata)", ()
       [String(dp?.["id"])],
     );
     expect(l?.["totp"]).toBe("true");
+  });
+
+  it("T-080a (putaran 1, O4, TC-MG-069): slot 2 gudang di PG nyata — unduh tanpa gudangId 422 GUDANG_WAJIB tanpa log; per gudang 200 + nama berkas & log bergudang", async () => {
+    const gB = String(
+      (
+        await fx.q(
+          `INSERT INTO gudang (kode_konfig, nama, jenis) VALUES ($1, 'Cabang B', 'CABANG') RETURNING id`,
+          [`g-b-${randomBytes(2).toString("hex")}`],
+        )
+      )[0]?.["id"],
+    );
+    const slot = await fx.buatSlot();
+    await grupTerkunciUji(fx, slot, [{}]);
+    await grupTerkunciUji(fx, slot, [{}], { gudangId: gB });
+    await terimaSemuaPicking(db);
+    const logAdmin = () =>
+      fx.angka(
+        `SELECT count(*)::int AS v FROM log_admin WHERE entitas_id = $1 AND entitas_jenis = 'daftar_picking'`,
+        [slot],
+      );
+    const url = `/api/admin/pengiriman/slot/${slot}/picking/unduh`;
+    const wajib = await app.inject({
+      method: "POST",
+      url,
+      headers: owner,
+      payload: { format: "csv" },
+    });
+    expect(wajib.statusCode).toBe(422);
+    expect(wajib.json<{ kode: string }>().kode).toBe("GUDANG_WAJIB");
+    expect(await logAdmin()).toBe(0);
+    const d = await app.inject({
+      method: "GET",
+      url: `/api/admin/pengiriman/slot/${slot}`,
+      headers: owner,
+    });
+    const det = d.json<{ gudang: { id: string; kode: string }[]; gudangDipilih: unknown }>();
+    expect(det.gudang.length).toBe(2);
+    expect(det.gudangDipilih).toBeNull();
+    const kodeB = det.gudang.find((g) => g.id === gB)?.kode ?? "";
+    const ok = await app.inject({
+      method: "POST",
+      url,
+      headers: owner,
+      payload: { format: "csv", gudangId: gB },
+    });
+    expect(ok.statusCode).toBe(200);
+    expect(String(ok.headers["content-disposition"])).toContain(`-${kodeB}-`);
+    const [log] = await fx.q(
+      `SELECT sesudah FROM log_admin WHERE entitas_id = $1 AND entitas_jenis = 'daftar_picking'`,
+      [slot],
+    );
+    expect(log?.["sesudah"]).toMatchObject({ gudangId: gB, sku: 1 });
+    // gudangId bukan gudang pemenuhan slot → 404 identik dengan slot tak ada.
+    const lain = await app.inject({
+      method: "POST",
+      url,
+      headers: owner,
+      payload: { format: "csv", gudangId: randomUUID() },
+    });
+    const takAda = await app.inject({
+      method: "POST",
+      url: `/api/admin/pengiriman/slot/${randomUUID()}/picking/unduh`,
+      headers: owner,
+      payload: { format: "csv" },
+    });
+    expect([lain.statusCode, takAda.statusCode]).toEqual([404, 404]);
+    expect(lain.body).toBe(takAda.body);
   });
 });

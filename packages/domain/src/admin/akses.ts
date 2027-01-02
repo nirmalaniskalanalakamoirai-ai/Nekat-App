@@ -95,6 +95,11 @@ export const IZIN = {
   PRODUK_UBAH: "produk.ubah",
   STOK_UBAH: "stok.ubah",
   /**
+   * T-079 (migrasi 0040): impor CSV stok per gudang (S-16), mode lokal saja; TOTP ulang + alasan. Kelas rute GUDANG
+   * (kode gudang di luar cakupan = tidak dikenal). Juga dipegang `operasional_gudang`.
+   */
+  STOK_IMPOR: "stok.impor",
+  /**
    * T-038 (migrasi 0019): impor CSV produk/SKU/satuan jual (TOTP ulang + alasan). Kolom modal/harga/MOQ/bebas PPN
    * di CSV tetap butuh `harga.ubah` (diperiksa per baris).
    */

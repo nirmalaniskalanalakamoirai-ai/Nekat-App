@@ -35,7 +35,11 @@ import { bacaDokumenLegal } from "./legal/manifes.js";
 import { appMasihBisaTulisJurnal, siapkanPeran, sqlSiapkanPeran, type OpsiPeran } from "./peran.js";
 import { muatDokumenLegal } from "./repo/persetujuan-legal.js";
 import { jalankanSeed } from "./seed.js";
-import { periksaMultiGudang, teksTemuanMultiGudang } from "./periksa-multi-gudang.js";
+import {
+  adaPelanggaranMultiGudang,
+  periksaMultiGudang,
+  teksTemuanMultiGudang,
+} from "./periksa-multi-gudang.js";
 import {
   bacaMultiGudangAktif,
   ENV_MULTI_GUDANG,
@@ -220,7 +224,7 @@ try {
   } else if (perintah === "periksa-multi-gudang") {
     const h = await periksaMultiGudang(db);
     for (const baris of teksTemuanMultiGudang(h)) console.log(baris);
-    if (h.temuan.some((t) => t.jumlah > 0)) process.exitCode = 1;
+    if (adaPelanggaranMultiGudang(h)) process.exitCode = 1;
   } else if (argSinkron) {
     const isi = await readFile(argSinkron.config, "utf8");
     const konfig = bacaKonfigLokasi(JSON.parse(isi) as unknown);

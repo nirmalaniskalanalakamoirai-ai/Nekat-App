@@ -23,6 +23,7 @@ const SANDI = "kata-sandi-uji-pengiriman-040";
 const ORIGIN = "https://nekat.contoh";
 const SLOT = "0190f1a2-0000-7000-8000-0000000004b1";
 const PAKET = "0190f1a2-0000-7000-8000-0000000004c1";
+const GUDANG = "0190f1a2-0000-7000-8000-0000000004d1";
 
 IZIN_PERAN["kirim_lihat"] = ["pengiriman.lihat"];
 IZIN_PERAN["kirim_semua"] = [
@@ -63,6 +64,9 @@ function repoPalsu(
   return {
     panggilan,
     paketMilikSlot: () => Promise.resolve(true),
+    gudangAda: () => Promise.resolve(true),
+    // T-080a: satu gudang terlihat → unduhan tanpa gudangId memakai gudang itu.
+    gudangSlot: () => Promise.resolve([{ id: GUDANG, kode: "g-uji", nama: "Gudang Uji" }]),
     kontakPaket: (slotId, paketId, log) => {
       panggilan.push(`kontak:${slotId}:${paketId}:${log.izinKode}`);
       return galat
@@ -78,10 +82,12 @@ function repoPalsu(
     },
     daftarSlot: () => Promise.resolve({ isi: [], total: 0 }),
     detailSlot: () => Promise.resolve(null),
-    unduhPicking: (_s, log: KonteksLog) => {
+    unduhPicking: (_s, _g, log: KonteksLog) => {
       panggilan.push(`picking:${log.izinKode}`);
       return Promise.resolve([
         {
+          gudangId: GUDANG,
+          kodeGudang: "g-uji",
           skuId: "s",
           kodeSku: "GA-1",
           nama: "Gula Pasir",
@@ -91,7 +97,7 @@ function repoPalsu(
         },
       ]);
     },
-    unduhDaftarAntar: (_s, o, log) => {
+    unduhDaftarAntar: (_s, _g, o, log) => {
       panggilan.push(`antar:${String(o.kontak)}:${o.format}:${log.izinKode}`);
       return Promise.resolve({
         versi: 2,
@@ -685,5 +691,73 @@ describe("serah drop point dengan kode ambil (T-062, PK-11)", () => {
       `status:${SLOT}:${PAKET}:DITERIMA:5:HP pembeli mati, cek KTP:totp`,
       `status:${SLOT}:${PAKET}:DITERIMA:5:HP pembeli mati, cek KTP`,
     ]);
+  });
+});
+
+describe("T-080a unduhan per gudang (TC-MG-069, repo palsu)", () => {
+  const G2 = "0190f1a2-0000-7000-8000-0000000004d2";
+  const duaGudang = (): RepoAdminPengiriman & { panggilan: string[] } => {
+    const r = repoPalsu();
+    return {
+      ...r,
+      gudangSlot: () =>
+        Promise.resolve([
+          { id: GUDANG, kode: "g-uji", nama: "Gudang Uji" },
+          { id: G2, kode: "g-dua", nama: "Gudang Dua" },
+        ]),
+      unduhPicking: (s, g, log) => {
+        r.panggilan.push(`picking-gudang:${String(g)}`);
+        return r.unduhPicking(s, g, log);
+      },
+    };
+  };
+
+  it("slot 2 gudang tanpa gudangId → 422 GUDANG_WAJIB tanpa repo unduh; gudangId terlihat → nama berkas memuat kode; gudangId lain → 404 identik dengan slot tak ada", async () => {
+    const repo = duaGudang();
+    const l = await siapkan({ peran: "kirim_lihat", repo });
+    const url = `/api/admin/pengiriman/slot/${SLOT}/picking/unduh`;
+    const wajib = await l.app.inject({
+      method: "POST",
+      url,
+      headers: l.h,
+      payload: { format: "csv" },
+    });
+    expect(wajib.statusCode).toBe(422);
+    expect(wajib.json<{ kode: string }>().kode).toBe("GUDANG_WAJIB");
+    const antar = await l.app.inject({
+      method: "POST",
+      url: `/api/admin/pengiriman/slot/${SLOT}/antar/unduh`,
+      headers: l.h,
+      payload: { format: "csv" },
+    });
+    expect(antar.statusCode).toBe(422);
+    expect(repo.panggilan).toEqual([]);
+    const ok = await l.app.inject({
+      method: "POST",
+      url,
+      headers: l.h,
+      payload: { format: "csv", gudangId: G2 },
+    });
+    expect(ok.statusCode).toBe(200);
+    expect(String(ok.headers["content-disposition"])).toContain("-g-dua-");
+    expect(repo.panggilan).toContain(`picking-gudang:${G2}`);
+    const lain = await l.app.inject({
+      method: "POST",
+      url,
+      headers: l.h,
+      payload: { format: "csv", gudangId: PAKET },
+    });
+    const tidakAda = await siapkan({
+      peran: "kirim_lihat",
+      repo: { ...repoPalsu(), gudangSlot: () => Promise.resolve(null) },
+    });
+    const slotTakAda = await tidakAda.app.inject({
+      method: "POST",
+      url,
+      headers: tidakAda.h,
+      payload: { format: "csv" },
+    });
+    expect([lain.statusCode, slotTakAda.statusCode]).toEqual([404, 404]);
+    expect(lain.body).toBe(slotTakAda.body);
   });
 });

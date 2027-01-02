@@ -190,6 +190,8 @@ export interface SlotAdmin extends SlotRingkas {
   readonly menitSiapPicking: number | null;
   readonly versi: string;
   readonly grupPerStatus: Readonly<Record<string, number>>;
+  /** T-080a: gudang PENERIMA zona saat ini (K1; bisa berubah). Gudang pemenuhan per grup ada di panel pengiriman. */
+  readonly gudang: { readonly id: string; readonly kode: string; readonly nama: string };
 }
 
 export interface FilterSlotAdmin {
@@ -631,11 +633,12 @@ export function buatRepoAdminGrup(db: Db): RepoAdminGrup {
       const [isi, total] = await Promise.all([
         db.execute(sql`
           SELECT ${SLOT_KOLOM}, s.zona_id, z.nama_kelurahan AS zona_nama, s.kapasitas_gram::text AS kapasitas,
+                 gd.id AS gudang_id, gd.kode_konfig AS gudang_kode, gd.nama AS gudang_nama,
                  s.menit_siap_picking, ${VERSI(sql`s.diubah_pada`)} AS versi,
                  COALESCE((SELECT jsonb_object_agg(x.status, x.n) FROM
                    (SELECT g.status, count(*)::int AS n FROM grup g WHERE g.slot_kirim_id = s.id
                      GROUP BY g.status) x), '{}'::jsonb) AS grup_per_status
-            FROM slot_kirim s JOIN zona z ON z.id = s.zona_id
+            FROM slot_kirim s JOIN zona z ON z.id = s.zona_id JOIN gudang gd ON gd.id = z.gudang_id
            WHERE ${w}
            ORDER BY s.tanggal DESC, s.mulai DESC, s.id
            LIMIT ${perHalaman} OFFSET ${(halaman - 1) * perHalaman}`),
@@ -649,6 +652,11 @@ export function buatRepoAdminGrup(db: Db): RepoAdminGrup {
           menitSiapPicking: (r["menit_siap_picking"] as number | null) ?? null,
           versi: String(r["versi"]),
           grupPerStatus: (r["grup_per_status"] ?? {}) as Record<string, number>,
+          gudang: {
+            id: String(r["gudang_id"]),
+            kode: String(r["gudang_kode"]),
+            nama: String(r["gudang_nama"]),
+          },
         })),
         total: total.rows[0]?.n ?? 0,
       };

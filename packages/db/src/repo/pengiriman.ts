@@ -150,9 +150,9 @@ export async function terapkanPickingDiterima(
       throw new Error("peserta TERKUNCI tanpa cara kirim");
     }
     const r = await tx.execute(sql`
-      INSERT INTO paket (grup_id, peserta_id, slot_kirim_id, nomor, cara_kirim, drop_point_id, berat_gram,
-                         berat_tidak_lengkap, jumlah_unit)
-      SELECT ${grupId}, ${p.id}, g.slot_kirim_id, ${i + 1}, ${p.cara_kirim},
+      INSERT INTO paket (grup_id, peserta_id, slot_kirim_id, gudang_id, nomor, cara_kirim, drop_point_id,
+                         berat_gram, berat_tidak_lengkap, jumlah_unit)
+      SELECT ${grupId}, ${p.id}, g.slot_kirim_id, g.gudang_id, ${i + 1}, ${p.cara_kirim},
              ${p.cara_kirim === "DROP_POINT" ? p.drop_point_id : null}, ${p.berat}::bigint,
              ${p.tidak_lengkap === true}, ${p.unit}::int
         FROM grup g WHERE g.id = ${grupId}
@@ -287,9 +287,9 @@ export async function terapkanPickingIndividuDiterima(
     return { grupDiproses: false, paketBaru: 0 };
   }
   const r = await tx.execute(sql`
-    INSERT INTO paket (invoice_id, slot_kirim_id, nomor, cara_kirim, drop_point_id, berat_gram,
+    INSERT INTO paket (invoice_id, slot_kirim_id, gudang_id, nomor, cara_kirim, drop_point_id, berat_gram,
                        berat_tidak_lengkap, jumlah_unit)
-    SELECT pi.invoice_id, pi.slot_kirim_id, 1, pi.cara_kirim, pi.drop_point_id,
+    SELECT pi.invoice_id, pi.slot_kirim_id, pi.gudang_id, 1, pi.cara_kirim, pi.drop_point_id,
            COALESCE((SELECT SUM(b.qty::bigint * COALESCE(b.berat_gram_snapshot, sj.berat_gram)) FROM baris_invoice b
                        JOIN satuan_jual sj ON sj.id = b.satuan_jual_id
                       WHERE b.invoice_id = pi.invoice_id AND b.jenis = 'BARANG' AND NOT b.dibatalkan), 0),
@@ -325,11 +325,15 @@ export async function terapkanPickingIndividuDiterima(
 // Worker: J-08 daftar antar & alert picking
 // ---------------------------------------------------------------------------------------------------
 
+/** T-080a (K5): calon daftar antar per (slot × gudang pemenuhan). */
 export interface SlotCalonDaftarAntar {
   readonly slotId: string;
+  readonly gudangId: string;
+  readonly kodeGudang: string;
   readonly statusSlot: string;
   readonly mulaiSlot: Date;
   readonly menitSiapPicking: number | null;
+  /** Picking MENUNGGU di gudang INI saja (picking gudang lain di slot yang sama tidak menunda, TC-MG-065). */
   readonly pickingMenunggu: number;
 }
 
@@ -343,14 +347,23 @@ export interface PickingBelumTerkirim {
   readonly galatTerakhir: string | null;
   readonly mulaiSlot: Date;
   readonly menitSiapPicking: number | null;
+  /** T-080a (S-19): slot & gudang pemenuhan permintaan (data alert, tanpa PII). */
+  readonly slotId: string;
+  readonly kodeGudang: string;
 }
 
 export interface RepoPengirimanWorker {
-  /** Slot DITUTUP dengan paket yang belum masuk versi daftar antar terakhir. */
+  /**
+   * (Slot DITUTUP × gudang pemenuhan) dengan paket yang belum masuk versi daftar antar terakhir (slot, gudang).
+   */
   slotCalonDaftarAntar(batas: number): Promise<SlotCalonDaftarAntar[]>;
-  /** Susun & simpan versi baru bila himpunan paket berubah; null = tidak ada perubahan. */
+  /**
+   * Susun & simpan versi baru untuk (slot, gudang) bila himpunan paket (slot, gudang) berubah; null = tidak ada
+   * perubahan. Versi tetap berurutan PER SLOT (K5, UK `(slot, versi)`), di bawah advisory `daftar-antar:{slot}`.
+   */
   bangunDaftarAntar(
     slotId: string,
+    gudangId: string,
     sekarang: Date,
   ): Promise<{ readonly versi: number; readonly paket: number } | null>;
   /**
@@ -378,10 +391,11 @@ const PAKET_MASUK_ANTAR = sql`(p.status <> 'KEMBALI' AND (p.invoice_id IS NULL O
 /** Kode tampilan paket: grup `{kode_grup}-{nomor}`, individu = nomor tagihan. Alias `g` (grup), `i` (invoice). */
 const KODE_PAKET = sql`COALESCE(g.kode_link || '-' || p.nomor::text, i.nomor)`;
 
-/** Versi terakhir daftar antar slot + id paketnya. */
-async function versiTerakhir(tx: Tx | Db, slotId: string) {
+/** Versi terakhir daftar antar (slot, gudang) + id paketnya. */
+async function versiTerakhir(tx: Tx | Db, slotId: string, gudangId: string) {
   const v = await tx.execute<{ id: string; versi: number }>(sql`
-    SELECT id, versi FROM daftar_antar WHERE slot_kirim_id = ${slotId} ORDER BY versi DESC LIMIT 1`);
+    SELECT id, versi FROM daftar_antar WHERE slot_kirim_id = ${slotId} AND gudang_id = ${gudangId}
+     ORDER BY versi DESC LIMIT 1`);
   const d = v.rows[0];
   if (!d) return null;
   const s = await tx.execute<{ paket_id: string }>(
@@ -393,35 +407,46 @@ async function versiTerakhir(tx: Tx | Db, slotId: string) {
 export function buatRepoPengirimanWorker(db: Db): RepoPengirimanWorker {
   return {
     async slotCalonDaftarAntar(batas) {
+      // T-080a: kandidat per (slot, gudang pemenuhan paket). Picking MENUNGGU dihitung per gudang yang sama
+      // (grup.gudang_id / pesanan_individu.gudang_id), jadi picking A yang tertahan tidak menunda B.
       const r = await db.execute<{
         id: string;
+        gudang_id: string;
+        kode_gudang: string;
         status: string;
         mulai: Date | string;
         menit: number | null;
         menunggu: number;
       }>(sql`
-        SELECT s.id, s.status, ${MULAI_SLOT} AS mulai, s.menit_siap_picking AS menit,
+        WITH kandidat AS (
+          SELECT DISTINCT p.slot_kirim_id AS slot_id, p.gudang_id
+            FROM paket p JOIN slot_kirim s0 ON s0.id = p.slot_kirim_id
+           WHERE s0.status = 'DITUTUP' AND p.gudang_id IS NOT NULL AND ${PAKET_MASUK_ANTAR}
+             AND NOT EXISTS (
+               SELECT 1 FROM daftar_antar_stop st
+                 JOIN daftar_antar d ON d.id = st.daftar_antar_id
+                WHERE st.paket_id = p.id AND d.slot_kirim_id = p.slot_kirim_id AND d.gudang_id = p.gudang_id
+                  AND d.versi = (SELECT max(versi) FROM daftar_antar d2
+                                  WHERE d2.slot_kirim_id = p.slot_kirim_id AND d2.gudang_id = p.gudang_id)))
+        SELECT s.id, k.gudang_id, gd.kode_konfig AS kode_gudang, s.status, ${MULAI_SLOT} AS mulai,
+               s.menit_siap_picking AS menit,
                (SELECT count(*)::int FROM grup g
                   JOIN outbox o ON o.grup_id = g.id AND o.jenis = 'PICKING' AND o.status = 'MENUNGGU'
-                 WHERE g.slot_kirim_id = s.id AND g.status = 'HARGA_TERKUNCI')
+                 WHERE g.slot_kirim_id = s.id AND g.gudang_id = k.gudang_id AND g.status = 'HARGA_TERKUNCI')
                + (SELECT count(*)::int FROM pesanan_individu pi
                     JOIN invoice i ON i.id = pi.invoice_id
                     JOIN outbox o ON o.invoice_id = pi.invoice_id AND o.jenis = 'PICKING' AND o.status = 'MENUNGGU'
-                   WHERE pi.slot_kirim_id = s.id AND ${INVOICE_INDIVIDU_SIAP}) AS menunggu
-          FROM slot_kirim s
-         WHERE s.status = 'DITUTUP'
-           AND EXISTS (
-             SELECT 1 FROM paket p
-              WHERE p.slot_kirim_id = s.id AND ${PAKET_MASUK_ANTAR}
-                AND NOT EXISTS (
-                  SELECT 1 FROM daftar_antar_stop st
-                    JOIN daftar_antar d ON d.id = st.daftar_antar_id
-                   WHERE st.paket_id = p.id AND d.slot_kirim_id = s.id
-                     AND d.versi = (SELECT max(versi) FROM daftar_antar d2 WHERE d2.slot_kirim_id = s.id)))
-         ORDER BY ${MULAI_SLOT}, s.id
+                   WHERE pi.slot_kirim_id = s.id AND pi.gudang_id = k.gudang_id AND ${INVOICE_INDIVIDU_SIAP})
+                 AS menunggu
+          FROM kandidat k
+          JOIN slot_kirim s ON s.id = k.slot_id
+          JOIN gudang gd ON gd.id = k.gudang_id
+         ORDER BY ${MULAI_SLOT}, s.id, gd.kode_konfig
          LIMIT ${batas}`);
       return r.rows.map((b) => ({
         slotId: b.id,
+        gudangId: b.gudang_id,
+        kodeGudang: b.kode_gudang,
         statusSlot: b.status,
         mulaiSlot: tgl(b.mulai) ?? new Date(0),
         menitSiapPicking: b.menit,
@@ -429,13 +454,14 @@ export function buatRepoPengirimanWorker(db: Db): RepoPengirimanWorker {
       }));
     },
 
-    async bangunDaftarAntar(slotId, sekarang) {
+    async bangunDaftarAntar(slotId, gudangId, sekarang) {
       return db.transaction(async (tx) => {
-        // Satu penyusun per slot (dua worker / putaran tumpang tindih → yang kedua melihat versi terbaru).
+        // Satu penyusun per slot untuk SEMUA gudang di slot itu (ADR-0002 §5 butir 6): versi per slot berurutan,
+        // dua worker / putaran tumpang tindih → yang kedua melihat versi terbaru. Tanpa kunci gudang/zona (K2).
         await tx.execute(
           sql`SELECT pg_advisory_xact_lock(hashtextextended(${`daftar-antar:${slotId}`}, 0))`,
         );
-        const lama = await versiTerakhir(tx, slotId);
+        const lama = await versiTerakhir(tx, slotId, gudangId);
         const p = await tx.execute<{
           id: string;
           kode: string;
@@ -449,7 +475,7 @@ export function buatRepoPengirimanWorker(db: Db): RepoPengirimanWorker {
             FROM paket p
             LEFT JOIN grup g ON g.id = p.grup_id
             LEFT JOIN invoice i ON i.id = p.invoice_id
-           WHERE p.slot_kirim_id = ${slotId} AND ${PAKET_MASUK_ANTAR}
+           WHERE p.slot_kirim_id = ${slotId} AND p.gudang_id = ${gudangId} AND ${PAKET_MASUK_ANTAR}
            ORDER BY g.kode_link NULLS LAST, p.nomor, i.nomor`);
         const ids = p.rows.map((r) => r.id);
         if (ids.length === 0 || (lama && himpunanPaketSama(lama.paket, ids))) return null;
@@ -468,11 +494,16 @@ export function buatRepoPengirimanWorker(db: Db): RepoPengirimanWorker {
           muatan,
           armada.rows.map((a) => ({ kode: a.kode, kapasitasGram: angka(a.kapasitas_gram) })),
         );
-        const versi = (lama?.versi ?? 0) + 1;
+        // FFD sementara memakai armada global (perilaku lama); armada per gudang di T-080b.
+        const maks = await tx.execute<{ v: number | null }>(
+          sql`SELECT max(versi) AS v FROM daftar_antar WHERE slot_kirim_id = ${slotId}`,
+        );
+        const versi = (maks.rows[0]?.v ?? 0) + 1;
+        // Penulis mengisi gudang secara EKSPLISIT (B2); trigger isi-bila-NULL hanya untuk kode lama.
         const [d] = (
           await tx.execute<{ id: string }>(sql`
-          INSERT INTO daftar_antar (slot_kirim_id, versi, sumber, ringkasan, dibuat_pada)
-          VALUES (${slotId}, ${versi}, 'SISTEM', ${JSON.stringify(ringkasan(u))}::jsonb, ${sekarang})
+          INSERT INTO daftar_antar (slot_kirim_id, gudang_id, versi, sumber, ringkasan, dibuat_pada)
+          VALUES (${slotId}, ${gudangId}, ${versi}, 'SISTEM', ${JSON.stringify(ringkasan(u))}::jsonb, ${sekarang})
           RETURNING id`)
         ).rows;
         if (!d) throw new Error("daftar_antar tidak tersimpan");
@@ -490,6 +521,7 @@ export function buatRepoPengirimanWorker(db: Db): RepoPengirimanWorker {
         }
         await audit(tx, "DAFTAR_ANTAR_DIBUAT", "slot", slotId, {
           versi,
+          gudangId,
           paket: ids.length,
           unit: u.unit.length,
           tanpaArmada: u.tanpaArmada.length,
@@ -507,21 +539,25 @@ export function buatRepoPengirimanWorker(db: Db): RepoPengirimanWorker {
         galat_terakhir: string | null;
         mulai: Date | string;
         menit: number | null;
+        slot_id: string;
+        kode_gudang: string;
       }>(sql`
         SELECT * FROM (
           SELECT o.grup_id, o.invoice_id, o.id, o.status, o.galat_terakhir, ${MULAI_SLOT} AS mulai,
-                 s.menit_siap_picking AS menit
+                 s.menit_siap_picking AS menit, s.id AS slot_id, gd.kode_konfig AS kode_gudang
             FROM outbox o
             JOIN grup g ON g.id = o.grup_id
             JOIN slot_kirim s ON s.id = g.slot_kirim_id
+            JOIN gudang gd ON gd.id = g.gudang_id
            WHERE o.jenis = 'PICKING' AND o.status IN ('MENUNGGU', 'GAGAL') AND g.status = 'HARGA_TERKUNCI'
           UNION ALL
           SELECT o.grup_id, o.invoice_id, o.id, o.status, o.galat_terakhir, ${MULAI_SLOT} AS mulai,
-                 s.menit_siap_picking AS menit
+                 s.menit_siap_picking AS menit, s.id AS slot_id, gd.kode_konfig AS kode_gudang
             FROM outbox o
             JOIN invoice i ON i.id = o.invoice_id
             JOIN pesanan_individu pi ON pi.invoice_id = o.invoice_id
             JOIN slot_kirim s ON s.id = pi.slot_kirim_id
+            JOIN gudang gd ON gd.id = pi.gudang_id
            WHERE o.jenis = 'PICKING' AND o.status IN ('MENUNGGU', 'GAGAL') AND ${INVOICE_INDIVIDU_SIAP}
         ) x
          ORDER BY x.mulai, x.id
@@ -534,6 +570,8 @@ export function buatRepoPengirimanWorker(db: Db): RepoPengirimanWorker {
         galatTerakhir: b.galat_terakhir,
         mulaiSlot: tgl(b.mulai) ?? new Date(0),
         menitSiapPicking: b.menit,
+        slotId: b.slot_id,
+        kodeGudang: b.kode_gudang,
       }));
     },
   };
@@ -578,6 +616,26 @@ function bayarTunai(b: {
 export interface FilterSlotPengiriman {
   readonly zonaId?: string;
   readonly dariTanggal?: string;
+  /** T-080a: hanya pekerjaan gudang pemenuhan ini (rute sudah memastikan gudang ada & dalam cakupan). */
+  readonly gudangId?: string;
+}
+
+/** T-080a: saringan cakupan admin (MG-I7) — id gudang cakupan; null = SEMUA. */
+export type SaringanGudangPengiriman = readonly string[] | null;
+
+export interface GudangPengiriman {
+  readonly id: string;
+  readonly kode: string;
+  readonly nama: string;
+}
+
+/** T-080a (B-3, F2-11): hitungan satu gudang pemenuhan di satu slot (tidak pernah dijumlah lintas cakupan). */
+export interface BagianGudangSlot {
+  readonly gudang: GudangPengiriman;
+  readonly grupPerStatus: Readonly<Record<string, number>>;
+  readonly pickingPerStatus: Readonly<Record<string, number>>;
+  readonly paketPerStatus: Readonly<Record<string, number>>;
+  readonly versiDaftarAntar: number | null;
 }
 
 export interface SlotPengirimanAdmin {
@@ -592,6 +650,11 @@ export interface SlotPengirimanAdmin {
   readonly pickingPerStatus: Readonly<Record<string, number>>;
   readonly paketPerStatus: Readonly<Record<string, number>>;
   readonly versiDaftarAntar: number | null;
+  /**
+   * T-080a: rincian per gudang pemenuhan yang TERLIHAT admin (cakupan ∩ filter). Hitungan tingkat slot di atas =
+   * jumlah bagian ini (admin TERBATAS tidak melihat angka gudang lain).
+   */
+  readonly perGudang: readonly BagianGudangSlot[];
 }
 
 export interface PickingGrupAdmin {
@@ -611,9 +674,14 @@ export interface PickingGrupAdmin {
   readonly kirimSetelah: Date;
   /** AG-05: grup dipindah slot (F-21) setelah permintaan dibuat → jadwal di permintaan berbeda. */
   readonly jadwalBeda: boolean;
+  /** T-080a: kode gudang pemenuhan (`lokasi` permintaan picking). */
+  readonly kodeGudang: string;
 }
 
+/** Satu baris per (gudang pemenuhan, SKU): qty TIDAK PERNAH dijumlah lintas gudang (T-080a). */
 export interface BarisPickingAdmin {
+  readonly gudangId: string;
+  readonly kodeGudang: string;
   readonly skuId: string;
   readonly kodeSku: string;
   readonly nama: string;
@@ -631,6 +699,8 @@ export interface BarisPickingAdmin {
 export interface PaketAdmin {
   readonly id: string;
   readonly kode: string;
+  /** T-080a: kode gudang pemenuhan paket (tetap, MG-I1). */
+  readonly kodeGudang: string;
   readonly jenis: "GRUP" | "INDIVIDU";
   readonly grupId: string | null;
   readonly invoiceId: string | null;
@@ -692,6 +762,10 @@ export interface DaftarAntarAdmin {
 
 export interface DetailPengirimanSlot {
   readonly slot: SlotPengirimanAdmin;
+  /** T-080a: gudang pemenuhan di slot yang terlihat admin (pemilih gudang bila > 1). */
+  readonly gudang: readonly GudangPengiriman[];
+  /** Gudang bagian yang ditampilkan; null = semua gudang terlihat (daftar antar baru tampil per gudang). */
+  readonly gudangDipilih: GudangPengiriman | null;
   readonly picking: readonly PickingGrupAdmin[];
   readonly daftarPicking: readonly BarisPickingAdmin[];
   readonly paket: readonly PaketAdmin[];
@@ -741,26 +815,56 @@ export interface RepoAdminPengiriman {
     slotId: string,
     paketId: string,
     log: KonteksLog & { readonly alasan: string },
+    saringan?: SaringanGudangPengiriman,
   ): Promise<KontakPenuhAdmin>;
-  /** AG-06: paket milik slot (prasyarat sebelum TOTP dipakai). */
-  paketMilikSlot(slotId: string, paketId: string): Promise<boolean>;
+  /** AG-06: paket milik slot DAN dalam cakupan gudang (prasyarat sebelum TOTP dipakai). */
+  paketMilikSlot(
+    slotId: string,
+    paketId: string,
+    saringan?: SaringanGudangPengiriman,
+  ): Promise<boolean>;
+  /** T-080a: gudang ada (filter `gudangId`: tak ada = di luar cakupan → 404 identik, diputuskan rute). */
+  gudangAda(gudangId: string): Promise<boolean>;
   daftarSlot(
     f: FilterSlotPengiriman,
     halaman: number,
     perHalaman: number,
+    saringan?: SaringanGudangPengiriman,
   ): Promise<Halaman<SlotPengirimanAdmin>>;
-  detailSlot(slotId: string): Promise<DetailPengirimanSlot | null>;
-  /** Daftar picking (tanpa PII) untuk unduh/cetak; dicatat log_admin. */
-  unduhPicking(slotId: string, log: KonteksLog): Promise<BarisPickingAdmin[]>;
-  /** Daftar antar versi terakhir untuk unduh/cetak; dicatat log_admin + log_audit. */
+  /**
+   * T-080a: `gudangId` = bagian satu gudang; TERBATAS disaring ke cakupan. null = slot tidak ada, slot tanpa
+   * pekerjaan gudang cakupan, atau `gudangId` bukan gudang pemenuhan terlihat di slot (404 identik).
+   */
+  detailSlot(
+    slotId: string,
+    o?: { readonly gudangId?: string; readonly saringan?: SaringanGudangPengiriman },
+  ): Promise<DetailPengirimanSlot | null>;
+  /**
+   * T-080a: gudang pemenuhan slot yang terlihat admin (urut kode). null = slot tidak ada ATAU (TERBATAS) tanpa
+   * pekerjaan gudang cakupan. Admin SEMUA pada slot tanpa pekerjaan → [] (perilaku lama: unduhan kosong).
+   */
+  gudangSlot(
+    slotId: string,
+    saringan?: SaringanGudangPengiriman,
+  ): Promise<GudangPengiriman[] | null>;
+  /** Daftar picking (tanpa PII) satu gudang untuk unduh/cetak; dicatat log_admin (+ gudang_id). */
+  unduhPicking(
+    slotId: string,
+    gudangId: string | null,
+    log: KonteksLog,
+  ): Promise<BarisPickingAdmin[]>;
+  /** Daftar antar versi terakhir (slot, gudang) untuk unduh/cetak; dicatat log_admin + log_audit (+ gudang_id). */
   unduhDaftarAntar(
     slotId: string,
+    gudangId: string | null,
     o: { readonly kontak: boolean; readonly format: string },
     log: KonteksLog,
   ): Promise<{ readonly versi: number; readonly baris: BarisUnduhAntar[] }>;
   ubahStatusPaket(m: {
     readonly slotId: string;
     readonly paketId: string;
+    /** T-080a: paket di luar cakupan → TIDAK_ADA (dicek dari `paket.gudang_id` SEBELUM kunci). */
+    readonly saringanGudang?: SaringanGudangPengiriman;
     readonly ke: string;
     readonly versiSebelum: string;
     readonly log: KonteksLog & { readonly alasan: string };
@@ -780,6 +884,7 @@ export interface RepoAdminPengiriman {
   serahDenganKode(m: {
     readonly slotId: string;
     readonly paketId: string;
+    readonly saringanGudang?: SaringanGudangPengiriman;
     readonly kode: string;
     readonly versiSebelum: string;
     readonly log: KonteksLog & { readonly alasan: string };
@@ -793,6 +898,7 @@ export interface RepoAdminPengiriman {
   ubahVerifikasiTitik(m: {
     readonly slotId: string;
     readonly paketId: string;
+    readonly saringanGudang?: SaringanGudangPengiriman;
     readonly terverifikasi: boolean;
     readonly versiSebelum: string;
     readonly log: KonteksLog;
@@ -821,26 +927,35 @@ function hitungan(v: unknown): Record<string, number> {
   );
 }
 
+/** Kolom dasar slot (tanpa hitungan; hitungan per gudang di `bacaPerGudang`). Alias `s` slot, `z` zona. */
 const SLOT_SELECT = sql`
   s.id, s.tanggal::text AS tanggal, to_char(s.mulai, 'HH24:MI') AS mulai,
   to_char(s.selesai, 'HH24:MI') AS selesai, s.status, s.zona_id, z.nama_kelurahan AS zona_nama,
-  s.menit_siap_picking,
-  (SELECT jsonb_object_agg(x.status, x.n) FROM (
-     SELECT g.status, count(*)::int AS n FROM grup g
-      WHERE g.slot_kirim_id = s.id AND g.status IN ${STATUS_GRUP_PENGIRIMAN} GROUP BY g.status) x) AS grup,
-  (SELECT jsonb_object_agg(x.status, x.n) FROM (
-     SELECT y.status, count(*)::int AS n FROM (
-       SELECT o.status FROM outbox o JOIN grup g ON g.id = o.grup_id
-        WHERE g.slot_kirim_id = s.id AND o.jenis = 'PICKING'
-       UNION ALL
-       SELECT o.status FROM outbox o JOIN pesanan_individu pi ON pi.invoice_id = o.invoice_id
-        WHERE pi.slot_kirim_id = s.id AND o.jenis = 'PICKING') y
-      GROUP BY y.status) x) AS picking,
-  (SELECT jsonb_object_agg(x.status, x.n) FROM (
-     SELECT p.status, count(*)::int AS n FROM paket p WHERE p.slot_kirim_id = s.id GROUP BY p.status) x) AS paket,
-  (SELECT max(versi) FROM daftar_antar d WHERE d.slot_kirim_id = s.id) AS versi_antar`;
+  s.menit_siap_picking`;
 
-function slotDari(r: Record<string, unknown>): SlotPengirimanAdmin {
+/** `kolom IN (ids)`; null = tanpa saringan (SEMUA), [] = tidak ada yang cocok. */
+function dalamGudang(kolom: SQL, ids: SaringanGudangPengiriman): SQL {
+  if (ids === null) return sql`true`;
+  if (ids.length === 0) return sql`false`;
+  return sql`${kolom} IN (${sql.join(
+    ids.map((x) => sql`${x}::uuid`),
+    sql`, `,
+  )})`;
+}
+
+function jumlahHitungan(
+  daftar: readonly Readonly<Record<string, number>>[],
+): Record<string, number> {
+  const h: Record<string, number> = {};
+  for (const d of daftar) for (const [k, n] of Object.entries(d)) h[k] = (h[k] ?? 0) + n;
+  return h;
+}
+
+function slotDari(
+  r: Record<string, unknown>,
+  perGudang: readonly BagianGudangSlot[],
+): SlotPengirimanAdmin {
+  const versi = perGudang.flatMap((b) => (b.versiDaftarAntar === null ? [] : [b.versiDaftarAntar]));
   return {
     id: String(r["id"]),
     tanggal: String(r["tanggal"]),
@@ -849,26 +964,128 @@ function slotDari(r: Record<string, unknown>): SlotPengirimanAdmin {
     status: String(r["status"]),
     zona: { id: String(r["zona_id"]), nama: String(r["zona_nama"]) },
     menitSiapPicking: (r["menit_siap_picking"] as number | null) ?? null,
-    grupPerStatus: hitungan(r["grup"]),
-    pickingPerStatus: hitungan(r["picking"]),
-    paketPerStatus: hitungan(r["paket"]),
-    versiDaftarAntar: r["versi_antar"] === null ? null : angka(r["versi_antar"]),
+    grupPerStatus: jumlahHitungan(perGudang.map((b) => b.grupPerStatus)),
+    pickingPerStatus: jumlahHitungan(perGudang.map((b) => b.pickingPerStatus)),
+    paketPerStatus: jumlahHitungan(perGudang.map((b) => b.paketPerStatus)),
+    versiDaftarAntar: versi.length === 0 ? null : Math.max(...versi),
+    perGudang,
   };
 }
 
-async function bacaSlot(db: Db | Tx, slotId: string): Promise<SlotPengirimanAdmin | null> {
+/**
+ * T-080a: (slot × gudang pemenuhan) untuk slot-slot ini, disaring `saringan` (cakupan ∩ filter). Gudang
+ * pemenuhan = `grup.gudang_id` (grup kirim / berpicking), `pesanan_individu.gudang_id` (berpicking),
+ * `paket.gudang_id`, `daftar_antar.gudang_id` — semuanya kolom yang tidak berubah (MG-I1), dibaca tanpa kunci.
+ */
+async function bacaPerGudang(
+  db: Db | Tx,
+  slotIds: readonly string[],
+  saringan: SaringanGudangPengiriman,
+): Promise<Map<string, BagianGudangSlot[]>> {
+  const hasil = new Map<string, BagianGudangSlot[]>();
+  if (slotIds.length === 0) return hasil;
+  const slot = sql.join(
+    slotIds.map((x) => sql`${x}::uuid`),
+    sql`, `,
+  );
+  const r = await db.execute<{
+    slot_id: string;
+    id: string;
+    kode: string;
+    nama: string;
+    grup: unknown;
+    picking: unknown;
+    paket: unknown;
+    versi_antar: number | null;
+  }>(sql`
+    WITH x AS (
+      SELECT g.slot_kirim_id AS slot_id, g.gudang_id FROM grup g
+       WHERE g.slot_kirim_id IN (${slot})
+         AND (g.status IN ${STATUS_GRUP_PENGIRIMAN}
+              OR EXISTS (SELECT 1 FROM outbox o WHERE o.grup_id = g.id AND o.jenis = 'PICKING'))
+      UNION
+      SELECT pi.slot_kirim_id, pi.gudang_id FROM pesanan_individu pi
+       WHERE pi.slot_kirim_id IN (${slot})
+         AND EXISTS (SELECT 1 FROM outbox o WHERE o.invoice_id = pi.invoice_id AND o.jenis = 'PICKING')
+      UNION
+      SELECT p.slot_kirim_id, p.gudang_id FROM paket p
+       WHERE p.slot_kirim_id IN (${slot}) AND p.gudang_id IS NOT NULL
+      UNION
+      SELECT d.slot_kirim_id, d.gudang_id FROM daftar_antar d
+       WHERE d.slot_kirim_id IN (${slot}) AND d.gudang_id IS NOT NULL
+    )
+    SELECT x.slot_id, gd.id, gd.kode_konfig AS kode, gd.nama,
+      (SELECT jsonb_object_agg(y.status, y.n) FROM (
+         SELECT g.status, count(*)::int AS n FROM grup g
+          WHERE g.slot_kirim_id = x.slot_id AND g.gudang_id = x.gudang_id AND g.status IN ${STATUS_GRUP_PENGIRIMAN}
+          GROUP BY g.status) y) AS grup,
+      (SELECT jsonb_object_agg(y.status, y.n) FROM (
+         SELECT z.status, count(*)::int AS n FROM (
+           SELECT o.status FROM outbox o JOIN grup g ON g.id = o.grup_id
+            WHERE g.slot_kirim_id = x.slot_id AND g.gudang_id = x.gudang_id AND o.jenis = 'PICKING'
+           UNION ALL
+           SELECT o.status FROM outbox o JOIN pesanan_individu pi ON pi.invoice_id = o.invoice_id
+            WHERE pi.slot_kirim_id = x.slot_id AND pi.gudang_id = x.gudang_id AND o.jenis = 'PICKING') z
+          GROUP BY z.status) y) AS picking,
+      (SELECT jsonb_object_agg(y.status, y.n) FROM (
+         SELECT p.status, count(*)::int AS n FROM paket p
+          WHERE p.slot_kirim_id = x.slot_id AND p.gudang_id = x.gudang_id GROUP BY p.status) y) AS paket,
+      (SELECT max(d.versi) FROM daftar_antar d
+        WHERE d.slot_kirim_id = x.slot_id AND d.gudang_id = x.gudang_id) AS versi_antar
+      FROM x JOIN gudang gd ON gd.id = x.gudang_id
+     WHERE ${dalamGudang(sql`x.gudang_id`, saringan)}
+     ORDER BY x.slot_id, gd.kode_konfig, gd.id`);
+  for (const b of r.rows) {
+    const daftar = hasil.get(b.slot_id) ?? [];
+    daftar.push({
+      gudang: { id: b.id, kode: b.kode, nama: b.nama },
+      grupPerStatus: hitungan(b.grup),
+      pickingPerStatus: hitungan(b.picking),
+      paketPerStatus: hitungan(b.paket),
+      versiDaftarAntar: b.versi_antar === null ? null : angka(b.versi_antar),
+    });
+    hasil.set(b.slot_id, daftar);
+  }
+  return hasil;
+}
+
+async function bacaSlotDasar(db: Db | Tx, slotId: string): Promise<Record<string, unknown> | null> {
   const r = await db.execute(sql`
     SELECT ${SLOT_SELECT} FROM slot_kirim s JOIN zona z ON z.id = s.zona_id WHERE s.id = ${slotId}`);
-  const b = r.rows[0];
-  return b ? slotDari(b) : null;
+  return r.rows[0] ?? null;
+}
+
+/**
+ * Gudang pemenuhan slot yang terlihat. null = slot tidak ada, atau TERBATAS tanpa pekerjaan gudang cakupan
+ * (404 identik). SEMUA pada slot tanpa pekerjaan → bagian kosong.
+ */
+async function bagianTerlihat(
+  db: Db | Tx,
+  slotId: string,
+  saringan: SaringanGudangPengiriman,
+): Promise<{
+  readonly dasar: Record<string, unknown>;
+  readonly bagian: BagianGudangSlot[];
+} | null> {
+  const dasar = await bacaSlotDasar(db, slotId);
+  if (!dasar) return null;
+  const bagian = (await bacaPerGudang(db, [slotId], saringan)).get(slotId) ?? [];
+  if (saringan !== null && bagian.length === 0) return null;
+  return { dasar, bagian };
 }
 
 /**
  * Daftar picking per SKU dari payload outbox PICKING di slot ini (TANPA PII, T-009 §2): grup (T-040) dan
  * pesanan individu yang masih boleh diproses (T-052c; kode = nomor tagihan).
  */
-async function bacaDaftarPicking(db: Db | Tx, slotId: string): Promise<BarisPickingAdmin[]> {
+async function bacaDaftarPicking(
+  db: Db | Tx,
+  slotId: string,
+  gudang: SaringanGudangPengiriman,
+): Promise<BarisPickingAdmin[]> {
   const r = await db.execute<{
+    gudang_id: string;
+    kode_gudang: string;
     sku_id: string;
     kode_sku: string | null;
     nama: string | null;
@@ -881,7 +1098,7 @@ async function bacaDaftarPicking(db: Db | Tx, slotId: string): Promise<BarisPick
     WITH baris AS (
       SELECT
              -- Paket belum dibuat (picking belum diterima) → kode grup saja.
-             COALESCE(g.kode_link || '-' || pk.nomor::text, g.kode_link) AS kode,
+             COALESCE(g.kode_link || '-' || pk.nomor::text, g.kode_link) AS kode, g.gudang_id,
              (e->>'skuId')::uuid AS sku_id, (e->>'qty')::bigint AS qty, e->>'caraKirim' AS cara_kirim,
              (e->>'dropPointId')::uuid AS dp_id
         FROM outbox o
@@ -889,39 +1106,44 @@ async function bacaDaftarPicking(db: Db | Tx, slotId: string): Promise<BarisPick
         CROSS JOIN LATERAL jsonb_array_elements(o.payload->'baris') e
         LEFT JOIN paket pk ON pk.peserta_id = (e->>'anggotaId')::uuid
        WHERE o.jenis = 'PICKING' AND o.status <> 'KEDALUWARSA' AND g.slot_kirim_id = ${slotId}
-         AND g.status IN ${STATUS_GRUP_PENGIRIMAN}
+         AND g.status IN ${STATUS_GRUP_PENGIRIMAN} AND ${dalamGudang(sql`g.gudang_id`, gudang)}
          -- T-067 (AG-09): baris anggota yang minta batal tidak dipicking/dikirim.
          AND NOT EXISTS (SELECT 1 FROM batal_peserta_slot bp
                           WHERE bp.peserta_id = (e->>'anggotaId')::uuid)
       UNION ALL
-      SELECT i.nomor AS kode, (e->>'skuId')::uuid AS sku_id, (e->>'qty')::bigint AS qty,
+      SELECT i.nomor AS kode, pi.gudang_id, (e->>'skuId')::uuid AS sku_id, (e->>'qty')::bigint AS qty,
              e->>'caraKirim' AS cara_kirim, (e->>'dropPointId')::uuid AS dp_id
         FROM outbox o
         JOIN invoice i ON i.id = o.invoice_id
         JOIN pesanan_individu pi ON pi.invoice_id = o.invoice_id
         CROSS JOIN LATERAL jsonb_array_elements(o.payload->'baris') e
        WHERE o.jenis = 'PICKING' AND o.status <> 'KEDALUWARSA' AND pi.slot_kirim_id = ${slotId}
-         AND ${INVOICE_INDIVIDU_SIAP}
+         AND ${INVOICE_INDIVIDU_SIAP} AND ${dalamGudang(sql`pi.gudang_id`, gudang)}
     )
-    SELECT b.sku_id, k.kode_sku, pr.nama, k.satuan_dasar, b.qty::text, b.kode, b.cara_kirim,
+    SELECT b.gudang_id, gd.kode_konfig AS kode_gudang, b.sku_id, k.kode_sku, pr.nama, k.satuan_dasar, b.qty::text, b.kode, b.cara_kirim,
            dp.nama AS drop_point
       FROM baris b
       LEFT JOIN sku k ON k.id = b.sku_id
       LEFT JOIN produk pr ON pr.id = k.produk_id
       LEFT JOIN drop_point dp ON dp.id = b.dp_id
-     ORDER BY pr.nama NULLS LAST, k.kode_sku NULLS LAST, b.sku_id, b.kode`);
+      JOIN gudang gd ON gd.id = b.gudang_id
+     ORDER BY gd.kode_konfig, pr.nama NULLS LAST, k.kode_sku NULLS LAST, b.sku_id, b.kode`);
   const per = new Map<
     string,
     BarisPickingAdmin & { rincian: BarisPickingAdmin["rincian"][number][] }
   >();
   for (const b of r.rows) {
     const q = angka(b.qty);
-    const ada = per.get(b.sku_id);
+    // Kunci (gudang, SKU): qty satu SKU di dua gudang = dua baris, tidak pernah dijumlah (T-080a).
+    const kunci = `${b.gudang_id}:${b.sku_id}`;
+    const ada = per.get(kunci);
     const rinci = { kode: b.kode, qty: q, caraKirim: b.cara_kirim, dropPoint: b.drop_point };
     if (ada) {
-      per.set(b.sku_id, { ...ada, qty: ada.qty + q, rincian: [...ada.rincian, rinci] });
+      per.set(kunci, { ...ada, qty: ada.qty + q, rincian: [...ada.rincian, rinci] });
     } else {
-      per.set(b.sku_id, {
+      per.set(kunci, {
+        gudangId: b.gudang_id,
+        kodeGudang: b.kode_gudang,
         skuId: b.sku_id,
         kodeSku: b.kode_sku ?? "?",
         nama: b.nama ?? "SKU tidak dikenal",
@@ -934,7 +1156,11 @@ async function bacaDaftarPicking(db: Db | Tx, slotId: string): Promise<BarisPick
   return [...per.values()];
 }
 
-async function bacaDaftarAntar(db: Db | Tx, slotId: string): Promise<DaftarAntarAdmin | null> {
+async function bacaDaftarAntar(
+  db: Db | Tx,
+  slotId: string,
+  gudangId: string,
+): Promise<DaftarAntarAdmin | null> {
   const v = await db.execute<{
     id: string;
     versi: number;
@@ -943,7 +1169,7 @@ async function bacaDaftarAntar(db: Db | Tx, slotId: string): Promise<DaftarAntar
     ringkasan: unknown;
   }>(sql`
     SELECT id, versi, sumber, dibuat_pada, ringkasan FROM daftar_antar
-     WHERE slot_kirim_id = ${slotId} ORDER BY versi DESC LIMIT 1`);
+     WHERE slot_kirim_id = ${slotId} AND gudang_id = ${gudangId} ORDER BY versi DESC LIMIT 1`);
   const d = v.rows[0];
   if (!d) return null;
   const s = await db.execute<{
@@ -1199,6 +1425,31 @@ async function ubahStatusPaketIndividu(
   return { status: tr.ke, grupSelesai: false };
 }
 
+/** T-080a (MG-I7): paket dalam cakupan admin? `undefined`/null = SEMUA. Gudang NULL (jendela deploy) = di luar. */
+function paketDalamCakupan(
+  gudangId: string | null,
+  saringan: SaringanGudangPengiriman | undefined,
+): boolean {
+  if (saringan === undefined || saringan === null) return true;
+  return gudangId !== null && saringan.includes(gudangId);
+}
+
+/** IDOR + cakupan sebelum kunci: paket milik slot di URL dan gudangnya dalam cakupan; selain itu TIDAK_ADA. */
+async function pastikanPaketTerlihat(
+  tx: Tx | Db,
+  slotId: string,
+  paketId: string,
+  saringan: SaringanGudangPengiriman | undefined,
+): Promise<void> {
+  const r = await tx.execute<{ slot_kirim_id: string; gudang_id: string | null }>(
+    sql`SELECT slot_kirim_id, gudang_id FROM paket WHERE id = ${paketId}`,
+  );
+  const b = r.rows[0];
+  if (b?.slot_kirim_id !== slotId || !paketDalamCakupan(b.gudang_id, saringan)) {
+    throw new GalatRepoAdmin("TIDAK_ADA", "Paket tidak ditemukan.");
+  }
+}
+
 /**
  * Inti ubah status paket di dalam transaksi pemanggil (dipakai `ubahStatusPaket` dan `serahDenganKode`).
  * `bukti.kodeAmbil` = true hanya dari `serahDenganKode` setelah kode ambil cocok (tidak bisa diisi dari rute).
@@ -1209,14 +1460,16 @@ async function ubahStatusPaketTx(
   sekarang: Date,
   bukti: BuktiSerah,
 ): Promise<HasilUbahStatusPaket> {
-  // IDOR: paket wajib milik slot di URL; selain itu "tidak ditemukan" (tanpa membocorkan keberadaan).
+  // IDOR: paket wajib milik slot di URL DAN dalam cakupan gudang (T-080a, dari `paket.gudang_id` yang tetap,
+  // dibaca SEBELUM kunci apa pun); selain itu "tidak ditemukan" (tanpa membocorkan keberadaan).
   const awal = await tx.execute<{
     grup_id: string | null;
     invoice_id: string | null;
     slot_kirim_id: string;
-  }>(sql`SELECT grup_id, invoice_id, slot_kirim_id FROM paket WHERE id = ${m.paketId}`);
+    gudang_id: string | null;
+  }>(sql`SELECT grup_id, invoice_id, slot_kirim_id, gudang_id FROM paket WHERE id = ${m.paketId}`);
   const a0 = awal.rows[0];
-  if (a0?.slot_kirim_id !== m.slotId) {
+  if (a0?.slot_kirim_id !== m.slotId || !paketDalamCakupan(a0.gudang_id, m.saringanGudang)) {
     throw new GalatRepoAdmin("TIDAK_ADA", "Paket tidak ditemukan.");
   }
   if (a0.invoice_id !== null) {
@@ -1374,14 +1627,32 @@ export function buatRepoAdminPengiriman(
 ): RepoAdminPengiriman {
   const penyandi = opsi.kodeAmbil ?? null;
   return {
-    kontakPaket: (slotId, paketId, log) => tampilkanKontakPaket(db, slotId, paketId, log),
-    paketMilikSlot: (slotId, paketId) => paketMilikSlot(db, slotId, paketId),
-    async daftarSlot(f, halaman, perHalaman) {
+    kontakPaket: async (slotId, paketId, log, saringan) => {
+      // Cakupan dari `paket.gudang_id` (tetap) sebelum transaksi tampil; tampil mengulang syarat slot.
+      await pastikanPaketTerlihat(db, slotId, paketId, saringan);
+      return tampilkanKontakPaket(db, slotId, paketId, log);
+    },
+    paketMilikSlot: async (slotId, paketId, saringan) => {
+      if (!(await paketMilikSlot(db, slotId, paketId))) return false;
+      if (saringan === undefined || saringan === null) return true;
+      const r = await db.execute<{ gudang_id: string | null }>(
+        sql`SELECT gudang_id FROM paket WHERE id = ${paketId}`,
+      );
+      return paketDalamCakupan(r.rows[0]?.gudang_id ?? null, saringan);
+    },
+    async gudangAda(gudangId) {
+      const r = await db.execute(sql`SELECT 1 FROM gudang WHERE id = ${gudangId}`);
+      return r.rows.length > 0;
+    },
+    async daftarSlot(f, halaman, perHalaman, saringan = null) {
+      // Gudang yang terlihat: filter (sudah dipastikan dalam cakupan oleh rute) atau cakupan sesi.
+      const g: SaringanGudangPengiriman = f.gudangId ? [f.gudangId] : saringan;
       const syarat: SQL[] = [
-        sql`(EXISTS (SELECT 1 FROM grup g WHERE g.slot_kirim_id = s.id AND g.status IN ${STATUS_GRUP_PENGIRIMAN})
+        sql`(EXISTS (SELECT 1 FROM grup g WHERE g.slot_kirim_id = s.id AND g.status IN ${STATUS_GRUP_PENGIRIMAN}
+                       AND ${dalamGudang(sql`g.gudang_id`, g)})
              OR EXISTS (SELECT 1 FROM pesanan_individu pi
                           JOIN outbox o ON o.invoice_id = pi.invoice_id AND o.jenis = 'PICKING'
-                         WHERE pi.slot_kirim_id = s.id))`,
+                         WHERE pi.slot_kirim_id = s.id AND ${dalamGudang(sql`pi.gudang_id`, g)}))`,
       ];
       if (f.zonaId) syarat.push(sql`s.zona_id = ${f.zonaId}`);
       if (f.dariTanggal) syarat.push(sql`s.tanggal >= ${f.dariTanggal}::date`);
@@ -1394,12 +1665,31 @@ export function buatRepoAdminPengiriman(
          WHERE ${where}
          ORDER BY s.tanggal DESC, s.mulai DESC, s.id
          LIMIT ${perHalaman} OFFSET ${(halaman - 1) * perHalaman}`);
-      return { total: total.rows[0]?.n ?? 0, isi: r.rows.map(slotDari) };
+      const per = await bacaPerGudang(
+        db,
+        r.rows.map((b) => String(b["id"])),
+        g,
+      );
+      return {
+        total: total.rows[0]?.n ?? 0,
+        isi: r.rows.map((b) => slotDari(b, per.get(String(b["id"])) ?? [])),
+      };
     },
 
-    async detailSlot(slotId) {
-      const slot = await bacaSlot(db, slotId);
-      if (!slot) return null;
+    async gudangSlot(slotId, saringan = null) {
+      const t = await bagianTerlihat(db, slotId, saringan);
+      return t ? t.bagian.map((b) => b.gudang) : null;
+    },
+
+    async detailSlot(slotId, o = {}) {
+      const t = await bagianTerlihat(db, slotId, o.saringan ?? null);
+      if (!t) return null;
+      const pilihan = o.gudangId ? t.bagian.filter((b) => b.gudang.id === o.gudangId) : t.bagian;
+      // `gudangId` bukan gudang pemenuhan terlihat (di luar cakupan / tak ada / tanpa pekerjaan) → 404 identik.
+      if (o.gudangId && pilihan.length === 0) return null;
+      const slot = slotDari(t.dasar, t.bagian);
+      const ids = pilihan.map((b) => b.gudang.id);
+      const dipilih = pilihan.length === 1 ? (pilihan[0]?.gudang ?? null) : null;
       const pk = await db.execute<{
         grup_id: string | null;
         invoice_id: string | null;
@@ -1412,6 +1702,7 @@ export function buatRepoAdminPengiriman(
         terkirim_pada: Date | string | null;
         kirim_setelah: Date | string;
         jadwal_beda: boolean;
+        kode_gudang: string;
       }>(sql`
         SELECT * FROM (
           SELECT g.id AS grup_id, NULL::uuid AS invoice_id, g.kode_link, g.status AS status_grup,
@@ -1419,25 +1710,30 @@ export function buatRepoAdminPengiriman(
                  o.kirim_setelah,
                  (o.payload->'slotKirim'->>'tanggal' IS DISTINCT FROM s.tanggal::text
                   OR o.payload->'slotKirim'->>'mulai' IS DISTINCT FROM to_char(s.mulai, 'HH24:MI'))
-                   AS jadwal_beda
+                   AS jadwal_beda, gd.kode_konfig AS kode_gudang
             FROM outbox o
             JOIN grup g ON g.id = o.grup_id
             JOIN slot_kirim s ON s.id = g.slot_kirim_id
+            JOIN gudang gd ON gd.id = g.gudang_id
            WHERE o.jenis = 'PICKING' AND g.slot_kirim_id = ${slotId}
+             AND ${dalamGudang(sql`g.gudang_id`, ids)}
           UNION ALL
           -- T-052c: pesanan individu (slot tidak bisa diganti setelah terbit → jadwal tidak pernah beda).
           SELECT NULL::uuid AS grup_id, i.id AS invoice_id, i.nomor AS kode_link, i.status AS status_grup,
                  o.kunci_idempotensi AS kunci, o.status, o.percobaan, o.galat_terakhir, o.terkirim_pada,
-                 o.kirim_setelah, false AS jadwal_beda
+                 o.kirim_setelah, false AS jadwal_beda, gd.kode_konfig AS kode_gudang
             FROM outbox o
             JOIN invoice i ON i.id = o.invoice_id
             JOIN pesanan_individu pi ON pi.invoice_id = o.invoice_id
+            JOIN gudang gd ON gd.id = pi.gudang_id
            WHERE o.jenis = 'PICKING' AND pi.slot_kirim_id = ${slotId}
+             AND ${dalamGudang(sql`pi.gudang_id`, ids)}
         ) x
          ORDER BY (x.grup_id IS NULL), x.kode_link, x.kunci`);
       const paket = await db.execute<{
         id: string;
         kode: string;
+        kode_gudang: string;
         kode_grup: string;
         grup_id: string | null;
         invoice_id: string | null;
@@ -1458,7 +1754,8 @@ export function buatRepoAdminPengiriman(
         ka_terkunci: Date | string | null;
         ka_gagal_total: number | null;
       }>(sql`
-        SELECT p.id, ${KODE_PAKET} AS kode, COALESCE(g.kode_link, i.nomor) AS kode_grup, p.grup_id,
+        SELECT p.id, ${KODE_PAKET} AS kode, gd.kode_konfig AS kode_gudang,
+               COALESCE(g.kode_link, i.nomor) AS kode_grup, p.grup_id,
                p.invoice_id, i.metode_bayar, i.status AS status_invoice, i.sisa_bayar_rp::text AS sisa_bayar_rp,
                p.cara_kirim, dp.nama AS drop_point, p.status,
                p.antar_gagal, p.berat_gram::text, p.berat_tidak_lengkap, p.jumlah_unit,
@@ -1467,14 +1764,17 @@ export function buatRepoAdminPengiriman(
                CASE WHEN ka.terkunci_sampai > now() THEN ka.terkunci_sampai END AS ka_terkunci,
                ka.gagal_total AS ka_gagal_total
           FROM paket p
+          JOIN gudang gd ON gd.id = p.gudang_id
           LEFT JOIN grup g ON g.id = p.grup_id
           LEFT JOIN invoice i ON i.id = p.invoice_id
           LEFT JOIN drop_point dp ON dp.id = p.drop_point_id
           LEFT JOIN kode_ambil_paket ka ON ka.paket_id = p.id
-         WHERE p.slot_kirim_id = ${slotId}
+         WHERE p.slot_kirim_id = ${slotId} AND ${dalamGudang(sql`p.gudang_id`, ids)}
          ORDER BY g.kode_link NULLS LAST, p.nomor, i.nomor`);
       return {
         slot,
+        gudang: t.bagian.map((b) => b.gudang),
+        gudangDipilih: dipilih,
         picking: pk.rows.map((b) => ({
           jenis: b.invoice_id ? ("INDIVIDU" as const) : ("GRUP" as const),
           grupId: b.grup_id,
@@ -1488,11 +1788,13 @@ export function buatRepoAdminPengiriman(
           terkirimPada: tgl(b.terkirim_pada),
           kirimSetelah: tgl(b.kirim_setelah) ?? new Date(0),
           jadwalBeda: b.jadwal_beda,
+          kodeGudang: b.kode_gudang,
         })),
-        daftarPicking: await bacaDaftarPicking(db, slotId),
+        daftarPicking: await bacaDaftarPicking(db, slotId, ids),
         paket: paket.rows.map((b) => ({
           id: b.id,
           kode: b.kode,
+          kodeGudang: b.kode_gudang,
           jenis: b.invoice_id ? ("INDIVIDU" as const) : ("GRUP" as const),
           grupId: b.grup_id,
           invoiceId: b.invoice_id,
@@ -1516,17 +1818,19 @@ export function buatRepoAdminPengiriman(
               }
             : null,
         })),
-        daftarAntar: await bacaDaftarAntar(db, slotId),
+        // Daftar antar per (slot, gudang): hanya bila tepat satu gudang dipilih/terlihat.
+        daftarAntar: dipilih ? await bacaDaftarAntar(db, slotId, dipilih.id) : null,
       };
     },
 
-    async unduhPicking(slotId, log) {
+    async unduhPicking(slotId, gudangId, log) {
       return db.transaction(async (tx) => {
-        if (!(await bacaSlot(tx, slotId))) {
+        if (!(await bacaSlotDasar(tx, slotId))) {
           throw new GalatRepoAdmin("TIDAK_ADA", "Slot tidak ditemukan.");
         }
-        const daftar = await bacaDaftarPicking(tx, slotId);
+        const daftar = await bacaDaftarPicking(tx, slotId, gudangId === null ? [] : [gudangId]);
         await catatAdmin(tx, log, "daftar_picking", slotId, null, {
+          gudangId,
           sku: daftar.length,
           baris: daftar.reduce((n, d) => n + d.rincian.length, 0),
         });
@@ -1534,13 +1838,15 @@ export function buatRepoAdminPengiriman(
       });
     },
 
-    async unduhDaftarAntar(slotId, o, log) {
+    async unduhDaftarAntar(slotId, gudangId, o, log) {
       return db.transaction(async (tx) => {
-        if (!(await bacaSlot(tx, slotId))) {
+        if (!(await bacaSlotDasar(tx, slotId))) {
           throw new GalatRepoAdmin("TIDAK_ADA", "Slot tidak ditemukan.");
         }
         const v = await tx.execute<{ id: string; versi: number }>(sql`
-          SELECT id, versi FROM daftar_antar WHERE slot_kirim_id = ${slotId} ORDER BY versi DESC LIMIT 1`);
+          SELECT id, versi FROM daftar_antar
+           WHERE slot_kirim_id = ${slotId} AND ${dalamGudang(sql`gudang_id`, gudangId === null ? [] : [gudangId])}
+           ORDER BY versi DESC LIMIT 1`);
         const d = v.rows[0];
         if (!d) throw new GalatRepoAdmin("TIDAK_ADA", "Daftar antar slot ini belum dibuat.");
         // Kolom kontak hanya DIBACA bila kontak=true (bukan dibaca lalu dibuang).
@@ -1610,7 +1916,13 @@ export function buatRepoAdminPengiriman(
           };
         });
         // Setiap unduhan tercatat (O-12): siapa, kapan, versi, dengan/tanpa kontak, jumlah baris.
-        const catatan = { versi: d.versi, kontak: o.kontak, format: o.format, baris: baris.length };
+        const catatan = {
+          versi: d.versi,
+          gudangId,
+          kontak: o.kontak,
+          format: o.format,
+          baris: baris.length,
+        };
         await catatAdmin(tx, log, "daftar_antar", slotId, null, catatan);
         await tx.insert(logAudit).values({
           jenis: "DAFTAR_ANTAR_DIUNDUH",
@@ -1626,6 +1938,8 @@ export function buatRepoAdminPengiriman(
     async ubahVerifikasiTitik(m) {
       const sekarang = m.sekarang ?? new Date();
       return db.transaction(async (tx) => {
+        // T-080a: IDOR + cakupan dari kolom tetap SEBELUM kunci paket.
+        await pastikanPaketTerlihat(tx, m.slotId, m.paketId, m.saringanGudang);
         const a = await tx.execute<{
           slot_kirim_id: string;
           cara_kirim: string;
@@ -1692,15 +2006,8 @@ export function buatRepoAdminPengiriman(
       const sekarang = m.sekarang ?? new Date();
       if (!penyandi) throw new GalatRepoAdmin("DITOLAK", "Kode ambil belum aktif di server ini.");
       return db.transaction(async (tx): Promise<HasilSerahKode> => {
-        // IDOR: paket wajib milik slot di URL (sama dengan ubahStatusPaket).
-        const a = await tx.execute<{
-          slot_kirim_id: string;
-          status: string;
-          drop_point_id: string | null;
-        }>(sql`SELECT slot_kirim_id, status, drop_point_id FROM paket WHERE id = ${m.paketId}`);
-        const pk = a.rows[0];
-        if (pk?.slot_kirim_id !== m.slotId)
-          throw new GalatRepoAdmin("TIDAK_ADA", "Paket tidak ditemukan.");
+        // IDOR + cakupan (T-080a): paket wajib milik slot di URL dan gudangnya dalam cakupan, sebelum kunci.
+        await pastikanPaketTerlihat(tx, m.slotId, m.paketId, m.saringanGudang);
         // Baris kode dikunci lebih dulu: percobaan bersamaan pada paket yang sama antre (hitungan tepat, kode
         // cocok hanya dipakai sekali). Urutan sesudahnya sama dengan ubahStatusPaket (grup → paket).
         const k = await tx.execute<{
@@ -1841,6 +2148,7 @@ export function buatRepoAdminPengiriman(
           {
             slotId: m.slotId,
             paketId: m.paketId,
+            saringanGudang: m.saringanGudang ?? null,
             ke: "DITERIMA",
             versiSebelum: m.versiSebelum,
             log: m.log,

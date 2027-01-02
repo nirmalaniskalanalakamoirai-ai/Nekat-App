@@ -591,6 +591,10 @@ Branch `task/T-080b-armada-laporan-gudang`.
    - Trigger isi-bila-NULL `daftar_antar` diganti "tolak bila NULL".
    - Isi ulang `daftar_antar` kembali memakai `DISABLE/ENABLE TRIGGER` di transaksi migrasi.
    - Deploy T-080b **sesudah** kode T-080a berjalan (pra-cek §5.1 butir 12).
+   - Catatan dari review T-080a: selama kolom masih NULL-able, paket/daftar antar ber-`gudang_id` NULL tidak
+     terlihat oleh admin TERBATAS (dianggap di luar cakupan) dan tidak masuk J-08 per gudang. Sesudah `VALIDATE`,
+     hapus cabang NULL di `paketDalamCakupan`/`bacaPerGudang` dan jadikan pra-cek `PAKET_DAFTAR_ANTAR_GUDANG_NULL`
+     pagar keras migrasi. Sinkronkan juga FFD (armada per gudang) dengan `bangunDaftarAntar(slot, gudang)`.
 
 ### 7A.2 Data, API, tes
 
@@ -688,6 +692,7 @@ T-078a, T-079, T-080a, dan T-080b. Bila ada temuan, data diperbaiki manusia (ter
 | Daftar antar yang stopnya campur gudang (lewat gudang grup/pesanan paket) | T-078a (dilaporkan), wajib bersih sebelum T-080a |
 | `paket`/`daftar_antar` dengan `gudang_id` NULL | T-080a (wajib nol sebelum T-080b) |
 | Admin `operasional_gudang` tanpa cakupan / bergabung peran lain | T-078b |
+| Baris `admin_gudang` yatim (admin tanpa peran `operasional_gudang`) | T-079 |
 
 ---
 
@@ -722,3 +727,5 @@ kecil di task terkait.
 | 0.2 | 28 Des 2026 | Putaran perbaikan 1: B1 kunci sinkron FOR NO KEY UPDATE + urutan zona → drop point → gudang + tes paralel TC-MG-023/024/025; B2 isi ulang di bawah append-only (`DISABLE/ENABLE TRIGGER`), penulis mengisi gudang, jendela deploy (isi-bila-NULL, NOT NULL di T-080b); B3 `cakupanGudang` di config rute (`undefined` = GLOBAL) + TC-MG-029, rujukan §3.2 diperbaiki; B4 task dipecah T-078a/b, T-080a/b/c; O1 `gudang` FOR SHARE; O2 stempel `lokasi.versi_sinkron`; O3 `InventoryError.lingkup`; O4 `IS DISTINCT FROM` + catatan MG-01; O5 trigger eksklusif dengan advisory + UPDATE; O6 pra-cek; O8 B-6 sebagian; O9 atribusi muatan ke gudang pemenuhan; O10 TC-MG-026; O11 perapian |
 | 0.3 | 28 Des 2026 | Penyesuaian dari T-078a: contoh 2 gudang di berkas terpisah; ubah keranjang hanya menolak penambahan; S-01, S-02, MG-I2 dimajukan ke T-078a; DELETE sinkron hanya untuk baris tanpa perujuk (40P01, ADR v0.4) |
 | 0.4 | 29 Des 2026 | Penyesuaian dari T-078b: trigger eksklusivitas = AFTER INSERT OR UPDATE FOR EACH ROW (baris lain dari perintah yang sama terlihat) dengan advisory `admin-peran`; `admin_gudang_butuh_peran` juga pada UPDATE; pra-cek menambah aturan `ADMIN_OPERASIONAL_GUDANG_GABUNG_PERAN`; alert `ADMIN_TANPA_CAKUPAN` = `log_audit` `ALERT_ADMIN_TANPA_CAKUPAN` per (admin, tanggal WIB); opsi `ruteUji` (khusus tes) di plugin admin untuk TC-MG-029; IDOR lintas gudang stok/pesanan/picking/pengiriman/kontak diuji sebagai 403 GLOBAL (rute itu baru menjadi GUDANG di T-079/T-080a) |
+| 0.5 | 30 Des 2026 | Penyesuaian dari T-079 (migrasi 0040): `terikat` mengikuti rumus stok bebas checkout per mode (lokal: AKTIF + grup HARGA_TERKUNCI belum dipicking; gudang: AKTIF saja); `GET /stok` dengan gudang tak ada → 404 (sebelumnya 200 kosong), body identik dengan gudang di luar cakupan; `tersedia_sebelum` CSV membandingkan baris stok yang belum ada sebagai 0; `pernahDiterapkan` pratinjau impor stok hanya milik admin itu; `admin_peran_lepas_cakupan` + advisory `admin-peran` & penjaga READ COMMITTED; pra-cek menambah `ADMIN_GUDANG_YATIM`; adapter Gudang membuang respons konfirmasi/picking yang memuat `lokasi` lain (`DATA_TIDAK_VALID`, lingkup PERMINTAAN, tidak disimpan ke idempotensi); panel web: menu `operasional_gudang` hanya Stok & Gudang |
+| 0.6 | 2 Jan 2027 | Penyesuaian dari T-080a (migrasi 0041): `cek_paket_status_maju` mengunci `gudang_id` termasuk jalur jadwal ulang; isi ulang `paket` menaikkan `diubah_pada` sekali (panel terbuka saat migrasi → KONFLIK sekali); daftar antar tanpa stop ← gudang zona slot; `GET …/slot/:id` tanpa `gudangId` pada slot > 1 gudang mengembalikan picking/paket semua gudang terlihat (daftar picking per (gudang, SKU)) dengan `daftarAntar: null` + `gudang[]`/`gudangDipilih`; `gudangId` yang bukan gudang pemenuhan terlihat di slot → 404 identik dengan slot tak ada; alert `PICKING_BELUM_TERKIRIM` tetap per grup/pesanan (satu permintaan = satu gudang; data + slot & kode gudang), `DAFTAR_ANTAR_SIAP` per versi (versi unik per slot) + kode gudang; pra-cek: `SLOT_PAKET_CAMPUR_GUDANG` menjadi INFO (tidak menggagalkan) setelah kolom ada, + `PAKET_GUDANG_PEMENUHAN`, `DAFTAR_ANTAR_STOP_GUDANG`; `admin_gudang` menolak TRUNCATE; `kode_gudang` kosong hanya menghitung gudang dalam cakupan; `GET /api/admin/slot` + `gudang` penerima zona |

@@ -109,14 +109,19 @@ const modalKawatSchema = z.object({
   dataPada: waktu,
 });
 
+// T-079 (MG-07: satu instans Gudang, banyak lokasi; spec T-077 §6.1 butir 6): `lokasi` opsional di respons
+// konfirmasi & picking. Bila ada dan ≠ lokasi yang diminta → respons DIBUANG (sama dengan `getStok`), tidak pernah
+// dipakai untuk gudang lain.
 const konfirmasiKawatSchema = z.object({
   qtyTersedia: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
   dataPada: waktu,
+  lokasi: idSumber.optional(),
 });
 
 const pickingKawatSchema = z.object({
   status: z.enum(["DITERIMA", "DUPLIKAT"]),
   referensi: z.string().min(1).max(100).nullable(),
+  lokasi: idSumber.optional(),
 });
 
 const PESAN_PEMETAAN = "Pemetaan SKU/lokasi Gudang tidak bisa dibaca";
@@ -377,6 +382,14 @@ export class GudangApiInventory implements InventorySource {
       if (!k.success) {
         throw new InventoryError("DATA_TIDAK_VALID", "Respons konfirmasi stok Gudang tidak valid");
       }
+      if (k.data.lokasi !== undefined && k.data.lokasi !== lokasi) {
+        // Lokasi lain (MG-07): dibuang; galat tingkat permintaan (lokasi lain tetap jalan).
+        throw new InventoryError(
+          "DATA_TIDAK_VALID",
+          "Respons konfirmasi stok Gudang untuk lokasi lain dibuang",
+          { lingkup: "PERMINTAAN" },
+        );
+      }
       hasil = {
         grupId: r.grupId,
         skuId: r.skuId,
@@ -455,6 +468,14 @@ export class GudangApiInventory implements InventorySource {
     const p = pickingKawatSchema.safeParse(res.json);
     if (!p.success) {
       throw new InventoryError("DATA_TIDAK_VALID", "Respons picking Gudang tidak valid");
+    }
+    if (p.data.lokasi !== undefined && p.data.lokasi !== lokasi) {
+      // Tidak disimpan ke idempotensi: kiriman ulang dengan kunci sama ditanyakan lagi ke Gudang.
+      throw new InventoryError(
+        "DATA_TIDAK_VALID",
+        "Respons picking Gudang untuk lokasi lain dibuang",
+        { lingkup: "PERMINTAAN" },
+      );
     }
     const { baru, entri } = await this.#idempotensi.simpanBilaBelumAda(
       "picking",
