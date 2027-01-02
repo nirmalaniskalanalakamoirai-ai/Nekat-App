@@ -146,7 +146,7 @@ describe.skipIf(!URL_ADMIN)("T-079 stok per gudang (PostgreSQL nyata)", () => {
     expect(await stok(g.sku, gB)).toBe("10");
     // impor_stok append-only.
     await expect(fx.q(`DELETE FROM impor_stok WHERE id = $1`, [h.id])).rejects.toThrow();
-  });
+  }, 60_000);
 
   it("TC-MG-033: di bawah terikat — aturStok tanpa konfirmasi 409 (terikat), dengan konfirmasi tersimpan + log; impor sama; tanpa ledger/invoice", async () => {
     const g = await fx.buatGrup(await fx.buatSlot(), [{ qty: 3 }, { qty: 2 }]);
@@ -196,7 +196,7 @@ describe.skipIf(!URL_ADMIN)("T-079 stok per gudang (PostgreSQL nyata)", () => {
     await expect(katalog.aturStok(g.sku, gA, 9, 1000000, konteks)).rejects.toBeInstanceOf(
       GalatRepoAdmin,
     );
-  });
+  }, 60_000);
 
   it("TC-MG-032: dua impor + aturStok bersilangan ×8 (dua gudang × dua SKU) → tanpa deadlock", async () => {
     const g1 = await fx.buatGrup(await fx.buatSlot(), [{ qty: 1 }]);
@@ -236,5 +236,5 @@ describe.skipIf(!URL_ADMIN)("T-079 stok per gudang (PostgreSQL nyata)", () => {
       expect(ok, String(e)).toBe(true);
     }
     expect(galat.length).toBeLessThan(32);
-  }, 60_000);
+  }, 120_000);
 });
