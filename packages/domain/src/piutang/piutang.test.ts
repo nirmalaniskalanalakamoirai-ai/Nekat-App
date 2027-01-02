@@ -204,7 +204,7 @@ describe("TMP-U-04 hitungJatuhTempo", () => {
   });
 
   it("jangka 0 / negatif / pecahan → TEMPO_ANGKA_BELUM_DIATUR", () => {
-    for (const n of [0, -3, 1.5]) {
+    for (const n of [0, -3, 1.5, 10_000]) {
       expect(kode(() => hitungJatuhTempo(new Date(), n))).toBe("TEMPO_ANGKA_BELUM_DIATUR");
     }
   });

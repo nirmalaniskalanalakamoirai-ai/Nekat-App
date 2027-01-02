@@ -3,7 +3,7 @@
 // Satu-satunya jalan menulis `jurnal_piutang` / `entri_piutang` / `piutang_tempo` adalah fungsi DB SECURITY
 // DEFINER `posting_jurnal_piutang` (migrasi 0040). Peran aplikasi hanya SELECT + EXECUTE. Fungsi posting mencari
 // kunci dulu (duplikat = jurnal lama, tanpa hitung ulang pembagian), memvalidasi pasangan & sumber, dan
-// memperbarui proyeksi. Fungsi posting TIDAK menulis `ledger_saldo` atau tinjauan: pemanggil (layanan PIU,
+// memperbarui proyeksi (dan invoice TEMPO → LUNAS saat sisa 0). Fungsi posting TIDAK menulis `ledger_saldo` atau tinjauan: pemanggil (layanan PIU,
 // T-088a) menulis pasangan saldo lewat SAL (`kreditRefundTempo`, `kreditKelebihanTempo`) dan tinjauan di transaksi
 // yang sama; trigger tertunda menolak commit bila pasangannya tidak ada.
 //
@@ -104,8 +104,8 @@ interface BarisHasil {
 
 /**
  * PIU.postingJurnal: validasi bentuk di domain (gagal cepat), lalu fungsi posting DB (cari kunci → validasi sumber →
- * tulis). Bila piutang menjadi LUNAS, invoice TEMPO → LUNAS (`lunas_pada` = waktu ekonomi jurnal terakhir, K-10)
- * di transaksi yang sama; idempoten (hanya bila invoice masih TEMPO).
+ * tulis). Bila piutang menjadi LUNAS, fungsi DB sendiri memindah invoice TEMPO → LUNAS (`lunas_pada` = waktu ekonomi
+ * jurnal terakhir, K-10) secara atomik.
  */
 export async function postingJurnal(tx: Tx, r: RencanaJurnal): Promise<HasilPosting> {
   if (!(tx instanceof PgTransaction)) {
@@ -137,11 +137,6 @@ export async function postingJurnal(tx: Tx, r: RencanaJurnal): Promise<HasilPost
   }
   if (!b) throw new GalatPiutang("SUMBER_TIDAK_SESUAI", "Fungsi posting tidak mengembalikan hasil");
   const waktu = new Date(b.waktu_ekonomi);
-  if (b.status_piutang === "LUNAS") {
-    await tx.execute(sql`
-      UPDATE invoice SET status = 'LUNAS', lunas_pada = ${waktu}
-       WHERE id = ${r.invoiceId} AND status = 'TEMPO' AND metode_bayar = 'TEMPO'`);
-  }
   return {
     jurnalId: Number(b.jurnal_id),
     duplikat: b.duplikat,

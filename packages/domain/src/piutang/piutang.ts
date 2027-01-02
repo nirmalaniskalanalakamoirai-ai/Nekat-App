@@ -292,6 +292,8 @@ export function rencanaPengurangan(
 // ---- Jatuh tempo (§3.5) ----
 
 const HARI_MS = 86_400_000;
+/** Batas teknis jangka tempo (hari), sama dengan validasi fungsi posting DB (1..9999). Bukan angka bisnis. */
+export const JANGKA_HARI_MAKS = 9_999;
 /** WIB = UTC+7 tanpa musim panas. */
 const WIB_MS = 7 * 3_600_000;
 
@@ -303,7 +305,7 @@ const WIB_MS = 7 * 3_600_000;
 export function hitungJatuhTempo(diterbitkanPada: Date, jangkaHari: number): Date {
   const t = diterbitkanPada.getTime();
   if (!Number.isFinite(t)) throw new GalatPiutang("ID_TIDAK_VALID", "Waktu terbit tidak sah");
-  if (!Number.isSafeInteger(jangkaHari) || jangkaHari <= 0 || jangkaHari > 32_767) {
+  if (!Number.isSafeInteger(jangkaHari) || jangkaHari <= 0 || jangkaHari > JANGKA_HARI_MAKS) {
     throw new GalatPiutang("TEMPO_ANGKA_BELUM_DIATUR", "Jangka tempo harus bilangan bulat > 0");
   }
   const hariWib = Math.floor((t + WIB_MS) / HARI_MS);

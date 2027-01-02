@@ -91,26 +91,30 @@ describe.skipIf(!URL_ADMIN)("T-087 hak ledger piutang (role terpisah, PostgreSQL
         )
       )[0]?.["id"],
     );
-    invoiceId = String(
-      (
-        await q(
-          app,
-          `INSERT INTO invoice (nomor, pembayar_akun_id, diterbitkan_pada, subtotal_barang_rp, total_rp, sisa_bayar_rp,
-             jenis_pesanan, metode_bayar, status)
-           VALUES ('INV-HAK-1', $1, now(), 5000, 5000, 5000, 'INDIVIDU', 'TEMPO', 'TEMPO') RETURNING id`,
-          [akunId],
-        )
-      )[0]?.["id"],
-    );
-    await dalamTx(
-      mig,
-      [
-        `SELECT set_config('nekat.posting_piutang', 'on', true)`,
+    // Invoice TEMPO + piutang dalam SATU transaksi pemilik (trigger tertunda invoice_tempo_berpiutang).
+    const k = await mig.$client.connect();
+    try {
+      await k.query("BEGIN");
+      const r = await k.query<{ id: string }>(
+        `INSERT INTO invoice (nomor, pembayar_akun_id, diterbitkan_pada, subtotal_barang_rp, total_rp, sisa_bayar_rp,
+           jenis_pesanan, metode_bayar, status)
+         VALUES ('INV-HAK-1', $1, now(), 5000, 5000, 5000, 'INDIVIDU', 'TEMPO', 'TEMPO') RETURNING id`,
+        [akunId],
+      );
+      invoiceId = r.rows[0]?.id ?? "";
+      await k.query(`SELECT set_config('nekat.posting_piutang', 'on', true)`);
+      await k.query(
         `INSERT INTO piutang_tempo (invoice_id, akun_id, pokok_rp, sisa_rp, jangka_hari, jatuh_tempo_pada)
          VALUES ($1, $2, 5000, 5000, 7, now() + interval '8 days')`,
-      ],
-      [[], [invoiceId, akunId]],
-    );
+        [invoiceId, akunId],
+      );
+      await k.query("COMMIT");
+    } catch (e) {
+      await k.query("ROLLBACK");
+      throw e;
+    } finally {
+      k.release();
+    }
   }, 120_000);
 
   afterAll(async () => {

@@ -20,6 +20,7 @@
 --   I. View `pengembalian_per_baris` / `pengembalian_per_invoice` (§2.6, B1) dipakai pagar SAL dan fungsi posting.
 --   J. `posting_jurnal_piutang(jsonb)` SECURITY DEFINER: cari kunci dulu (§2.2.2), validasi pasangan & sumber
 --      (§2.2.1) untuk TERBIT, BAYAR_GATEWAY, TAMPUNG, PENGURANGAN; jenis lain JENIS_BELUM_AKTIF.
+--   K0. `invoice_tempo_berpiutang` (tertunda): invoice TEMPO wajib punya piutang saat commit; indeks sapuan tempo.
 --   K. `akun_dihapus_tanpa_piutang`: akun tidak bisa DIHAPUS selama ada piutang TERBUKA (di bawah kunci baris).
 -- Peran aplikasi: hanya SELECT pada tabel piutang + EXECUTE fungsi posting (`peran.ts` mencabut DML setelah
 -- GRANT massal). `when` 0040 = 1799400000000. Nomor final ditetapkan koordinator saat merge.
@@ -435,9 +436,18 @@ AS $$
 BEGIN
   IF NOT EXISTS (
        SELECT 1 FROM public.ledger_saldo l
+          JOIN public.jurnal_piutang j ON j.id = NEW.jurnal_id
         WHERE l.kunci_idempotensi = NEW.kunci_ledger_saldo AND l.akun_id = NEW.akun_id
           AND l.invoice_id = NEW.invoice_id
-          AND l.jumlah_rp = CASE NEW.arah WHEN 'K' THEN NEW.jumlah_rp ELSE -NEW.jumlah_rp END) THEN
+          AND l.jumlah_rp = CASE NEW.arah WHEN 'K' THEN NEW.jumlah_rp ELSE -NEW.jumlah_rp END
+          -- Jenis ledger sesuai jenis jurnal: refund → REFUND, kelebihan → KELEBIHAN_TEMPO, bayar saldo → PAKAI_TEMPO;
+          -- pelepasan tampungan memakai jenis asli sumbernya.
+          AND l.jenis = ANY (CASE
+                WHEN NEW.arah = 'D' THEN ARRAY['PAKAI_TEMPO']
+                WHEN j.jenis = 'PENGURANGAN' THEN ARRAY['REFUND']
+                WHEN j.jenis = 'BAYAR_GATEWAY' THEN ARRAY['KELEBIHAN_TEMPO']
+                WHEN j.jenis = 'LEPAS_TAMPUNGAN' THEN ARRAY['REFUND', 'KELEBIHAN_TEMPO']
+                ELSE ARRAY[]::text[] END)) THEN
     RAISE EXCEPTION 'entri_piutang_saldo_berpasangan: entri % tanpa pasangan ledger_saldo yang cocok', NEW.id
       USING ERRCODE = 'check_violation';
   END IF;
@@ -662,6 +672,7 @@ DECLARE
   v_status_baru text;
   v_hasil jsonb;
   v_awalan_kunci text;
+  v_kunci_saldo text;
 BEGIN
   IF p IS NULL OR jsonb_typeof(p) <> 'object' OR v_jenis IS NULL OR v_kunci IS NULL
      OR char_length(v_kunci) NOT BETWEEN 1 AND 300 THEN
@@ -751,7 +762,7 @@ BEGIN
       v_k := v_k + v_jml;
       CASE e.akun_buku
         WHEN 'PIUTANG_TEMPO' THEN v_k_piutang := v_jml;
-        WHEN 'SALDO_PELANGGAN' THEN v_k_saldo := v_jml;
+        WHEN 'SALDO_PELANGGAN' THEN v_k_saldo := v_jml; v_kunci_saldo := e.kunci_saldo;
         WHEN 'TAMPUNGAN_TINJAUAN' THEN v_k_tampung := v_jml;
         ELSE NULL;
       END CASE;
@@ -786,6 +797,7 @@ BEGIN
       RAISE EXCEPTION 'SUMBER_TIDAK_SESUAI: tempo belum diaktifkan' USING ERRCODE = 'P0001';
     END IF;
     SELECT k.nilai INTO v_jangka_j FROM public.konfigurasi k WHERE k.kunci = 'tempo.jangka_hari';
+    -- 1..9999 hari (padanan JANGKA_HARI_MAKS di @nekat/domain); angka bisnisnya diisi pemilik (F2-29).
     IF jsonb_typeof(v_jangka_j) IS DISTINCT FROM 'number' OR (v_jangka_j #>> '{}') !~ '^[1-9][0-9]{0,3}$' THEN
       RAISE EXCEPTION 'TEMPO_ANGKA_BELUM_DIATUR: jangka tempo belum diatur' USING ERRCODE = 'P0001';
     END IF;
@@ -828,6 +840,10 @@ BEGIN
        OR (v_jenis = 'BAYAR_GATEWAY' AND pt.status NOT IN ('TERBUKA', 'LUNAS')) THEN
       RAISE EXCEPTION 'SUMBER_TIDAK_SESUAI: status piutang tidak sesuai jenis %', v_jenis USING ERRCODE = 'P0001';
     END IF;
+    IF v_jenis = 'BAYAR_GATEWAY' AND v_k_saldo > 0
+       AND v_kunci_saldo IS DISTINCT FROM 'kelebihan-tempo:' || v_ref_id::text THEN
+      RAISE EXCEPTION 'SUMBER_TIDAK_SESUAI: kunci ledger saldo wajib kelebihan-tempo:{pembayaran}' USING ERRCODE = 'P0001';
+    END IF;
     IF v_jenis = 'BAYAR_GATEWAY' AND v_k_piutang <> LEAST(v_d, pt.sisa_rp) THEN
       RAISE EXCEPTION 'SUMBER_TIDAK_SESUAI: bagian piutang wajib min(nominal, sisa)' USING ERRCODE = 'P0001';
     END IF;
@@ -864,11 +880,16 @@ BEGIN
         RAISE EXCEPTION 'MELEBIHI_DIBAYAR: total pengembalian melebihi nilai baris' USING ERRCODE = 'P0001';
       END IF;
     ELSIF v_ref_jenis = 'INVOICE' THEN
+      -- E0 (CWE-345): hanya slot batal individu (F-21), dengan slot yang TERBUKTI: slot pesanan invoice ini dan
+      -- berstatus DIBATALKAN (pola ikatSumber SLOT_BATAL_INDIVIDU + status slot). `keluhan:` dan `refund_ongkir:`
+      -- belum punya sumber yang bisa diverifikasi DB → ditolak sampai tabel sumbernya ada (T-088a / spec keluhan).
       IF v_ref_id IS DISTINCT FROM v_inv_id
-         OR NOT (v_kunci_asli ~ ('^refund:' || v_inv_id::text || ':SLOT_BATAL:' || v_pola_uuid || '$')
-                 OR v_kunci_asli ~ ('^refund_ongkir:' || v_inv_id::text || ':' || v_pola_uuid || '$')
-                 OR v_kunci_asli ~ ('^keluhan:' || v_pola_uuid || '$')) THEN
-        RAISE EXCEPTION 'SUMBER_TIDAK_SESUAI: referensi/kunci bukan refund invoice yang sah' USING ERRCODE = 'P0001';
+         OR v_kunci_asli !~ ('^refund:' || v_inv_id::text || ':SLOT_BATAL:' || v_pola_uuid || '$')
+         OR NOT EXISTS (
+           SELECT 1 FROM public.pesanan_individu pi JOIN public.slot_kirim sk ON sk.id = pi.slot_kirim_id
+            WHERE pi.invoice_id = v_inv_id AND sk.status = 'DIBATALKAN'
+              AND pi.slot_kirim_id::text = substr(v_kunci_asli, char_length('refund:' || v_inv_id::text || ':SLOT_BATAL:') + 1)) THEN
+        RAISE EXCEPTION 'SUMBER_TIDAK_SESUAI: referensi/kunci bukan refund slot batal yang terbukti' USING ERRCODE = 'P0001';
       END IF;
     ELSE
       RAISE EXCEPTION 'SUMBER_TIDAK_SESUAI: referensi pengurangan harus BARIS_INVOICE atau INVOICE' USING ERRCODE = 'P0001';
@@ -880,6 +901,9 @@ BEGIN
     END IF;
     IF v_k_piutang <> LEAST(v_d, pt.sisa_rp) THEN
       RAISE EXCEPTION 'SUMBER_TIDAK_SESUAI: bagian piutang wajib min(R, sisa)' USING ERRCODE = 'P0001';
+    END IF;
+    IF v_k_saldo > 0 AND v_kunci_saldo IS DISTINCT FROM v_kunci_asli THEN
+      RAISE EXCEPTION 'SUMBER_TIDAK_SESUAI: kunci ledger saldo wajib kunci refund asli' USING ERRCODE = 'P0001';
     END IF;
     IF v_k_saldo + v_k_tampung > pt.dibayar_rp - pt.dikembalikan_rp THEN
       RAISE EXCEPTION 'MELEBIHI_DIBAYAR: pengembalian melebihi yang sudah dibayar' USING ERRCODE = 'P0001';
@@ -917,6 +941,12 @@ BEGIN
            selesai_pada = CASE WHEN status = 'TERBUKA' AND v_status_baru <> 'TERBUKA' THEN v_waktu ELSE selesai_pada END,
            versi = versi + 1
      WHERE invoice_id = v_inv_id;
+    -- Piutang baru LUNAS → invoice TEMPO → LUNAS di statement yang sama transaksinya (K-10; lunas_pada = waktu
+    -- ekonomi jurnal yang membuat sisa 0). Trigger promo memindah reservasi ke TERPAKAI lewat cabang LUNAS.
+    IF pt.status = 'TERBUKA' AND v_status_baru = 'LUNAS' THEN
+      UPDATE public.invoice SET status = 'LUNAS', lunas_pada = v_waktu
+       WHERE id = v_inv_id AND status = 'TEMPO' AND metode_bayar = 'TEMPO';
+    END IF;
   END IF;
   PERFORM set_config('nekat.posting_piutang', 'off', true);
 
@@ -931,6 +961,29 @@ END;
 $$;
 --> statement-breakpoint
 REVOKE EXECUTE ON FUNCTION posting_jurnal_piutang(jsonb) FROM PUBLIC;
+--> statement-breakpoint
+
+-- K0. Setiap invoice TEMPO wajib punya piutang_tempo saat commit (posting TERBIT di transaksi yang sama). Selama
+-- flag mati TERBIT ditolak, jadi invoice TEMPO pun tidak bisa tersimpan: gagal tertutup sampai ujung.
+CREATE OR REPLACE FUNCTION cek_invoice_tempo_berpiutang() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM public.piutang_tempo p WHERE p.invoice_id = NEW.id) THEN
+    RAISE EXCEPTION 'invoice_tempo_berpiutang: invoice tempo % tanpa jurnal TERBIT', NEW.id
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NULL;
+END $$;
+--> statement-breakpoint
+CREATE CONSTRAINT TRIGGER "invoice_tempo_berpiutang" AFTER INSERT ON "invoice"
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.metode_bayar = 'TEMPO')
+  EXECUTE FUNCTION cek_invoice_tempo_berpiutang();
+--> statement-breakpoint
+-- Sapuan picking tagihan tempo (pesanan-individu-siap.ts, cabang UNION ALL terpisah dari indeks XENDIT LUNAS).
+CREATE INDEX "invoice_individu_tempo_idx" ON "invoice" USING btree (diterbitkan_pada, id)
+  WHERE jenis_pesanan = 'INDIVIDU' AND metode_bayar = 'TEMPO';
 --> statement-breakpoint
 
 -- K. akun tidak bisa DIHAPUS selama ada piutang TERBUKA (TP-12, opsional 2). BEFORE UPDATE berjalan setelah kunci

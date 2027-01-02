@@ -110,13 +110,8 @@ describe.skipIf(!URL_ADMIN)("T-087 ledger piutang tempo E0 (PostgreSQL nyata)", 
   /** Tagihan tempo terbit (flag menyala hanya selama penerbitan). */
   async function tagihanTerbit(nilai: readonly number[], akun?: string) {
     const akunId = akun ?? (await akunMitraUji(f));
+    // Fixture memposting TERBIT di transaksi yang sama dengan invoice (trigger invoice_tempo_berpiutang).
     const t = await tagihanTempoUji(f, akunId, nilai);
-    await nyalakanTempoUji(f);
-    try {
-      await terbit(t.invoiceId, akunId, t.totalRp);
-    } finally {
-      await matikanTempoUji(f);
-    }
     return { ...t, akunId };
   }
 
@@ -198,7 +193,7 @@ describe.skipIf(!URL_ADMIN)("T-087 ledger piutang tempo E0 (PostgreSQL nyata)", 
   describe("TMP-I-05 / TMP-I-23: flag & pagar penerbitan", () => {
     it('TERBIT saat flag mati ditolak; flag string "true"/angka/NULL ditolak trigger konfigurasi', async () => {
       const akun = await akunMitraUji(f);
-      const t = await tagihanTempoUji(f, akun, [10_000]);
+      const t = await tagihanTempoUji(f, akun, [10_000], { yatim: true });
       yatim.push(t.invoiceId);
       await f.setKonfig("tempo.jangka_hari", 7);
       expect(await kodeGalat(terbit(t.invoiceId, akun, t.totalRp))).toBe("SUMBER_TIDAK_SESUAI");
@@ -212,7 +207,7 @@ describe.skipIf(!URL_ADMIN)("T-087 ledger piutang tempo E0 (PostgreSQL nyata)", 
 
     it("jangka tempo kosong → TEMPO_ANGKA_BELUM_DIATUR; jatuh tempo DB = hitungJatuhTempo domain", async () => {
       const akun = await akunMitraUji(f);
-      const t = await tagihanTempoUji(f, akun, [10_000]);
+      const t = await tagihanTempoUji(f, akun, [10_000], { yatim: true });
       await f.setKonfig("tempo.aktif", true);
       await f.q(`DELETE FROM konfigurasi WHERE kunci = 'tempo.jangka_hari'`);
       try {
@@ -254,21 +249,26 @@ describe.skipIf(!URL_ADMIN)("T-087 ledger piutang tempo E0 (PostgreSQL nyata)", 
           ),
         ),
       ).toMatch(/invoice_ttl_sesuai_metode/);
-      expect(await galat(tagihanTempoUji(f, m, [1_000], { status: "DITERBITKAN" }))).toMatch(
-        /invoice_tempo_status/,
-      );
-      // Fixture menyisipkan TEMPO dulu lalu gagal mengubah status: baris itu yatim (tanpa TERBIT).
-      for (const r of await f.q(`SELECT id FROM invoice WHERE pembayar_akun_id = $1`, [m]))
-        yatim.push(String(r["id"]));
+      expect(
+        await galat(
+          f.q(
+            `INSERT INTO invoice (nomor, pembayar_akun_id, diterbitkan_pada, total_rp, subtotal_barang_rp,
+               sisa_bayar_rp, jenis_pesanan, metode_bayar, status)
+             VALUES ('INV-DT-${m.slice(0, 8)}', $1, now(), 1, 1, 1, 'INDIVIDU', 'TEMPO', 'DITERBITKAN')`,
+            [m],
+          ),
+        ),
+      ).toMatch(/invoice_tempo_status/);
     });
   });
 
   it("TMP-I-06: sumber palsu → SUMBER_TIDAK_SESUAI", async () => {
     const akun = await akunMitraUji(f);
     const xendit = await tagihanTempoUji(f, akun, [7_000], { metode: "XENDIT" });
-    const t = await tagihanTempoUji(f, akun, [10_000]);
+    const t = await tagihanTempoUji(f, akun, [10_000], { yatim: true });
     const tanpaPesanan = await tagihanTempoUji(f, await akunMitraUji(f), [3_000], {
       pesanan: false,
+      yatim: true,
     });
     yatim.push(tanpaPesanan.invoiceId);
     await nyalakanTempoUji(f);
@@ -466,8 +466,8 @@ describe.skipIf(!URL_ADMIN)("T-087 ledger piutang tempo E0 (PostgreSQL nyata)", 
 
   it("TMP-I-12: dua tagihan tempo TERBUKA akun sama paralel → tepat satu sukses (UK)", async () => {
     const akun = await akunMitraUji(f);
-    const a = await tagihanTempoUji(f, akun, [1_000]);
-    const b = await tagihanTempoUji(f, akun, [2_000]);
+    const a = await tagihanTempoUji(f, akun, [1_000], { yatim: true });
+    const b = await tagihanTempoUji(f, akun, [2_000], { yatim: true });
     yatim.push(a.invoiceId, b.invoiceId);
     await nyalakanTempoUji(f);
     try {
@@ -802,7 +802,12 @@ describe.skipIf(!URL_ADMIN)("T-087 ledger piutang tempo E0 (PostgreSQL nyata)", 
     // Per invoice: Σ R ≤ total (baris kedua 5.000 + ongkir/slot batal 1 rupiah lebih → ditolak).
     await posting(rencanaKurang(t.invoiceId, t.akunId, t.barisIds[1] ?? "", 5_000, 5_000));
     expect((await bacaPiutang(f.db, t.invoiceId))?.status).toBe("LUNAS");
-    const slot = "0190f1a2-0000-7000-8000-00000000e002";
+    const [pi] = await f.q(
+      `SELECT slot_kirim_id AS s FROM pesanan_individu WHERE invoice_id = $1`,
+      [t.invoiceId],
+    );
+    const slot = String(pi?.["s"]);
+    await f.q(`UPDATE slot_kirim SET status = 'DIBATALKAN' WHERE id = $1`, [slot]);
     expect(
       await kodeGalat(
         posting({
@@ -969,7 +974,7 @@ describe.skipIf(!URL_ADMIN)("T-087 ledger piutang tempo E0 (PostgreSQL nyata)", 
     expect(
       await galat(f.q(`UPDATE invoice SET status = 'DIBATALKAN' WHERE id = $1`, [t.invoiceId])),
     ).toMatch(/invoice_status_akhir|invoice_tempo_status/);
-    // Fungsi posting langsung (tanpa repo) → piutang LUNAS, invoice masih TEMPO; lalu UPDATE diterima.
+    // Fungsi posting langsung (tanpa repo) → piutang LUNAS dan invoice TEMPO → LUNAS di dalam fungsi (atomik).
     const kunci = `piutang-kurang:refund:${t.barisIds[0]}:STOK_HABIS`;
     await fnPosting({
       jenis: "PENGURANGAN",
@@ -983,11 +988,12 @@ describe.skipIf(!URL_ADMIN)("T-087 ledger piutang tempo E0 (PostgreSQL nyata)", 
         { akun_buku: "PIUTANG_TEMPO", arah: "K", jumlah_rp: 4000 },
       ],
     });
-    const [i0] = await f.q(`SELECT status FROM invoice WHERE id = $1`, [t.invoiceId]);
-    expect(i0?.["status"]).toBe("TEMPO");
-    await f.q(`UPDATE invoice SET status = 'LUNAS', lunas_pada = now() WHERE id = $1`, [
-      t.invoiceId,
-    ]);
+    const [i0] = await f.q(
+      `SELECT i.status, i.lunas_pada = j.waktu_ekonomi AS cocok FROM invoice i
+         JOIN jurnal_piutang j ON j.invoice_id = i.id AND j.kunci_idempotensi = $2 WHERE i.id = $1`,
+      [t.invoiceId, kunci],
+    );
+    expect(i0).toEqual({ status: "LUNAS", cocok: true });
   });
 
   it("TMP-I-20: reservasi promo pada tagihan TEMPO diterima (K-5) dan TERPAKAI setelah LUNAS", async () => {
@@ -1001,12 +1007,6 @@ describe.skipIf(!URL_ADMIN)("T-087 ledger piutang tempo E0 (PostgreSQL nyata)", 
       `INSERT INTO pemakaian_promo (aturan_gratis_ongkir_id, invoice_id, akun_id) VALUES ($1, $2, $3) RETURNING id`,
       [aturan, t.invoiceId, akun],
     );
-    await nyalakanTempoUji(f);
-    try {
-      await terbit(t.invoiceId, akun, 6_000);
-    } finally {
-      await matikanTempoUji(f);
-    }
     await posting(rencanaKurang(t.invoiceId, akun, t.barisIds[0] ?? "", 6_000, 6_000));
     const [p] = await f.q(`SELECT status FROM pemakaian_promo WHERE id = $1`, [pakai]);
     expect(p?.["status"]).toBe("TERPAKAI");
@@ -1038,7 +1038,11 @@ describe.skipIf(!URL_ADMIN)("T-087 ledger piutang tempo E0 (PostgreSQL nyata)", 
     const kasus: { id: string; siap: boolean; slot: string }[] = [];
     for (const [m, s] of kombinasi) {
       const akun = m === "TEMPO" ? await akunMitraUji(f) : (await f.akun()).id;
-      const t = await tagihanTempoUji(f, akun, [1_000], { metode: m, status: s });
+      const t = await tagihanTempoUji(f, akun, [1_000], {
+        metode: m,
+        status: s,
+        yatim: m === "TEMPO",
+      });
       if (m === "TEMPO") yatim.push(t.invoiceId);
       const [pi] = await f.q(`SELECT slot_kirim_id FROM pesanan_individu WHERE invoice_id = $1`, [
         t.invoiceId,
@@ -1110,6 +1114,161 @@ describe.skipIf(!URL_ADMIN)("T-087 ledger piutang tempo E0 (PostgreSQL nyata)", 
     expect(JSON.stringify(calon)).not.toContain(t.invoiceId);
     const [i] = await f.q(`SELECT status FROM invoice WHERE id = $1`, [t.invoiceId]);
     expect(i?.["status"]).toBe("TEMPO");
+    // Sapuan picking individu (cabang TEMPO UNION ALL) memasukkan tagihan tempo ke outbox PICKING.
+    const sekarang = new Date();
+    await buatRepoPesananIndividuSiap(f.db).sapuLunasXendit(10_000, sekarang);
+    const o = await f.q(
+      `SELECT kunci_idempotensi FROM outbox WHERE invoice_id = $1 AND jenis = 'PICKING'`,
+      [t.invoiceId],
+    );
+    expect(o).toEqual([{ kunci_idempotensi: `picking:${t.invoiceId}:v1` }]);
+    const tinjau = await f.q(
+      `SELECT data->>'sumber' AS s FROM antrean_tinjauan WHERE entitas_id = $1 AND jenis = 'PICKING_GAGAL'`,
+      [t.invoiceId],
+    );
+    expect(tinjau).toEqual([]);
+  });
+
+  describe("pengerasan review T-087 (O-1, O-2, O-3)", () => {
+    it("O-1: PENGURANGAN `keluhan:` / `refund_ongkir:` palsu dan SLOT_BATAL tanpa slot batal yang terbukti → ditolak", async () => {
+      const t = await tagihanTerbit([5_000]);
+      const acak = "0190f1a2-0000-7000-8000-0000000cafe1";
+      const kurangInvoice = (asli: string, r = 1_000) =>
+        posting({
+          jenis: "PENGURANGAN",
+          invoiceId: t.invoiceId,
+          akunId: t.akunId,
+          kunciIdempotensi: `piutang-kurang:${asli}`,
+          referensiJenis: "INVOICE",
+          referensiId: t.invoiceId,
+          entri: [d("PENGURANGAN_PENJUALAN", r), k("PIUTANG_TEMPO", r)],
+        });
+      expect(await kodeGalat(kurangInvoice(`keluhan:${acak}`))).toBe("SUMBER_TIDAK_SESUAI");
+      expect(await kodeGalat(kurangInvoice(`refund_ongkir:${t.invoiceId}:${acak}`))).toBe(
+        "SUMBER_TIDAK_SESUAI",
+      );
+      // Slot acak, lalu slot pesanan sendiri yang masih DIBUKA → ditolak; setelah slot DIBATALKAN → diterima.
+      expect(await kodeGalat(kurangInvoice(`refund:${t.invoiceId}:SLOT_BATAL:${acak}`))).toBe(
+        "SUMBER_TIDAK_SESUAI",
+      );
+      const [pi] = await f.q(
+        `SELECT slot_kirim_id AS s FROM pesanan_individu WHERE invoice_id = $1`,
+        [t.invoiceId],
+      );
+      const slot = String(pi?.["s"]);
+      expect(await kodeGalat(kurangInvoice(`refund:${t.invoiceId}:SLOT_BATAL:${slot}`))).toBe(
+        "SUMBER_TIDAK_SESUAI",
+      );
+      await f.q(`UPDATE slot_kirim SET status = 'DIBATALKAN' WHERE id = $1`, [slot]);
+      const h = await kurangInvoice(`refund:${t.invoiceId}:SLOT_BATAL:${slot}`, 5_000);
+      expect(h).toMatchObject({ duplikat: false, statusPiutang: "LUNAS" });
+      expect(await bersih()).toEqual([]);
+    });
+
+    it("O-2: kunci ledger entri SALDO_PELANGGAN wajib kunci asli / kelebihan-tempo; jenis ledger pasangan diperiksa", async () => {
+      const t = await tagihanTerbit([10_000]);
+      const p = await pembayaranTempoUji(f, t.invoiceId, 12_000);
+      // BAYAR_GATEWAY dengan kunci saldo lain.
+      const salahBayar = rencanaBayar(t.invoiceId, t.akunId, p, 12_000, 10_000);
+      expect(
+        await kodeGalat(
+          posting({
+            ...salahBayar,
+            entri: [
+              ...salahBayar.entri,
+              k("SALDO_PELANGGAN", 2_000, `refund:${t.barisIds[0]}:STOK_HABIS`),
+            ],
+          }),
+        ),
+      ).toBe("SUMBER_TIDAK_SESUAI");
+      await tx(async (x) => {
+        await postingJurnal(
+          x,
+          rencanaBayar(t.invoiceId, t.akunId, p, 12_000, 10_000, { saldo: 2_000 }),
+        );
+        await kreditKelebihanTempo(x, { pembayaranId: p, jumlahRp: 2_000 });
+      });
+      // PENGURANGAN (piutang LUNAS, dibayar 10.000) dengan kunci saldo bukan kunci refund asli.
+      const b0 = t.barisIds[0] ?? "";
+      const r = rencanaKurang(t.invoiceId, t.akunId, b0, 3_000, 0);
+      expect(
+        await kodeGalat(
+          posting({
+            ...r,
+            entri: [...r.entri, k("SALDO_PELANGGAN", 3_000, `kelebihan-tempo:${p}`)],
+          }),
+        ),
+      ).toBe("SUMBER_TIDAK_SESUAI");
+      // Kunci benar tetapi baris ledger pasangannya berjenis salah (disisipkan pemilik) → trigger tertunda menolak.
+      const kunciAsli = `refund:${b0}:STOK_HABIS`;
+      expect(
+        await galat(
+          tx(async (x) => {
+            await x.execute(sql`
+              INSERT INTO ledger_saldo (akun_id, jumlah_rp, jenis, kunci_idempotensi, referensi_jenis, referensi_id,
+                                        invoice_id, saldo_sesudah_rp)
+              VALUES (${t.akunId}, 3000, 'KELEBIHAN_TEMPO', ${kunciAsli}, 'BARIS_INVOICE', ${b0}, ${t.invoiceId},
+                      5000)`);
+            await postingJurnal(
+              x,
+              rencanaKurang(t.invoiceId, t.akunId, b0, 3_000, 0, { saldo: 3_000 }),
+            );
+          }),
+        ),
+      ).toMatch(/entri_piutang_saldo_berpasangan/);
+      expect(await bersih()).toEqual([]);
+    });
+
+    it("O-3: invoice TEMPO tanpa jurnal TERBIT tidak bisa di-commit (flag mati → invoice tempo mustahil)", async () => {
+      const m = await akunMitraUji(f);
+      const sisip = (nomor: string) =>
+        f.q(
+          `INSERT INTO invoice (nomor, pembayar_akun_id, diterbitkan_pada, total_rp, subtotal_barang_rp, sisa_bayar_rp,
+             jenis_pesanan, metode_bayar, status)
+           VALUES ($1, $2, now(), 1000, 1000, 1000, 'INDIVIDU', 'TEMPO', 'TEMPO')`,
+          [nomor, m],
+        );
+      expect(await galat(sisip(`INV-O3-${m.slice(0, 8)}`))).toMatch(/invoice_tempo_berpiutang/);
+      const [n] = await f.q(`SELECT count(*)::int AS n FROM invoice WHERE pembayar_akun_id = $1`, [
+        m,
+      ]);
+      expect(n?.["n"]).toBe(0);
+      // Alur lengkap dengan flag mati: TERBIT ditolak → transaksi gagal → tidak ada invoice tempo tersimpan.
+      const [flag] = await f.q(`SELECT nilai FROM konfigurasi WHERE kunci = 'tempo.aktif'`);
+      expect(flag?.["nilai"]).toBe(false);
+      const k2 = await f.db.$client.connect();
+      try {
+        await k2.query("BEGIN");
+        const r = await k2.query<{ id: string }>(
+          `INSERT INTO invoice (nomor, pembayar_akun_id, diterbitkan_pada, total_rp, subtotal_barang_rp,
+             sisa_bayar_rp, jenis_pesanan, metode_bayar, status)
+           VALUES ($1, $2, now(), 1000, 1000, 1000, 'INDIVIDU', 'TEMPO', 'TEMPO') RETURNING id`,
+          [`INV-O3b-${m.slice(0, 8)}`, m],
+        );
+        const inv = r.rows[0]?.id ?? "";
+        expect(
+          await galat(
+            k2.query(`SELECT posting_jurnal_piutang($1::jsonb)`, [
+              JSON.stringify({
+                jenis: "TERBIT",
+                invoice_id: inv,
+                akun_id: m,
+                kunci_idempotensi: `piutang-terbit:${inv}`,
+                referensi_jenis: "INVOICE",
+                referensi_id: inv,
+                entri: [
+                  { akun_buku: "PIUTANG_TEMPO", arah: "D", jumlah_rp: 1000 },
+                  { akun_buku: "PENJUALAN_TEMPO", arah: "K", jumlah_rp: 1000 },
+                ],
+              }),
+            ]),
+          ),
+        ).toMatch(/SUMBER_TIDAK_SESUAI/);
+      } finally {
+        await k2.query("ROLLBACK");
+        k2.release();
+      }
+    });
   });
 
   it("TMP-I-24: cariSelisihPiutang — DB bersih = []; proyeksi dimanipulasi pemilik → R2", async () => {
@@ -1140,7 +1299,7 @@ describe.skipIf(!URL_ADMIN)("T-087 ledger piutang tempo E0 (PostgreSQL nyata)", 
       let hapusSukses = 0;
       for (let i = 0; i < 100; i++) {
         const akun = await akunMitraUji(f);
-        const t = await tagihanTempoUji(f, akun, [1_000]);
+        const t = await tagihanTempoUji(f, akun, [1_000], { yatim: true });
         yatim.push(t.invoiceId);
         const [a, b] = await Promise.allSettled([
           terbit(t.invoiceId, akun, 1_000),

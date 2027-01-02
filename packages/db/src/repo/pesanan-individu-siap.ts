@@ -186,6 +186,9 @@ function hitung(h: Hitung, r: HasilSiapIndividu) {
   else if (r.hasil === "DILEWATI") h.dilewati++;
 }
 
+/** Label sumber tinjauan/log sapuan: Xendit LUNAS atau tagihan tempo terbit (T-087). */
+const sumberSapuan = (metode: string) => (metode === "TEMPO" ? "TEMPO_TERBIT" : "XENDIT_LUNAS");
+
 const alasanAman = (a: string) => (/^[A-Z_]{1,40}$/.test(a) ? a : "GALAT_LAIN");
 
 /** Tinjauan admin per invoice (PICKING_GAGAL; UK tinjauan terbuka). true = baris baru. */
@@ -291,15 +294,11 @@ export function buatRepoPesananIndividuSiap(db: Db): RepoPesananIndividuSiap {
 
     async sapuLunasXendit(batas, sekarang) {
       const dari = new Date(sekarang.getTime() - JENDELA_SAPUAN_LUNAS_HARI * 86_400_000);
-      // Dibatasi jendela lunas_pada (indeks parsial invoice_individu_lunas_idx). Invoice yang sudah punya
-      // picking, paket, atau tinjauan PICKING_GAGAL (status apa pun) tidak disapu lagi.
-      const calon = await db.execute<{ id: string }>(sql`
-        SELECT i.id FROM invoice i
-         WHERE i.jenis_pesanan = 'INDIVIDU' AND invoice_siap_diproses(i.metode_bayar, i.status)
-           -- Xendit LUNAS (jendela lunas_pada) dan, T-087 (K-4), tagihan tempo TEMPO/LUNAS (jendela terbit).
-           -- COD disalurkan outbox COD_DITERBITKAN, bukan sapuan ini.
-           AND ((i.metode_bayar = 'XENDIT' AND i.status = 'LUNAS' AND i.lunas_pada >= ${dari})
-                OR (i.metode_bayar = 'TEMPO' AND i.diterbitkan_pada >= ${dari}))
+      // Dua cabang UNION ALL, masing-masing dengan indeks parsialnya sendiri: Xendit LUNAS (jendela lunas_pada,
+      // invoice_individu_lunas_idx — predikat sama persis dengan sebelum T-087) dan, T-087 (K-4), tagihan tempo
+      // TEMPO/LUNAS (jendela terbit, invoice_individu_tempo_idx). COD disalurkan outbox COD_DITERBITKAN.
+      // Invoice yang sudah punya picking, paket, atau tinjauan PICKING_GAGAL (status apa pun) tidak disapu lagi.
+      const belumDiproses = sql`
            -- T-063 IND-08: pesanan yang slotnya batal (dana sudah kembali) tidak dipicking.
            AND NOT EXISTS (SELECT 1 FROM pesanan_individu pi WHERE pi.invoice_id = i.id
                             AND pi.dibatalkan_pada IS NOT NULL)
@@ -307,19 +306,32 @@ export function buatRepoPesananIndividuSiap(db: Db): RepoPesananIndividuSiap {
            AND NOT EXISTS (SELECT 1 FROM paket p WHERE p.invoice_id = i.id)
            AND NOT EXISTS (SELECT 1 FROM antrean_tinjauan t
                             WHERE t.jenis = 'PICKING_GAGAL' AND t.entitas_jenis = 'invoice'
-                              AND t.entitas_id = i.id)
-         ORDER BY COALESCE(i.lunas_pada, i.diterbitkan_pada), i.id
-         LIMIT ${batas}`);
+                              AND t.entitas_id = i.id)`;
+      const calon = await db.execute<{ id: string; metode_bayar: string }>(sql`
+        SELECT id, metode_bayar FROM (
+          (SELECT i.id, i.metode_bayar, i.lunas_pada AS urut FROM invoice i
+            WHERE i.jenis_pesanan = 'INDIVIDU' AND i.metode_bayar = 'XENDIT' AND i.status = 'LUNAS'
+              AND i.lunas_pada >= ${dari} ${belumDiproses}
+            ORDER BY i.lunas_pada, i.id LIMIT ${batas})
+          UNION ALL
+          (SELECT i.id, i.metode_bayar, i.diterbitkan_pada AS urut FROM invoice i
+            WHERE i.jenis_pesanan = 'INDIVIDU' AND i.metode_bayar = 'TEMPO'
+              AND invoice_siap_diproses(i.metode_bayar, i.status)
+              AND i.diterbitkan_pada >= ${dari} ${belumDiproses}
+            ORDER BY i.diterbitkan_pada, i.id LIMIT ${batas})
+        ) c
+        ORDER BY urut, id
+        LIMIT ${batas}`);
       const h = kosong();
       for (const c of calon.rows) {
         try {
           const r = await db.transaction(async (tx) => {
             const hasil = await siapkanPickingIndividuDalamTx(tx, c.id, sekarang);
-            // Sapuan hanya memilih LUNAS: setiap DILEWATI di sini = data rusak / slot lewat → tinjauan
+            // Sapuan hanya memilih yang siap (Xendit LUNAS / tempo): setiap DILEWATI di sini = data rusak / slot lewat → tinjauan
             // (deterministik; invoice itu tidak disapu lagi).
             const baru =
               hasil.hasil === "DILEWATI"
-                ? await tinjauanInvoice(tx, c.id, hasil.alasan, "XENDIT_LUNAS")
+                ? await tinjauanInvoice(tx, c.id, hasil.alasan, sumberSapuan(c.metode_bayar))
                 : false;
             return { hasil, baru };
           });
@@ -337,13 +349,13 @@ export function buatRepoPesananIndividuSiap(db: Db): RepoPesananIndividuSiap {
                 aktor: "SISTEM",
                 refJenis: "invoice",
                 refId: c.id,
-                data: { sumber: "XENDIT_LUNAS" },
+                data: { sumber: sumberSapuan(c.metode_bayar) },
               });
               const n = await tx.execute<{ n: number }>(sql`
                 SELECT count(*)::int AS n FROM log_audit
                  WHERE jenis = 'PESANAN_INDIVIDU_SIAP_GALAT' AND ref_jenis = 'invoice' AND ref_id = ${c.id}`);
               if ((n.rows[0]?.n ?? 0) < MAKS_GALAT_SIAP_INDIVIDU) return false;
-              return tinjauanInvoice(tx, c.id, "GALAT_BERULANG", "XENDIT_LUNAS");
+              return tinjauanInvoice(tx, c.id, "GALAT_BERULANG", sumberSapuan(c.metode_bayar));
             })
             .catch(() => false);
           if (t) h.tinjauanBaru.push({ invoiceId: c.id, alasan: "GALAT_BERULANG" });
