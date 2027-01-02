@@ -108,23 +108,26 @@ Disusun oleh Project Manager Senior, 10 Nov 2026. Satu task = satu branch = satu
 | T-073 | Draf PRD Fase 2 + keputusan F2-01..36 | Produk & flow | Product Manager | dokumen | Fase 1 | done (PR #100 merged 29 Des) |
 | T-074 | Spec Lingkaran Belanja (G-02) | Produk & flow | Workflow Architect | dokumen | T-073 | done (PR #102 merged 29 Des) |
 | T-075a | Lingkaran: skema, persetujuan, keluar, hapus akun | Build & QA | Backend Architect | kode | T-074 | done (PR #104 merged 29 Des) |
-| T-075b | Lingkaran: Belanja Bareng lagi, undangan, hook gabung, refactor buatGrup(tx) | Build & QA | Backend Architect | kode | T-075a | review (PR #105) |
+| T-075b | Lingkaran: Belanja Bareng lagi, undangan, hook gabung, refactor buatGrup(tx) | Build & QA | Backend Architect | kode | T-075a | done (PR #105 merged 30 Des) |
 | T-075c | Prasyarat WA marketing SK-05 (promo_wa, cabang MARKETING, WA-42, toggle) | Build & QA | Backend Architect | kode | T-075b | siap (kirim nyata menunggu Meta) |
-| T-076 | Lingkaran: UI "Belanja Bareng lagi" + E2E | Build & QA | Frontend Developer | kode | T-075b | review (PR #107) |
+| T-076 | Lingkaran: UI "Belanja Bareng lagi" + E2E | Build & QA | Frontend Developer | kode | T-075b | review (PR #107; CI hijau) |
 | T-077 | Spec + ADR-0002 multi-gudang | Build & QA | Software Architect | dokumen | T-073 | done (PR #101 merged 29 Des) |
 | T-078a | Multi-gudang: sinkron, kunci, trigger, katalog dari DB | Build & QA | Backend Architect | kode | T-077 | done (PR #103 merged 29 Des) |
-| T-078b | Multi-gudang: peran `operasional_gudang`, admin_gudang, cakupan rute | Build & QA | Backend Architect | kode | T-078a | review (PR #106; migrasi 0039) |
+| T-078b | Multi-gudang: peran `operasional_gudang`, admin_gudang, cakupan rute | Build & QA | Backend Architect | kode | T-078a | done (PR #106 merged 30 Des) |
 | T-079 | Stok per gudang (panel, CSV `kode_gudang`, Gudang API) | Build & QA | Backend Architect | kode | T-078b | review (PR #108; migrasi 0040) |
-| T-080a | Paket & daftar antar per gudang, J-08, picking, panel | Build & QA | Backend Architect | kode | T-079 | siap |
+| T-080a | Paket & daftar antar per gudang, J-08, picking, panel | Build & QA | Backend Architect | kode | T-079 | review (PR #112; migrasi 0041) |
 | T-080b | armada_gudang, peringatan kapasitas, laporan v3 | Build & QA | Backend Architect | kode | T-080a | siap |
 | T-080c | E2E dua gudang | Build & QA | Test Automation Engineer | kode | T-080b | siap |
-| T-081 | Spec akun usaha (Mitra Grosir & Franchise) | Produk & flow | Workflow Architect | dokumen | T-073 | review (PR) — build dipecah T-082a1/a2/a3, T-082b–d, T-083a, T-083b0, T-083b–c, T-084a–c, T-085a–b |
-| T-082 | Pengajuan & verifikasi Mitra | Build & QA | Backend Architect + Frontend Developer | kode | T-081 | siap |
+| T-081 | Spec akun usaha (Mitra Grosir & Franchise) | Produk & flow | Workflow Architect | dokumen | T-073 | done (PR #109 merged 30 Des) — build dipecah T-082a1/a2/a3, T-082b–d, T-083a, T-083b0, T-083b–c, T-084a–c, T-085a–b |
+| T-082a1 | Akun usaha: skema, sinkron jenis_pelanggan, anonimkan | Build & QA | Backend Architect | kode | T-081 | review (PR #114; migrasi dinomori ulang saat merge) |
+| T-082a2 | Akun usaha: penyimpanan & unggah foto | Build & QA | Backend Architect | kode | T-082a1 | siap |
+| T-082a3 | Akun usaha: rute pengajuan Mitra | Build & QA | Backend Architect | kode | T-082a2 | siap |
+| T-082b–d | Verifikasi admin, panel, S3 | Build & QA | Backend Architect + Frontend Developer | kode | T-082a3 | siap (Mitra pertama menunggu AU-06) |
 | T-083 | Jalur pesanan Mitra (harga MITRA_GROSIR, bayar di muka) | Build & QA | Backend Architect | kode | T-082 | siap (pakai menunggu F2-22, F2-32) |
 | T-084 | Franchise: outlet, dry-run pagar, flag, kolom harga | Build & QA | Backend Architect | kode | T-081 | siap (pakai menunggu F2-34) |
 | T-085 | Jalur pesanan Franchise | Build & QA | Backend Architect | kode | T-084, T-083 | siap (pakai menunggu F2-34) |
-| T-086 | Spec tempo + daftar periksa hukum & arus kas | Produk & flow | Payments & Billing Engineer | dokumen | T-073 | review (PR) |
-| T-087 | Tempo E0: skema piutang terpisah, flag mati | Build & QA | Payments & Billing Engineer | kode | T-086 | siap |
+| T-086 | Spec tempo + daftar periksa hukum & arus kas | Produk & flow | Payments & Billing Engineer | dokumen | T-073 | done (PR #110 merged 30 Des) |
+| T-087 | Tempo E0: skema piutang terpisah, flag mati | Build & QA | Payments & Billing Engineer | kode | T-086 | review (PR #113; migrasi dinomori ulang saat merge) |
 | T-088a | Tempo E1 jalur uang (flag mati) | Build & QA | Payments & Billing Engineer | kode | T-087, T-083b | siap (aktivasi blocked: F2-29, keputusan.md §2) |
 | T-088b | Tempo E1 sisi admin (undangan, limit, hapus buku, tinjauan, gerbang) | Build & QA | Payments & Billing Engineer | kode | T-088a | siap (aktivasi blocked) |
 | T-088c | Tempo KYC | Build & QA | Payments & Billing Engineer | kode | T-088b | blocked: pendapat hukum |
@@ -198,3 +201,5 @@ Catatan keputusan terbuka (tidak menghentikan pekerjaan agen, tetapi wajib teris
 - #2 nilai KPI COD: pakai usulan di `keputusan.md` #2 sebagai default yang bisa diubah admin.
 - #5 data badan usaha di `docs/legal/`: mekanisme persetujuan berversi; teks final menyusul.
 - #6 domain: base URL dari konfigurasi; staging memakai domain sementara.
+
+| T-090 | Stabilkan LB-I-35 & TC-MG-018c (akar flaky CI) | Build & QA | Test Automation Engineer | kode | — | review (PR #111) |

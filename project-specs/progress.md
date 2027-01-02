@@ -1,5 +1,12 @@
 # Progress
 
+**Update 2 Jan 2027 WIB:**
+- Manusia (30 Des): #105, #106, #109, #110 di-merge.
+- CI #107/#108 sempat merah karena dua tes tidak deterministik (statistik pg_stat dibaca lewat pool; tes lewat batas 5 dtk terus berjalan ke tes berikutnya) → **#111 T-090** memperbaiki akar masalah; perbaikan yang sama sudah di-merge ke #107 & #108. #108 image-deploy gagal karena port 443 runner → di-re-run.
+- PR baru (Reviewer + Auditor LULUS): **#112 T-080a** paket & daftar antar per gudang (migrasi 0041, ditumpuk di #108), **#113 T-087** tempo E0 ledger piutang (flag mati), **#114 T-082a1** skema akun usaha.
+- ⚠️ Nomor migrasi: #108 = 0040, #112 = 0041; #113 dan #114 juga memakai 0040 di branch masing-masing → dinomori ulang saat merge (urutan disarankan: #111, #107, #108, #112, #113, #114).
+- Perlu konfirmasi Randy/Joseph: izin `mitra.verifikasi` untuk `operasional_senior` (T-082a1), spec multi-gudang v0.6 (T-080a).
+
 **Update 30 Des WIB:**
 - PR terbuka (urutan merge): #105 T-075b → #107 T-076 UI Lingkaran (ditumpuk di #105); #106 T-078b (migrasi 0039) → #108 T-079 stok per gudang (migrasi 0040, ditumpuk di #106). Semua Reviewer LULUS (Auditor LULUS untuk #105, #106, #108). CI #105 & #106 hijau.
 - Spec Fase 2 lulus Reality Checker: T-081 akun usaha (v0.3.1) dan T-086 tempo (v0.4) → PR dokumen. Keputusan sementara baru AU-xx & TP-xx; **terbuka untuk pemilik**: AU-02/03/06/15/16/18/22/23, TP-01/02/12.
