@@ -3,6 +3,10 @@
 //     `buatApp`. Rute baru yang belum masuk inventaris → tes gagal (wajib diberi kelas + tes lintas akun).
 //   - `akses-lintas-akun.int.test.ts` (PostgreSQL nyata): setiap kelas diuji sesuai aturannya.
 // Kunci = "METHOD /path" persis seperti didaftarkan Fastify (HEAD otomatis untuk GET tidak ditulis).
+// T-078b (ADR-0002 K4, spec T-077 §3.2): setiap rute admin bersesi diberi kelas `cakupan` (GLOBAL | GUDANG |
+// DIRI). Sumber kebenaran saat runtime = `config.cakupanGudang` rute Fastify (`undefined` = GLOBAL); daftar ini
+// HANYA tes: `inventaris-rute.test.ts` membandingkannya dengan config runtime setiap rute terdaftar.
+import type { KelasCakupanRute } from "@nekat/domain";
 
 /** Kelas akses satu rute. */
 export type KelasRute =
@@ -27,18 +31,26 @@ export type KelasRute =
   /** Langkah masuk admin (kata sandi, TOTP). */
   | { readonly jenis: "ADMIN_PUBLIK" }
   /** Sesi admin penuh tanpa izin khusus. */
-  | { readonly jenis: "ADMIN_SESI"; readonly alasan: string }
+  | { readonly jenis: "ADMIN_SESI"; readonly alasan: string; readonly cakupan: KelasCakupanRute }
   /**
    * Sesi admin penuh + izin (`config.izinAdmin`). `izinHandler` = izin tambahan yang diperiksa di dalam
    * handler untuk sebagian isi (mis. nominal laporan butuh `laporan.keuangan`); diuji tersendiri.
    */
-  | { readonly jenis: "ADMIN_IZIN"; readonly izin: string; readonly izinHandler?: string };
+  | {
+      readonly jenis: "ADMIN_IZIN";
+      readonly izin: string;
+      readonly izinHandler?: string;
+      readonly cakupan: KelasCakupanRute;
+    };
 
 const publik = (alasan: string): KelasRute => ({ jenis: "PUBLIK", alasan });
+/** Rute admin ber-izin kelas GLOBAL (admin TERBATAS → 403 apa pun izinnya). */
 const izin = (i: string, izinHandler?: string): KelasRute =>
   izinHandler === undefined
-    ? { jenis: "ADMIN_IZIN", izin: i }
-    : { jenis: "ADMIN_IZIN", izin: i, izinHandler };
+    ? { jenis: "ADMIN_IZIN", izin: i, cakupan: "GLOBAL" }
+    : { jenis: "ADMIN_IZIN", izin: i, izinHandler, cakupan: "GLOBAL" };
+/** Rute admin ber-izin kelas GUDANG: WAJIB punya skenario lintas gudang (`akses-lintas-akun.int.test.ts`). */
+const izinGudang = (i: string): KelasRute => ({ jenis: "ADMIN_IZIN", izin: i, cakupan: "GUDANG" });
 
 export const INVENTARIS_RUTE: Readonly<Record<string, KelasRute>> = {
   // ---- Publik ----
@@ -132,11 +144,18 @@ export const INVENTARIS_RUTE: Readonly<Record<string, KelasRute>> = {
   // ---- Admin ----
   "POST /api/admin/masuk": { jenis: "ADMIN_PUBLIK" },
   "POST /api/admin/masuk/totp": { jenis: "ADMIN_PUBLIK" },
-  "POST /api/admin/keluar": { jenis: "ADMIN_SESI", alasan: "keluar dari sesi sendiri" },
-  "GET /api/admin/saya": { jenis: "ADMIN_SESI", alasan: "profil sesi sendiri" },
+  // T-078b: DIRI = data sesi sendiri (admin TERBATAS lolos).
+  "POST /api/admin/keluar": {
+    jenis: "ADMIN_SESI",
+    alasan: "keluar dari sesi sendiri",
+    cakupan: "DIRI",
+  },
+  "GET /api/admin/saya": { jenis: "ADMIN_SESI", alasan: "profil sesi sendiri", cakupan: "DIRI" },
+  // MG-12 bawaan: log lintas gudang → GLOBAL (operasional_gudang 403).
   "GET /api/admin/log": {
     jenis: "ADMIN_SESI",
-    alasan: "semua admin boleh membaca log; log harga disaring untuk non-harga.ubah",
+    alasan: "semua admin SEMUA boleh membaca log; log harga disaring untuk non-harga.ubah",
+    cakupan: "GLOBAL",
   },
   "GET /api/admin/kategori": izin("produk.ubah"),
   "GET /api/admin/produk": izin("produk.ubah"),
@@ -147,7 +166,8 @@ export const INVENTARIS_RUTE: Readonly<Record<string, KelasRute>> = {
   "PATCH /api/admin/sku/:id": izin("produk.ubah"),
   "POST /api/admin/sku/:id/satuan": izin("produk.ubah"),
   "PATCH /api/admin/satuan/:id": izin("produk.ubah"),
-  "GET /api/admin/gudang": izin("stok.ubah"),
+  // T-078b: daftar gudang disaring cakupan. Stok tetap GLOBAL sampai T-079 (spec §6.3).
+  "GET /api/admin/gudang": izinGudang("stok.ubah"),
   "GET /api/admin/stok": izin("stok.ubah"),
   "PUT /api/admin/stok": izin("stok.ubah"),
   "GET /api/admin/harga": izin("harga.ubah"),
@@ -248,6 +268,45 @@ export interface RuteTerdaftar {
   readonly url: string;
   readonly izinAdmin: string | undefined;
   readonly publikAdmin: boolean;
+  /** T-078b: `config.cakupanGudang` mentah (undefined = GLOBAL saat runtime). */
+  readonly cakupanGudang: string | undefined;
+}
+
+/**
+ * TC-MG-020 (T-078b): bandingkan kelas cakupan inventaris dengan config runtime setiap rute terdaftar. Hasil =
+ * daftar selisih (kosong = cocok). Aturan:
+ *   - rute admin bersesi (ADMIN_SESI / ADMIN_IZIN): `config.cakupanGudang ?? "GLOBAL"` wajib = `kelas.cakupan`,
+ *     dan nilai config (bila ada) wajib salah satu GLOBAL | GUDANG | DIRI;
+ *   - rute admin tanpa entri inventaris → selisih (tidak pernah dianggap GLOBAL diam-diam di tes);
+ *   - rute lain (publik/pembeli/ADMIN_PUBLIK) tidak boleh memasang `cakupanGudang`.
+ */
+export function selisihCakupan(
+  daftar: readonly RuteTerdaftar[],
+  inventaris: Readonly<Record<string, KelasRute>>,
+): string[] {
+  const salah: string[] = [];
+  for (const r of daftar) {
+    if (r.method === "HEAD") continue;
+    const kelas = inventaris[r.kunci];
+    const admin = r.url.startsWith("/api/admin/");
+    if (r.cakupanGudang !== undefined && !["GLOBAL", "GUDANG", "DIRI"].includes(r.cakupanGudang)) {
+      salah.push(`${r.kunci}: cakupanGudang tidak sah "${r.cakupanGudang}"`);
+      continue;
+    }
+    if (!kelas) {
+      if (admin) salah.push(`${r.kunci}: rute admin tanpa entri inventaris (kelas cakupan wajib)`);
+      continue;
+    }
+    if (kelas.jenis === "ADMIN_SESI" || kelas.jenis === "ADMIN_IZIN") {
+      const runtime = r.cakupanGudang ?? "GLOBAL";
+      if (runtime !== kelas.cakupan) {
+        salah.push(`${r.kunci}: cakupan config=${runtime} inventaris=${kelas.cakupan}`);
+      }
+    } else if (r.cakupanGudang !== undefined) {
+      salah.push(`${r.kunci}: rute ${kelas.jenis} memasang cakupanGudang=${r.cakupanGudang}`);
+    }
+  }
+  return salah;
 }
 
 /**

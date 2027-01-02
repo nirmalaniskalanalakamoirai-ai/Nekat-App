@@ -1,5 +1,10 @@
 # Progress
 
+**Update 29 Des WIB (malam):**
+- Manusia: #100–#104 di-merge (T-073, T-077, T-074, T-078a, T-075a; migrasi 0037 multi-gudang, 0038 lingkaran).
+- PR baru: **#105 T-075b** Lingkaran Belanja Bareng lagi & undangan (tanpa migrasi) dan **#106 T-078b** peran `operasional_gudang` & cakupan rute admin (migrasi 0039). Reviewer + Auditor LULUS. Keduanya tidak saling konflik.
+- **Sedang dikerjakan sesi ini:** T-076 UI Lingkaran, T-079 stok per gudang, T-081 spec akun usaha, T-086 spec tempo.
+
 **Update 29 Des WIB:**
 - PR Fase 2 terbuka (semua Reviewer LULUS; Auditor LULUS bila data pribadi): #100 T-073 PRD → #101 T-077 spec multi-gudang → #103 T-078a sinkron multi-gudang (migrasi 0037); #100 → #102 T-074 spec Lingkaran → #104 T-075a Lingkaran dasar (migrasi → 0038 setelah #103).
 - Urutan merge: #100, #101, #102, #103, lalu #104 (agen menomori ulang migrasinya).

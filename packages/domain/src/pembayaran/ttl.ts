@@ -254,11 +254,14 @@ export type KodeAlertTtl =
   // T-059 (audit T-046 #7): timpaan modal aktif di bawah modal Gudang terkini — laporan harian, tanpa perubahan.
   | "TIMPAAN_DI_BAWAH_MODAL_GUDANG"
   // T-078a (CB-7): config/lokasi.json ≠ DB (rencana sinkron kering tidak kosong) — sekali per hari WIB.
-  | "LOKASI_BELUM_DISINKRON";
+  | "LOKASI_BELUM_DISINKRON"
+  // T-078b: admin operasional_gudang tanpa cakupan membuka rute GUDANG — sekali per hari WIB per admin.
+  | "ADMIN_TANPA_CAKUPAN";
 
 export interface PermintaanAlert {
   readonly kode: KodeAlertTtl;
-  readonly refJenis: "invoice" | "grup" | "konfigurasi" | "slot" | "kpi_cod" | "timpaan" | "lokasi";
+  readonly refJenis:
+    "invoice" | "grup" | "konfigurasi" | "slot" | "kpi_cod" | "timpaan" | "lokasi" | "admin";
   readonly ref: string;
   /** Identitas jendela dedup (mis. jam WIB atau `w{n}`); satu alert per (kode, ref, jendela). */
   readonly jendela: string;

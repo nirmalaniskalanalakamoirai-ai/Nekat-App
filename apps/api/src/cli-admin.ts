@@ -6,8 +6,13 @@
 //   node dist/cli-admin.js peran [--hp +628…] --peran operasional_senior[,cs…] [--oleh "Nama operator"]
 //                                                            (T-072 AG-01: ganti peran; operator = --oleh atau user OS,
 //                                                            dicatat di log_audit)
+//   node dist/cli-admin.js peran [--hp +628…] --peran operasional_gudang --gudang kode1[,kode2] [--oleh …]
+//                                                            (T-078b: peran bercakupan gudang, eksklusif; --gudang
+//                                                            wajib & mengganti cakupan seluruhnya; ditolak untuk peran
+//                                                            lain; tercatat log_audit ADMIN_CAKUPAN_GUDANG)
 //
-// Peran (AG-01, keputusan.md §17 sementara): owner | admin | operasional_senior | cs. `grup.batalkan` &
+// Peran (AG-01, keputusan.md §17 sementara): owner | admin | operasional_senior | cs (+ T-078b operasional_gudang,
+// cakupan per gudang; hanya lewat `peran --gudang`, `buat --peran operasional_gudang` ditolak). `grup.batalkan` &
 // `slot.batalkan` hanya owner + operasional_senior; cs baca saja + kontak penuh tercatat (AG-06). Belum ada UI
 // kelola admin di panel → ganti peran lewat CLI ini (tercatat log_audit; owner terakhir tidak bisa dilepas).
 //
@@ -91,17 +96,27 @@ const { positionals, values } = parseArgs({
     // Tanpa nilai bawaan untuk `peran` (perintah ganti peran wajib menyebut peran secara eksplisit).
     peran: { type: "string" },
     oleh: { type: "string" },
+    // T-078b: kode gudang (kode_konfig) untuk peran operasional_gudang, dipisah koma.
+    gudang: { type: "string" },
   },
 });
 
 const perintah = positionals[0];
 if (perintah !== "buat" && perintah !== "buka-kunci" && perintah !== "peran") {
   keluarGalat(
-    `Pemakaian: cli-admin.js buat [--nama N] [--hp +62…] [--peran ${PERAN_ADMIN.join("|")}] | buka-kunci [--hp +62…] | peran [--hp +62…] --peran p1[,p2]`,
+    `Pemakaian: cli-admin.js buat [--nama N] [--hp +62…] [--peran ${PERAN_ADMIN.join("|")}] | buka-kunci [--hp +62…] | peran [--hp +62…] --peran p1[,p2] [--gudang k1[,k2]]`,
   );
 }
 if (perintah === "peran" && values.peran === undefined) keluarGalat("--peran wajib diisi.");
+if (perintah !== "peran" && values.gudang !== undefined) {
+  keluarGalat("--gudang hanya untuk perintah peran (peran operasional_gudang).");
+}
 const peran = values.peran ?? "owner";
+if (perintah === "buat" && peran === "operasional_gudang") {
+  keluarGalat(
+    "Peran operasional_gudang tidak bisa dipakai saat membuat admin. Buat dengan peran lain, lalu jalankan: cli-admin.js peran --hp … --peran operasional_gudang --gudang <kode>.",
+  );
+}
 const daftarPeran = peran
   .split(",")
   .map((p) => p.trim())
@@ -162,9 +177,17 @@ if (perintah === "peran") {
   }
   try {
     const oleh = values.oleh ?? `os:${userInfo().username}`;
-    const h = await gantiPeranAdmin(db, { adminId: a.id, peran: daftarPeran, oleh });
+    // Validasi --gudang (wajib untuk operasional_gudang, ditolak untuk peran lain) ada di gantiPeranAdmin.
+    const h = await gantiPeranAdmin(db, {
+      adminId: a.id,
+      peran: daftarPeran,
+      oleh,
+      gudang: values.gudang?.split(","),
+    });
     console.log(
-      `Peran admin ${a.id}: ${h.sebelum.join(",") || "-"} → ${h.sesudah.join(",")} (tercatat di log_audit).`,
+      `Peran admin ${a.id}: ${h.sebelum.join(",") || "-"} → ${h.sesudah.join(",")}${
+        h.gudang.length > 0 ? ` (gudang: ${h.gudang.join(",")})` : ""
+      } (tercatat di log_audit).`,
     );
   } catch (err) {
     await db.$client.end();
